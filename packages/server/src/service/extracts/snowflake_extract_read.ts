@@ -22,18 +22,33 @@
  *  - **Sub-microsecond digits.** Snowflake declares nanoseconds by default
  *    (`TIMESTAMP_NTZ(9)`), where DuckDB holds microseconds. The read adds
  *    one boolean per such column, computed at the origin
- *    (`MOD(DATE_PART(NANOSECOND, ts), 1000) <> 0`), and the build stages the
- *    rows, runs {@link subMicrosecondCheckSql} over the stage, and fails
- *    naming each column that holds such a value
- *    ({@link subMicrosecondProblems}) before it writes the generation.
+ *    (`MOD(DATE_PART(NANOSECOND, ts), 1000) <> 0`); the build stages the
+ *    rows, runs {@link subMicrosecondCheckSql} over the stage, and for each
+ *    column holding such a value fails with an `extract-type-unmapped`
+ *    finding ({@link subMicrosecondFindings}) before it writes the
+ *    generation. That code is an origin-state code: an extract with a
+ *    generation bound keeps serving it, with a warning, and one with none is
+ *    refused (extract_origin_state.ts, settled 29).
+ *  - **`TIMESTAMP_LTZ`.** Malloy types it `timestamp`, so the copy holds its
+ *    UTC wall clock as a plain `TIMESTAMP`: the origin converts it
+ *    (`CONVERT_TIMEZONE('UTC', ts)::TIMESTAMP_NTZ(p)`), and it arrives
+ *    naive, with no DuckDB session zone in the way.
  *  - **The cast.** {@link SnowflakeExtractRead.select} casts each column to
  *    its described DuckDB type and leaves the check columns out. Every cast
  *    it makes is exact once the two checks above pass.
  *
  * A `TIMESTAMP_TZ`'s offset is not kept (design §7): the copy holds the
- * instant.
+ * instant, a `TIMESTAMP WITH TIME ZONE`, which Malloy types `timestamptz` as
+ * it types the origin.
  */
 
+import {
+   castFix,
+   type ExtractFinding,
+   type ExtractTarget,
+   targetFields,
+   targetText,
+} from "./extract_findings";
 import { parseSnowflakeType } from "./snowflake_describe";
 
 /** One output column of a Snowflake extract, as its describe chose to store it. */
@@ -41,8 +56,10 @@ export interface SnowflakeReadColumn {
    readonly name: string;
    /** The origin's type, as `DESCRIBE RESULT` wrote it (`TIMESTAMP_NTZ(9)`). */
    readonly originType: string;
-   /** The DuckDB type the extract stores it as (`ExtractColumn.duckdbType`). */
+   /** The DuckDB type the extract stores it as (`DescribedExtractColumn.duckdbType`). */
    readonly duckdbType: string;
+   /** The Malloy text the column was written as, for a fix. */
+   readonly code?: string;
 }
 
 /** A read of a Snowflake extract query, and the checks that keep it exact. */
@@ -53,6 +70,8 @@ export interface SnowflakeExtractRead {
    readonly checks: readonly {
       readonly check: string;
       readonly column: string;
+      /** The column's origin type, for a finding. */
+      readonly originType: string;
    }[];
    /** The DuckDB SELECT over `relation` (the passthrough) that stores the columns. */
    select(relation: string): string;
@@ -89,23 +108,37 @@ export function snowflakeExtractRead(
 ): SnowflakeExtractRead {
    const body = sql.replace(/[\s;]+$/, "");
    const taken = new Set(columns.map((c) => c.name));
-   const checks: { check: string; column: string }[] = [];
+   const checks: { check: string; column: string; originType: string }[] = [];
+   const ltz: { column: string; precision: number }[] = [];
    for (const c of columns) {
+      const t = parseSnowflakeType(c.originType);
+      if (t?.base === "TIMESTAMP_LTZ") {
+         ltz.push({ column: c.name, precision: precisionOf(t.args[0]) });
+      }
       if (!finerThanMicroseconds(c.originType)) continue;
       let check = `__extract_sub_us_${checks.length}`;
       while (taken.has(check)) check = `_${check}`;
       taken.add(check);
-      checks.push({ check, column: c.name });
+      checks.push({ check, column: c.name, originType: c.originType });
    }
+   const extra = [
+      ...ltz.map(
+         (l) =>
+            `CONVERT_TIMEZONE('UTC', q.${quoted(l.column)})::TIMESTAMP_NTZ(${l.precision}) AS ${quoted(l.column)}`,
+      ),
+      ...checks.map(
+         (k) =>
+            `COALESCE(MOD(DATE_PART(NANOSECOND, q.${quoted(k.column)}), 1000) <> 0, FALSE) AS ${quoted(k.check)}`,
+      ),
+   ];
+   const all =
+      ltz.length === 0
+         ? "q.*"
+         : `q.* EXCLUDE (${ltz.map((l) => quoted(l.column)).join(", ")})`;
    const originSql =
-      checks.length === 0
+      extra.length === 0
          ? body
-         : `SELECT q.*, ${checks
-              .map(
-                 (k) =>
-                    `COALESCE(MOD(DATE_PART(NANOSECOND, q.${quoted(k.column)}), 1000) <> 0, FALSE) AS ${quoted(k.check)}`,
-              )
-              .join(", ")} FROM (${body}) q`;
+         : `SELECT ${all}, ${extra.join(", ")} FROM (${body}) q`;
    return {
       originSql,
       checks,
@@ -117,6 +150,12 @@ export function snowflakeExtractRead(
             )
             .join(", ")} FROM ${relation}`,
    };
+}
+
+/** A declared timestamp precision, Snowflake's default 9 when none is written. */
+function precisionOf(arg: string | undefined): number {
+   const p = arg === undefined ? 9 : Number(arg);
+   return Number.isInteger(p) && p >= 0 && p <= 9 ? p : 9;
 }
 
 /**
@@ -137,17 +176,56 @@ export function subMicrosecondCheckSql(
       .join(", ")} FROM ${staged}`;
 }
 
-/** Why the staged rows cannot be stored exactly, from {@link subMicrosecondCheckSql}'s row. */
-export function subMicrosecondProblems(
+/** Where a build's finding is: the extract's file and target, and the connection read. */
+export interface SnowflakeReadContext {
+   readonly connectionName: string;
+   readonly file?: string;
+   readonly target?: ExtractTarget;
+}
+
+/**
+ * The findings that fail the build, from {@link subMicrosecondCheckSql}'s
+ * row: one `extract-type-unmapped` per column holding a value with a digit
+ * past the microsecond, fixed by a cast to microseconds at the origin. The
+ * code is an origin-state code, so the extract keeps serving a generation
+ * it has bound, and is refused with none (extract_origin_state.ts).
+ */
+export function subMicrosecondFindings(
    read: SnowflakeExtractRead,
    row: Record<string, unknown>,
-): string[] {
+   ctx: SnowflakeReadContext,
+   columns: readonly SnowflakeReadColumn[] = [],
+): ExtractFinding[] {
+   const where = ctx.target !== undefined ? `${targetText(ctx.target)}.` : "";
    return read.checks
       .filter((k) => row[k.check] === true)
-      .map(
-         (k) =>
-            `${k.column} holds a timestamp with a digit past the microsecond, which DuckDB's timestamp would drop; cast it at the origin to a precision of 6 or less`,
-      );
+      .map((k) => {
+         const base = parseSnowflakeType(k.originType)?.base ?? "TIMESTAMP_NTZ";
+         const kind = base === "DATETIME" ? "TIMESTAMP_NTZ" : base;
+         const code =
+            columns.find((c) => c.name === k.column)?.code ?? k.column;
+         const simple = /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code);
+         return {
+            code: "extract-type-unmapped" as const,
+            severity: "error" as const,
+            location: {
+               ...(ctx.file !== undefined ? { file: ctx.file } : {}),
+               ...targetFields(ctx.target),
+               column: k.column,
+            },
+            message: `${where}${k.column} is ${k.originType} on ${ctx.connectionName} and holds a value with a digit past the microsecond; no DuckDB type holds it exactly`,
+            why: "an extract must hold every value exactly, and DuckDB's timestamps hold microseconds",
+            fix: [
+               castFix(
+                  ctx.target,
+                  k.column,
+                  `${simple ? code : `(${code})`}::"${kind}(6)"`,
+                  true,
+                  "keeps microseconds; a digit past the microsecond is dropped at the origin",
+               ),
+            ],
+         };
+      });
 }
 
 /** DuckDB's integer types, which hold a scale-0 NUMBER exactly when it arrives as one. */

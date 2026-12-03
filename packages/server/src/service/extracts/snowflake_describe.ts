@@ -25,21 +25,24 @@
  * arithmetic included (`SUM` of `NUMBER(10,2)` is `NUMBER(38,2)`), so no
  * Snowflake column is `extract-numeric-unconstrained`; `NUMBER(p,s)` is
  * `DECIMAL(p,s)`, every digit of `NUMBER(p,0)` kept. `TIMESTAMP_NTZ` is
- * `TIMESTAMP`, and `TIMESTAMP_LTZ` and `TIMESTAMP_TZ` are `TIMESTAMP WITH
- * TIME ZONE`, the offset not kept (design §7), at any declared precision: a
- * value with a digit past the microsecond fails the build rather than being
- * stored rounded (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`,
+ * `TIMESTAMP`; `TIMESTAMP_LTZ` is `TIMESTAMP` too, its UTC wall clock, so
+ * Malloy types the copy `timestamp` as it types the origin; `TIMESTAMP_TZ` is
+ * `TIMESTAMP WITH TIME ZONE` (Malloy's `timestamptz` either way), the offset
+ * not kept (design §7). Each is held to the microsecond at any declared
+ * precision: a value with a digit past the microsecond fails the build, an
+ * origin-state finding, rather than being stored rounded
+ * (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`,
  * `MAP`, `GEOGRAPHY`, `GEOMETRY`, `BINARY`, `TIME`, `DECFLOAT` and `VECTOR`
  * are refused, each with the cast that maps it where one is known.
  *
  * Every statement is bounded by the describe's deadline.
  */
 
-import type { ExtractColumnShape } from "../governance/ir/extract_columns";
+import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
 import type { DescribeDeadline } from "./describe_timeout";
 import { DescribeTimeoutError } from "./describe_timeout";
 import type {
-   DescribedColumn,
+   OriginColumn,
    OriginCast,
    OriginType,
    TextAxis,
@@ -285,8 +288,12 @@ const UNMAPPED: Readonly<Record<string, OriginCast | null>> = {
 const TIMESTAMPS: Readonly<Record<string, string>> = {
    TIMESTAMP_NTZ: "TIMESTAMP",
    DATETIME: "TIMESTAMP",
-   TIMESTAMP_LTZ: "TIMESTAMP WITH TIME ZONE",
-   // The offset is not kept, as a `storage=` copy does not keep it.
+   // An instant Malloy types `timestamp`, as it types NTZ (its UTC session pin
+   // makes the two alike): held as its UTC wall clock, so the copy is a
+   // `timestamp` too. The read converts it at the origin.
+   TIMESTAMP_LTZ: "TIMESTAMP",
+   // Malloy types it `timestamptz`, as DuckDB's TIMESTAMPTZ reads. The offset
+   // is not kept, as a `storage=` copy does not keep it.
    TIMESTAMP_TZ: "TIMESTAMP WITH TIME ZONE",
 };
 
@@ -474,7 +481,7 @@ export async function describeSnowflakeColumns(
    sql: string,
    shapes: ReadonlyMap<string, ExtractColumnShape>,
    deadline: DescribeDeadline,
-): Promise<DescribedColumn[]> {
+): Promise<OriginColumn[]> {
    await deadline.bound(
       "the describe",
       session.query(`SELECT * FROM (${bodyOf(sql)}) LIMIT 0`),
@@ -500,7 +507,7 @@ export async function describeSnowflakeColumns(
       ? await canaryPassed(session, deadline)
       : false;
    const tables = new Map<string, Promise<TableCollations>>();
-   const out: DescribedColumn[] = [];
+   const out: OriginColumn[] = [];
    for (const c of typed) {
       const shape = shapes.get(c.name);
       let type = c.type;

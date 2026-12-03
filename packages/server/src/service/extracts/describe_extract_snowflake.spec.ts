@@ -84,7 +84,7 @@ async function describeRecorded(
    query: string,
    result: Rows,
    canary: Rows = [row("c", "VARCHAR(1) COLLATE 'en-ci'")],
-   bytewise: string[] = [],
+   exactCompare: string[] = [],
 ) {
    const sf = recordedSnowflake(result, canary);
    const runtime = new SingleConnectionRuntime({
@@ -97,7 +97,11 @@ async function describeRecorded(
    const d = await describeExtractColumns(
       sf.connection,
       extractQueryOf(prepared),
-      { file: "customers.malloy", query, bytewise },
+      {
+         file: "customers.malloy",
+         target: { queryName: query },
+         exactCompare,
+      },
    );
    return { ...sf, d, sql: prepared.getPreparedResult().sql };
 }
@@ -128,11 +132,20 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       expect(d.findings.map((f) => [f.code, f.location])).toEqual([
          [
             "extract-collation-unacknowledged",
-            { file: "customers.malloy", query: "projection", column: "EMAIL" },
+            {
+               file: "customers.malloy",
+               queryName: "projection",
+               column: "EMAIL",
+            },
          ],
       ]);
       expect(d.findings[0].fix.map((f) => f.edits[0])).toEqual([
-         { kind: "add_bytewise", query: "projection", value: ["EMAIL"] },
+         {
+            kind: "set_column_compare",
+            queryName: "projection",
+            column: "EMAIL",
+            value: "exact",
+         },
       ]);
    });
 
@@ -145,7 +158,7 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       expect(d.findings).toEqual([]);
    });
 
-   it("binds once bytewise= acknowledges the case-insensitive column", async () => {
+   it('binds once the case-insensitive column is declared compare="exact"', async () => {
       const { d } = await describeRecorded("projection", TABLE, undefined, [
          "EMAIL",
       ]);
@@ -163,7 +176,7 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       const d = await describeExtractColumns(
          connection,
          extractQueryOf(prepared),
-         { query: "projection" },
+         { target: { queryName: "projection" } },
       );
       expect(d.columns).toEqual([]);
       expect(d.findings.map((f) => [f.code, f.message])).toEqual([
@@ -190,13 +203,15 @@ source: orders is sf.table('${SAMPLE}.ORDERS') extend {
       pi_status is collate!string(O_ORDERSTATUS, 'en-pi')
       de_status is collate!string(O_ORDERSTATUS, 'de')
       placed_ntz is to_timestamp_ntz!timestamp(O_ORDERDATE)
+      placed_ltz is to_timestamp_ltz!timestamp(O_ORDERDATE)
+      placed_tz is to_timestamp_tz!timestamptz(O_ORDERDATE)
 }
 query: projection is orders -> {
    select: O_ORDERKEY, O_TOTALPRICE, O_ORDERSTATUS, O_ORDERDATE, O_COMMENT
    limit: 5
 }
 query: computed is orders -> {
-   select: ci_status, pi_status, de_status, placed_ntz
+   select: ci_status, pi_status, de_status, placed_ntz, placed_ltz, placed_tz
    limit: 5
 }
 query: totals is orders -> {
@@ -226,14 +241,14 @@ describe.skipIf(!LIVE)(
          await sf?.close();
       });
 
-      async function describeLive(query: string, bytewise: string[] = []) {
+      async function describeLive(query: string, exactCompare: string[] = []) {
          const prepared = await runtime
             .loadModel(LIVE_MODEL)
             .loadQueryByName(query)
             .getPreparedQuery();
          return describeExtractColumns(sf!, extractQueryOf(prepared), {
-            query,
-            bytewise,
+            target: { queryName: query },
+            exactCompare,
             timeoutMs: 60_000,
          });
       }
@@ -259,6 +274,9 @@ describe.skipIf(!LIVE)(
          ]);
          expect(d.notices.map((n) => n.path)).toEqual(["de_status"]);
          expect(typesOf(d).placed_ntz).toBe("TIMESTAMP");
+         // LTZ stays a Malloy `timestamp`; TZ a `timestamptz`.
+         expect(typesOf(d).placed_ltz).toBe("TIMESTAMP");
+         expect(typesOf(d).placed_tz).toBe("TIMESTAMP WITH TIME ZONE");
       }, 120_000);
 
       it("keeps a sum's scale, and counts as an exact integer", async () => {

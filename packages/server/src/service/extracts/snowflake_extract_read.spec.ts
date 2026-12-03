@@ -11,13 +11,14 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { originStateVerdict } from "./extract_origin_state";
 import {
    arrivedTypeProblems,
    finerThanMicroseconds,
    type SnowflakeReadColumn,
    snowflakeExtractRead,
    subMicrosecondCheckSql,
-   subMicrosecondProblems,
+   subMicrosecondFindings,
 } from "./snowflake_extract_read";
 
 const COLUMNS: SnowflakeReadColumn[] = [
@@ -47,11 +48,61 @@ describe("snowflakeExtractRead", () => {
       expect(finerThanMicroseconds("DATE")).toBe(false);
       const read = snowflakeExtractRead(SQL, COLUMNS);
       expect(read.checks).toEqual([
-         { check: "__extract_sub_us_0", column: "created_at" },
+         {
+            check: "__extract_sub_us_0",
+            column: "created_at",
+            originType: "TIMESTAMP_NTZ(9)",
+         },
       ]);
       expect(read.originSql).toBe(
          `SELECT q.*, COALESCE(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, FALSE) AS "__extract_sub_us_0" FROM (SELECT base."id" as "id" FROM D.S.T as base) q`,
       );
+   });
+
+   it("reads TIMESTAMP_LTZ as its UTC wall clock, converted at the origin, so it arrives naive", () => {
+      const read = snowflakeExtractRead(SQL, [
+         {
+            name: "id",
+            originType: "NUMBER(38,0)",
+            duckdbType: "DECIMAL(38,0)",
+         },
+         {
+            name: "seen_at",
+            originType: "TIMESTAMP_LTZ(3)",
+            duckdbType: "TIMESTAMP",
+         },
+      ]);
+      expect(read.checks).toEqual([]);
+      expect(read.originSql).toBe(
+         `SELECT q.* EXCLUDE ("seen_at"), CONVERT_TIMEZONE('UTC', q."seen_at")::TIMESTAMP_NTZ(3) AS "seen_at" FROM (SELECT base."id" as "id" FROM D.S.T as base) q`,
+      );
+      const nine = snowflakeExtractRead(SQL, [
+         {
+            name: "seen_at",
+            originType: "TIMESTAMP_LTZ(9)",
+            duckdbType: "TIMESTAMP",
+         },
+      ]);
+      expect(nine.originSql).toBe(
+         `SELECT q.* EXCLUDE ("seen_at"), CONVERT_TIMEZONE('UTC', q."seen_at")::TIMESTAMP_NTZ(9) AS "seen_at", COALESCE(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, FALSE) AS "__extract_sub_us_0" FROM (SELECT base."id" as "id" FROM D.S.T as base) q`,
+      );
+      // It arrives naive, which a plain TIMESTAMP holds; a zone would not be.
+      expect(
+         arrivedTypeProblems(
+            [
+               {
+                  name: "seen_at",
+                  originType: "TIMESTAMP_LTZ(9)",
+                  duckdbType: "TIMESTAMP",
+               },
+            ],
+            nine,
+            new Map([
+               ["seen_at", "TIMESTAMP_NS"],
+               ["__extract_sub_us_0", "BOOLEAN"],
+            ]),
+         ),
+      ).toEqual([]);
    });
 
    it("sends the query as written when nothing needs a check, and never names a check after a column", () => {
@@ -170,17 +221,65 @@ describe("the read's DuckDB side, in DuckDB", () => {
       });
       const check = subMicrosecondCheckSql(read, "passthrough");
       const r = await duckdb.runSQL(check!);
-      expect(subMicrosecondProblems(read, r.rows[0])).toEqual([]);
+      expect(
+         subMicrosecondFindings(read, r.rows[0], { connectionName: "sf" }),
+      ).toEqual([]);
    });
 
-   it("names the column whose values a microsecond timestamp would round", async () => {
+   it("fails the build with an origin-state finding naming the column, and its cast", async () => {
       await stage(true);
       const r = await duckdb.runSQL(
          subMicrosecondCheckSql(read, "passthrough")!,
       );
-      expect(subMicrosecondProblems(read, r.rows[0])).toEqual([
-         "created_at holds a timestamp with a digit past the microsecond, which DuckDB's timestamp would drop; cast it at the origin to a precision of 6 or less",
+      const findings = subMicrosecondFindings(
+         read,
+         r.rows[0],
+         {
+            connectionName: "sf",
+            file: "orders.malloy",
+            target: { sourceName: "orders", viewName: "recent" },
+         },
+         [{ ...COLUMNS[3], code: "created_at" }],
+      );
+      expect(findings).toEqual([
+         {
+            code: "extract-type-unmapped",
+            severity: "error",
+            location: {
+               file: "orders.malloy",
+               sourceName: "orders",
+               viewName: "recent",
+               column: "created_at",
+            },
+            message:
+               "orders -> recent.created_at is TIMESTAMP_NTZ(9) on sf and holds a value with a digit past the microsecond; no DuckDB type holds it exactly",
+            why: "an extract must hold every value exactly, and DuckDB's timestamps hold microseconds",
+            fix: [
+               {
+                  requiresConfirmation: true,
+                  note: "keeps microseconds; a digit past the microsecond is dropped at the origin",
+                  edits: [
+                     {
+                        kind: "set_query_column",
+                        sourceName: "orders",
+                        viewName: "recent",
+                        column: "created_at",
+                        expression: 'created_at::"TIMESTAMP_NTZ(6)"',
+                     },
+                  ],
+               },
+            ],
+         },
       ]);
+      // Settled 29: a bound generation keeps serving, with a warning; none is refused.
+      expect(originStateVerdict(findings[0], true)).toMatchObject({
+         state: "bound",
+         finding: findings[0],
+      });
+      expect(originStateVerdict(findings[0], false)).toEqual({
+         state: "refused",
+         finding: findings[0],
+      });
    });
 
    it("has no check statement when the read checks nothing", () => {

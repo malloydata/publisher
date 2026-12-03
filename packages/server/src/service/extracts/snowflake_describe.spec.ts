@@ -14,9 +14,9 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { ExtractColumnShape } from "../governance/ir/extract_columns";
+import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
 import { DescribeDeadline, DescribeTimeoutError } from "./describe_timeout";
-import { judgeExtractColumns, pathsToInferExact } from "./extract_types";
+import { judgeExtractColumns, columnsToInferExact } from "./extract_types";
 import {
    describeSnowflakeColumns,
    parseSnowflakeType,
@@ -221,7 +221,7 @@ describe("snowflakeOriginType", () => {
       ["TIMESTAMP_NTZ(9)", "TIMESTAMP"],
       ["TIMESTAMP_NTZ(6)", "TIMESTAMP"],
       ["TIMESTAMP_NTZ(0)", "TIMESTAMP"],
-      ["TIMESTAMP_LTZ(9)", "TIMESTAMP WITH TIME ZONE"],
+      ["TIMESTAMP_LTZ(9)", "TIMESTAMP"],
       ["TIMESTAMP_TZ(3)", "TIMESTAMP WITH TIME ZONE"],
    ])("maps %s to %s", (origin, duckdb) => {
       const t = snowflakeOriginType(origin, bytewise);
@@ -305,8 +305,8 @@ describe("describeSnowflakeColumns", () => {
       ]);
       const judged = judgeExtractColumns(cols, {
          connectionName: "sf",
-         query: "q",
-         bytewise: ["email"],
+         target: { queryName: "q" },
+         exactCompare: ["email"],
       });
       expect(
          Object.fromEntries(judged.columns.map((c) => [c.name, c.duckdbType])),
@@ -317,7 +317,7 @@ describe("describeSnowflakeColumns", () => {
          active: "BOOLEAN",
          signup: "DATE",
          created_at: "TIMESTAMP",
-         seen_at: "TIMESTAMP WITH TIME ZONE",
+         seen_at: "TIMESTAMP",
          paid_at: "TIMESTAMP WITH TIME ZONE",
          name: "VARCHAR",
          email: "VARCHAR",
@@ -334,13 +334,13 @@ describe("describeSnowflakeColumns", () => {
       );
       expect(area.fix[0].edits[0]).toEqual({
          kind: "set_query_column",
-         query: "q",
+         queryName: "q",
          column: "area",
          expression: "st_aswkt!string(area)",
       });
    });
 
-   it("refuses a case-insensitive column until bytewise= lists it, and infers exact for it when rewritten", async () => {
+   it('refuses a case-insensitive column until it is declared compare="exact", and infers exact for it when rewritten', async () => {
       const session = recorded({ result: RESULT, canary: CANARY_PASSES });
       const cols = await describeSnowflakeColumns(
          session,
@@ -350,18 +350,18 @@ describe("describeSnowflakeColumns", () => {
       );
       const judged = judgeExtractColumns(cols, {
          connectionName: "sf",
-         query: "q",
-         bytewise: [],
+         target: { queryName: "q" },
+         exactCompare: [],
       });
       const email = judged.findings.find((f) => f.location.column === "email");
       expect(email?.code).toBe("extract-collation-unacknowledged");
       expect(email?.message).toBe(
-         "q.email compares under the collation 'en-ci' (case-insensitive) on sf, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'",
+         `q.email compares under the collation 'en-ci' (case-insensitive) on sf, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on email to accept that`,
       );
-      expect(pathsToInferExact(cols)).toEqual(["email"]);
+      expect(columnsToInferExact(cols)).toEqual(["email"]);
    });
 
-   it("refuses a punctuation-insensitive column whatever bytewise= lists, with no fix, and never infers exact for it", async () => {
+   it("refuses a punctuation-insensitive column even when declared exact, with no fix, and never infers exact for it", async () => {
       const session = recorded({
          result: [described("code", "VARCHAR(10) COLLATE 'en-pi'")],
       });
@@ -373,14 +373,14 @@ describe("describeSnowflakeColumns", () => {
       );
       const judged = judgeExtractColumns(cols, {
          connectionName: "sf",
-         query: "q",
-         bytewise: ["code"],
+         target: { queryName: "q" },
+         exactCompare: ["code"],
       });
       expect(judged.findings).toEqual([
          {
             code: "extract-collation-unacknowledged",
             severity: "error",
-            location: { query: "q", column: "code" },
+            location: { queryName: "q", column: "code" },
             message:
                "q.code ignores punctuation under the collation 'en-pi' on sf: no compare= value acknowledges that, so give the column another collation at the origin, or leave it out of the query",
             why: "a filter, a grouping, a join or an access gate over this column can answer differently once extracted, in a way an extract cannot declare",
@@ -388,7 +388,7 @@ describe("describeSnowflakeColumns", () => {
          },
       ]);
       expect(judged.columns[0].duckdbType).toBeUndefined();
-      expect(pathsToInferExact(cols)).toEqual([]);
+      expect(columnsToInferExact(cols)).toEqual([]);
       // A description that names a collation needs no canary.
       expect(session.statements).toHaveLength(2);
    });
@@ -405,16 +405,17 @@ describe("describeSnowflakeColumns", () => {
       );
       const judged = judgeExtractColumns(cols, {
          connectionName: "sf",
-         query: "q",
-         bytewise: [],
+         target: { queryName: "q" },
+         exactCompare: [],
       });
       expect(judged.findings).toEqual([]);
       expect(judged.notices).toEqual([
          {
             code: "extract-collation-order",
             message:
-               "q.city orders by the collation 'de' on sf, by bytes extracted",
-            query: "q",
+               "q.city orders by the collation 'de' on sf; its stored copy compares exactly, in codepoint order",
+            why: "equality is unchanged; order_by, min, max and range filters over it can differ",
+            queryName: "q",
             path: "city",
          },
       ]);
@@ -513,7 +514,7 @@ describe("describeSnowflakeColumns", () => {
                   "this account's result descriptions are not proved to name a collation, and the column is not a plain projection of a table column",
             },
          });
-         expect(pathsToInferExact([label])).toEqual(["label"]);
+         expect(columnsToInferExact([label])).toEqual(["label"]);
       });
 
       it("leaves a column unknown when its table is not named in full or its catalog read fails", async () => {
