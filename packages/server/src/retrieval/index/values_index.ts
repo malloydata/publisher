@@ -65,9 +65,10 @@ import {
 import type { Catalog, CatalogNode, PartitionKey } from "../model/catalog";
 import type { DocParts } from "./doc_parts";
 import { dot } from "./vectors";
+import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
 
 /** One stored value of one dimension. */
-interface IndexedValue {
+export interface IndexedValue {
    value: string;
    normalized: string;
    /** Rows holding the value; 0 for a value a doc lists. */
@@ -237,7 +238,7 @@ const VALUE_READ_BUDGET_MS = 300_000;
 const VALUE_REUSE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** One stored read: one dimension under one combination of givens. */
-interface StoredRead {
+export interface StoredRead {
    dimension: string;
    /** The combination as JSON, "" with none (givensId). */
    givens: string;
@@ -1144,84 +1145,97 @@ async function loadReads(
    return out;
 }
 
-/** Replace the package's stored reads with this build's. */
-async function saveReads(
+const READ_SPEC: RowDiffSpec = {
+   table: "dimension_value_reads",
+   keyColumns: ["dimension_key", "givens"],
+   valueColumns: [
+      { name: "read_key" },
+      { name: "truncated" },
+      { name: "read_values" },
+      { name: "read_at", readSql: "CAST(epoch_ms(read_at) AS VARCHAR)" },
+   ],
+};
+
+/**
+ * Make the package's stored reads equal this build's, as a diff in one
+ * transaction: a read that was reused is not written, a read made again is
+ * updated, a dimension that is gone is deleted.
+ * @internal exported for the specs
+ */
+export async function saveReads(
    db: DuckDBConnection,
    environmentName: string,
    packageName: string,
    reads: readonly StoredRead[],
 ): Promise<void> {
-   await db.run(
-      `DELETE FROM dimension_value_reads WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
    const seen = new Set<string>();
-   const rows: unknown[][] = [];
+   const rows: DesiredRow[] = [];
    for (const r of reads) {
       const id = `${r.dimension}\u0000${r.givens}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      rows.push([
-         environmentName,
-         packageName,
-         r.dimension,
-         r.givens,
-         r.readKey,
-         r.truncated,
-         JSON.stringify(
-            r.values.map((v) =>
-               v.key === undefined
-                  ? [v.value, v.count]
-                  : [v.value, v.count, v.key],
-            ),
+      const values = JSON.stringify(
+         r.values.map((v) =>
+            v.key === undefined
+               ? [v.value, v.count]
+               : [v.value, v.count, v.key],
          ),
-         new Date(r.readAt).toISOString(),
-      ]);
-   }
-   for (let i = 0; i < rows.length; i += 50) {
-      const batch = rows.slice(i, i + 50);
-      await db.run(
-         `INSERT INTO dimension_value_reads (environment_name, package_name, dimension_key, givens, read_key, truncated, read_values, read_at)
-          VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
-         batch.flat(),
       );
+      rows.push({
+         key: [r.dimension, r.givens],
+         compare: [r.readKey, String(r.truncated), values, String(r.readAt)],
+         params: [
+            r.readKey,
+            r.truncated,
+            values,
+            new Date(r.readAt).toISOString(),
+         ],
+      });
    }
+   await db.transaction(async (tx) => {
+      await writeRowDiff(tx, READ_SPEC, environmentName, packageName, rows);
+   });
 }
 
-async function saveValues(
+const VALUE_SPEC: RowDiffSpec = {
+   table: "dimension_values",
+   keyColumns: ["dimension_key", "value", "origin"],
+   valueColumns: [{ name: "normalized" }, { name: "count" }],
+   stampColumns: ["updated_at"],
+};
+
+/**
+ * Make the package's stored values equal this build's, as a diff in one
+ * transaction. The natural key is (dimension, value, origin), the same one the
+ * build dedupes on; the table declares no primary key for it.
+ * @internal exported for the specs
+ */
+export async function saveValues(
    db: DuckDBConnection,
    environmentName: string,
    packageName: string,
    values: readonly IndexedValue[],
 ): Promise<void> {
-   await db.run(
-      `DELETE FROM dimension_values WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
-   );
-   const now = new Date().toISOString();
    const seen = new Set<string>();
-   const rows: unknown[][] = [];
+   const rows: DesiredRow[] = [];
    for (const v of values) {
       const id = `${v.dimension}\u0000${v.value}\u0000${v.origin}`;
       if (seen.has(id)) continue;
       seen.add(id);
-      rows.push([
+      rows.push({
+         key: [v.dimension, v.value, v.origin],
+         compare: [v.normalized, String(v.count)],
+         params: [v.normalized, v.count],
+      });
+   }
+   const now = new Date().toISOString();
+   await db.transaction(async (tx) => {
+      await writeRowDiff(
+         tx,
+         { ...VALUE_SPEC, stampParams: [now] },
          environmentName,
          packageName,
-         v.dimension,
-         v.value,
-         v.normalized,
-         v.count,
-         v.origin,
-         now,
-      ]);
-   }
-   for (let i = 0; i < rows.length; i += 500) {
-      const batch = rows.slice(i, i + 500);
-      await db.run(
-         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
-          VALUES ${batch.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
-         batch.flat(),
+         rows,
       );
-   }
+   });
 }

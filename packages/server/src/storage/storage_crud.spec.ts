@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { INTERRUPTED_RUN_ERROR, StorageManager } from "./StorageManager";
 import { ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
+import { createRunLeasePolicy } from "./duckdb/run_lease";
 import { initializeSchema } from "./duckdb/schema";
 
 /**
@@ -102,7 +104,12 @@ describe("StorageManager settles the runs a previous process left unsettled", ()
 
    /** A store on disk, so a second StorageManager is a restart over it. */
    async function open(file: string): Promise<StorageManager> {
-      const sm = new StorageManager({ type: "duckdb", duckdb: { path: file } });
+      // Each open is its own boot, as a restart is: a run left by another
+      // boot of this pid is one nothing will settle.
+      const sm = new StorageManager(
+         { type: "duckdb", duckdb: { path: file } },
+         { policy: createRunLeasePolicy({ bootId: randomUUID() }) },
+      );
       managers.push(sm);
       await sm.initialize();
       return sm;

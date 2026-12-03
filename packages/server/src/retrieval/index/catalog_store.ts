@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Writes a package's catalog to `catalog_nodes` and `catalog_edges` (see
+ * Writes a package's catalog, as a diff, to `catalog_nodes` and `catalog_edges` (see
  * storage/duckdb/schema.ts) and formats its build report. The rows are a copy
  * for an operator to read; nothing at request time reads them back, so a
  * failed write is logged by the caller and never fails a search.
  */
 
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import { type DesiredRow, type RowDiffSpec, writeRowDiff } from "./row_diff";
 import {
    JOIN_WALK_MAX_HOPS,
    JOIN_WALK_MAX_PATHS,
@@ -16,25 +17,32 @@ import {
    type CatalogReport,
 } from "../model/catalog";
 
-/** Rows per INSERT statement. */
-const INSERT_BATCH = 200;
+const NODE_SPEC: RowDiffSpec = {
+   table: "catalog_nodes",
+   keyColumns: ["node_key"],
+   valueColumns: [
+      { name: "entity_id" },
+      { name: "kind" },
+      { name: "source_key" },
+      { name: "name" },
+      { name: "model_paths" },
+      { name: "derived_text" },
+   ],
+   stampColumns: ["updated_at"],
+};
 
-async function insertBatched(
-   db: DuckDBConnection,
-   head: string,
-   rowPlaceholder: string,
-   rows: unknown[][],
-): Promise<void> {
-   for (let i = 0; i < rows.length; i += INSERT_BATCH) {
-      const batch = rows.slice(i, i + INSERT_BATCH);
-      await db.run(
-         `${head} VALUES ${batch.map(() => rowPlaceholder).join(", ")}`,
-         batch.flat(),
-      );
-   }
-}
+const EDGE_SPEC: RowDiffSpec = {
+   table: "catalog_edges",
+   keyColumns: ["kind", "from_key", "to_key", "path"],
+   valueColumns: [],
+};
 
-/** Replace the stored catalog of one package with `catalog`. */
+/**
+ * Make the stored catalog of one package equal `catalog`, as a diff: a node
+ * or edge that is new is inserted, a node whose columns changed is updated, one
+ * that is gone is deleted, and the rest are not written. Both tables change in
+ * one transaction, so a failed write leaves the previous catalog.
+ */
 export async function saveCatalog(
    db: DuckDBConnection,
    environmentName: string,
@@ -42,45 +50,39 @@ export async function saveCatalog(
    catalog: Catalog,
    textOf: (nodeKey: string) => string,
 ): Promise<void> {
-   for (const table of ["catalog_nodes", "catalog_edges"]) {
-      await db.run(
-         `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ?`,
-         [environmentName, packageName],
-      );
-   }
-   const now = new Date().toISOString();
-   await insertBatched(
-      db,
-      `INSERT INTO catalog_nodes (environment_name, package_name, node_key, entity_id, kind, source_key, name, model_paths, derived_text, updated_at)`,
-      "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [...catalog.nodes.values()].map((n) => [
-         environmentName,
-         packageName,
-         n.key,
-         n.id,
-         n.kind,
-         n.sourceKey,
-         n.name,
-         JSON.stringify(n.modelPaths),
-         textOf(n.key),
-         now,
-      ]),
-   );
+   const nodes: DesiredRow[] = [...catalog.nodes.values()].map((n) => {
+      const modelPaths = JSON.stringify(n.modelPaths);
+      const text = textOf(n.key);
+      return {
+         key: [n.key],
+         compare: [n.id, n.kind, n.sourceKey, n.name, modelPaths, text],
+         params: [n.id, n.kind, n.sourceKey, n.name, modelPaths, text],
+      };
+   });
    const seen = new Set<string>();
-   const edgeRows: unknown[][] = [];
+   const edges: DesiredRow[] = [];
    for (const e of catalog.edges) {
       const path = (e.path ?? []).join(".");
       const id = [e.kind, e.from, e.to, path].join("\u0000");
       if (seen.has(id)) continue;
       seen.add(id);
-      edgeRows.push([environmentName, packageName, e.kind, e.from, e.to, path]);
+      edges.push({
+         key: [e.kind, e.from, e.to, path],
+         compare: [],
+         params: [],
+      });
    }
-   await insertBatched(
-      db,
-      `INSERT INTO catalog_edges (environment_name, package_name, kind, from_key, to_key, path)`,
-      "(?, ?, ?, ?, ?, ?)",
-      edgeRows,
-   );
+   const now = new Date().toISOString();
+   await db.transaction(async (tx) => {
+      await writeRowDiff(
+         tx,
+         { ...NODE_SPEC, stampParams: [now] },
+         environmentName,
+         packageName,
+         nodes,
+      );
+      await writeRowDiff(tx, EDGE_SPEC, environmentName, packageName, edges);
+   });
 }
 
 /**

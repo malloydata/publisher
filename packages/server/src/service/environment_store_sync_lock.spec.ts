@@ -28,7 +28,10 @@ describe("addPackageToDatabase", () => {
       let published = false;
       const withPackageLock = packageLocks();
       const environment = {
-         listPackages: async () => [{ name: "sales", description: "old tree" }],
+         loadListedPackage: async () => ({
+            name: "sales",
+            description: "old tree",
+         }),
          getVersionService: () => ({
             isVersioned: async () => published,
          }),
@@ -74,7 +77,10 @@ describe("addPackageToDatabase", () => {
 
    it("writes the row of a package with no versions", async () => {
       const environment = {
-         listPackages: async () => [{ name: "sales", description: "tree" }],
+         loadListedPackage: async () => ({
+            name: "sales",
+            description: "tree",
+         }),
          getVersionService: () => ({ isVersioned: async () => false }),
          withPackageLock: packageLocks(),
       };
