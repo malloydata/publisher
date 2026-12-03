@@ -7,13 +7,14 @@
  * handed to the describe.
  *
  * Recorded: the connection's executor answers from recordings (a table's
- * `DESCRIBE TABLE` for the compile; `DESCRIBE RESULT` for the describe), so
- * this runs with no account, and pins which statements the describe runs on
- * which pooled session.
+ * `DESCRIBE TABLE` for the compile; a describe-only statement's row type and
+ * `INFORMATION_SCHEMA` for the describe), so this runs with no account, and
+ * pins which statements the describe sends, with which options, on which
+ * pooled session.
  *
  * Live, when `SNOWFLAKE_TEST_ACCOUNT`, `_USER`, `_PASSWORD` and `_WAREHOUSE`
  * are set: the same describe against `SNOWFLAKE_SAMPLE_DATA`, which every
- * account shares. It runs `LIMIT 0` queries, `DESCRIBE RESULT` and
+ * account shares. It sends describe-only statements, which run nothing, and
  * `INFORMATION_SCHEMA` reads only: it creates no object, not even a
  * temporary view (no `.sql()` source, whose schema read would make one).
  */
@@ -30,7 +31,7 @@ import {
 
 type Rows = Record<string, unknown>[];
 
-/** A `DESCRIBE RESULT` (or `DESCRIBE TABLE`) row. */
+/** A `DESCRIBE TABLE` row, which Malloy's compile reads. */
 const row = (name: string, type: string) => ({ name, type, kind: "COLUMN" });
 
 const TABLE = [
@@ -47,14 +48,31 @@ query: projection is customers -> { select: ID, AMOUNT, NAME, EMAIL, CREATED_AT 
 query: totals is customers -> { group_by: NAME; aggregate: total is AMOUNT.sum() }
 `;
 
+/** A describe-only row-type column, as snowflake-sdk reports one. */
+interface RowTypeColumn {
+   name: string;
+   type: string;
+   precision?: number;
+   scale?: number;
+}
+
+/** The projection's row type, as a describe-only statement answers it. */
+const PROJECTION_ROW_TYPE: RowTypeColumn[] = [
+   { name: "ID", type: "fixed", precision: 38, scale: 0 },
+   { name: "AMOUNT", type: "fixed", precision: 12, scale: 2 },
+   { name: "NAME", type: "text", precision: 16777216 },
+   { name: "EMAIL", type: "text", precision: 320 },
+   { name: "CREATED_AT", type: "timestamp_ntz", precision: 0, scale: 9 },
+];
+
 /**
  * A Snowflake connection whose schema reads answer `TABLE`, and whose pool
- * hands the describe a snowflake-sdk session answering `DESCRIBE RESULT
- * '<id>'` with `result` (and the canary's description with `canary`), and
- * `INFORMATION_SCHEMA` with each column's collation in `TABLE`. Each
- * statement is recorded with its session's number and its options.
+ * hands the describe a snowflake-sdk session: a describe-only statement
+ * answers `rowType` (or fails with `describeFails`), and `INFORMATION_SCHEMA`
+ * answers each column's collation in `TABLE`. Each statement is recorded
+ * with its session's number and its options.
  */
-function recordedSnowflake(result: Rows, canary: Rows) {
+function recordedSnowflake(rowType: RowTypeColumn[], describeFails?: Error) {
    const connection = fakeSnowflake(() => [], TABLE);
    const executor = (connection as unknown as { executor: object }).executor;
    const statements: {
@@ -64,7 +82,6 @@ function recordedSnowflake(result: Rows, canary: Rows) {
       describeOnly?: boolean;
    }[] = [];
    const initialized: number[] = [];
-   const ran = new Map<string, string>();
    let sessions = 0;
    const sdkSession = (session: number) => ({
       session,
@@ -74,7 +91,7 @@ function recordedSnowflake(result: Rows, canary: Rows) {
          describeOnly?: boolean;
          complete: (
             err: Error | undefined,
-            stmt: { getQueryId(): string },
+            stmt: { getQueryId(): string; getColumns(): unknown[] },
             rows: Rows,
          ) => void;
       }) {
@@ -86,22 +103,33 @@ function recordedSnowflake(result: Rows, canary: Rows) {
             ...(options.describeOnly ? { describeOnly: true } : {}),
          });
          const id = `01b2-${statements.length}`;
-         ran.set(id, sql);
-         const described = /^DESCRIBE RESULT '([^']+)'$/.exec(sql);
-         const rows: Rows = described
-            ? (ran.get(described[1]) ?? "").includes(`COLLATE 'en-ci' AS "c"`)
-               ? canary
-               : result
-            : /INFORMATION_SCHEMA/.test(sql)
-              ? TABLE.map((c) => ({
-                   column: c.name,
-                   collation: /COLLATE '([^']+)'/.exec(c.type)?.[1] ?? null,
-                   table_type: "BASE TABLE",
-                }))
-              : [];
-         queueMicrotask(() =>
-            options.complete(undefined, { getQueryId: () => id }, rows),
-         );
+         const stmt = {
+            getQueryId: () => id,
+            getColumns: () =>
+               rowType.map((c) => ({
+                  getName: () => c.name,
+                  getType: () => c.type,
+                  getPrecision: () => c.precision ?? null,
+                  getScale: () => c.scale ?? null,
+               })),
+         };
+         queueMicrotask(() => {
+            if (/INFORMATION_SCHEMA/.test(sql)) {
+               options.complete(
+                  undefined,
+                  stmt,
+                  TABLE.map((c) => ({
+                     column: c.name,
+                     collation: /COLLATE '([^']+)'/.exec(c.type)?.[1] ?? null,
+                     table_type: "BASE TABLE",
+                  })),
+               );
+            } else if (options.describeOnly && describeFails) {
+               options.complete(describeFails, stmt, []);
+            } else {
+               options.complete(undefined, stmt, []);
+            }
+         });
          return { cancel: () => undefined };
       },
    });
@@ -119,11 +147,11 @@ function recordedSnowflake(result: Rows, canary: Rows) {
 
 async function describeRecorded(
    query: string,
-   result: Rows,
-   canary: Rows = [row("c", "VARCHAR(1) COLLATE 'en-ci'")],
+   rowType: RowTypeColumn[],
    exactCompare: string[] = [],
+   describeFails?: Error,
 ) {
-   const sf = recordedSnowflake(result, canary);
+   const sf = recordedSnowflake(rowType, describeFails);
    const runtime = new SingleConnectionRuntime({
       connection: sf.connection,
    } as never);
@@ -148,21 +176,24 @@ function typesOf(d: ExtractDescription): Record<string, string | undefined> {
 }
 
 describe("describeExtractColumns on Snowflake (recorded)", () => {
-   it("describes Malloy's compiled query on one initialized session, one statement each, by its own query id", async () => {
+   it("describes Malloy's compiled query describe-only, one statement each, on one initialized session", async () => {
       const { d, statements, initialized, sql } = await describeRecorded(
          "projection",
-         TABLE,
+         PROJECTION_ROW_TYPE,
       );
       expect(initialized).toEqual([1]);
       expect(statements.every((s) => s.session === 1)).toBe(true);
-      expect(statements[0].sql).toBe(
-         `SELECT * FROM (\n${sql.replace(/[\s;]+$/, "")}\n) LIMIT 0`,
-      );
+      const body = sql.replace(/[\s;]+$/, "");
+      expect(statements[0].sql).toBe(`SELECT * FROM (\n${body}\n) LIMIT 0`);
       expect(statements[0].describeOnly).toBe(true);
-      expect(statements[1].sql).toBe("DESCRIBE RESULT '01b2-1'");
-      // Every statement is one statement only, whatever the session says.
+      // Then only Publisher's own catalog read.
+      expect(statements).toHaveLength(2);
+      expect(statements[1].sql).toContain("INFORMATION_SCHEMA");
+      // Every statement is one statement only, whatever the session says,
+      // and only a describe-only one carries the caller's text.
       for (const s of statements) {
          expect(s.parameters).toEqual({ MULTI_STATEMENT_COUNT: 1 });
+         if (s.sql.includes(body)) expect(s.describeOnly).toBe(true);
       }
       expect(typesOf(d)).toEqual({
          ID: "HUGEINT",
@@ -191,21 +222,43 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       ]);
    });
 
-   it("keeps a sum's fixed scale as Snowflake types it", async () => {
+   it("keeps a sum's fixed scale as Snowflake types it, and its group key's collation unknown", async () => {
       const { d } = await describeRecorded("totals", [
-         row("NAME", "VARCHAR(16777216)"),
-         row("total", "NUMBER(38,2)"),
+         { name: "NAME", type: "text", precision: 16777216 },
+         { name: "total", type: "fixed", precision: 38, scale: 2 },
       ]);
       expect(typesOf(d)).toEqual({ NAME: "VARCHAR", total: "DECIMAL(38,2)" });
       expect(d.findings).toEqual([]);
    });
 
    it('binds once the case-insensitive column is declared compare="exact"', async () => {
-      const { d } = await describeRecorded("projection", TABLE, undefined, [
+      const { d } = await describeRecorded("projection", PROJECTION_ROW_TYPE, [
          "EMAIL",
       ]);
       expect(d.findings).toEqual([]);
       expect(typesOf(d).EMAIL).toBe("VARCHAR");
+   });
+
+   it("is extract-origin-unreachable when describe-only cannot describe the query, which is never run instead (review H-A)", async () => {
+      const { d, statements, sql } = await describeRecorded(
+         "projection",
+         PROJECTION_ROW_TYPE,
+         [],
+         new Error("SQL compilation error: unsupported feature"),
+      );
+      expect(d.columns).toEqual([]);
+      expect(d.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-origin-unreachable",
+            "snowflake could not describe projection: SQL compilation error: unsupported feature",
+         ],
+      ]);
+      expect(statements).toHaveLength(1);
+      expect(statements[0].describeOnly).toBe(true);
+      const body = sql.replace(/[\s;]+$/, "");
+      for (const s of statements) {
+         if (s.sql.includes(body)) expect(s.describeOnly).toBe(true);
+      }
    });
 
    it("is unreachable, never Malloy's own types, when the connection holds no session pool", async () => {
@@ -307,14 +360,13 @@ describe.skipIf(!LIVE)(
          });
       }, 120_000);
 
-      it("judges computed collations: ci refused, pi refused alone, a locale noted", async () => {
+      it("judges every computed text column unknown, since its collation is read only from a table's catalog", async () => {
          const d = await describeLive("computed", ["ci_status", "pi_status"]);
          const codes = d.findings.map((f) => [f.code, f.location.column]);
-         // ci is acknowledged; pi is not acknowledgeable.
          expect(codes).toEqual([
-            ["extract-collation-unsupported", "pi_status"],
+            ["extract-collation-unacknowledged", "de_status"],
          ]);
-         expect(d.notices.map((n) => n.path)).toEqual(["de_status"]);
+         expect(d.notices).toEqual([]);
          expect(typesOf(d).placed_ntz).toBe("TIMESTAMP");
          // LTZ stays a Malloy `timestamp`; TZ a `timestamptz`.
          expect(typesOf(d).placed_ltz).toBe("TIMESTAMP");

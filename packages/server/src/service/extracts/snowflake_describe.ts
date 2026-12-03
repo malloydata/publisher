@@ -6,35 +6,37 @@
  * on one session of the connection's own, with Malloy's session settings
  * (`@malloydata/db-snowflake` sets them on every pooled session, the same
  * settings a `storage=` build's passthrough aligns, run/passthrough/
- * snowflake.ts):
+ * snowflake.ts). Nothing of the caller's text is executed:
  *
- *  - types: `SELECT * FROM (<sql>) LIMIT 0`, then `DESCRIBE RESULT
- *    '<that statement's query id>'`, which gives each result column's
- *    type as Snowflake writes it (`NUMBER(12,2)`, `TIMESTAMP_NTZ(9)`,
- *    `VARCHAR(16777216) COLLATE 'en-ci'`); Malloy's own types drop the
- *    precision, scale and collation;
- *  - collation: the collation the result's description names for a column
- *    is the verdict. A text column it names none for is byte-wise only when
- *    a canary proves this account's descriptions name a collation where
- *    there is one (`SELECT 'a' COLLATE 'en-ci'` described as `COLLATE
- *    'en-ci'`). Short of that, a plain projection of a base table's column
- *    is read from `INFORMATION_SCHEMA.COLUMNS.COLLATION_NAME`, and any other
- *    text column is unknown, with the reason.
+ *  - **Types** come from one describe-only statement (snowflake-sdk's
+ *    `describeOnly`, `MULTI_STATEMENT_COUNT = 1`): Snowflake compiles
+ *    `SELECT * FROM (<sql>) LIMIT 0` and answers its result's row type,
+ *    each column's type, precision and scale, without running it, so no
+ *    warehouse resumes, no function is called, and no row is read. Malloy's
+ *    own types drop the precision and scale. A query the describe-only
+ *    statement cannot describe is `extract-origin-unreachable`; it is never
+ *    run instead.
+ *  - **Collation** comes only from statements Publisher writes itself: a
+ *    plain projection of a base table's column is read from
+ *    `INFORMATION_SCHEMA.COLUMNS.COLLATION_NAME`. Any other text column is
+ *    unknown, with the reason, so it is declared `compare="exact"` (or the
+ *    rewrite infers it).
  *
  * Snowflake gives every `NUMBER` a fixed precision and scale, aggregates and
  * arithmetic included (`SUM` of `NUMBER(10,2)` is `NUMBER(38,2)`), so no
  * Snowflake column is `extract-numeric-unconstrained`; `NUMBER(p,s)` is
  * `DECIMAL(p,s)`, and an integer `NUMBER(p,0)` is `BIGINT` to 18 digits and
- * `HUGEINT` past them, so Malloy types it `bigint` as it types the origin. `TIMESTAMP_NTZ` is
- * `TIMESTAMP`; `TIMESTAMP_LTZ` is `TIMESTAMP` too, its UTC wall clock, so
- * Malloy types the copy `timestamp` as it types the origin; `TIMESTAMP_TZ` is
- * `TIMESTAMP WITH TIME ZONE` (Malloy's `timestamptz` either way), the offset
- * not kept (design §7). Each is held to the microsecond at any declared
- * precision: a value with a digit past the microsecond fails the build
- * (`extract-precision-lost`, a build failure, never a load finding) rather
- * than being stored rounded (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`,
- * `MAP`, `GEOGRAPHY`, `GEOMETRY`, `BINARY`, `TIME`, `DECFLOAT` and `VECTOR`
- * are refused, each with the cast that maps it where one is known.
+ * `HUGEINT` past them, so Malloy types it `bigint` as it types the origin.
+ * `TIMESTAMP_NTZ` is `TIMESTAMP`; `TIMESTAMP_LTZ` is `TIMESTAMP` too, its
+ * UTC wall clock, so Malloy types the copy `timestamp` as it types the
+ * origin; `TIMESTAMP_TZ` is `TIMESTAMP WITH TIME ZONE` (Malloy's
+ * `timestamptz` either way), the offset not kept (design §7). Each is held
+ * to the microsecond at any declared precision: a value with a digit past
+ * the microsecond fails the build (`extract-precision-lost`, a build
+ * failure, never a load finding) rather than being stored rounded
+ * (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`, `MAP`,
+ * `GEOGRAPHY`, `GEOMETRY`, `BINARY`, `TIME`, `DECFLOAT` and `VECTOR` are
+ * refused, each with the cast that maps it where one is known.
  *
  * Every statement is bounded by the describe's deadline.
  */
@@ -51,10 +53,28 @@ import type {
 } from "./extract_types";
 import { snowflakeTablePath } from "./snowflake_table_path";
 
-/** What one statement answered: its rows, keyed as Snowflake names its columns, and its query id. */
+/**
+ * One column of a result's row type, as snowflake-sdk reports it
+ * (`Column.getType()`, `getPrecision()`, `getScale()`): `fixed`, `real`,
+ * `text`, `timestamp_ntz`, `geography`, … For a timestamp or a time, the
+ * scale is its fractional-second digits.
+ */
+export interface SnowflakeResultColumn {
+   readonly name: string;
+   readonly type: string;
+   readonly precision?: number | null;
+   readonly scale?: number | null;
+}
+
+/**
+ * What one statement answered: its rows, keyed as Snowflake names its
+ * columns, its query id, and, for a describe-only statement, its result's
+ * row type.
+ */
 export interface SnowflakeStatementResult {
    readonly rows: Record<string, unknown>[];
    readonly queryId: string;
+   readonly columns?: readonly SnowflakeResultColumn[];
 }
 
 /**
@@ -73,7 +93,7 @@ export interface SnowflakeDescribeSession {
    ): Promise<SnowflakeStatementResult>;
 }
 
-/** A type as `DESCRIBE RESULT` writes it, split. */
+/** A type as Snowflake writes it (`NUMBER(12,2)`, `VARCHAR(10) COLLATE 'en-ci'`), split. */
 export interface SnowflakeTypeText {
    /** The type's name, upper-cased: `NUMBER`, `TIMESTAMP_NTZ`, `VARCHAR`. */
    readonly base: string;
@@ -396,24 +416,49 @@ function field(row: Record<string, unknown>, key: string): unknown {
 
 /**
  * `sql` as the body of a subquery: trailing semicolons and space dropped,
- * and closed on a line of its own by the caller, so a trailing `--` comment
- * ends before the wrapper's `)`. Whatever it holds, it runs as one statement
- * ({@link SnowflakeDescribeSession}).
+ * and closed on a line of its own, so a trailing `--` comment ends before
+ * the wrapper's `)`.
  */
 function bodyOf(sql: string): string {
    return sql.replace(/[\s;]+$/, "");
 }
 
-/** The describe's statement for `sql`: the query, wrapped, reading no row. */
+/** The describe's statement for `sql`, compiled describe-only, never run. */
 export function snowflakeDescribeSql(sql: string): string {
    return `SELECT * FROM (\n${bodyOf(sql)}\n) LIMIT 0`;
 }
 
-/** The statement whose description proves a description names a collation. */
-export const SNOWFLAKE_COLLATION_CANARY_SQL = `SELECT * FROM (SELECT 'a' COLLATE 'en-ci' AS "c") LIMIT 0`;
+/** A row-type column's digits, or `fallback` when it reports none. */
+function digits(value: number | null | undefined, fallback: number): number {
+   return typeof value === "number" && Number.isInteger(value)
+      ? value
+      : fallback;
+}
 
-/** A Snowflake query id, as the driver reports one. */
-const QUERY_ID = /^[0-9A-Za-z-]+$/;
+/**
+ * A row-type column's type, written as Snowflake writes a type
+ * (`NUMBER(12,2)`, `TIMESTAMP_NTZ(9)`, `VARCHAR`), for
+ * {@link snowflakeOriginType}. A fractional-second scale it does not report
+ * reads as 9, Snowflake's default, which the build checks.
+ */
+export function snowflakeRowTypeText(c: SnowflakeResultColumn): string {
+   const t = c.type.toLowerCase();
+   switch (t) {
+      case "fixed":
+         return `NUMBER(${digits(c.precision, 38)},${digits(c.scale, 0)})`;
+      case "real":
+         return "FLOAT";
+      case "text":
+         return "VARCHAR";
+      case "time":
+      case "timestamp_ntz":
+      case "timestamp_ltz":
+      case "timestamp_tz":
+         return `${t.toUpperCase()}(${digits(c.scale, 9)})`;
+      default:
+         return t.toUpperCase();
+   }
+}
 
 /**
  * `sql` run on `session` within `deadline`: nothing is issued once the
@@ -433,75 +478,6 @@ function run(
    );
 }
 
-/**
- * `sql` run, then `DESCRIBE RESULT '<its query id>'`: the columns of that
- * statement's result, by its own id, never "the last query".
- */
-async function describeResult(
-   session: SnowflakeDescribeSession,
-   deadline: DescribeDeadline,
-   what: string,
-   sql: string,
-): Promise<{ name: string; type: string }[]> {
-   // The driver's describe-only path first: compiled, never run. Whether
-   // DESCRIBE RESULT answers for a describe-only statement is not proved
-   // without an account, so a failure there falls back to running the
-   // statement, which reads no row (`LIMIT 0`).
-   try {
-      return await describeRan(session, deadline, what, sql, true);
-   } catch (err) {
-      if (err instanceof DescribeTimeoutError) throw err;
-      return describeRan(session, deadline, what, sql, false);
-   }
-}
-
-async function describeRan(
-   session: SnowflakeDescribeSession,
-   deadline: DescribeDeadline,
-   what: string,
-   sql: string,
-   describeOnly: boolean,
-): Promise<{ name: string; type: string }[]> {
-   const ran = await run(session, deadline, what, sql, undefined, describeOnly);
-   if (!QUERY_ID.test(ran.queryId)) {
-      throw new Error(`${what} reported no query id to describe`);
-   }
-   const described = await run(
-      session,
-      deadline,
-      `DESCRIBE RESULT of ${what}`,
-      `DESCRIBE RESULT '${ran.queryId}'`,
-   );
-   if (described.rows.length === 0) {
-      throw new Error(`DESCRIBE RESULT of ${what} returned no columns`);
-   }
-   return described.rows.map((r) => ({
-      name: String(field(r, "name") ?? ""),
-      type: String(field(r, "type") ?? ""),
-   }));
-}
-
-/** Whether this account's result descriptions name a column's collation. */
-async function canaryPassed(
-   session: SnowflakeDescribeSession,
-   deadline: DescribeDeadline,
-): Promise<boolean> {
-   try {
-      const [c] = await describeResult(
-         session,
-         deadline,
-         "the collation canary",
-         SNOWFLAKE_COLLATION_CANARY_SQL,
-      );
-      return (
-         parseSnowflakeType(c?.type ?? "")?.collation?.toLowerCase() === "en-ci"
-      );
-   } catch (err) {
-      if (err instanceof DescribeTimeoutError) throw err;
-      return false;
-   }
-}
-
 /** One base table's column collations, by column name; or why they are unknown. */
 type TableCollations =
    | { readonly columns: ReadonlyMap<string, string | null> }
@@ -509,7 +485,9 @@ type TableCollations =
 
 /**
  * The collation of each column of the table `tablePath` names, from its
- * database's `INFORMATION_SCHEMA`, when it is a base table.
+ * database's `INFORMATION_SCHEMA`, when it is a base table. The statement is
+ * Publisher's own; the table's parts are bound, never spliced, but its
+ * database, which a bind cannot name, is written as an identifier.
  */
 async function tableCollations(
    session: SnowflakeDescribeSession,
@@ -558,45 +536,19 @@ async function tableCollations(
    return { columns };
 }
 
-/** How strictly each comparison refuses, least first. */
-const STRICTNESS: Readonly<Record<TextComparison["kind"], number>> = {
-   bytewise: 0,
-   order: 1,
-   unknown: 2,
-   equality: 3,
-   unsupported: 4,
-};
-
-/**
- * The stricter of two verdicts on one column: the one that refuses more,
- * and for two equality changes, every axis either names.
- */
-export function stricterComparison(
-   a: TextComparison,
-   b: TextComparison,
-): TextComparison {
-   if (a.kind === "equality" && b.kind === "equality") {
-      const axes = [
-         ...new Set([...(a.axes ?? []), ...(b.axes ?? [])]),
-      ] as TextAxis[];
-      return a.reason === b.reason
-         ? a
-         : { kind: "equality", reason: `${a.reason}; ${b.reason}`, axes };
-   }
-   return STRICTNESS[b.kind] > STRICTNESS[a.kind] ? b : a;
-}
+/** Why a text column that is not a plain projection is unknown. */
+export const SNOWFLAKE_COMPUTED_TEXT_UNKNOWN =
+   "its collation is read only from its table's catalog, and the column is not a plain projection of a table column";
 
 /**
  * Each output column of `sql` (Malloy's compiled SQL for a Snowflake
  * origin) as Snowflake types it, through `session`. `shapes` are the query's
- * IR, by output name. Throws when the query cannot be described, and a
- * {@link DescribeTimeoutError} when the describe outlasts `deadline`.
+ * IR, by output name. Throws when the describe-only statement cannot
+ * describe the query (the caller reports `extract-origin-unreachable`), and
+ * a {@link DescribeTimeoutError} when the describe outlasts `deadline`.
  *
  * A text column that is a plain projection of a table column is judged by
- * that column's `INFORMATION_SCHEMA` collation, and by the description's
- * when it names one, the stricter of the two: the canary never vouches for
- * it. Any other text column is judged by the collation its description
- * names, else byte-wise only when the canary passes, else unknown.
+ * that column's `INFORMATION_SCHEMA` collation; any other is unknown.
  */
 export async function describeSnowflakeColumns(
    session: SnowflakeDescribeSession,
@@ -604,81 +556,53 @@ export async function describeSnowflakeColumns(
    shapes: ReadonlyMap<string, ExtractColumnShape>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
-   const described = await describeResult(
+   const described = await run(
       session,
       deadline,
       "the describe",
       snowflakeDescribeSql(sql),
+      undefined,
+      true,
    );
-   const typed = described.map((c) => {
-      let isText = false;
-      let named: string | undefined;
-      const type = snowflakeOriginType(c.type, (collation) => {
-         isText = true;
-         named = collation;
-         return collation !== undefined
-            ? snowflakeCollationComparison(collation)
-            : { kind: "unknown", reason: "no collation is named" };
-      });
+   const rowType = described.columns ?? [];
+   if (rowType.length === 0) {
+      throw new Error("the describe-only statement returned no columns");
+   }
+   const tables = new Map<string, Promise<TableCollations>>();
+   const out: OriginColumn[] = [];
+   for (const c of rowType) {
       const shape = shapes.get(c.name);
       const projection =
          shape?.projection?.kind === "table" ? shape.projection : undefined;
-      return { name: c.name, type, shape, isText, named, projection };
-   });
-   const canary = typed.some(
-      (c) => c.isText && c.named === undefined && !c.projection,
-   )
-      ? await canaryPassed(session, deadline)
-      : false;
-   const tables = new Map<string, Promise<TableCollations>>();
-   const out: OriginColumn[] = [];
-   for (const c of typed) {
-      let type = c.type;
-      if (c.isText && type.kind === "scalar") {
-         let text: TextComparison;
-         if (c.projection) {
-            const projection = c.projection;
-            let read = tables.get(projection.tablePath);
-            if (!read) {
-               read = tableCollations(session, deadline, projection.tablePath);
-               tables.set(projection.tablePath, read);
-            }
-            const found = await read;
-            const fromCatalog: TextComparison =
-               "unknown" in found
-                  ? { kind: "unknown", reason: found.unknown }
-                  : !found.columns.has(projection.column)
-                    ? {
-                         kind: "unknown",
-                         reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,
-                      }
-                    : snowflakeCollationComparison(
-                         found.columns.get(projection.column),
-                      );
-            text =
-               c.named !== undefined
-                  ? stricterComparison(
-                       snowflakeCollationComparison(c.named),
-                       fromCatalog,
-                    )
-                  : fromCatalog;
-         } else if (c.named !== undefined) {
-            text = snowflakeCollationComparison(c.named);
-         } else if (canary) {
-            text = { kind: "bytewise" };
-         } else {
-            text = {
-               kind: "unknown",
-               reason:
-                  "this account's result descriptions are not proved to name a collation, and the column is not a plain projection of a table column",
-            };
+      let isText = false;
+      let type = snowflakeOriginType(snowflakeRowTypeText(c), () => {
+         isText = true;
+         return { kind: "unknown", reason: SNOWFLAKE_COMPUTED_TEXT_UNKNOWN };
+      });
+      if (isText && projection && type.kind === "scalar") {
+         let read = tables.get(projection.tablePath);
+         if (!read) {
+            read = tableCollations(session, deadline, projection.tablePath);
+            tables.set(projection.tablePath, read);
          }
+         const found = await read;
+         const text: TextComparison =
+            "unknown" in found
+               ? { kind: "unknown", reason: found.unknown }
+               : !found.columns.has(projection.column)
+                 ? {
+                      kind: "unknown",
+                      reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,
+                   }
+                 : snowflakeCollationComparison(
+                      found.columns.get(projection.column),
+                   );
          type = { ...type, text };
       }
       out.push({
          name: c.name,
          type,
-         ...(c.shape?.code !== undefined ? { code: c.shape.code } : {}),
+         ...(shape?.code !== undefined ? { code: shape.code } : {}),
       });
    }
    return out;

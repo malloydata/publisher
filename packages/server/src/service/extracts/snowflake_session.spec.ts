@@ -114,7 +114,7 @@ describe("executeOne", () => {
    it("runs one statement only, with its binds, and answers its rows and query id", async () => {
       const conn = sdkConn(1);
       const r = await executeOne(conn as never, "SELECT ?", ["x"], 1_000, true);
-      expect(r).toEqual({ rows: [{ a: 1 }], queryId: "01b2-9" });
+      expect(r).toEqual({ rows: [{ a: 1 }], queryId: "01b2-9", columns: [] });
       expect(conn.calls[0]).toMatchObject({
          sqlText: "SELECT ?",
          binds: ["x"],
@@ -204,5 +204,143 @@ describe("withSnowflakeSession", () => {
       ).rejects.toBeInstanceOf(DescribeTimeoutError);
       await new Promise((r) => setTimeout(r, 40));
       expect(p.fate).toEqual(["destroyed"]);
+   });
+});
+
+describe("executeOne's describe-only row type and its cancel backstop", () => {
+   it("answers a describe-only statement's row type from the driver's columns", async () => {
+      const conn = {
+         execute(options: {
+            complete: (
+               err: Error | undefined,
+               stmt: unknown,
+               rows: unknown,
+            ) => void;
+         }) {
+            queueMicrotask(() =>
+               options.complete(
+                  undefined,
+                  {
+                     getQueryId: () => "01b2-1",
+                     getColumns: () => [
+                        {
+                           getName: () => "n",
+                           getType: () => "fixed",
+                           getPrecision: () => 12,
+                           getScale: () => 2,
+                        },
+                     ],
+                  },
+                  [],
+               ),
+            );
+            return { cancel: () => undefined };
+         },
+      };
+      expect(
+         await executeOne(conn as never, "SELECT 1", undefined, 1_000, true),
+      ).toEqual({
+         rows: [],
+         queryId: "01b2-1",
+         columns: [{ name: "n", type: "fixed", precision: 12, scale: 2 }],
+      });
+   });
+
+   it("rejects after the grace when Snowflake never confirms the cancel (review L-B)", async () => {
+      let cancels = 0;
+      const silent = {
+         execute() {
+            // Never completes, and its cancel is never confirmed.
+            return { cancel: () => void cancels++ };
+         },
+      };
+      const started = Date.now();
+      await expect(
+         executeOne(silent as never, "SELECT 1", undefined, 10, false, 20),
+      ).rejects.toThrow(
+         "the statement did not confirm its cancel within 20 ms",
+      );
+      expect(cancels).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1_000);
+   });
+
+   it("lets the pool destroy a session whose cancel is never confirmed", async () => {
+      const silent = { execute: () => ({ cancel: () => undefined }) };
+      const fate: string[] = [];
+      const connection = {
+         executor: {
+            pool_: {
+               use: async <T>(fn: (c: unknown) => Promise<T>) => {
+                  try {
+                     const r = await fn(silent);
+                     fate.push("released");
+                     return r;
+                  } catch (err) {
+                     fate.push("destroyed");
+                     throw err;
+                  }
+               },
+            },
+            ensureSessionInitialized: async () => undefined,
+         },
+      };
+      await expect(
+         withSnowflakeSession(
+            connection as never,
+            new DescribeDeadline(5_000),
+            (session) => session.query("SELECT 1", undefined, 10),
+         ),
+      ).rejects.toThrow("did not confirm its cancel");
+      expect(fate).toEqual(["destroyed"]);
+   });
+});
+
+describe("generic-pool's use, which the describe relies on to destroy a session (review L-C)", () => {
+   /** The generic-pool @malloydata/db-snowflake builds its pool with. */
+   const genericPool = createRequire(
+      require.resolve("@malloydata/db-snowflake"),
+   )("generic-pool") as {
+      createPool<T>(
+         factory: { create(): Promise<T>; destroy(r: T): Promise<void> },
+         options: object,
+      ): {
+         use<R>(fn: (r: T) => Promise<R>): Promise<R>;
+         drain(): Promise<void>;
+         clear(): Promise<void>;
+      };
+   };
+
+   async function fateOf(fn: () => Promise<unknown>) {
+      const created: number[] = [];
+      const destroyed: number[] = [];
+      let n = 0;
+      const pool = genericPool.createPool(
+         {
+            create: async () => {
+               created.push(++n);
+               return n;
+            },
+            destroy: async (r: number) => {
+               destroyed.push(r);
+            },
+         },
+         { min: 0, max: 1 },
+      );
+      await pool.use(fn).catch(() => undefined);
+      // A released resource is reused; a destroyed one is replaced.
+      await pool.use(async () => undefined);
+      await pool.drain();
+      await pool.clear();
+      return { created, destroyed };
+   }
+
+   it("destroys the resource when fn rejects, and reuses it when fn resolves", async () => {
+      const rejected = await fateOf(async () => {
+         throw new Error("timed out");
+      });
+      expect(rejected.created).toEqual([1, 2]);
+      expect(rejected.destroyed[0]).toBe(1);
+      const resolved = await fateOf(async () => "ok");
+      expect(resolved.created).toEqual([1]);
    });
 });

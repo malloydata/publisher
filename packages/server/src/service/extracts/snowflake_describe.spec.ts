@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The Snowflake describe over recorded `DESCRIBE RESULT` and
+ * The Snowflake describe over recorded describe-only row types and
  * `INFORMATION_SCHEMA` outputs, with no warehouse: the type mapping, the
- * collation judgement, and which reads a describe makes.
+ * collation judgement, and which statements a describe sends.
  *
- * The recorded rows are in the shape Snowflake's `DESCRIBE RESULT` answers
- * (lower-case `name`, `type`, `kind`, `null?`, …; a type written as
- * `NUMBER(38,0)`, `TIMESTAMP_NTZ(9)`, `VARCHAR(16777216) COLLATE 'en-ci'`).
+ * A recorded row type is in the shape snowflake-sdk reports a describe-only
+ * statement's columns (`Column.getType()`, `getPrecision()`, `getScale()`:
+ * `fixed` with precision and scale, `timestamp_ntz` with its fractional
+ * digits as scale, `text`, `geography`, …).
  * `describe_extract_snowflake.spec.ts` runs the same against a live
  * account when one is configured.
  */
@@ -16,53 +17,54 @@
 import { describe, expect, it } from "bun:test";
 import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
 import { DescribeDeadline, DescribeTimeoutError } from "./describe_timeout";
-import { judgeExtractColumns, columnsToInferExact } from "./extract_types";
+import { columnsToInferExact, judgeExtractColumns } from "./extract_types";
 import {
    describeSnowflakeColumns,
    parseSnowflakeType,
-   SNOWFLAKE_COLLATION_CANARY_SQL,
-   snowflakeDescribeSql,
-   stricterComparison,
+   SNOWFLAKE_COMPUTED_TEXT_UNKNOWN,
    type SnowflakeDescribeSession,
+   type SnowflakeResultColumn,
    snowflakeCollationComparison,
+   snowflakeDescribeSql,
    snowflakeOriginType,
+   snowflakeRowTypeText,
 } from "./snowflake_describe";
 
-/** A `DESCRIBE RESULT` row as Snowflake answers it. */
-function described(name: string, type: string): Record<string, unknown> {
-   return {
-      name,
-      type,
-      kind: "COLUMN",
-      "null?": "Y",
-      default: null,
-      "primary key": "N",
-      "unique key": "N",
-      check: null,
-      expression: null,
-      comment: null,
-      "policy name": null,
-      "privacy domain": null,
-   };
+/** A row-type column, as snowflake-sdk reports one. */
+function col(
+   name: string,
+   type: string,
+   precision: number | null = null,
+   scale: number | null = null,
+): SnowflakeResultColumn {
+   return { name, type, precision, scale };
+}
+
+/** An `INFORMATION_SCHEMA` read of one base table: each column's collation. */
+function baseTable(
+   collations: Record<string, string | null>,
+   tableType = "BASE TABLE",
+) {
+   return () =>
+      Object.entries(collations).map(([column, collation]) => ({
+         column,
+         collation,
+         table_type: tableType,
+      }));
 }
 
 /**
- * A session answering from recordings: each statement it runs is kept with
- * the query id it answers, `DESCRIBE RESULT '<id>'` answers the description
- * of the statement with that id, and an INFORMATION_SCHEMA read answers
- * `catalog`. With `describeOnly: "fails"`, a describe-only statement's
- * description fails, as an account might answer it, and the describe falls
- * back to running the statement.
+ * A session answering from recordings: each statement it sends is kept with
+ * its options; a describe-only statement answers `rowType` (or fails with
+ * `fail`); an INFORMATION_SCHEMA read answers `catalog`.
  */
 function recorded(opts: {
-   result: Record<string, unknown>[];
-   canary?: Record<string, unknown>[] | Error;
+   rowType: SnowflakeResultColumn[];
    catalog?: (
       sql: string,
       binds: readonly string[],
    ) => Record<string, unknown>[] | Error;
    fail?: Error;
-   describeOnly?: "fails";
 }): SnowflakeDescribeSession & {
    statements: {
       sql: string;
@@ -77,7 +79,6 @@ function recorded(opts: {
       timeoutMs: number;
       describeOnly?: boolean;
    }[] = [];
-   const ran = new Map<string, { kind: "query" | "canary"; only: boolean }>();
    return {
       statements,
       async query(sql, binds, timeoutMs, describeOnly) {
@@ -88,44 +89,49 @@ function recorded(opts: {
             ...(describeOnly ? { describeOnly } : {}),
          });
          const queryId = `01b2-${statements.length}`;
-         if (sql === SNOWFLAKE_COLLATION_CANARY_SQL) {
-            if (opts.canary instanceof Error) throw opts.canary;
-            ran.set(queryId, { kind: "canary", only: !!describeOnly });
-            return { rows: [], queryId };
-         }
-         const d = /^DESCRIBE RESULT '([^']+)'$/.exec(sql);
-         if (d) {
-            const of = ran.get(d[1]);
-            if (!of) throw new Error(`no query ${d[1]}`);
-            if (of.only && opts.describeOnly === "fails") {
-               throw new Error("Statement not found");
-            }
-            if (of.kind === "canary") {
-               return {
-                  rows: (opts.canary as
-                     | Record<string, unknown>[]
-                     | undefined) ?? [described("c", "VARCHAR(1)")],
-                  queryId,
-               };
-            }
-            return { rows: opts.result, queryId };
-         }
          if (/INFORMATION_SCHEMA/.test(sql)) {
             const r = opts.catalog?.(sql, binds ?? []) ?? [];
             if (r instanceof Error) throw r;
             return { rows: r, queryId };
          }
          if (opts.fail) throw opts.fail;
-         ran.set(queryId, { kind: "query", only: !!describeOnly });
-         return { rows: [], queryId };
+         return {
+            rows: [],
+            queryId,
+            ...(describeOnly ? { columns: opts.rowType } : {}),
+         };
       },
    };
 }
 
-const CANARY_PASSES = [described("c", "VARCHAR(1) COLLATE 'en-ci'")];
 const SQL = `SELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base;`;
+const CALLER = `SELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base`;
 const deadline = () => new DescribeDeadline(5_000);
 const noShapes = new Map<string, ExtractColumnShape>();
+
+/** A plain projection of `column` of `ANALYTICS.PUBLIC.CUSTOMERS`. */
+function projection(name: string, column = name.toUpperCase()) {
+   return [
+      name,
+      {
+         name,
+         projection: {
+            kind: "table",
+            tablePath: "ANALYTICS.PUBLIC.CUSTOMERS",
+            column,
+         },
+      } as ExtractColumnShape,
+   ] as const;
+}
+
+/** No statement but a describe-only one carries the caller's text. */
+function callerTextOnlyDescribed(
+   statements: { sql: string; describeOnly?: boolean }[],
+) {
+   for (const s of statements) {
+      if (s.sql.includes(CALLER)) expect(s.describeOnly).toBe(true);
+   }
+}
 
 describe("parseSnowflakeType", () => {
    it("splits a described type into its name, arguments and collation", () => {
@@ -304,41 +310,72 @@ describe("snowflakeOriginType", () => {
    });
 });
 
-describe("describeSnowflakeColumns", () => {
-   const RESULT = [
-      described("id", "NUMBER(38,0)"),
-      described("amount", "NUMBER(12,2)"),
-      described("score", "FLOAT"),
-      described("active", "BOOLEAN"),
-      described("signup", "DATE"),
-      described("created_at", "TIMESTAMP_NTZ(9)"),
-      described("seen_at", "TIMESTAMP_LTZ(9)"),
-      described("paid_at", "TIMESTAMP_TZ(9)"),
-      described("name", "VARCHAR(16777216)"),
-      described("email", "VARCHAR(16777216) COLLATE 'en-ci'"),
-      described("payload", "VARIANT"),
-      described("area", "GEOGRAPHY"),
-   ];
+describe("snowflakeRowTypeText", () => {
+   it.each([
+      [col("a", "fixed", 38, 0), "NUMBER(38,0)"],
+      [col("a", "fixed", 12, 2), "NUMBER(12,2)"],
+      [col("a", "fixed"), "NUMBER(38,0)"],
+      [col("a", "real", 38, 0), "FLOAT"],
+      [col("a", "text", 16777216), "VARCHAR"],
+      [col("a", "binary", 8388608), "BINARY"],
+      [col("a", "boolean"), "BOOLEAN"],
+      [col("a", "date"), "DATE"],
+      [col("a", "time", 0, 9), "TIME(9)"],
+      [col("a", "timestamp_ntz", 0, 9), "TIMESTAMP_NTZ(9)"],
+      [col("a", "timestamp_ltz", 0, 3), "TIMESTAMP_LTZ(3)"],
+      [col("a", "timestamp_tz"), "TIMESTAMP_TZ(9)"],
+      [col("a", "variant"), "VARIANT"],
+      [col("a", "object"), "OBJECT"],
+      [col("a", "array"), "ARRAY"],
+      [col("a", "map"), "MAP"],
+      [col("a", "geography"), "GEOGRAPHY"],
+      [col("a", "decfloat"), "DECFLOAT"],
+      [col("a", "vector"), "VECTOR"],
+   ])("writes %o as %s", (c, text) => {
+      expect(snowflakeRowTypeText(c)).toBe(text);
+   });
+});
 
-   it("describes each statement by its own query id, describe-only, every statement within the time left", async () => {
-      const session = recorded({ result: RESULT, canary: CANARY_PASSES });
+describe("describeSnowflakeColumns", () => {
+   const ROW_TYPE = [
+      col("id", "fixed", 38, 0),
+      col("small", "fixed", 18, 0),
+      col("amount", "fixed", 12, 2),
+      col("score", "real", 38, 0),
+      col("active", "boolean"),
+      col("signup", "date"),
+      col("created_at", "timestamp_ntz", 0, 9),
+      col("seen_at", "timestamp_ltz", 0, 9),
+      col("paid_at", "timestamp_tz", 0, 9),
+      col("name", "text", 16777216),
+      col("email", "text", 320),
+      col("label", "text", 200),
+      col("payload", "variant"),
+      col("area", "geography"),
+   ];
+   const SHAPES = new Map([projection("name"), projection("email")]);
+   const CATALOG = baseTable({ NAME: null, EMAIL: "en-ci" });
+
+   it("sends the caller's text once, describe-only and one statement, then reads only Publisher's own catalog statement", async () => {
+      const session = recorded({ rowType: ROW_TYPE, catalog: CATALOG });
       const cols = await describeSnowflakeColumns(
          session,
          SQL,
-         noShapes,
+         SHAPES,
          deadline(),
       );
-      expect(
-         session.statements.map((s) => [s.sql, s.describeOnly ?? false]),
-      ).toEqual([
-         [
-            `SELECT * FROM (\nSELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base\n) LIMIT 0`,
-            true,
-         ],
-         ["DESCRIBE RESULT '01b2-1'", false],
-         [SNOWFLAKE_COLLATION_CANARY_SQL, true],
-         ["DESCRIBE RESULT '01b2-3'", false],
-      ]);
+      expect(session.statements[0]).toMatchObject({
+         sql: `SELECT * FROM (\n${CALLER}\n) LIMIT 0`,
+         describeOnly: true,
+      });
+      // One catalog read for the table both projections read; no canary,
+      // no DESCRIBE RESULT.
+      expect(session.statements).toHaveLength(2);
+      expect(session.statements[1].sql).toContain(
+         "FROM ANALYTICS.INFORMATION_SCHEMA.COLUMNS c JOIN ANALYTICS.INFORMATION_SCHEMA.TABLES t",
+      );
+      expect(session.statements[1].binds).toEqual(["PUBLIC", "CUSTOMERS"]);
+      callerTextOnlyDescribed(session.statements);
       for (const s of session.statements) {
          expect(s.timeoutMs).toBeGreaterThan(0);
          expect(s.timeoutMs).toBeLessThanOrEqual(5_000);
@@ -346,12 +383,13 @@ describe("describeSnowflakeColumns", () => {
       const judged = judgeExtractColumns(cols, {
          connectionName: "sf",
          target: { queryName: "q" },
-         exactCompare: ["email"],
+         exactCompare: ["email", "label"],
       });
       expect(
          Object.fromEntries(judged.columns.map((c) => [c.name, c.duckdbType])),
       ).toEqual({
          id: "HUGEINT",
+         small: "BIGINT",
          amount: "DECIMAL(12,2)",
          score: "DOUBLE",
          active: "BOOLEAN",
@@ -361,6 +399,7 @@ describe("describeSnowflakeColumns", () => {
          paid_at: "TIMESTAMP WITH TIME ZONE",
          name: "VARCHAR",
          email: "VARCHAR",
+         label: "VARCHAR",
          payload: undefined,
          area: undefined,
       });
@@ -380,14 +419,19 @@ describe("describeSnowflakeColumns", () => {
       });
    });
 
-   it('refuses a case-insensitive column until it is declared compare="exact", and infers exact for it when rewritten', async () => {
-      const session = recorded({ result: RESULT, canary: CANARY_PASSES });
+   it('judges a projection by its catalog collation and a computed column unknown, refusing each until declared compare="exact"', async () => {
+      const session = recorded({ rowType: ROW_TYPE, catalog: CATALOG });
       const cols = await describeSnowflakeColumns(
          session,
          SQL,
-         noShapes,
+         SHAPES,
          deadline(),
       );
+      const byName = new Map(cols.map((c) => [c.name, c.type]));
+      expect(byName.get("name")).toMatchObject({ text: { kind: "bytewise" } });
+      expect(byName.get("label")).toMatchObject({
+         text: { kind: "unknown", reason: SNOWFLAKE_COMPUTED_TEXT_UNKNOWN },
+      });
       const judged = judgeExtractColumns(cols, {
          connectionName: "sf",
          target: { queryName: "q" },
@@ -398,17 +442,22 @@ describe("describeSnowflakeColumns", () => {
       expect(email?.message).toBe(
          `q.email compares under the collation 'en-ci' (case-insensitive) on sf, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on email to accept that`,
       );
-      expect(columnsToInferExact(cols)).toEqual(["email"]);
+      const label = judged.findings.find((f) => f.location.column === "label");
+      expect(label?.message).toBe(
+         `could not determine how q.label compares on sf (${SNOWFLAKE_COMPUTED_TEXT_UNKNOWN}); declare #(column) compare="exact" on label if it may compare exactly`,
+      );
+      expect(columnsToInferExact(cols)).toEqual(["email", "label"]);
    });
 
    it("refuses a punctuation-insensitive column even when declared exact, with no fix, and never infers exact for it", async () => {
       const session = recorded({
-         result: [described("code", "VARCHAR(10) COLLATE 'en-pi'")],
+         rowType: [col("code", "text", 10)],
+         catalog: baseTable({ CODE: "en-pi" }),
       });
       const cols = await describeSnowflakeColumns(
          session,
          SQL,
-         noShapes,
+         new Map([projection("code")]),
          deadline(),
       );
       const judged = judgeExtractColumns(cols, {
@@ -429,18 +478,17 @@ describe("describeSnowflakeColumns", () => {
       ]);
       expect(judged.columns[0].duckdbType).toBeUndefined();
       expect(columnsToInferExact(cols)).toEqual([]);
-      // A description that names a collation needs no canary.
-      expect(session.statements).toHaveLength(2);
    });
 
    it("notes a locale's ordering, never refusing it", async () => {
       const session = recorded({
-         result: [described("city", "VARCHAR(100) COLLATE 'de'")],
+         rowType: [col("city", "text", 100)],
+         catalog: baseTable({ CITY: "de" }),
       });
       const cols = await describeSnowflakeColumns(
          session,
          SQL,
-         noShapes,
+         new Map([projection("city")]),
          deadline(),
       );
       const judged = judgeExtractColumns(cols, {
@@ -461,176 +509,75 @@ describe("describeSnowflakeColumns", () => {
       ]);
    });
 
-   describe("when the canary does not prove descriptions name a collation", () => {
-      const projection = (column: string): ExtractColumnShape => ({
-         name: column,
-         projection: {
-            kind: "table",
-            tablePath: 'analytics.public."Customers"',
-            column,
-         },
-      });
-
-      it("reads a plain projection's collation from INFORMATION_SCHEMA, one read per table", async () => {
-         const session = recorded({
-            result: [
-               described("name", "VARCHAR(16777216)"),
-               described("email", "VARCHAR(16777216)"),
-            ],
-            canary: [described("c", "VARCHAR(1)")],
-            catalog: () => [
-               { column: "name", collation: null, table_type: "BASE TABLE" },
-               {
-                  column: "email",
-                  collation: "en-ci",
-                  table_type: "BASE TABLE",
-               },
-            ],
-         });
-         const cols = await describeSnowflakeColumns(
-            session,
-            SQL,
-            new Map([
-               ["name", projection("name")],
-               ["email", projection("email")],
-            ]),
-            deadline(),
-         );
-         expect(
-            cols.map((c) => (c.type.kind === "scalar" ? c.type.text : null)),
-         ).toEqual([
-            { kind: "bytewise" },
-            {
-               kind: "equality",
-               reason:
-                  "compares under the collation 'en-ci' (case-insensitive)",
-               axes: ["case"],
-            },
-         ]);
-         const reads = session.statements.filter((s) =>
-            s.sql.includes("INFORMATION_SCHEMA"),
-         );
-         expect(reads).toHaveLength(1);
-         expect(reads[0].sql).toContain(
-            "FROM ANALYTICS.INFORMATION_SCHEMA.COLUMNS c JOIN ANALYTICS.INFORMATION_SCHEMA.TABLES t",
-         );
-         // A bare name as Snowflake stores it, a quoted one as written.
-         expect(reads[0].binds).toEqual(["PUBLIC", "Customers"]);
-      });
-
-      it("leaves a view's column, and a computed column, unknown", async () => {
-         const viewSession = recorded({
-            result: [described("name", "VARCHAR(16777216)")],
-            canary: new Error("Insufficient privileges"),
-            catalog: () => [
-               { column: "name", collation: null, table_type: "VIEW" },
-            ],
-         });
-         const [viewCol] = await describeSnowflakeColumns(
-            viewSession,
-            SQL,
-            new Map([["name", projection("name")]]),
-            deadline(),
-         );
-         expect(viewCol.type).toMatchObject({
-            text: {
-               kind: "unknown",
-               reason: `its table analytics.public."Customers" is a view, not a base table, whose columns' collations its catalog may not state`,
-            },
-         });
-         const computed = recorded({
-            result: [described("label", "VARCHAR(200)")],
-         });
-         const [label] = await describeSnowflakeColumns(
-            computed,
-            SQL,
-            noShapes,
-            deadline(),
-         );
-         expect(label.type).toMatchObject({
-            text: {
-               kind: "unknown",
-               reason:
-                  "this account's result descriptions are not proved to name a collation, and the column is not a plain projection of a table column",
-            },
-         });
-         expect(columnsToInferExact([label])).toEqual(["label"]);
-      });
-
-      it("leaves a column unknown when its table is not named in full or its catalog read fails", async () => {
-         const partial = recorded({
-            result: [described("name", "VARCHAR(10)")],
-         });
-         const [a] = await describeSnowflakeColumns(
-            partial,
-            SQL,
-            new Map([
-               [
-                  "name",
-                  {
-                     name: "name",
-                     projection: {
-                        kind: "table",
-                        tablePath: "customers",
-                        column: "name",
-                     },
-                  },
-               ],
-            ]),
-            deadline(),
-         );
-         expect(a.type).toMatchObject({
-            text: {
-               kind: "unknown",
-               reason: "its table customers is not named in full",
-            },
-         });
-         const failing = recorded({
-            result: [described("name", "VARCHAR(10)")],
-            catalog: () => new Error("Object does not exist"),
-         });
-         const [b] = await describeSnowflakeColumns(
-            failing,
-            SQL,
-            new Map([["name", projection("name")]]),
-            deadline(),
-         );
-         expect(b.type).toMatchObject({
-            text: {
-               kind: "unknown",
-               reason:
-                  "its table's INFORMATION_SCHEMA could not be read: Object does not exist",
-            },
-         });
-      });
-   });
-
-   it("runs the statement, reading no row, when a describe-only statement cannot be described", async () => {
+   it("reads a quoted table name as written, one catalog read per table", async () => {
       const session = recorded({
-         result: [described("n", "NUMBER(38,0)")],
-         describeOnly: "fails",
+         rowType: [col("name", "text", 10), col("email", "text", 10)],
+         catalog: baseTable({ name: null, email: "en-ci" }),
       });
-      const cols = await describeSnowflakeColumns(
+      const quoted = (n: string) =>
+         [
+            n,
+            {
+               name: n,
+               projection: {
+                  kind: "table",
+                  tablePath: 'analytics.public."Customers"',
+                  column: n,
+               },
+            } as ExtractColumnShape,
+         ] as const;
+      await describeSnowflakeColumns(
          session,
          SQL,
-         noShapes,
+         new Map([quoted("name"), quoted("email")]),
          deadline(),
       );
-      expect(cols[0].type).toMatchObject({ duckdb: "HUGEINT" });
-      expect(
-         session.statements.map((s) => [s.sql, s.describeOnly ?? false]),
-      ).toEqual([
+      const reads = session.statements.filter((s) =>
+         s.sql.includes("INFORMATION_SCHEMA"),
+      );
+      expect(reads).toHaveLength(1);
+      // A bare name as Snowflake stores it, a quoted one as written.
+      expect(reads[0].binds).toEqual(["PUBLIC", "Customers"]);
+   });
+
+   it("leaves a view's column, a table not named in full, and a failed catalog read unknown", async () => {
+      const cases: [
+         ExtractColumnShape,
+         ReturnType<typeof baseTable> | (() => Error),
+         string,
+      ][] = [
          [
-            `SELECT * FROM (\nSELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base\n) LIMIT 0`,
-            true,
+            projection("name")[1],
+            baseTable({ NAME: null }, "VIEW"),
+            "its table ANALYTICS.PUBLIC.CUSTOMERS is a view, not a base table, whose columns' collations its catalog may not state",
          ],
-         ["DESCRIBE RESULT '01b2-1'", false],
          [
-            `SELECT * FROM (\nSELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base\n) LIMIT 0`,
-            false,
+            {
+               name: "name",
+               projection: {
+                  kind: "table",
+                  tablePath: "customers",
+                  column: "NAME",
+               },
+            },
+            baseTable({ NAME: null }),
+            "its table customers is not named in full",
          ],
-         ["DESCRIBE RESULT '01b2-3'", false],
-      ]);
+         [
+            projection("name")[1],
+            () => new Error("Object does not exist"),
+            "its table's INFORMATION_SCHEMA could not be read: Object does not exist",
+         ],
+      ];
+      for (const [shape, catalog, reason] of cases) {
+         const [c] = await describeSnowflakeColumns(
+            recorded({ rowType: [col("name", "text", 10)], catalog }),
+            SQL,
+            new Map([["name", shape]]),
+            deadline(),
+         );
+         expect(c.type).toMatchObject({ text: { kind: "unknown", reason } });
+      }
    });
 
    it("closes the query on its own line, so a trailing -- comment cannot swallow the wrapper", () => {
@@ -639,28 +586,34 @@ describe("describeSnowflakeColumns", () => {
       );
    });
 
-   it("issues nothing once the deadline has passed", async () => {
-      const session = recorded({ result: [described("n", "DATE")] });
+   it("refuses a query the describe-only statement cannot describe, and never runs it instead (review H-A)", async () => {
+      // The describe-only statement fails: no other statement follows.
+      const failing = recorded({
+         rowType: [],
+         fail: new Error("SQL compilation error: invalid identifier"),
+      });
+      await expect(
+         describeSnowflakeColumns(failing, SQL, noShapes, deadline()),
+      ).rejects.toThrow("invalid identifier");
+      expect(failing.statements).toHaveLength(1);
+      expect(failing.statements[0].describeOnly).toBe(true);
+      // It answers no row type: refused, with nothing run.
+      const empty = recorded({ rowType: [] });
+      await expect(
+         describeSnowflakeColumns(empty, SQL, noShapes, deadline()),
+      ).rejects.toThrow("the describe-only statement returned no columns");
+      expect(empty.statements).toHaveLength(1);
+      callerTextOnlyDescribed([...failing.statements, ...empty.statements]);
+   });
+
+   it("issues nothing once the deadline has passed, and times out a statement that never answers", async () => {
+      const session = recorded({ rowType: [col("n", "date")] });
       const spent = new DescribeDeadline(1);
       await new Promise((r) => setTimeout(r, 5));
       await expect(
          describeSnowflakeColumns(session, SQL, noShapes, spent),
       ).rejects.toBeInstanceOf(DescribeTimeoutError);
       expect(session.statements).toEqual([]);
-   });
-
-   it("throws when the query cannot be described, and on running out of time", async () => {
-      await expect(
-         describeSnowflakeColumns(
-            recorded({
-               result: [],
-               fail: new Error("SQL compilation error: invalid identifier"),
-            }),
-            SQL,
-            noShapes,
-            deadline(),
-         ),
-      ).rejects.toThrow("invalid identifier");
       const hanging: SnowflakeDescribeSession = {
          query: () => new Promise<never>(() => undefined),
       };
@@ -672,89 +625,6 @@ describe("describeSnowflakeColumns", () => {
             new DescribeDeadline(20),
          ),
       ).rejects.toBeInstanceOf(DescribeTimeoutError);
-   });
-});
-
-describe("a plain projection is judged by its table's catalog, never by the canary (review H2)", () => {
-   const projection: ExtractColumnShape = {
-      name: "email",
-      projection: {
-         kind: "table",
-         tablePath: "ANALYTICS.PUBLIC.CUSTOMERS",
-         column: "EMAIL",
-      },
-   };
-   const catalog = (collation: string | null) => () => [
-      { column: "EMAIL", collation, table_type: "BASE TABLE" },
-   ];
-
-   it("reads INFORMATION_SCHEMA even when the canary would pass, and refuses its en-ci", async () => {
-      const session = recorded({
-         result: [described("email", "VARCHAR(320)")],
-         canary: CANARY_PASSES,
-         catalog: catalog("en-ci"),
-      });
-      const [email] = await describeSnowflakeColumns(
-         session,
-         SQL,
-         new Map([["email", projection]]),
-         deadline(),
-      );
-      expect(email.type).toMatchObject({
-         text: { kind: "equality", axes: ["case"] },
-      });
-      // No canary is run for a projection.
-      expect(
-         session.statements.some(
-            (s) => s.sql === SNOWFLAKE_COLLATION_CANARY_SQL,
-         ),
-      ).toBe(false);
-   });
-
-   it("takes the stricter of the description's collation and the catalog's", async () => {
-      const named = recorded({
-         result: [described("email", "VARCHAR(320) COLLATE 'en-ci'")],
-         catalog: catalog(null),
-      });
-      const [a] = await describeSnowflakeColumns(
-         named,
-         SQL,
-         new Map([["email", projection]]),
-         deadline(),
-      );
-      expect(a.type).toMatchObject({ text: { kind: "equality" } });
-      const ordered = recorded({
-         result: [described("email", "VARCHAR(320) COLLATE 'de'")],
-         catalog: catalog("en-pi"),
-      });
-      const [b] = await describeSnowflakeColumns(
-         ordered,
-         SQL,
-         new Map([["email", projection]]),
-         deadline(),
-      );
-      expect(b.type).toMatchObject({
-         text: { kind: "unsupported", collation: "en-pi" },
-      });
-   });
-
-   it("orders the verdicts: unsupported, equality (axes joined), unknown, order, byte-wise", () => {
-      const ci = snowflakeCollationComparison("en-ci");
-      const ai = snowflakeCollationComparison("en-ai");
-      expect(stricterComparison(ci, ai)).toMatchObject({
-         kind: "equality",
-         axes: ["case", "accent"],
-      });
-      expect(
-         stricterComparison(
-            { kind: "unknown", reason: "r" },
-            { kind: "order", collation: "c" },
-         ).kind,
-      ).toBe("unknown");
-      expect(stricterComparison({ kind: "bytewise" }, ci)).toBe(ci);
-      expect(
-         stricterComparison(ci, snowflakeCollationComparison("en-pi")).kind,
-      ).toBe("unsupported");
    });
 });
 

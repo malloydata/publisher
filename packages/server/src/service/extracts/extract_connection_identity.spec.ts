@@ -538,6 +538,13 @@ describe("Snowflake dataset identity", () => {
       expect(sf({ account: "acme-xy", database: "SALES" })).not.toBe(base);
    });
 
+   it("keeps a setting that is not one identifier apart from any name, a quoted one spelled like it included", () => {
+      const raw = sf({ account: "acme-xy", database: "my-db" });
+      expect(raw).not.toBe(sf({ account: "acme-xy", database: '"raw:my-db"' }));
+      expect(raw).not.toBe(sf({ account: "acme-xy", database: '"my-db"' }));
+      expect(raw).toBe(sf({ account: "acme-xy", database: " my-db " }));
+   });
+
    it("never holds the principal, the warehouse or a credential", () => {
       const identity = extractConnectionIdentity("origin", {
          name: "origin",

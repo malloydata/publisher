@@ -49,7 +49,9 @@ describe("snowflakeSettingName", () => {
       expect(snowflakeSettingName("analytics")).toBe("ANALYTICS");
       expect(snowflakeSettingName('"Analytics"')).toBe("Analytics");
       expect(snowflakeSettingName(" PUBLIC ")).toBe("PUBLIC");
-      expect(snowflakeSettingName("my-db")).toBe("raw:my-db");
+      expect(snowflakeSettingName("my-db")).toEqual({ raw: "my-db" });
+      // A quoted database named like the raw form is a name, never it.
+      expect(snowflakeSettingName('"raw:my-db"')).toBe("raw:my-db");
       expect(snowflakeSettingName("")).toBeUndefined();
       expect(snowflakeSettingName(null)).toBeUndefined();
    });

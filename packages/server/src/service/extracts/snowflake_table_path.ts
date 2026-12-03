@@ -85,20 +85,21 @@ export function snowflakeTablePath(path: string):
 /**
  * A connection's `database` or `schema` setting as the catalog stores the
  * name: one identifier by the rules above (`analytics` is `ANALYTICS`,
- * `"Analytics"` is `Analytics`). A value that is not one identifier is kept
- * as written, tagged `raw:` so it can never equal an identifier's name
- * (`raw:my-db`). Undefined for an unset or blank setting.
+ * `"Analytics"` is `Analytics`), a string. A value that is not one
+ * identifier is kept as written, as `{ raw: value }`: an object, so no
+ * identifier's name, a quoted one included (`"raw:my-db"`), can equal it.
+ * Undefined for an unset or blank setting.
  */
 export function snowflakeSettingName(
    value: string | null | undefined,
-): string | undefined {
+): string | { readonly raw: string } | undefined {
    if (value === undefined || value === null || value.trim() === "") {
       return undefined;
    }
    const parts = snowflakeNameParts(value);
    return parts && parts.length === 1
       ? parts[0].literal
-      : `raw:${value.trim()}`;
+      : { raw: value.trim() };
 }
 
 /**
@@ -107,9 +108,7 @@ export function snowflakeSettingName(
  */
 function settingSql(value: string | null | undefined): string | undefined {
    const name = snowflakeSettingName(value);
-   return name === undefined || name.startsWith("raw:")
-      ? undefined
-      : nameSql(name);
+   return typeof name === "string" ? nameSql(name) : undefined;
 }
 
 /** A catalog name as SQL: bare when it reads back as itself, quoted otherwise. */

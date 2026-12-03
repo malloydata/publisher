@@ -8,18 +8,18 @@
  * every session it hands out), every statement on that one session.
  *
  * Each statement goes to snowflake-sdk directly (`conn.execute`), not
- * through the executor's `_execute`, for three things that path does not
- * give:
+ * through the executor's `_execute`, for what that path does not give:
  *
  *  - **One statement only.** Each carries `MULTI_STATEMENT_COUNT = 1` as a
  *    statement parameter, which wins over a session's or an account's
  *    setting: text that smuggles a second statement after a `;` is refused
  *    by Snowflake, never run.
- *  - **Its own query id**, so `DESCRIBE RESULT` names the statement it
- *    describes, never "the last query".
  *  - **Describe only.** The driver's `describeOnly` compiles a statement
- *    and returns its result's shape without running it
- *    ({@link describeSnowflakeColumns} tries it first).
+ *    and returns its result's row type without running it: the only way
+ *    the caller's text reaches Snowflake.
+ *  - **A backstop.** A statement cancelled at its time that does not
+ *    confirm within {@link CANCEL_GRACE_MS} rejects anyway, so `pool.use`
+ *    destroys its session.
  *  - **Its own time.** Each is cancelled at what remains of the describe's
  *    deadline, and none is issued once it has passed.
  *
@@ -41,6 +41,21 @@ import type {
    SnowflakeStatementResult,
 } from "./snowflake_describe";
 
+/** A column of a snowflake-sdk result's row type. */
+interface SdkColumn {
+   getName(): string;
+   getType(): string;
+   getPrecision(): number | null | undefined;
+   getScale(): number | null | undefined;
+}
+
+/**
+ * How long a cancelled statement may take to confirm before it is given up
+ * on: then it rejects, so the pool destroys its session even when
+ * Snowflake never answers the cancel.
+ */
+export const CANCEL_GRACE_MS = 2_000;
+
 /** The part of a snowflake-sdk connection a describe uses. */
 interface SdkConnection {
    execute(options: {
@@ -50,7 +65,11 @@ interface SdkConnection {
       parameters?: Record<string, unknown>;
       complete: (
          err: Error | undefined,
-         stmt: { getQueryId(): string; cancel(cb?: () => void): void },
+         stmt: {
+            getQueryId(): string;
+            getColumns?(): SdkColumn[] | undefined;
+            cancel(cb?: () => void): void;
+         },
          rows: Record<string, unknown>[] | undefined,
       ) => void;
    }): { cancel(cb?: () => void): void };
@@ -95,29 +114,61 @@ export function executeOne(
    binds: readonly string[] | undefined,
    timeoutMs: number,
    describeOnly = false,
+   graceMs = CANCEL_GRACE_MS,
 ): Promise<SnowflakeStatementResult> {
    return new Promise((resolve, reject) => {
       // The timer is set once execute returns; a statement that completed
       // before then (synchronously) needs none.
-      const timer: { id?: ReturnType<typeof setTimeout>; done?: true } = {};
+      const timer: {
+         id?: ReturnType<typeof setTimeout>;
+         backstop?: ReturnType<typeof setTimeout>;
+         done?: true;
+      } = {};
       const statement = conn.execute({
          sqlText: sql,
          ...(binds !== undefined ? { binds } : {}),
          ...(describeOnly ? { describeOnly: true } : {}),
          parameters: { MULTI_STATEMENT_COUNT: 1 },
          complete: (err, stmt, rows) => {
+            if (timer.done) return;
             timer.done = true;
             clearTimeout(timer.id);
+            clearTimeout(timer.backstop);
             if (err) {
                reject(err);
-            } else {
-               resolve({ rows: rows ?? [], queryId: stmt.getQueryId() });
+               return;
             }
+            const columns = describeOnly
+               ? (stmt.getColumns?.() ?? []).map((c) => ({
+                    name: c.getName(),
+                    type: c.getType(),
+                    precision: c.getPrecision(),
+                    scale: c.getScale(),
+                 }))
+               : undefined;
+            resolve({
+               rows: rows ?? [],
+               queryId: stmt.getQueryId(),
+               ...(columns !== undefined ? { columns } : {}),
+            });
          },
       });
       if (!timer.done) {
          timer.id = setTimeout(
-            () => statement.cancel(),
+            () => {
+               statement.cancel();
+               // A cancel Snowflake never confirms still ends the statement
+               // here, so the session is destroyed rather than held.
+               timer.backstop = setTimeout(() => {
+                  if (timer.done) return;
+                  timer.done = true;
+                  reject(
+                     new Error(
+                        `the statement did not confirm its cancel within ${graceMs} ms`,
+                     ),
+                  );
+               }, graceMs);
+            },
             Math.max(1, timeoutMs),
          );
       }
