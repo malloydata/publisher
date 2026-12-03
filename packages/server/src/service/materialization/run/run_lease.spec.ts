@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
+import { MaterializationRepository } from "../../../storage/duckdb/MaterializationRepository";
 import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
 import {
    createRunLeasePolicy,
@@ -141,6 +142,31 @@ describe("stopping a run stuck in an await that ignores its abort", () => {
       );
       // Its watchdog went with it.
       expect(timers.timeouts.size).toBe(0);
+   });
+});
+
+describe("the expiry sweep after a stalled event loop", () => {
+   it("leaves a run this process still runs, and fails an untracked run of the same owner", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const tracked = await repository.createMaterialization(ENV_ID, "tracked");
+      lifecycle.runInBackground(tracked.id, () => new Promise<void>(() => {}));
+      // Same owner string, but no lifecycle here runs it.
+      const orphan = await repository.createMaterialization(ENV_ID, "orphan");
+      expect(orphan.leaseOwner).toBe(tracked.leaseOwner);
+
+      // The loop stalled past the lease validity: the heartbeat has not fired.
+      clock.ms += 10 * 60_000;
+      const policy = createRunLeasePolicy({ now: () => clock.ms });
+      const failed = await new MaterializationRepository(
+         db,
+         policy,
+      ).failExpired("expired");
+
+      expect(failed.map((m) => m.id)).toEqual([orphan.id]);
+      expect(
+         (await repository.getMaterializationById(tracked.id))?.status,
+      ).toBe("PENDING");
    });
 });
 

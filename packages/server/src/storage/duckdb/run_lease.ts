@@ -97,3 +97,12 @@ export function isAbandonedAtOpen(
    if (owner.pid === policy.pid) return owner.bootId !== policy.bootId;
    return !policy.isPidAlive(owner.pid);
 }
+
+/**
+ * The runs a lifecycle in this process is running, by id. Such a run is kept
+ * alive by its own heartbeat and settled by its stop, so the expiry sweep
+ * leaves it alone: after a long event-loop stall the sweep's timer can fire
+ * before the heartbeat's, and failing a live run then would be a mistake.
+ * Lease expiry is for runs whose owner is gone or that nothing here tracks.
+ */
+export const trackedRunIds: Set<string> = new Set();

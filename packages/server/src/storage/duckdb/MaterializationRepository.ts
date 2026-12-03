@@ -16,6 +16,7 @@ import {
    isAbandonedAtOpen,
    ownerOf,
    RunLeasePolicy,
+   trackedRunIds,
 } from "./run_lease";
 
 const TERMINAL_STATUSES: ReadonlySet<MaterializationStatus> = new Set([
@@ -302,7 +303,12 @@ export class MaterializationRepository {
       );
       const now = this.lease.now();
       const ids = active
-         .filter((row) => leaseOf(row).leaseExpiresAt!.getTime() < now)
+         .filter(
+            (row) =>
+               leaseOf(row).leaseExpiresAt!.getTime() < now &&
+               // Alive here: its heartbeat and its stop settle it.
+               !trackedRunIds.has(row.id as string),
+         )
          .map((row) => row.id as string);
       return this.failRuns(ids, error);
    }

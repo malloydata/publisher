@@ -33,6 +33,7 @@ import { VALID_TRANSITIONS } from "./run_status";
 import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
 import {
+   trackedRunIds,
    LEASE_RENEW_INTERVAL_MS,
    LEASE_VALIDITY_MS,
 } from "../../../storage/duckdb/run_lease";
@@ -370,6 +371,7 @@ export class RunLifecycle {
    ): void {
       const abortController = new AbortController();
       this.runningAbortControllers.set(id, abortController);
+      trackedRunIds.add(id);
       const endHeartbeat = this.heartbeat(id, abortController);
 
       const settled = run(abortController.signal)
@@ -503,6 +505,7 @@ export class RunLifecycle {
          })
          .finally(() => {
             endHeartbeat();
+            trackedRunIds.delete(id);
             this.stopWatches.get(id)?.();
             this.stopWatches.delete(id);
             this.runningAbortControllers.delete(id);
