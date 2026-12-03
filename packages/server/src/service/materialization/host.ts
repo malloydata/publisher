@@ -333,6 +333,7 @@ export type RunStore = Pick<
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
+   | "listRunHistory"
    | "listVersionsByEnvironment"
    | "updateMaterialization"
    | "updateMaterializationFrom"

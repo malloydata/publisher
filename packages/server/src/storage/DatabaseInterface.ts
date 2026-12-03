@@ -225,6 +225,23 @@ export interface ResourceRepository {
       packageName: string,
       options?: MaterializationListOptions,
    ): Promise<Materialization[]>;
+   /**
+    * A slot's whole run history, newest first, for the callers that fold it
+    * (what a package serves, what a run owns, what a reclaim may drop). Kept
+    * in memory until a write that can change it, so a burst of loads, commits
+    * and scans reads the store once. `version` and `includeUnversioned` narrow
+    * it as in {@link listMaterializations}; there is no page. A store that
+    * keeps no such copy omits it, and callers read the whole list instead (see
+    * `readRunHistory`).
+    */
+   listRunHistory?(
+      environmentId: string,
+      packageName: string,
+      options?: Pick<
+         MaterializationListOptions,
+         "version" | "includeUnversioned"
+      >,
+   ): Promise<Materialization[]>;
    /** Every run of an environment, across its packages, newest first. */
    listEnvironmentMaterializations(
       environmentId: string,

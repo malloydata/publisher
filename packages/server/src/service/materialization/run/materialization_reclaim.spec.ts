@@ -11,6 +11,7 @@ import { PackageController } from "../../../controller/package.controller";
 import { VersionController } from "../../../controller/version.controller";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
+import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import {
    failInterruptedMaterializations,
@@ -264,6 +265,9 @@ describe("reclaiming an archived version's tables", () => {
 
    /** A restart: a fresh Environment and service over the same store. */
    async function restart(): Promise<void> {
+      // A new process opens its own store object, with no history kept: the
+      // one this test wrote around (raw SQL, the startup sweep) is not reused.
+      repo = createDuckDBRepository(db);
       env = await newEnvironment();
       service = newService(env);
    }

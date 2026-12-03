@@ -13,6 +13,7 @@ import {
    isLegacyFailedEntry,
    type ManifestEntry,
 } from "../materialization/domain/types";
+import { readRunHistory } from "./run_history";
 
 /**
  * Who owns the tables a published version's materializations build, decided
@@ -277,14 +278,18 @@ export function tableIdentity(physicalTableName: string): string {
  * A check that found its key repeated stays bound: it only ever declines.
  */
 export function storageBindingResolverFor(
-   repository: Pick<ResourceRepository, "listMaterializations">,
+   repository: Pick<
+      ResourceRepository,
+      "listMaterializations" | "listRunHistory"
+   >,
    environmentId: string,
 ): (
    packageName: string,
    reader: ServingReader,
 ) => Promise<Record<string, ManifestEntry>> {
    return async (packageName, reader) => {
-      const runs = await repository.listMaterializations(
+      const runs = await readRunHistory(
+         repository,
          environmentId,
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,

@@ -25,6 +25,30 @@ export function parseNonNegativeIntParam(value: unknown): number | undefined {
    return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
+/** Outcome of {@link parseLimitParam}: a page size (or none asked), or a refusal. */
+export type LimitParam =
+   | { ok: true; value: number | undefined }
+   | { ok: false };
+
+/**
+ * Parse a list's `limit` query param, an integer of at least 1 as the API
+ * spec declares it. Absent, or an empty string (a client that serializes an absent value that way), is `{ ok: true, value: undefined }`; anything else
+ * that is not a whole number from 1 up (`abc`, `0`, `-1`, `1.5`, a repeated
+ * param) is `{ ok: false }` for the caller to answer 400. Refused rather than
+ * read as unset: `?limit=abc` read as unset answers with every run, the
+ * unbounded read a limit exists to prevent.
+ */
+export function parseLimitParam(value: unknown): LimitParam {
+   if (value === undefined || value === null || value === "") {
+      return { ok: true, value: undefined };
+   }
+   if (typeof value !== "string" || !/^\d+$/.test(value)) return { ok: false };
+   const parsed = Number(value);
+   return Number.isSafeInteger(parsed) && parsed >= 1
+      ? { ok: true, value: parsed }
+      : { ok: false };
+}
+
 /** Outcome of {@link parseBooleanParam}: a usable boolean, or a refusal. */
 export type BooleanParam = { ok: true; value: boolean } | { ok: false };
 

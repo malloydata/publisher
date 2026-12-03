@@ -28,6 +28,7 @@ import { BuildInstruction } from "../domain/types";
 import { isActiveRun } from "./run_status";
 import { KeyedLock } from "./keyed_lock";
 import { assertNoOwnedNameHeld } from "./table_ownership";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * Which tables an active run of a package writes, so two runs never write one
@@ -73,7 +74,8 @@ export class TableClaims {
       if (wanted.size === 0) return;
       // Read under the table lock, never from a run's snapshot: what other
       // runs claim is what changes between a run's start and its claim.
-      const runs = await this.repository().listMaterializations(
+      const runs = await readRunHistory(
+         this.repository(),
          environmentId,
          packageName,
       );
@@ -183,7 +185,8 @@ export class TableClaims {
          addresses.add(i.sourceEntityId);
          rebuilt.set(table, addresses);
       }
-      for (const m of await this.repository().listMaterializations(
+      for (const m of await readRunHistory(
+         this.repository(),
          environmentId,
          packageName,
       )) {
@@ -254,7 +257,8 @@ export class TableClaims {
    ): Promise<void> {
       if (tables.length === 0) return;
       await this.withTableLock(environmentId, packageName, async () => {
-         for (const m of await this.repository().listMaterializations(
+         for (const m of await readRunHistory(
+            this.repository(),
             environmentId,
             packageName,
          )) {

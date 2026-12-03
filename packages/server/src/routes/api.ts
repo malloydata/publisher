@@ -17,6 +17,7 @@ import type { AppServices } from "../app_services";
 import { accessIdentityOf } from "../service/access_record";
 import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
 import { BadRequestError, ServiceUnavailableError } from "../errors";
+import { listLimitOf } from "../list_limit";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
 import { logger, redactSensitive } from "../logger";
 import {
@@ -986,7 +987,7 @@ function registerMaterializationRoutes(
             req.params.environmentName,
             req.params.packageName,
             {
-               limit: parseNonNegativeIntParam(req.query.limit),
+               limit: listLimitOf(req.query),
                offset: parseNonNegativeIntParam(req.query.offset),
                versionId: versionRefOf(req),
             },
