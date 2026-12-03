@@ -194,6 +194,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
       }) === true,
+   "authorize.bypassSecretPrevious": () =>
+      readBypassAuthorize({
+         headers: { [BYPASS_AUTHORIZE_HEADER]: "old" },
+      }) === true,
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
       settings.get("logging.responseBodiesEnabled"),
