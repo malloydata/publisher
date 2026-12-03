@@ -1,6 +1,6 @@
 {
   "name": "@malloy-publisher/cli",
-  "version": "0.18.10",
+  "version": "0.0.0-dev",
   "description": "Command-line interface for Malloy Publisher: manage environments, packages, connections and materializations.",
   "license": "MIT",
   "type": "module",
