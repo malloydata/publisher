@@ -66,6 +66,7 @@ import {
    refuseInlinedUpstreams,
    strictMissSourceId,
    upstreamEntryIsCurrent,
+   refuseUnprovenUpstreams,
    upstreamReuseFromManifest,
    wrongTierDetail,
 } from "./build_upstreams";
@@ -897,6 +898,14 @@ export async function buildSource(
       ...(rollup ? { rollup } : {}),
       site: environment,
    });
+   // An upstream whose entry does not prove it was built on this source's
+   // connection is never read: the build is refused, typed, for the host.
+   refuseUnprovenUpstreams(
+      persistSource.name,
+      reach.reached.persisted,
+      builtEntries,
+      planFacts,
+   );
    const rendered = reportingDrift(environment, () =>
       renderBuildSQL(
          persistSource,

@@ -1926,6 +1926,26 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(false),
       },
    ],
+   "authorize.bypassSecretPrevious": [
+      {
+         name: "unset: only the current secret is accepted",
+         env: { PUBLISHER_AUTHORIZE_BYPASS_SECRET: "new" },
+         expect: value(false),
+      },
+      {
+         name: "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
+         env: {
+            PUBLISHER_AUTHORIZE_BYPASS_SECRET: "new",
+            PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS: "old",
+         },
+         expect: value(true),
+      },
+      {
+         name: "ignored while the current secret is unset",
+         env: { PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS: "old" },
+         expect: value(false),
+      },
+   ],
    "logging.level": [
       { name: "unset", expect: value("debug") },
       { name: "LOG_LEVEL", env: { LOG_LEVEL: "info" }, expect: value("info") },

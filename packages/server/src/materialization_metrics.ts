@@ -454,7 +454,9 @@ const servedCopyBindCounter = lazyCounter(
       "for a source), reason ('none' when bound, else why: " +
       "'build_plan_unavailable' when the package's build plan failed to " +
       "compute, so every database source reverts to live; 'refused'; " +
-      "'missing_table'; 'unquotable_name'). The served copy's own outcomes " +
+      "'missing_table'; 'unquotable_name'; 'connection_mismatch' when the " +
+      "table was built on another connection than its sources read). The " +
+      "served copy's own outcomes " +
       "are publisher_served_copy_outcome_total.",
 );
 const servedCopyOutcomeCounter = lazyCounter(
@@ -1165,7 +1167,8 @@ const planOmittedCounter = lazyCounter(
       "'unkeyable'|'eligibility_check_failed'|'projection_failed'|" +
       "'rollup_companion_failed'|'rollup_companion_blanking_failed'|" +
       "'materialize_companion_failed'|'persisted_view_companion_failed'|" +
-      "'persist_companion_failed', else 'other').",
+      "'persist_companion_failed'|'address_shared_across_connections'|" +
+      "'upstream_address_shared_across_connections', else 'other').",
 );
 const planFindingsCounter = lazyCounter(
    "publisher_materialization_plan_findings_total",

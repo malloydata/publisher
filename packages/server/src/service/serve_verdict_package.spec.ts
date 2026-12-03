@@ -356,6 +356,7 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          database: {
             [orders!.sourceEntityId]: {
                tableName: "orders_t",
+               connectionName: "duckdb",
                contract: contractFor(),
             },
          },
