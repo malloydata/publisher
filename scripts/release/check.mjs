@@ -53,6 +53,12 @@ export function checkPullRequest({ title, changesets = [] }) {
         problems.push(
           `${path} is "major", which would make Publisher 1.0.0. A breaking change is "minor" while Publisher is pre-1.0.`,
         );
+      } else if (level === "minor" && parsed && !parsed.breaking) {
+        // Changesets' own tool calls minor a feature; here it is a breaking
+        // release, which a ^0.N range never takes.
+        problems.push(
+          `${path} is "minor", which here means breaking: a feature or a fix is "patch". If the change is breaking, add ! to the title.`,
+        );
       } else if (level !== "patch" && level !== "minor") {
         problems.push(
           `${path} has level "${level}"; use patch, or minor for a breaking change.`,

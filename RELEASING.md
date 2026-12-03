@@ -174,8 +174,9 @@ lists the schemas that own a table or a view. See
 - **The packages it names are added to the ones its paths imply.** A change whose code is in the
   server but whose effect is in the Console can name `@malloy-publisher/sdk` too. A changeset that
   names several packages still appears once in the notes.
-- **The level is `patch`**, or `minor` for a breaking change. `major` would make 1.0.0, so the
-  `Release` check refuses it.
+- **The level is `patch`**, or `minor` for a breaking change. A feature is a `patch` too, although
+  the Changesets tool calls `minor` a feature: the `Release` check refuses `minor` unless the title
+  carries `!`, and `major`, which would make 1.0.0.
 - **A breaking change must carry one.** The note is the migration step, and the `Release` check
   refuses a `!` title without a changeset.
 
