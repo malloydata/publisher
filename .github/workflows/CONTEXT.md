@@ -254,10 +254,10 @@ it is the merge base and not the tag.
 
   | Event | Jobs |
   |---|---|
-  | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
+  | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`0 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
-  | hourly | `docker-canary-plan`, `docker-canary` |
-  | `workflow_dispatch` | `release` (the scheduled chain, now), `docker-canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only once npm's names the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -317,9 +317,9 @@ gate run's completion (`workflow_run` on `Release gates`), changes only the trig
 the scheduled image job are outside it, and so are `main`'s gates, which run in
 `release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
 
-**A job that installs dependencies holds no App token.** `canary` and `stage-npm` run `bun install`
-and the build: the canary publishes through npm's trusted publishing alone, and `stage-npm` only
-produces files; the PR comments, tags,
+**A job that installs dependencies holds no key.** `canary-build` and `stage-npm` run `bun install`
+and the build, and only produce files: no App token, and no `id-token`, so no dependency can publish
+or move a dist-tag. `canary-npm` and `publish-npm` publish those files and install nothing; the PR comments, tags,
 GitHub Release and marks are written by jobs that check out the scripts and run nothing else. Each
 App token is minted with only the permissions its job needs (`permission-*` inputs of
 `create-github-app-token`).
@@ -385,10 +385,10 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 - **A floating name only moves forward,** except when `set-latest` moves it, on purpose. Canary runs do not wait for one another, and a release can
   be re-run after a newer one, so `publish-npm.mjs --forward-only` reads where the dist-tag points
   right before publishing, and publishes an older version under the `build` dist-tag instead. Two
-  runs racing through that check can leave `canary` one prerelease behind until the next push. The
+  runs racing through that check can leave `canary` one prerelease behind until the next hour. The
   Docker `latest` and `0.N` tags and GitHub's latest release follow `forward.mjs`: only a version
-  newer than every `v` tag moves them. The Docker canary runs one at a time instead
-  (`concurrency`, never cancelled).
+  newer than every `v` tag moves them. The image's `canary` follows npm's: `canary-image-tag` moves it
+  only when npm's `canary` names the image's version.
 - **The tag exists before npm has the version.** The published server fetches its bundled examples
   at its own tag, so `tag` runs before `publish-npm`. That is why staging comes first: once the tag
   claims a version, only the registries and GitHub can fail the release.
@@ -403,9 +403,10 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 ### Docker image signing
 
 `docker-image.yml`'s `merge` job pushes the manifest list under a staging tag (`stage-<version>` for
-a release, the exact version for a canary), signs it with cosign, keyless, and verifies the signature.
-Only then does any other tag name it: the caller's `tags` (`canary`), or for a release the
-`publish-docker` job after the release is tagged. `tag-image.sh` reads each tag back and fails if it
+a release, `stage-canary` for a canary), signs it with cosign, keyless, and verifies the signature.
+Only then does any other tag name it: the caller's `tags` (a canary's exact version), then
+`canary-image-tag` (`canary`), or for a release the `publish-docker` job after the release is
+tagged. `tag-image.sh` reads each tag back and fails if it
 names any other digest. Things that are not obvious from the YAML:
 
 - **The digest comes from `imagetools create --metadata-file`, not from a tag.** A signature binds to
@@ -417,7 +418,7 @@ names any other digest. Things that are not obvious from the YAML:
   Renaming or moving `docker-image.yml` changes that identity and breaks every consumer pinned to
   it; treat the filename as a public contract.
 - **`id-token: write` has to be granted twice.** The `merge` job requests it, and `release.yml`'s
-  `publish-docker` and `docker-canary` jobs must grant it, since a called workflow cannot hold more
+  `stage-docker` and `canary-image` jobs must grant it, since a called workflow cannot hold more
   than its caller grants. Dropping it from a caller fails that job before any step starts.
 - **One signature covers the attestations.** The manifest list references each platform image and
   its BuildKit SBOM and provenance attestation manifests by digest, so signing the list binds all of

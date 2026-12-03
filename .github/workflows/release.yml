@@ -7,9 +7,9 @@
 # to make one. A commit collects marks (commit statuses,
 # scripts/release/statuses.mjs) on its way:
 #
-#   push to main      the npm canary of the push (publisher/canary), a status
-#                     comment on every PR the push carries, and the "Next
-#                     release" issue rewritten. The gates (macOS and Windows,
+#   push to main      a status comment on every PR the push carries (the next
+#                     canary has it), and the "Next release" issue rewritten.
+#                     The gates (macOS and Windows,
 #                     the main-thread check) run on main as it moves, from
 #                     release-gates.yml, and mark each commit they test
 #                     (publisher/cross-platform, publisher/main-thread)
@@ -20,7 +20,9 @@
 #                     Docker (publisher/docker) and its GitHub Release
 #                     (publisher/release). The schedule below is the one
 #                     place the cadence is set; nothing else assumes it
-#   hourly            the canary Docker image of main's head, when main moved
+#   hourly            the canary, when main moved: main's head to npm under
+#                     `canary` and as the Docker image, under one version
+#                     (publisher/canary), and the comment on every PR in it
 #
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
 # over, and the release takes the newest commit that passed. A release that
@@ -30,8 +32,8 @@
 #
 # Publishing to npm is trusted publishing (OIDC) from this file, so every
 # package's npm trusted publisher names release.yml and the `release`
-# environment, with dist-tags allowed for the set-latest task. The release App's key and
-# the Docker Hub token are secrets of the `release` environment. The CI evidence
+# environment, with dist-tags allowed for the set-latest task. The release
+# App's key and the Docker Hub token are secrets of the `release` environment. The CI evidence
 # App's key, the only identity whose marks count, is the `ci-evidence`
 # environment's, and the jobs that post marks hold nothing else. Both
 # environments admit only main. Every publish step skips what already exists,
@@ -55,8 +57,12 @@ on:
         # up on the tagged, unfinished release `tag` names. set-latest: point
         # the latest names at the finished release `tag` names, after a bad
         # release (set-latest.mjs).
-        options: [release, docker-canary, abandon, set-latest]
+        options: [release, canary, abandon, set-latest]
         default: release
+      skip_gates:
+        description: "release only, break-glass: release main's newest commit without its gate marks (repo admins only)"
+        type: boolean
+        default: false
       tag:
         description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
         type: string
@@ -96,7 +102,6 @@ jobs:
     outputs:
       task: ${{ steps.route.outputs.task }}
       release: ${{ steps.route.outputs.release }}
-      prs: ${{ steps.route.outputs.prs }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,23 +112,16 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
-          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           task=""
           case "$EVENT" in
             push)
-              task=canary
-              # The merge queue may land several PRs in one push.
-              prs="$(node --input-type=module -e '
-                import { prsInPush } from "./scripts/release/git.mjs";
-                console.log(prsInPush(process.argv[1], "HEAD").join(","));
-              ' "$BEFORE")"
-              echo "prs=$prs" >> "$GITHUB_OUTPUT"
+              task=push
               ;;
             schedule)
               case "$SCHEDULE" in
-                "7 * * * *") task=docker-canary ;;
+                "7 * * * *") task=canary ;;
                 "0 7 * * *") task=release ;;
               esac
               ;;
@@ -140,89 +138,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "::notice title=Release::$EVENT -> $task"
 
-  canary:
-    name: Canary
+  # A push: its PRs' comments say the next canary has them. The canary itself
+  # is hourly (below), so the npm canary and the image share one version.
+  push-comment:
+    name: Canary comment (queued)
     needs: route
-    if: needs.route.outputs.task == 'canary'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment: release
-    # Installs and builds, so it holds no App token: npm publishing is
-    # trusted publishing (OIDC), and the PR comments are posted by jobs of
-    # their own.
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      shipped: ${{ steps.versions.outputs.shipped }}
-      name: ${{ steps.versions.outputs.name }}
-      version: ${{ steps.versions.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Prerelease versions
-        id: versions
-        run: |
-          set -euo pipefail
-          plan="$(node scripts/release/prerelease-versions.mjs)"
-          echo "$plan" | jq .
-          echo "plan=$plan" >> "$GITHUB_OUTPUT"
-          if [ "$(jq '.publish | length' <<<"$plan")" = "0" ]; then
-            echo "shipped=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "shipped=true" >> "$GITHUB_OUTPUT"
-            # The package the comment names: the server when it is published.
-            name="$(jq -r 'if (.publish | index("@malloy-publisher/server")) then "@malloy-publisher/server" else .publish[0] end' <<<"$plan")"
-            echo "name=$name" >> "$GITHUB_OUTPUT"
-            echo "version=$(jq -r --arg n "$name" '.versions[$n]' <<<"$plan")" >> "$GITHUB_OUTPUT"
-            jq -r '.publish[] | sub("^@malloy-publisher/"; "packages/")' <<<"$plan" | sort -u | paste -sd ' ' - > dirs.txt
-          fi
-
-      - uses: oven-sh/setup-bun@v2
-        if: steps.versions.outputs.shipped == 'true'
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-          no-cache: true
-
-      - name: Install dependencies
-        if: steps.versions.outputs.shipped == 'true'
-        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
-
-      # Every package gets a version, published or not: a published canary's
-      # dependency on a workspace package names that package's version.
-      - name: Set the versions
-        if: steps.versions.outputs.shipped == 'true'
-        env:
-          PLAN: ${{ steps.versions.outputs.plan }}
-        run: |
-          set -euo pipefail
-          jq -r '.versions | to_entries[] | "\(.key) \(.value)"' <<<"$PLAN" | while read -r name version; do
-            node scripts/set-version.mjs "$version" "packages/${name#@malloy-publisher/}/package.json" >/dev/null
-          done
-
-      - name: Build and pack
-        if: steps.versions.outputs.shipped == 'true'
-        run: |
-          read -ra dirs < dirs.txt
-          scripts/release/build-packages.sh "${dirs[@]}"
-          node scripts/release/pack-npm.mjs --out canary-npm "${dirs[@]}"
-
-      - name: Publish the canary
-        if: steps.versions.outputs.shipped == 'true'
-        run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
-
-  canary-building:
-    name: Canary comment (building)
-    needs: route
-    if: needs.route.outputs.task == 'canary' && needs.route.outputs.prs != ''
+    if: needs.route.outputs.task == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: release
@@ -238,20 +159,205 @@ jobs:
           permission-pull-requests: write
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
       - env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          PRS: ${{ needs.route.outputs.prs }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node scripts/release/status-comment.mjs building --prs "$PRS" --run-url "$RUN_URL"
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          eval "$(node scripts/release/canary.mjs push --before "$BEFORE")"
+          node scripts/release/status-comment.mjs queued --prs "$queued"
+          node scripts/release/status-comment.mjs not-shipped --prs "$not_shipped"
+
+  # The canary, hourly when main has moved: the newest commit's packages to
+  # npm under `canary`, and its image, both under one version. Planned with no
+  # key, built with no key, published by a job that installs nothing, as a
+  # release is.
+  canary-plan:
+    name: Canary plan
+    needs: route
+    if: needs.route.outputs.task == 'canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      versions: ${{ steps.plan.outputs.versions }}
+      dirs: ${{ steps.plan.outputs.dirs }}
+      npm: ${{ steps.plan.outputs.npm }}
+      prs: ${{ steps.plan.outputs.prs }}
+      server_version: ${{ steps.image.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - id: plan
+        run: node scripts/release/canary.mjs plan
+      # The image is built when the server ships something new and its
+      # version is not on Docker Hub yet. A registry error is not "not there":
+      # it fails the run instead of building an image that may exist.
+      - id: image
+        env:
+          VERSION: ${{ steps.plan.outputs.server_version }}
+        run: |
+          set -euo pipefail
+          [ -n "$VERSION" ] || exit 0
+          status=0
+          scripts/release/image-exists.sh "${DOCKER_IMAGE}:${VERSION}" || status=$?
+          case "$status" in
+            0) echo "::notice title=Canary image::${VERSION} is already on Docker Hub" ;;
+            1) echo "version=$VERSION" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+  canary-build:
+    name: Canary build
+    needs: canary-plan
+    if: needs.canary-plan.outputs.npm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Installs and builds, so it holds no key and cannot publish.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.canary-plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
+      # Every package gets a version, published or not: a published canary's
+      # dependency on a workspace package names that package's version.
+      - name: Set the versions
+        env:
+          VERSIONS: ${{ needs.canary-plan.outputs.versions }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$VERSIONS" | while read -r name version; do
+            node scripts/set-version.mjs "$version" "packages/${name#@malloy-publisher/}/package.json" >/dev/null
+          done
+      - name: Build and pack
+        env:
+          DIRS: ${{ needs.canary-plan.outputs.dirs }}
+        run: |
+          set -euo pipefail
+          read -ra dirs <<<"$DIRS"
+          scripts/release/build-packages.sh "${dirs[@]}"
+          node scripts/release/pack-npm.mjs --out canary-npm "${dirs[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canary-npm
+          path: canary-npm/
+          if-no-files-found: error
+
+  canary-npm:
+    name: Canary to npm
+    needs: [canary-plan, canary-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    # Publishes the built tarballs and installs nothing, through npm's trusted
+    # publishing (OIDC). `canary` only moves forward (--forward-only).
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: canary-npm
+          path: canary-npm
+      - run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
+
+  canary-image:
+    name: Canary image
+    needs: canary-plan
+    if: needs.canary-plan.outputs.server_version != ''
+    # One at a time, in order; the `canary` tag moves in canary-image-tag.
+    concurrency:
+      group: release-docker-canary
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/docker-image.yml
+    secrets: inherit
+    # Staged under one rolling tag (canaries build one at a time); the exact
+    # version names it only once it is signed, so an unsigned canary leaves its
+    # version untagged, and the next hour builds it again.
+    with:
+      current_version: ${{ needs.canary-plan.outputs.server_version }}
+      ref: ${{ needs.canary-plan.outputs.sha }}
+      stage_tag: stage-canary
+      tags: ${{ needs.canary-plan.outputs.server_version }}
+
+  # The image's `canary` follows npm's: it moves to this version only when npm's
+  # `canary` names it, which only moves forward, so a late or re-run canary
+  # never takes the tag back.
+  canary-image-tag:
+    name: Canary image tag
+    needs: [canary-plan, canary-npm, canary-image]
+    if: >-
+      !cancelled() && needs.canary-image.result == 'success'
+      && (needs.canary-npm.result == 'success' || needs.canary-npm.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+      - env:
+          VERSION: ${{ needs.canary-plan.outputs.server_version }}
+          DIGEST: ${{ needs.canary-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          npm_canary="$(npm view @malloy-publisher/server dist-tags.canary)"
+          if [ "$npm_canary" != "$VERSION" ]; then
+            echo "::notice title=Canary image::npm's canary is ${npm_canary}, not ${VERSION}; the image's canary tag stays"
+            exit 0
+          fi
+          scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
+          scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" canary
 
   canary-comment:
     name: Canary comment
-    needs: [route, canary, canary-building]
-    if: ${{ !cancelled() && needs.route.outputs.prs != '' && needs.canary.result != 'skipped' }}
+    needs: [canary-plan, canary-npm]
+    if: ${{ !cancelled() && needs.canary-plan.outputs.prs != '' && needs.canary-npm.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: release
@@ -271,30 +377,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Comment on every PR in the push
+      - name: Comment on every PR in the canary
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          PRS: ${{ needs.route.outputs.prs }}
+          PRS: ${{ needs.canary-plan.outputs.prs }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULT: ${{ needs.canary.result }}
-          SHIPPED: ${{ needs.canary.outputs.shipped }}
-          NAME: ${{ needs.canary.outputs.name }}
-          VERSION: ${{ needs.canary.outputs.version }}
+          RESULT: ${{ needs.canary-npm.result }}
+          VERSIONS: ${{ needs.canary-plan.outputs.versions }}
         run: |
           set -euo pipefail
           if [ "$RESULT" != "success" ]; then
             node scripts/release/status-comment.mjs failed --prs "$PRS" --run-url "$RUN_URL"
-          elif [ "$SHIPPED" != "true" ]; then
-            node scripts/release/status-comment.mjs not-shipped --prs "$PRS"
           else
             node scripts/release/status-comment.mjs published --prs "$PRS" \
-              --package "$NAME" --version "$VERSION"
+              --package @malloy-publisher/server \
+              --version "$(jq -r '.["@malloy-publisher/server"]' <<<"$VERSIONS")"
           fi
 
   mark-canary:
     name: Mark the canary
-    needs: canary
-    if: ${{ !cancelled() && needs.canary.result != 'skipped' }}
+    needs: [canary-plan, canary-npm]
+    if: ${{ !cancelled() && needs.canary-npm.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: ci-evidence
@@ -317,28 +420,26 @@ jobs:
       - name: Mark the commit
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          RESULT: ${{ needs.canary.result }}
-          SHIPPED: ${{ needs.canary.outputs.shipped }}
-          NAME: ${{ needs.canary.outputs.name }}
-          VERSION: ${{ needs.canary.outputs.version }}
+          SHA: ${{ needs.canary-plan.outputs.sha }}
+          RESULT: ${{ needs.canary-npm.result }}
+          VERSIONS: ${{ needs.canary-plan.outputs.versions }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           if [ "$RESULT" != "success" ]; then
-            node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context publisher/canary \
+            node scripts/release/statuses.mjs set --sha "$SHA" --context publisher/canary \
               --state failure --description "the canary did not publish" --url "$RUN_URL"
-          elif [ "$SHIPPED" = "true" ]; then
-            node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context publisher/canary \
-              --state success --description "$NAME@$VERSION" \
-              --url "https://www.npmjs.com/package/$NAME/v/$VERSION"
           else
-            echo "The push ships nothing, so there is no canary to mark."
+            version="$(jq -r '.["@malloy-publisher/server"]' <<<"$VERSIONS")"
+            node scripts/release/statuses.mjs set --sha "$SHA" --context publisher/canary \
+              --state success --description "@malloy-publisher/server@$version" \
+              --url "https://www.npmjs.com/package/@malloy-publisher/server/v/$version"
           fi
 
   preview:
     name: Next release issue
     needs: route
-    if: needs.route.outputs.task == 'canary'
+    if: needs.route.outputs.task == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Only main's newest state matters to the issue.
@@ -390,6 +491,7 @@ jobs:
       statuses: read
     outputs:
       action: ${{ steps.plan.outputs.action }}
+      skipped_gates: ${{ steps.plan.outputs.skipped_gates }}
       sha: ${{ steps.plan.outputs.sha }}
       primary: ${{ steps.plan.outputs.primary }}
       publisher_version: ${{ steps.plan.outputs.publisher_version }}
@@ -433,6 +535,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           HELD: ${{ steps.hold.outputs.held }}
+          SKIP_GATES: ${{ inputs.skip_gates }}
         run: |
           set -euo pipefail
           case "$HELD" in
@@ -447,8 +550,18 @@ jobs:
               exit 1
               ;;
           esac
+          skip=()
+          if [ "$SKIP_GATES" = "true" ]; then
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "::error title=Release::skip_gates is for repository admins; $GITHUB_ACTOR has $permission"
+              exit 1
+            fi
+            echo "::warning title=Release::skip_gates: releasing without the gate marks, dispatched by $GITHUB_ACTOR"
+            skip=(--skip-gates --actor "$GITHUB_ACTOR")
+          fi
           node scripts/release/release-candidate.mjs \
-            --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm
+            --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "${skip[@]}"
 
       - uses: actions/upload-artifact@v4
         if: steps.plan.outputs.action == 'release' || steps.plan.outputs.action == 'resume'
@@ -635,7 +748,7 @@ jobs:
       # again before tagging. A resumed release is already tagged: a gate re-run
       # since then cannot take its versions back, so it is not asked again.
       - name: The commit carries its gate marks
-        if: needs.plan.outputs.action == 'release'
+        if: needs.plan.outputs.action == 'release' && needs.plan.outputs.skipped_gates != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
@@ -1135,67 +1248,3 @@ jobs:
         run: |
           node scripts/release/preview.mjs hold \
             --reason "Latest was set back to $TAG, so releases are held: the next one would ship the same change again. Merge the fix first."
-
-  docker-canary-plan:
-    name: Canary image plan
-    needs: route
-    if: needs.route.outputs.task == 'docker-canary'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.plan.outputs.version }}
-      sha: ${{ steps.plan.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - id: plan
-        run: |
-          set -euo pipefail
-          version="$(node scripts/release/prerelease-versions.mjs \
-            | jq -r 'if (.publish | index("@malloy-publisher/server")) then .versions["@malloy-publisher/server"] else empty end')"
-          if [ -z "$version" ]; then
-            echo "::notice title=Canary image::main has no unreleased shipped change"
-            exit 0
-          fi
-          # A registry error is not "not there": it fails the run instead of
-          # building and re-tagging an image that may exist.
-          status=0
-          scripts/release/image-exists.sh "${DOCKER_IMAGE}:${version}" || status=$?
-          case "$status" in
-            0) echo "::notice title=Canary image::${version} is already on Docker Hub" ;;
-            1)
-              echo "version=$version" >> "$GITHUB_OUTPUT"
-              echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-              ;;
-            *) exit "$status" ;;
-          esac
-
-  docker-canary:
-    name: Canary image
-    needs: docker-canary-plan
-    if: needs.docker-canary-plan.outputs.version != ''
-    # One at a time, in order, so `canary` only moves forward.
-    concurrency:
-      group: release-docker-canary
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/docker-image.yml
-    secrets: inherit
-    # Staged under one rolling tag (canaries build one at a time); the exact
-    # version and `canary` name it only once it is signed. So an unsigned
-    # canary leaves its version untagged, and the next hour builds it again.
-    with:
-      current_version: ${{ needs.docker-canary-plan.outputs.version }}
-      ref: ${{ needs.docker-canary-plan.outputs.sha }}
-      stage_tag: stage-canary
-      tags: ${{ needs.docker-canary-plan.outputs.version }} canary
