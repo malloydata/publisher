@@ -11,9 +11,10 @@
  *   with its size and SHA-256, so an edited file is another dataset. The
  *   digests are kept in a cache the caller holds per package version, so a
  *   version's files are hashed once.
- * - **A URL** (`https://`, `s3://`, `gs://`, …): the URL alone. What it
- *   served is the build's provenance (its ETag, recorded on the build), not
- *   the address.
+ * - **A URL** (`https://`, `s3://`, `gs://`, …) is refused for now: reading
+ *   one makes the server fetch what the model names, which needs a
+ *   per-connection allowlist with SSRF checks first. (Once allowed, it is
+ *   named by the URL alone, its ETag the build's provenance.)
  * - **A table**: `database.schema.table`, every part named.
  *
  * Refused: an absolute local path, or a relative one that leaves the package
@@ -54,7 +55,6 @@ export type DuckdbReadIdentity =
         /** Every file it matches, by path. */
         readonly files: readonly FileDigest[];
      }
-   | { readonly kind: "url"; readonly url: string }
    | { readonly kind: "table"; readonly table: string };
 
 /** Why a read cannot be identified, and what to name instead. */
@@ -62,6 +62,7 @@ export interface DuckdbReadRefusal {
    readonly refused:
       | "absolute_path"
       | "outside_package"
+      | "url"
       | "no_file"
       | "unqualified_table";
    /** What the read leaves unnamed, for `extract-table-unqualified`. */
@@ -173,7 +174,7 @@ export async function duckdbReadIdentity(
    if (URL_SCHEME.test(tablePath)) {
       return /^file:\/\//i.test(tablePath)
          ? { refused: "absolute_path", part: "path inside the package" }
-         : { kind: "url", url: tablePath };
+         : { refused: "url", part: "path inside the package" };
    }
    if (!namesFile(tablePath)) {
       const parts = tableParts(tablePath);
@@ -260,6 +261,15 @@ export function duckdbReadFinding(
             location,
             message: `${q} reads the file ${tablePath} on ${conn}, outside the package: an extract reads a file by a path inside the package or by a URL`,
             why: "an extract's table name hashes a file by its path in the package and its content, which a file outside the package does not have: the same path can hold other data on another server, or tomorrow",
+            fix: [],
+         };
+      case "url":
+         return {
+            code: "extract-file-outside-package",
+            severity: "error",
+            location,
+            message: `${q} reads the file ${tablePath} on ${conn} by a URL, which an extract cannot read yet: read the file by a path inside the package`,
+            why: "reading a URL makes the server fetch what the model names; that waits on a per-connection allowlist with SSRF checks",
             fix: [],
          };
       case "unqualified_table": {

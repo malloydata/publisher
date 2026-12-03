@@ -24,6 +24,8 @@ interface StandIn {
    tables?: Record<string, unknown>;
    canary?: boolean;
    fail?: boolean;
+   /** The statement type the dry run reports (a script, say). */
+   statementType?: string;
    /** The query's dry run never answers. */
    hang?: boolean;
    /** `tables.get` never answers. */
@@ -46,7 +48,7 @@ function standIn(s: StandIn): Connection {
             metadata: {
                statistics: {
                   query: {
-                     statementType: "SELECT",
+                     statementType: s.statementType ?? "SELECT",
                      referencedTables: (s.referenced ?? []).map((t) => ({
                         projectId: "p",
                         datasetId: "d",
@@ -282,6 +284,19 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
          kind: "equality",
          reason: "compares under the collation und:ci",
       });
+   });
+
+   it("refuses SQL the dry run reads as anything but one SELECT", async () => {
+      for (const statementType of ["SCRIPT", "DELETE", "CREATE_TABLE"]) {
+         const { d } = await kindOf({ fields: [STRING], statementType });
+         expect(d.columns).toEqual([]);
+         expect(d.findings).toEqual([
+            expect.objectContaining({
+               code: "extract-origin-unreachable",
+               message: expect.stringContaining("is not one SELECT"),
+            }),
+         ]);
+      }
    });
 
    it("reports a dry run that fails as an unreachable origin", async () => {

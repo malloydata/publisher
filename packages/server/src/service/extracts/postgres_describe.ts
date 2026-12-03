@@ -3,18 +3,24 @@
 
 /**
  * An extract query's result columns as Postgres types them, read at load
- * with no row read and no object created, so it works for a role without
- * `TEMP` and on a hot standby:
+ * with the query never executed, no row read and no object created, so it
+ * works for a role without `TEMP` and on a hot standby. The caller's SQL is
+ * first checked as one SELECT that only reads ({@link assertOneSelect}),
+ * and is only ever sent as one extended-protocol statement inside a
+ * `READ ONLY` transaction that is rolled back, so no text in it can add a
+ * statement or end the transaction:
  *
- *  - types: a named prepared statement over `SELECT * FROM (<sql>) LIMIT 0`,
- *    whose row description carries each column's type and typmod (Malloy's
+ *  - types: the extended protocol's Parse and Describe of
+ *    `SELECT * FROM (<sql>)`, never Bind or Execute ({@link parseDescribe}):
+ *    the row description carries each column's type and typmod (Malloy's
  *    own types drop the typmod) and, for a plain projection of a table
  *    column, that column's table and number;
  *  - a plain projection is then read from the table's catalog row: its
  *    declared type (a domain, which the wire reports as its base type) and
  *    its collation;
- *  - any other text column's collation is `pg_collation_for` of a scalar
- *    subquery over the column, which has a collation with no row;
+ *  - any other text column's collation is unknown: reading it would mean
+ *    running the query, so the author declares `#(column) compare="exact"`
+ *    on it;
  *  - each type is resolved through domains (`typbasetype`, recursively),
  *    arrays (`typelem`) and composite types (`typrelid`) to its base types.
  *
@@ -57,6 +63,74 @@ export interface PgDescribeSession {
          dataTypeModifier: number;
       }[];
    }>;
+}
+
+/** A column a row description describes. */
+type DescribedField = Awaited<
+   ReturnType<PgDescribeSession["query"]>
+>["fields"][number];
+
+/**
+ * The extended protocol's Parse and Describe of `text`, then Sync: the row
+ * description of the statement, which is never bound or executed. Sent as a
+ * custom query (as `pg-cursor` is), so the client routes the backend's
+ * answers to it. Parse refuses text that holds more than one statement.
+ */
+class ParseDescribe {
+   private fields: DescribedField[] = [];
+   private error: unknown;
+   readonly done: Promise<DescribedField[]>;
+   private settle!: (fields: DescribedField[]) => void;
+   private fail!: (err: unknown) => void;
+
+   constructor(readonly text: string) {
+      this.done = new Promise((resolve, reject) => {
+         this.settle = resolve;
+         this.fail = reject;
+      });
+   }
+
+   submit(connection: {
+      parse(m: { text: string; name: string; types: unknown[] }): void;
+      describe(m: { type: "S"; name: string }): void;
+      sync(): void;
+   }): void {
+      connection.parse({ text: this.text, name: "", types: [] });
+      connection.describe({ type: "S", name: "" });
+      connection.sync();
+   }
+
+   handleRowDescription(msg: { fields: DescribedField[] }): void {
+      this.fields = msg.fields;
+   }
+
+   handleError(err: unknown): void {
+      this.error = err;
+   }
+
+   handleReadyForQuery(): void {
+      if (this.error !== undefined) this.fail(this.error);
+      else this.settle(this.fields);
+   }
+
+   // Nothing else arrives for a Parse and Describe; these are the client's
+   // contract with a custom query.
+   handleDataRow(): void {}
+   handleCommandComplete(): void {}
+   handleEmptyQuery(): void {}
+   handlePortalSuspended(): void {}
+   handleCopyInResponse(): void {}
+   handleCopyData(): void {}
+}
+
+/** The columns `text` would return, described and never executed. */
+export async function parseDescribe(
+   session: PgDescribeSession,
+   text: string,
+): Promise<DescribedField[]> {
+   const q = new ParseDescribe(text);
+   (session as unknown as { query(q: ParseDescribe): unknown }).query(q);
+   return q.done;
 }
 
 /** A Postgres double-quoted identifier. */
@@ -222,40 +296,6 @@ class PgCatalog {
          `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = $1::oid AND d.datname = current_database()`,
          [oid],
       );
-      return judgedCollation(r.rows[0]);
-   }
-
-   /**
-    * How output `column` of `body` compares (`pg_collation_for` of a scalar
-    * subquery, which reads no row), or unknown when the read fails; under a
-    * savepoint, so a failure leaves the describe's transaction usable.
-    */
-   async resultCollation(
-      body: string,
-      column: string,
-   ): Promise<TextComparison> {
-      await this.session.query("SAVEPOINT extract_collation");
-      let r: Awaited<ReturnType<PgDescribeSession["query"]>>;
-      try {
-         // The extended protocol runs one statement, whatever `body` holds.
-         r = await this.session.query({
-            text: `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.${pgIdent(column)} FROM (${body}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
-            queryMode: "extended",
-         });
-         await this.session.query("RELEASE SAVEPOINT extract_collation");
-      } catch (err) {
-         await this.session.query("ROLLBACK TO SAVEPOINT extract_collation");
-         return {
-            kind: "unknown",
-            reason: `the collation read failed: ${err instanceof Error ? err.message : String(err)}`,
-         };
-      }
-      if (r.rows.length === 0) {
-         return {
-            kind: "unknown",
-            reason: "the column's collation is indeterminate",
-         };
-      }
       return judgedCollation(r.rows[0]);
    }
 
@@ -457,12 +497,11 @@ async function describeOperand(
    await session.query("SAVEPOINT extract_operand");
    try {
       // The extended protocol runs one statement, whatever `from` holds.
-      const described = await session.query({
-         text: `SELECT ${pgIdent(origin.column)} FROM ${from} LIMIT 0`,
-         queryMode: "extended",
-      });
+      const [f] = await parseDescribe(
+         session,
+         `SELECT ${pgIdent(origin.column)} FROM ${from}`,
+      );
       await session.query("RELEASE SAVEPOINT extract_operand");
-      const f = described.fields[0];
       if (!f) return undefined;
       const declared =
          f.tableID !== 0
@@ -555,6 +594,61 @@ async function aggregateNumeric(
    };
 }
 
+/** Plan nodes a SELECT that only reads never has. */
+const WRITING_NODES = new Set(["ModifyTable", "LockRows"]);
+
+/** Whether a JSON plan holds any of {@link WRITING_NODES}. */
+function planWrites(node: unknown, depth = 0): boolean {
+   if (depth > 1000 || node === null || typeof node !== "object") return false;
+   if (Array.isArray(node)) return node.some((n) => planWrites(n, depth + 1));
+   const n = node as Record<string, unknown>;
+   if (
+      typeof n["Node Type"] === "string" &&
+      WRITING_NODES.has(n["Node Type"])
+   ) {
+      return true;
+   }
+   return Object.values(n).some((v) => planWrites(v, depth + 1));
+}
+
+/**
+ * Throws unless `body` is one SELECT that only reads, checked by Postgres's
+ * own parser and planner before anything runs it: `EXPLAIN` (which plans
+ * and never executes) of the describe's own wrapping, sent over the extended
+ * protocol, which refuses more than one statement whatever the text's
+ * parentheses, comments, dollar quotes or `E''` strings try. A subquery
+ * cannot hold a data-modifying `WITH`, and the plan must hold no write or
+ * row lock. Every later statement on the SQL is one extended-protocol
+ * statement too, in a `READ ONLY` transaction that is rolled back.
+ */
+async function assertOneSelect(
+   session: PgDescribeSession,
+   body: string,
+): Promise<void> {
+   let plan: Awaited<ReturnType<PgDescribeSession["query"]>>;
+   try {
+      plan = await session.query({
+         text: `EXPLAIN (FORMAT JSON) SELECT * FROM (${body}) AS extract_check LIMIT 0`,
+         queryMode: "extended",
+      });
+   } catch (err) {
+      const code = (err as { code?: unknown }).code;
+      // A syntax error (42601: more than one statement among them) or a
+      // statement a subquery cannot hold (0A000): not one SELECT.
+      if (code === "42601" || code === "0A000") {
+         throw new Error(
+            `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
+         );
+      }
+      throw err;
+   }
+   if (planWrites(plan.rows)) {
+      throw new Error(
+         "the extract query is not one SELECT: it writes or locks rows",
+      );
+   }
+}
+
 /**
  * Each output column of `sql` (Malloy's compiled SQL for a Postgres origin)
  * as Postgres types it, through `session`, in a read-only transaction the
@@ -564,7 +658,6 @@ export async function describePostgresColumns(
    session: PgDescribeSession,
    sql: string,
    shapes: ReadonlyMap<string, ExtractDescribeColumn>,
-   statement: string,
    timeoutMs: number,
 ): Promise<OriginColumn[]> {
    const body = unfinalizedPostgresSQL(sql);
@@ -575,13 +668,14 @@ export async function describePostgresColumns(
       const ms = Math.max(1, Math.floor(timeoutMs));
       await session.query(`SET LOCAL statement_timeout = ${ms}`);
       await session.query(`SET LOCAL lock_timeout = ${ms}`);
+      await assertOneSelect(session, body);
       const catalog = new PgCatalog(session);
-      const described = await session.query({
-         name: statement,
-         text: `SELECT * FROM (${body}) AS extract_describe LIMIT 0`,
-      });
+      const fields = await parseDescribe(
+         session,
+         `SELECT * FROM (${body}) AS extract_describe`,
+      );
       const out: OriginColumn[] = [];
-      for (const f of described.fields) {
+      for (const f of fields) {
          const shape = shapes.get(f.name);
          const declared =
             f.tableID !== 0
@@ -601,7 +695,11 @@ export async function describePostgresColumns(
             const collation = (): Promise<TextComparison> =>
                declared && declared.attcollation !== 0
                   ? catalog.collation(declared.attcollation)
-                  : catalog.resultCollation(body, f.name);
+                  : Promise.resolve<TextComparison>({
+                       kind: "unknown",
+                       reason:
+                          "it is computed, not a plain projection of a table column, and its collation cannot be read without running the query",
+                    });
             type = await withText(catalog, type, collation, oid, typmod);
          }
          out.push({

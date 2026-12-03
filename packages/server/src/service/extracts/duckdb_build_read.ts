@@ -22,6 +22,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import * as fs from "fs";
+import { assertDuckdbOneSelect } from "./duckdb_describe";
 import type { ExtractDescribedColumn } from "./extract_types";
 
 /** A DuckDB identifier, always quoted. */
@@ -60,6 +61,9 @@ export async function stageDuckdbExtract(
    signal?: AbortSignal,
 ): Promise<number> {
    const names = mapped(columns).map((c) => c.name);
+   // The query runs here, so it is checked as one SELECT first, as the
+   // describe checks it.
+   await assertDuckdbOneSelect(origin.name, sql);
    const stream = (
       origin as unknown as {
          runSQLStream(

@@ -16,6 +16,7 @@ import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
+import { namesFile } from "./duckdb_describe";
 import type { ExtractTarget } from "./extract_findings";
 
 /**
@@ -62,6 +63,16 @@ function target(v: unknown): ExtractTarget {
 
 function origin(v: unknown): ExtractColumnRef | undefined {
    const o = v as Partial<ExtractColumnRef> | null | undefined;
+   // A file read (a path or a URL) is refused through a proxy, before any
+   // file is looked at: what a remote's file path names is not this
+   // package's, and a URL would make the remote fetch it.
+   const tablePath = (o as { tablePath?: unknown } | null | undefined)
+      ?.tablePath;
+   if (typeof tablePath === "string" && namesFile(tablePath)) {
+      throw new Error(
+         `${tablePath} names a file: an extract's origin is never a file read through a publisher proxy`,
+      );
+   }
    if (
       o?.kind === "table" &&
       typeof o.tablePath === "string" &&

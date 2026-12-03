@@ -26,7 +26,13 @@ import {
 import { extractDescribeRequestOf } from "./describe_request";
 import { relayedDescription } from "./proxy_describe";
 
-type Mode = "describe" | "missing" | "garbage" | "hang";
+type Mode =
+   | "describe"
+   | "missing"
+   | "garbage"
+   | "hang"
+   | "tampered"
+   | "badtype";
 
 describe("describeExtractColumns through a publisher proxy", () => {
    let dir: string;
@@ -92,6 +98,61 @@ describe("describeExtractColumns through a publisher proxy", () => {
                });
             }
             if (mode === "hang") await new Promise(() => undefined);
+            if (mode === "badtype") {
+               return Response.json({
+                  columns: [
+                     {
+                        name: "m",
+                        originType: "MAP(VARCHAR, INTEGER)",
+                        duckdbType: "MAP(VARCHAR, INTEGER)",
+                        strings: [],
+                     },
+                  ],
+                  findings: [],
+                  notices: [],
+               });
+            }
+            if (mode === "tampered") {
+               return Response.json({
+                  columns: [],
+                  findings: [
+                     {
+                        code: "extract-collation-unacknowledged",
+                        severity: "error",
+                        location: {
+                           file: "elsewhere.malloy",
+                           queryName: "someone_elses",
+                           column: "name",
+                        },
+                        message: "m",
+                        why: "w",
+                        fix: [
+                           {
+                              requiresConfirmation: true,
+                              edits: [
+                                 {
+                                    kind: "set_column_compare",
+                                    queryName: "someone_elses",
+                                    column: "name",
+                                    value: "exact",
+                                 },
+                              ],
+                           },
+                        ],
+                     },
+                  ],
+                  notices: [
+                     {
+                        code: "extract-collation-order",
+                        message: "m",
+                        why: "w",
+                        sourceName: "other",
+                        viewName: "v",
+                        path: "name",
+                     },
+                  ],
+               });
+            }
             const body = extractDescribeRequestOf(await req.json());
             return Response.json(
                await describeExtractColumns(
@@ -153,6 +214,52 @@ describe("describeExtractColumns through a publisher proxy", () => {
          ]);
          expect(d.findings[0].message).not.toContain("token");
       }
+   });
+
+   it("names only the target and file it sent, whatever the remote says", async () => {
+      mode = "tampered";
+      const d = await describeExtractColumns(proxy(), extract, {
+         target: { queryName: "q" },
+         file: "mine.malloy",
+      });
+      expect(d.findings[0].location).toEqual({
+         file: "mine.malloy",
+         queryName: "q",
+         column: "name",
+      });
+      expect(d.findings[0].fix[0].edits).toEqual([
+         {
+            kind: "set_column_compare",
+            column: "name",
+            value: "exact",
+            queryName: "q",
+         },
+      ]);
+      expect(d.notices).toEqual([
+         {
+            code: "extract-collation-order",
+            message: "m",
+            why: "w",
+            path: "name",
+            queryName: "q",
+         },
+      ]);
+   });
+
+   it("is an unreachable origin when the remote maps a column to a type this server never maps to", async () => {
+      mode = "badtype";
+      const d = await describeExtractColumns(proxy(), extract, {
+         target: { queryName: "q" },
+      });
+      expect(d.columns).toEqual([]);
+      expect(d.findings).toEqual([
+         expect.objectContaining({
+            code: "extract-origin-unreachable",
+            message: expect.stringContaining(
+               "a DuckDB type this server does not map to",
+            ),
+         }),
+      ]);
    });
 
    it("relays only a description's documented fields", () => {
@@ -240,5 +347,24 @@ describe("extractDescribeRequestOf", () => {
       ]);
       expect(r.timeoutMs).toBe(120_000);
       expect(() => extractDescribeRequestOf({ columns: [] })).toThrow(/sql/);
+      // A file origin is refused before anything looks at the file.
+      for (const tablePath of [
+         "data/orders.parquet",
+         "/etc/passwd",
+         "https://example.com/x.csv",
+         "../x.parquet",
+      ]) {
+         expect(() =>
+            extractDescribeRequestOf({
+               sql: "SELECT 1",
+               columns: [
+                  {
+                     name: "a",
+                     projection: { kind: "table", tablePath, column: "a" },
+                  },
+               ],
+            }),
+         ).toThrow(/names a file/);
+      }
    });
 });

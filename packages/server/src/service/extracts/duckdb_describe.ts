@@ -29,6 +29,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../materialization/domain/collation";
 import { runAsInternalStatement } from "../duckdb_lockdown";
+import { assertSingleSelect } from "../single_select";
 import type { DescribeDeadline } from "./describe_timeout";
 import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
 
@@ -281,6 +282,28 @@ async function rows(
    return (r as { rows?: Record<string, unknown>[] }).rows ?? [];
 }
 
+/**
+ * Throws unless `sql` is exactly one SELECT, by Publisher's lockdown parse
+ * (`single_select.ts`: DuckDB's own parser, the connector's statement
+ * separator refused, introspection names refused), before anything runs it.
+ */
+export async function assertDuckdbOneSelect(
+   connectionName: string,
+   sql: string,
+): Promise<void> {
+   try {
+      await assertSingleSelect(
+         connectionName,
+         sql,
+         "locked-down DuckDB connection",
+      );
+   } catch (err) {
+      throw new Error(
+         `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
+      );
+   }
+}
+
 /** A SQL string literal. */
 function literal(s: string): string {
    return `'${s.replace(/'/g, "''")}'`;
@@ -322,9 +345,14 @@ export async function describeDuckdbColumns(
    shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
+   await assertDuckdbOneSelect(connection.name, sql);
+   // DESCRIBE of the checked statement itself, never wrapped: it plans the
+   // query and reads no row. As the caller's SQL, under the lockdown gate.
    const described = await deadline.bound(
       "the describe",
-      rows(connection, `DESCRIBE SELECT * FROM (${sql}) AS extract_describe`),
+      connection
+         .runSQL(`DESCRIBE ${sql}`, { rowLimit: 100_000 })
+         .then((r) => (r as { rows?: Record<string, unknown>[] }).rows ?? []),
    );
    const [setting] = await deadline.bound(
       "the collation read",

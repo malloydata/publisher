@@ -28,6 +28,8 @@ import type { components } from "../../api";
 import { connectionConfigOf } from "../connection_type";
 import type { ExtractDescribeRequest } from "./describe_request";
 import type { DescribeDeadline } from "./describe_timeout";
+import { type DuckdbType, parseDuckdbType } from "./duckdb_describe";
+import { targetFields } from "./extract_findings";
 import type {
    ExtractEdit,
    ExtractFinding,
@@ -105,9 +107,72 @@ function comparison(v: unknown): TextComparison {
    }
 }
 
+/** DuckDB types a describe can map a column to (with DECIMAL, lists and structs). */
+const DUCKDB_TYPES = new Set([
+   "BOOLEAN",
+   "TINYINT",
+   "SMALLINT",
+   "INTEGER",
+   "BIGINT",
+   "HUGEINT",
+   "UTINYINT",
+   "USMALLINT",
+   "UINTEGER",
+   "UBIGINT",
+   "UHUGEINT",
+   "FLOAT",
+   "DOUBLE",
+   "VARCHAR",
+   "DATE",
+   "TIME",
+   "TIME WITH TIME ZONE",
+   "TIMESTAMP",
+   "TIMESTAMP_S",
+   "TIMESTAMP_MS",
+   "TIMESTAMP_NS",
+   "TIMESTAMP WITH TIME ZONE",
+   "UUID",
+   "JSON",
+]);
+
+/** Whether `t` is a type this server's own describe could map a column to. */
+function mappedType(t: DuckdbType): boolean {
+   switch (t.kind) {
+      case "struct":
+         return t.fields.every((f) => mappedType(f.type));
+      case "list":
+         return mappedType(t.element);
+      case "opaque":
+         return false;
+      default: {
+         if (t.name !== "DECIMAL") return DUCKDB_TYPES.has(t.text);
+         const m = /^DECIMAL\((\d+),(\d+)\)$/.exec(t.text);
+         return !!m && Number(m[1]) <= 38 && Number(m[2]) <= Number(m[1]);
+      }
+   }
+}
+
+/** `text` when it is a DuckDB type this server maps columns to; throws otherwise. */
+function duckdbTypeOf(text: string): string {
+   let parsed: DuckdbType;
+   try {
+      parsed = parseDuckdbType(text);
+   } catch {
+      throw new BadAnswer(`a DuckDB type that does not parse (${text})`);
+   }
+   if (!mappedType(parsed)) {
+      throw new BadAnswer(
+         `a DuckDB type this server does not map to (${text})`,
+      );
+   }
+   return text;
+}
+
 function column(v: unknown): ExtractDescribedColumn {
    const c = obj(v, "a column");
-   const duckdbType = optStr(c.duckdbType, "a DuckDB type");
+   const declared = optStr(c.duckdbType, "a DuckDB type");
+   const duckdbType =
+      declared === undefined ? undefined : duckdbTypeOf(declared);
    return {
       name: str(c.name, "a column name"),
       originType: str(c.originType, "an origin type"),
@@ -236,6 +301,52 @@ export function relayedDescription(answer: unknown): ExtractDescription {
    };
 }
 
+/**
+ * `d` with every finding's location, every edit's and every notice's target
+ * replaced by what this server sent: the remote describes the query it was
+ * asked about, and names nothing else.
+ */
+function pinnedTo(
+   d: ExtractDescription,
+   request: ExtractDescribeRequest,
+): ExtractDescription {
+   const target = targetFields(request.target);
+   return {
+      columns: d.columns,
+      findings: d.findings.map((f) => ({
+         ...f,
+         location: {
+            ...(request.file !== undefined ? { file: request.file } : {}),
+            ...target,
+            ...(f.location.column !== undefined
+               ? { column: f.location.column }
+               : {}),
+         },
+         fix: f.fix.map((x) => ({
+            ...x,
+            edits: x.edits.map((e) => {
+               const {
+                  queryName: _q,
+                  sourceName: _s,
+                  viewName: _v,
+                  ...rest
+               } = e as Record<string, unknown>;
+               return { ...rest, ...target } as unknown as ExtractEdit;
+            }),
+         })),
+      })),
+      notices: d.notices.map((n) => {
+         const {
+            queryName: _q,
+            sourceName: _s,
+            viewName: _v,
+            ...rest
+         } = n as unknown as Record<string, unknown>;
+         return { ...rest, ...target } as unknown as ExtractNotice;
+      }),
+   };
+}
+
 /** `url` with any userinfo dropped, for a message. */
 function redacted(url: string): string {
    try {
@@ -300,7 +411,7 @@ export async function describeThroughProxy(
          );
       }
       try {
-         return relayedDescription(JSON.parse(text));
+         return pinnedTo(relayedDescription(JSON.parse(text)), request);
       } catch (err) {
          throw new Error(
             `${redacted(url)} answered something other than a description: ${err instanceof Error ? err.message : String(err)}`,

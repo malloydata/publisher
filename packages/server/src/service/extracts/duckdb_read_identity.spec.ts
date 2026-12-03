@@ -115,16 +115,23 @@ describe("duckdbReadIdentity", () => {
       });
    });
 
-   it("names a URL by the URL alone", async () => {
+   it("refuses a URL for now, before anything is fetched", async () => {
+      for (const url of [
+         "https://example.com/d/rows.parquet",
+         "s3://bucket/d/*.parquet",
+      ]) {
+         expect(await duckdbReadIdentity(url, root)).toEqual({
+            refused: "url",
+            part: "path inside the package",
+         });
+      }
       expect(
-         await duckdbReadIdentity("https://example.com/d/rows.parquet", root),
-      ).toEqual({ kind: "url", url: "https://example.com/d/rows.parquet" });
-      expect(await duckdbReadIdentity("s3://bucket/d/*.parquet", root)).toEqual(
-         {
-            kind: "url",
-            url: "s3://bucket/d/*.parquet",
-         },
-      );
+         duckdbReadFinding(
+            "https://example.com/d/rows.parquet",
+            { refused: "url", part: "path inside the package" },
+            { connectionName: "duckdb", target: { queryName: "q" } },
+         ),
+      ).toMatchObject({ code: "extract-file-outside-package", fix: [] });
    });
 
    it("requires a table to name its database and schema", async () => {

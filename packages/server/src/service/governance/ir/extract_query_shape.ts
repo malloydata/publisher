@@ -307,7 +307,9 @@ function stageColumn(
  * describes it; empty when its IR has no pipeline this reads (a query over a
  * query source), so every column is then unknown.
  */
-export function extractColumnShapes(prepared: unknown): ExtractDescribeColumn[] {
+export function extractColumnShapes(
+   prepared: unknown,
+): ExtractDescribeColumn[] {
    const view = preparedQueryView(prepared);
    const source = resolveStructRef(view.structRef, view.modelDef) as
       | IrField

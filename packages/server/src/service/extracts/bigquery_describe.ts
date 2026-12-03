@@ -247,7 +247,15 @@ export async function describeBigQueryColumns(
          if (err instanceof DescribeTimeoutError) throw err;
          return fallback;
       };
+   // A dry run reads no row and runs nothing; it is also BigQuery's own
+   // parse, so anything it reads as other than one SELECT (a script, a DML
+   // or DDL statement) is refused before any further step.
    const statistics = await dryRun(sql);
+   if (statistics?.statementType !== "SELECT") {
+      throw new Error(
+         `the extract query is not one SELECT: BigQuery reads it as ${String(statistics?.statementType ?? "nothing it can describe")}`,
+      );
+   }
    const fields = (statistics?.schema as { fields?: unknown } | undefined)
       ?.fields;
    if (!Array.isArray(fields)) {

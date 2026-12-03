@@ -241,6 +241,51 @@ describe("describeExtractColumns on DuckDB", () => {
       }
    });
 
+   it("runs nothing but one SELECT, whatever the SQL tries", async () => {
+      await duck.runSQL(
+         "CREATE OR REPLACE TABLE victim (v INTEGER); INSERT INTO victim VALUES (1)",
+      );
+      const attempts: [string, string, boolean][] = [
+         // [what it is, the SQL, whether it is one harmless SELECT]
+         [
+            "balanced parentheses",
+            "SELECT 1 AS a) t; DROP TABLE victim; SELECT * FROM (SELECT 1 AS a",
+            false,
+         ],
+         ["a second statement", "SELECT 1 AS a; DROP TABLE victim", false],
+         [
+            "a ; inside a block comment",
+            "SELECT 1 AS a /* ; DROP TABLE victim; */",
+            true,
+         ],
+         [
+            "the connector's statement separator",
+            "SELECT 1 AS a -- hack: split on this\nDROP TABLE victim",
+            false,
+         ],
+         ["dollar quoting", "SELECT $$; DROP TABLE victim;$$ AS a", true],
+         ["an E'' string", "SELECT E'\\'; DROP TABLE victim; --' AS a", true],
+         ["a DROP", "DROP TABLE victim", false],
+         ["an INSERT", "INSERT INTO victim VALUES (2)", false],
+      ];
+      for (const [what, sql, harmless] of attempts) {
+         const d = await describeExtractColumns(
+            duck,
+            { sql, columns: [] },
+            { target: { queryName: "q" } },
+         );
+         const codes = d.findings.map((f) => f.code);
+         if (harmless) {
+            expect(codes, what).not.toContain("extract-origin-unreachable");
+         } else {
+            expect(codes, what).toEqual(["extract-origin-unreachable"]);
+            expect(d.findings[0].message, what).toContain("is not one SELECT");
+         }
+         const left = await duck.runSQL("SELECT v FROM victim ORDER BY v");
+         expect(left.rows, what).toEqual([{ v: 1 }]);
+      }
+   });
+
    it("refuses MotherDuck, whose organization it cannot tell", async () => {
       const md = recordConnectionType(
          new DuckDBConnection("md", ":memory:"),

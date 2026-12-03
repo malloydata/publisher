@@ -19,7 +19,6 @@
  * reads what it needs from a compiled query.
  */
 
-import * as crypto from "crypto";
 import type { Connection } from "@malloydata/malloy";
 import {
    type ExtractDescribeColumn,
@@ -221,18 +220,11 @@ export async function describeExtractColumns(
             deadline,
          );
       } else if (dialect === "postgres") {
-         const statement = `extract_describe_${crypto.randomBytes(6).toString("hex")}`;
          described = await withPostgresSession(
             connection,
             deadline,
             (session) =>
-               describePostgresColumns(
-                  session,
-                  query.sql,
-                  shapes,
-                  statement,
-                  deadline.ms,
-               ),
+               describePostgresColumns(session, query.sql, shapes, deadline.ms),
          );
       } else if (dialect === "standardsql") {
          described = await describeBigQueryColumns(
