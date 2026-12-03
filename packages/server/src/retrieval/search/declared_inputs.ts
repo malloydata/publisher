@@ -10,10 +10,13 @@
  * is ignored.
  *
  * The scope is the request's package, narrowed by `scopes[].model_path` and
- * `scopes[].source`; a source the caller may not see (deny-all, or locked
- * for these givens) declares nothing here. Every declaration is read from
- * the package's source context. A given is checked only when every model
- * said which givens it declares (`PackageIndex.givensUnknown` unset).
+ * `scopes[].source`. A deny-all source declares nothing here. A source the
+ * caller's lock hides still declares its givens, so a caller whose secure
+ * givens fail a lock is served the other sources rather than refused; the
+ * refusal's list of declared givens names only the sources the caller sees.
+ * Every declaration is read from the package's source context. A given is
+ * checked only when every model said which givens it declares
+ * (`PackageIndex.givensUnknown` unset).
  */
 
 import {
@@ -33,19 +36,31 @@ export interface DeclaredInputs {
    warnings: string[];
 }
 
-/** The sources a request's scope reaches, as the source context lists them. */
+/**
+ * The sources a request's scope reaches, as the source context lists them,
+ * less the dropped ones. With `withLocked`, a source dropped only for the
+ * caller's lock is kept.
+ */
 function sourcesInScope(
    request: Pick<ResolvedRequest, "modelPath" | "sourceName">,
-   pkgIndex: Pick<PackageIndex, "sourceContext" | "droppedSources">,
+   pkgIndex: Pick<
+      PackageIndex,
+      "sourceContext" | "droppedSources" | "lockedSources"
+   >,
+   withLocked: boolean,
 ): SourceContextEntry[] {
-   return [...pkgIndex.sourceContext.values()].filter(
-      (ctx) =>
-         (!request.modelPath || ctx.modelPath === request.modelPath) &&
-         (!request.sourceName || ctx.name === request.sourceName) &&
-         !pkgIndex.droppedSources.has(
-            sourceContextKey(ctx.modelPath, ctx.name),
-         ),
-   );
+   return [...pkgIndex.sourceContext.values()].filter((ctx) => {
+      if (request.modelPath && ctx.modelPath !== request.modelPath)
+         return false;
+      if (request.sourceName && ctx.name !== request.sourceName) return false;
+      const key = sourceContextKey(ctx.modelPath, ctx.name);
+      if (!pkgIndex.droppedSources.has(key)) return true;
+      return withLocked && (pkgIndex.lockedSources?.has(key) ?? false);
+   });
+}
+
+function givenNamesOf(sources: readonly SourceContextEntry[]): Set<string> {
+   return new Set(sources.flatMap((s) => (s.givens ?? []).map((g) => g.name)));
 }
 
 /** `a`, `a and b`, `a, b and c`, each quoted. */
@@ -64,7 +79,7 @@ export function checkDeclaredInputs(
    >,
    pkgIndex: Pick<
       PackageIndex,
-      "sourceContext" | "droppedSources" | "givensUnknown"
+      "sourceContext" | "droppedSources" | "lockedSources" | "givensUnknown"
    >,
 ): DeclaredInputs {
    const givenNames = pkgIndex.givensUnknown
@@ -73,10 +88,8 @@ export function checkDeclaredInputs(
    const filterNames = Object.keys(request.filterParams ?? {});
    if (givenNames.length === 0 && filterNames.length === 0)
       return { warnings: [] };
-   const sources = sourcesInScope(request, pkgIndex);
-   const givens = new Set(
-      sources.flatMap((s) => (s.givens ?? []).map((g) => g.name)),
-   );
+   const sources = sourcesInScope(request, pkgIndex, false);
+   const givens = givenNamesOf(sourcesInScope(request, pkgIndex, true));
    const filters = new Set(
       sources.flatMap((s) => (s.filters ?? []).map((f) => f.name)),
    );
@@ -84,7 +97,7 @@ export function checkDeclaredInputs(
    const unknownFilters = filterNames.filter((n) => !filters.has(n));
    const out: DeclaredInputs = { warnings: [] };
    if (unknownGivens.length > 0) {
-      const declared = [...givens].sort();
+      const declared = [...givenNamesOf(sources)].sort();
       out.refusal = `Invalid givens: no source in this call's scope declares ${unknownGivens.length === 1 ? "the given" : "the givens"} ${quoted(unknownGivens)}. ${
          declared.length > 0
             ? `The givens declared here are ${quoted(declared)}.`

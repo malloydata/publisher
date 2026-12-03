@@ -64,13 +64,33 @@ describe("checkDeclaredInputs (box 1)", () => {
             pkgIndex(),
          ).refusal,
       ).toContain('declares the given "DEPARTMENT"');
-      // Declared only by a source this caller may not see.
+      // Declared only by a deny-all source.
       expect(
          checkDeclaredInputs(
             { givens: { VAULT_KEY: "k" } },
             pkgIndex([sourceContextKey("hr.malloy", "vault")]),
          ).refusal,
       ).toContain('declares the given "VAULT_KEY"');
+   });
+
+   it("counts a given declared only by a source the caller's lock hides", () => {
+      // The caller's secure given fails vault's lock: vault is hidden, and
+      // the call is still served the other sources, not refused.
+      const vault = sourceContextKey("hr.malloy", "vault");
+      const locked = {
+         ...pkgIndex([vault]),
+         lockedSources: new Set([vault]),
+      };
+      expect(
+         checkDeclaredInputs({ givens: { VAULT_KEY: "low" } }, locked),
+      ).toEqual({ warnings: [] });
+      // A misspelling is still refused, and the list names only the givens
+      // of sources the caller sees.
+      expect(
+         checkDeclaredInputs({ givens: { VAULT_KYE: "low" } }, locked).refusal,
+      ).toBe(
+         'Invalid givens: no source in this call\'s scope declares the given "VAULT_KYE". The givens declared here are "DEPARTMENT", "SINCE" and "TENANT". Fix: send only givens a source declares, spelled as declared (each card\'s source_info.givens lists them).',
+      );
    });
 
    it("checks no given when some model could not say which givens it declares", () => {

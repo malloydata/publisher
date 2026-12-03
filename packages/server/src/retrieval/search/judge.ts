@@ -328,6 +328,7 @@ export function validateVerdict(
             );
             continue;
          }
+         const target = targets[tn - 1].index;
          const keys: string[] = [];
          for (const x of Array.isArray(p.candidates) ? p.candidates : []) {
             const o = byNumber.get(typeof x === "number" ? x : Number(x));
@@ -335,9 +336,12 @@ export function validateVerdict(
                bad.push(`candidate ${JSON.stringify(x)} was not offered`);
                continue;
             }
+            // A field offered only under another target is dropped, not
+            // re-asked for: served under this one it would claim to answer
+            // it (a non-date field picked for a period, say).
+            if (!o.targets.includes(target)) continue;
             if (!keys.includes(o.key)) keys.push(o.key);
          }
-         const target = targets[tn - 1].index;
          // A reply that names values decides, for every picked field it was
          // shown values of, which of them stay; one with no "values" list
          // leaves them all.

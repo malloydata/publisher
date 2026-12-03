@@ -423,6 +423,7 @@ async function runContextQuery(
          pkgIndex = {
             ...pkgIndex,
             droppedSources: new Set([...pkgIndex.droppedSources, ...locked]),
+            lockedSources: locked,
          };
       }
    }

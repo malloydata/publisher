@@ -1266,12 +1266,16 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          delete e.joinTargetModelPath;
       }
    }
-   // A join reaches nothing unless its target source is itself indexed.
+   // A join reaches nothing unless its target source is itself indexed, and
+   // nothing is reached through a deny-all source: its own reach is gone
+   // (a deny-all source is never indexed), and so is every longer path that
+   // passes through it.
    for (const [root, reaches] of topology) {
-      const kept = reaches.filter((reach) =>
-         indexedSources.has(
-            sourceContextKey(reach.targetModelPath, reach.targetSource),
-         ),
+      const kept = reaches.filter(
+         (reach) =>
+            indexedSources.has(
+               sourceContextKey(reach.targetModelPath, reach.targetSource),
+            ) && !lockedReach(reaches, reach.path, droppedSources),
       );
       if (kept.length > 0) topology.set(root, kept);
       else topology.delete(root);
@@ -1296,8 +1300,11 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    };
 }
 
-/** The first deny-all source on a join path, as the reach that leads to it. */
-function lockedReach(
+/**
+ * The first dropped source on a join path (deny-all, or at request time one
+ * the caller's lock hides), as the reach that leads to it.
+ */
+export function lockedReach(
    reaches: readonly JoinReach[] | undefined,
    path: readonly string[],
    droppedSources: ReadonlySet<string>,

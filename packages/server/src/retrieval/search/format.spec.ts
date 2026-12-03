@@ -583,6 +583,29 @@ describe("format: joined fields and period fields", () => {
       ]);
    });
 
+   it("says a joined field picked for a value has no values indexed, named as the card shows it", async () => {
+      const out = await format({
+         ...base(),
+         targets: [t(0, "dimensional_value", "Denver")],
+         ranked: [
+            {
+               source: "flights@travel.malloy",
+               picks: [
+                  {
+                     target: 0,
+                     keys: [
+                        joinedKey("flights@travel.malloy", ["origin"], NAME),
+                     ],
+                  },
+               ],
+            },
+         ],
+      });
+      expect(out.warnings).toContain(
+         'flights.origin.airport_name was picked for "Denver", but its values are not indexed (it is not tagged #(index)), so it is not confirmed to hold that value. Check its values with execute_query.',
+      );
+   });
+
    it("writes a joined field's description with no article that depends on the source's name, and ends its own doc as a sentence", () => {
       expect(joinedDescription(undefined, "order_items", "products")).toBe(
          "Reached from order_items through products, a left join: a row of order_items with no match keeps a null here, so grouping or counting by it follows order_items's rows.",
@@ -984,7 +1007,8 @@ describe("format: a dimension target's example values", () => {
             : [],
       );
       expect(out.warnings).toEqual([
-         'flights.origin_code and flights.arrival_code were picked for "airport code", but their values are not indexed for search, so the example value "DIA" was not checked against them. Check with execute_query.',
+         'flights.origin_code was picked for "airport code", but its values are not indexed for search, so the example value "DIA" was not checked against it. Check with execute_query.',
+         'flights.arrival_code was picked for "airport code", but its values are not indexed for search, so the example value "DIA" was not checked against it. Check with execute_query.',
       ]);
    });
 

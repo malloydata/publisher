@@ -25,6 +25,13 @@ export interface HeldResult {
     * provider, or an index built without vectors).
     */
    retrieval: "semantic" | "lexical";
+   /**
+    * `search` when the final ranking step was configured but did not run
+    * for any source (every call failed, or the client could not be built):
+    * the order is search's, and every field is marked unchecked. Absent
+    * otherwise, which the response sends as `ranking: "relevance"`.
+    */
+   ranking?: "search";
    clusters: unknown[];
    coverage?: unknown[];
    unresolved_targets: unknown[];

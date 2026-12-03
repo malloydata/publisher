@@ -25,7 +25,8 @@
  *   `values[]`, cut to the ones the call named. For a `dimension` target's
  *   example values, each names the example it matched as its
  *   `search_text`; a picked dimension whose values are not in the index
- *   gets one warning per target ({@link uncheckedExamplesWarning}).
+ *   gets a warning of its own ({@link uncheckedExamplesWarning}), so a page
+ *   that drops one field keeps the caveat for the others.
  * - `clusters` has one entry per card: the source to query from, the targets
  *   it answers and its picks. `coverage` (target by entry) is there when
  *   there are two or more entries, and `unresolved_targets` names a target
@@ -374,12 +375,23 @@ export async function format(args: FormatArgs): Promise<Formatted> {
             if (field.joined) {
                const row = joinedRow(field, source, mp, request);
                // The stored values it matched on its own source, cut to the
-               // ones the call named, as on that source's card.
-               const values = matchedValuesFor(
-                  node,
-                  target,
-                  hit?.values && keptValues(hit.values, pick.values?.[key]),
-               );
+               // ones the call named, as on that source's card; read and
+               // warned about as on that card too (not indexed, or behind
+               // its source's gate), named as this card shows it.
+               const home = index.catalog.sources.get(node.sourceKey);
+               const matched =
+                  hit?.values && keptValues(hit.values, pick.values?.[key]);
+               const values = home
+                  ? await valuesFor(
+                       args,
+                       node,
+                       home,
+                       target,
+                       matched,
+                       warnings,
+                       `${source.name}.${field.name}`,
+                    )
+                  : matchedValuesFor(node, target, matched);
                if (values.length > 0) row.values = values;
                noteUnchecked(target, node, `${source.name}.${field.name}`);
                put(
@@ -452,7 +464,10 @@ export async function format(args: FormatArgs): Promise<Formatted> {
 
    for (const [t, fields] of uncheckedExamples) {
       const target = targetOf.get(t);
-      if (target) warnings.push(uncheckedExamplesWarning(target, fields));
+      if (!target) continue;
+      for (const field of fields) {
+         warnings.push(uncheckedExamplesWarning(target, field));
+      }
    }
 
    // Every card is built under one model path per source.
@@ -554,15 +569,14 @@ function matchedValuesFor(
  */
 export function uncheckedExamplesWarning(
    target: Target,
-   fields: readonly string[],
+   field: string,
 ): string {
-   const one = fields.length === 1;
    const examples = (target.exampleValues ?? []).map((v) => JSON.stringify(v));
-   const list = (xs: readonly string[]) =>
-      xs.length === 1
-         ? xs[0]
-         : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
-   return `${list(fields)} ${one ? "was" : "were"} picked for ${JSON.stringify(target.text)}, but ${one ? "its" : "their"} values are not indexed for search, so the example value${examples.length === 1 ? "" : "s"} ${list(examples)} ${examples.length === 1 ? "was" : "were"} not checked against ${one ? "it" : "them"}. Check with execute_query.`;
+   const list =
+      examples.length === 1
+         ? examples[0]
+         : `${examples.slice(0, -1).join(", ")} and ${examples[examples.length - 1]}`;
+   return `${field} was picked for ${JSON.stringify(target.text)}, but its values are not indexed for search, so the example value${examples.length === 1 ? "" : "s"} ${list} ${examples.length === 1 ? "was" : "were"} not checked against it. Check with execute_query.`;
 }
 
 /** The stored values a dimension pick carries for a value target. */
@@ -576,6 +590,8 @@ async function valuesFor(
    target: Target | undefined,
    matched: ReadonlyArray<{ value: string; phrase?: string }> | undefined,
    warnings: string[],
+   /** The field as the card names it, in a warning. */
+   label = `${node.source}.${node.name}`,
 ): Promise<Array<{ value: string; searchText: string }>> {
    if (!target || node.kind !== "dimension") return [];
    if (target.type !== "dimension" && target.type !== "dimensional_value")
@@ -588,7 +604,7 @@ async function valuesFor(
    // picked: the lists that offered it do not check that.
    if (target.type === "dimensional_value" && !owner.gated && !node.indexed) {
       warnings.push(
-         `${node.source}.${node.name} was picked for ${JSON.stringify(phrase)}, but its values are not indexed (it is not tagged #(index)), so it is not confirmed to hold that value. Check its values with execute_query.`,
+         `${label} was picked for ${JSON.stringify(phrase)}, but its values are not indexed (it is not tagged #(index)), so it is not confirmed to hold that value. Check its values with execute_query.`,
       );
       return [];
    }
@@ -622,7 +638,7 @@ async function valuesFor(
       }));
    } catch (error) {
       warnings.push(
-         `The values of ${node.source}.${node.name} were not searched: ${(error instanceof Error ? error.message.slice(0, 200) : String(error)).replace(/\.+$/, "")}. The source has an access gate; send the givens it needs, or read its values with execute_query.`,
+         `The values of ${label} were not searched: ${(error instanceof Error ? error.message.slice(0, 200) : String(error)).replace(/\.+$/, "")}. The source has an access gate; send the givens it needs, or read its values with execute_query.`,
       );
       return [];
    }

@@ -1927,6 +1927,18 @@ describe("get_context discovery under a lock (secure givens)", () => {
       );
    });
 
+   it("serves the open sources when the caller's secure given fails every lock that reads it", async () => {
+      // Only chart and billing declare ROLES, and both locks refuse "nurse".
+      // The given is still declared, so the call lists what is left.
+      const result = await handlerFor()({
+         search_targets: [{ target_type: "source" }],
+         scopes: [{ environment: "specs", package: "clinic" }],
+         givens: { ROLES: ["nurse"] },
+      });
+      expect(result.isError).toBeFalsy();
+      expect(names(parse(result))).toEqual(["open_src", "plain"]);
+   });
+
    it("omits a source whose lock reads a secure given the trusted tier did not supply", async () => {
       const payload = parse(
          await handlerFor()({

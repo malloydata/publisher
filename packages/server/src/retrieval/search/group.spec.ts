@@ -468,6 +468,70 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
    });
 });
 
+describe("groupBySource, a field through a deny-all source", () => {
+   it("is not offered: nothing is reached through an #(authorize) false source", async () => {
+      const f = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
+         "m.malloy": `##! experimental { givens }
+source: c_src is duckdb.sql("select 1 as id, 'x' as colour_name") extend {
+  primary_key: id
+}
+
+#(authorize) false
+source: d_src is duckdb.sql("select 1 as id, 1 as c_id") extend {
+  join_one: cc is c_src on cc.id = c_id
+}
+
+source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
+  join_one: dd is d_src on dd.id = d_id
+  measure: total_amt is amt.sum()
+}
+`,
+      });
+      try {
+         const cat = f.index.catalog;
+         const colour = "dimension:c_src@m.malloy:colour_name";
+         const total = "measure:a_src@m.malloy:total_amt";
+         expect(cat.nodes.has(colour) && cat.nodes.has(total)).toBe(true);
+         expect(
+            f.pkgIndex.droppedSources.has(
+               sourceContextKey("m.malloy", "d_src"),
+            ),
+         ).toBe(true);
+         const allow = inScope(
+            { searches: [], valueSearches: [] } as unknown as Parameters<
+               typeof inScope
+            >[0],
+            f.pkgIndex,
+         );
+         const target = (index: number, type: "measure" | "dimension") => ({
+            index,
+            type,
+            text: "x",
+            kinds: [type],
+         });
+         const g = groupBySource({
+            index: f.index,
+            hits: [total, colour].map((key, i) => ({
+               target: target(i, i === 0 ? "measure" : "dimension"),
+               candidates: [{ key, score: 1, ranks: {} }],
+               lists: { close: 0, keyword: 0, value: 0, valueMeaning: 0 },
+               valuePhrases: [],
+               meaningPhrases: [],
+            })),
+            allow,
+         });
+         const offered = (
+            g.sources
+               .find((s) => s.source === "a_src@m.malloy")
+               ?.offers.get(1) ?? []
+         ).map((o) => fieldOf(cat, o.hit.key)!.name);
+         expect(offered).toEqual([]);
+      } finally {
+         await f.close();
+      }
+   });
+});
+
 describe("groupBySource: targets the kept sources do not hold", () => {
    let g: FcjIndexFixture;
    beforeAll(async () => {

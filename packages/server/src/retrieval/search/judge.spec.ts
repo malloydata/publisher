@@ -154,6 +154,30 @@ describe("the pick prompt", () => {
       );
    });
 
+   it("drops a candidate offered only under another target", () => {
+      const options = [
+         { number: 1, key: "a", targets: [0] },
+         { number: 2, key: "b", targets: [1] },
+         { number: 3, key: "c", targets: [0, 1] },
+      ];
+      const targets = [t(0, "measure", "revenue"), t(1, "dimension", "region")];
+      const out = validateVerdict(
+         targets,
+         options,
+      )({
+         picks: [
+            { target: 1, candidates: [2, 1, 3] },
+            { target: 2, candidates: [1, 2] },
+         ],
+      });
+      expect(out).toEqual({
+         picks: [
+            { target: 0, keys: ["a", "c"] },
+            { target: 1, keys: ["b"] },
+         ],
+      });
+   });
+
    it("keeps a named value, one holding it as whole words, and one never shown; drops one passed over", () => {
       const all = [
          "Denver",

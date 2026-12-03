@@ -43,6 +43,7 @@
 import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
 import type { ChatModel } from "../llm/types";
 import { parseAndValidate } from "../llm/json";
+import { concurrencyGate, runPooled } from "../llm/llm_calls";
 import type { FcjIndex } from "../index/index_build";
 import type { Target } from "./find";
 import { PERIOD_TARGET, type Grouped, type SourceGroup } from "./group";
@@ -100,6 +101,24 @@ export function rerankBounds(timeoutMs: number): RerankBounds {
 /** Caller-visible: names no internal step, and says how to get what may be missing. */
 export const DEGRADED_WARNING =
    "The final ranking step was unavailable, so these results are the top few search matches without it. If a field you need is missing, call get_context again with `scopes` set to its source and one target per missing concept.";
+
+/** Every target served search's top hits, marked unchecked, with {@link DEGRADED_WARNING}. */
+function degradedAnswer(
+   grouped: Grouped,
+   targets: readonly Target[],
+   calls: Reranked["calls"],
+): Reranked {
+   return {
+      sources: unjudged(grouped, targets).map((r) => ({
+         ...r,
+         unchecked: r.picks.map((p) => p.target),
+      })),
+      mode: "degraded",
+      order: "box4",
+      calls,
+      warnings: [DEGRADED_WARNING],
+   };
+}
 
 /** One attempt per call here: the attempts are this box's, not the client's retry ladder. */
 const ONE_TRY: RetryPolicy = { ...DEFAULT_RETRY, maxAttempts: 1 };
@@ -295,6 +314,12 @@ export async function rerank(args: {
    question?: string;
    /** The model; null means no call is made (no LLM, or the judge off). */
    chat: ChatModel | null;
+   /**
+    * The LLM is configured and the judge is on, but its client could not be
+    * built. The answer is then the degraded one, warned and marked
+    * unchecked, not the quiet answer of a server with no LLM.
+    */
+   unavailable?: boolean;
    /** The package's own pick instructions (`retrieval.prompts.judge`). */
    instructions?: string;
    /** Most pick calls in flight at once. */
@@ -311,6 +336,12 @@ export async function rerank(args: {
    const { index, grouped, targets, chat, bounds } = args;
    const groups = grouped.sources;
    if (!chat || groups.length === 0) {
+      if (
+         args.unavailable &&
+         groups.some((g) => pickJobs(g, targets).length > 0)
+      ) {
+         return degradedAnswer(grouped, targets, []);
+      }
       return {
          sources: unjudged(grouped, targets),
          mode: "unjudged",
@@ -349,21 +380,32 @@ export async function rerank(args: {
       groups.length > 1 &&
       (jobs.length > 0 ? firstRound.length > 0 : left === null || left > 0);
 
-   // The ordering call: started with the picks, and waited for until the
-   // stage deadline. One request: no retry and no JSON repair re-ask, since
-   // a reply it cannot use only leaves box 4's order.
-   const ordering: Promise<number[] | undefined> = orderSent
-      ? chat
-           .complete({
-              system: orderSystemPrompt(),
-              prompt: renderOrderPrompt(index, groups, targets, args.question),
-              maxTokens: orderMaxTokens(groups.length),
-              retry: ONE_TRY,
-              signal: stageSignal,
-           })
-           .then((r) => parseAndValidate(r.text, validateOrder))
-           .catch(() => undefined)
-      : Promise.resolve(undefined);
+   // Every chat request of this box, pick or ordering, goes through one
+   // gate, so `retrieval.llm.concurrency` bounds them all.
+   const gate = concurrencyGate(args.concurrency);
+   // The ordering call: started just after the first round's picks are
+   // queued, and waited for until the stage deadline. One request: no retry
+   // and no JSON repair re-ask, since a reply it cannot use only leaves box
+   // 4's order.
+   const startOrdering = (): Promise<number[] | undefined> =>
+      orderSent
+         ? gate(() =>
+              chat.complete({
+                 system: orderSystemPrompt(),
+                 prompt: renderOrderPrompt(
+                    index,
+                    groups,
+                    targets,
+                    args.question,
+                 ),
+                 maxTokens: orderMaxTokens(groups.length),
+                 retry: ONE_TRY,
+                 signal: stageSignal,
+              }),
+           )
+              .then((r) => parseAndValidate(r.text, validateOrder))
+              .catch(() => undefined)
+         : Promise.resolve(undefined);
 
    /** One pick call's request. */
    const requestOf = (job: PickJob) => {
@@ -411,6 +453,7 @@ export async function rerank(args: {
    const attempts = new Map<PickJob, number>(jobs.map((j) => [j, 0]));
    const outcomes = new Map<PickJob, Attempt>();
    let reply: number[] | undefined;
+   let ordering: Promise<number[] | undefined> | undefined;
    try {
       // The first attempts, all together; then a second for each that
       // failed, all together, while the stage deadline allows.
@@ -426,11 +469,12 @@ export async function rerank(args: {
       ) {
          if (stageSignal.aborted) break;
          const tried = pending;
-         const results = await pool(
-            tried,
-            Math.max(1, args.concurrency),
-            attempt,
+         // Every attempt is queued at once; the gate decides how many run.
+         const running = runPooled(tried, tried.length, (j) =>
+            gate(() => attempt(j)),
          );
+         ordering ??= startOrdering();
+         const results = await running;
          tried.forEach((j, i) => {
             attempts.set(j, (attempts.get(j) ?? 0) + 1);
             outcomes.set(j, results[i]);
@@ -439,7 +483,7 @@ export async function rerank(args: {
       }
       // A late ordering reply is waited for until the stage deadline, which
       // cancels it: then the order is box 4's.
-      reply = await ordering;
+      reply = await (ordering ?? startOrdering());
    } finally {
       clearTimeout(timer);
    }
@@ -459,16 +503,7 @@ export async function rerank(args: {
       };
    });
    if (jobs.length > 0 && jobs.every((j) => !outcomes.get(j)?.picks)) {
-      return {
-         sources: unjudged(grouped, targets).map((r) => ({
-            ...r,
-            unchecked: r.picks.map((p) => p.target),
-         })),
-         mode: "degraded",
-         order: "box4",
-         calls,
-         warnings: [DEGRADED_WARNING],
-      };
+      return degradedAnswer(grouped, targets, calls);
    }
    // Every kept source is served. A call that failed, or was never sent,
    // does not drop its source: the targets it was asked about are served
@@ -589,25 +624,5 @@ export function leftOutWarnings(
          `${unsent.length === 1 ? "Source" : "Sources"} ${unsent.join(", ")} ${unsent.length === 1 ? "was" : "were"} not ranked because this request reached its limit on model calls, ${served}`,
       );
    }
-   return out;
-}
-
-/** `fn` over `items`, at most `concurrency` at a time, results in item order. `fn` must not throw. */
-async function pool<T, R>(
-   items: readonly T[],
-   concurrency: number,
-   fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-   const out = new Array<R>(items.length);
-   let next = 0;
-   const worker = async () => {
-      while (next < items.length) {
-         const i = next++;
-         out[i] = await fn(items[i]);
-      }
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(concurrency, items.length) }, worker),
-   );
    return out;
 }

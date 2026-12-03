@@ -297,7 +297,7 @@ describe("resultKey", () => {
       expect(a).toBe(b);
    });
 
-   it("differs by givens, filter values, scope and search text", () => {
+   it("differs by givens, filter values, scope, search text, example values and question", () => {
       const keys = [
          resultKey(base),
          resultKey({ ...base, givens: { region: "west" } }),
@@ -311,8 +311,41 @@ describe("resultKey", () => {
             searches: [{ ...base.searches[0], text: "net revenue" }],
          }),
          resultKey({ ...base, includeCode: true }),
+         resultKey({
+            ...base,
+            searches: [{ ...base.searches[0], exampleValues: ["beer"] }],
+         }),
+         resultKey({
+            ...base,
+            searches: [{ ...base.searches[0], exampleValues: ["wine"] }],
+         }),
+         resultKey({ ...base, userPrompt: "revenue by region last year" }),
       ];
       expect(new Set(keys).size).toBe(keys.length);
+   });
+});
+
+describe("withoutDropped", () => {
+   it("drops a warning only for the whole name of a dropped field", () => {
+      const served = withoutDropped(
+         {
+            cards: [],
+            retrieval: "lexical",
+            clusters: [],
+            unresolved_targets: [],
+            warnings: [
+               "flights.state was picked for x.",
+               "flights.state_code was picked for x.",
+               "flights.state.name was picked for x.",
+               "See flights.state.",
+            ],
+         },
+         ["dimension:flights:state"],
+      );
+      expect(served.warnings).toEqual([
+         "flights.state_code was picked for x.",
+         "flights.state.name was picked for x.",
+      ]);
    });
 });
 

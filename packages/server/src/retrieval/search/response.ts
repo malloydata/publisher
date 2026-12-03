@@ -92,15 +92,13 @@ interface SourceCardInfo {
 }
 
 /**
- * One search target an entity was picked for. `relevance` stays in the
- * published shape for compatibility, and Publisher never sends it: the
- * order of the sources and of their entities is the ranking. `match_reason`
- * is sent only as {@link uncheckedReason}, on a field served without the
+ * One search target an entity was picked for. There is no score: the order
+ * of the sources and of their entities is the ranking. `match_reason` is
+ * sent only as {@link uncheckedReason}, on a field served without the
  * ranking step's check.
  */
 interface MatchedTarget {
    search_text: string;
-   relevance?: number;
    match_reason?: string;
 }
 
@@ -108,8 +106,6 @@ interface SourceCardEntity {
    name: string;
    /** The published view/measure/dimension, plus Publisher's join and query. */
    entity_type: string;
-   /** In the published shape; never sent (see {@link MatchedTarget}). */
-   relevance?: number;
    description?: string;
    /** "dbmeta" when `description` is the database's column description. */
    description_source?: "dbmeta";
@@ -159,7 +155,7 @@ interface SourceCardEntity {
     * hosted service's `values[]` carries `prominence` too, which a server with
     * no value index has no counts to fill, so it is omitted.
     */
-   values?: Array<{ value: string; relevance?: number; search_text: string }>;
+   values?: Array<{ value: string; search_text: string }>;
    /**
     * True when the entity is not one of the judge's picks but a field
     * returned beside them: a date field of the card's source, returned
@@ -172,8 +168,6 @@ interface SourceCardEntity {
 
 export interface SourceCard {
    source_info: SourceCardInfo;
-   /** In the published shape; never sent (see {@link MatchedTarget}). */
-   relevance?: number;
    /**
     * The `source` targets whose search found this source, as the hosted
     * shape names them. Absent on a listing and when no source target found it.

@@ -296,7 +296,10 @@ async function runBoxes(
       warnings: args.warnings,
    });
    if ("refusal" in auth) {
-      row("authorize", started, { status: "failed" });
+      // A cold index is the normal path, so it is not counted as a failure.
+      row("authorize", started, {
+         status: auth.indexing ? "skipped" : "failed",
+      });
       return auth.refusal;
    }
    const { index, targets, allow, callerKey } = auth;
@@ -373,16 +376,15 @@ async function runBoxes(
    const llm = registry.chat;
    const llmSettings = llm.settings();
    const meter = new LlmMeter(llmSettings?.maxCallsPerRequest ?? null);
-   const chat =
-      auth.settings.judge !== false && llmSettings
-         ? judgeModel(registry)
-         : null;
+   const wantsJudge = auth.settings.judge !== false && Boolean(llmSettings);
+   const chat = wantsJudge ? judgeModel(registry) : null;
    const reranked = await rerank({
       index,
       grouped,
       targets,
       ...(request.userPrompt ? { question: request.userPrompt } : {}),
       chat: chat ? meter.wrap(chat) : null,
+      ...(wantsJudge && !chat ? { unavailable: true } : {}),
       ...(auth.instructions ? { instructions: auth.instructions } : {}),
       concurrency: Math.max(1, llmSettings?.concurrency ?? 1),
       bounds: rerankBounds(llmSettings?.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS),
@@ -424,6 +426,7 @@ async function runBoxes(
       // Embedding closeness ranked only if the targets were embedded and the
       // index has vectors to compare them with.
       retrieval: embedded && index.vectors.size > 0 ? "semantic" : "lexical",
+      ...(reranked.mode === "degraded" ? { ranking: "search" as const } : {}),
       clusters: answer.clusters,
       ...(answer.coverage ? { coverage: answer.coverage } : {}),
       unresolved_targets: answer.unresolved_targets,
@@ -500,7 +503,7 @@ export function unresolvedWarnings(
    return out;
 }
 
-/** The chat model box 5 asks, or null when the client cannot be built (box 5 then serves search's order). */
+/** The chat model box 5 asks, or null when the client cannot be built (box 5 then answers the degraded way). */
 function judgeModel(registry: RetrievalRegistry): ChatModel | null {
    try {
       return registry.chat.model();
@@ -628,7 +631,7 @@ function pageResponse(args: {
    }
    return searchAnswer({
       sources: page.cards,
-      ranking: "relevance" as const,
+      ranking: result.ranking ?? ("relevance" as const),
       total_available: total,
       returned: page.cards.length,
       ...(page.nextOffset !== undefined

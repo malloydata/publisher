@@ -169,8 +169,9 @@ function withinBudget<T>(entries: readonly T[]): T[] {
 
 /**
  * The first warning of a search that named no package: nothing was searched,
- * and the call to make instead. Agent skills key on the opening sentence,
- * which is the hosted service's, and on "Nothing was searched": keep both.
+ * and the call to make instead. A client tells this answer apart by its
+ * shape, `listing: "packages"` on a call that sent `search_targets`, never
+ * by this text, which is for the agent to read and may change.
  * `cut`: the package list did not fit in one response, so the package meant
  * may not be in it; the "Returned X of N packages" warning that follows says
  * so in full.
@@ -419,6 +420,39 @@ export async function resolveLevel(
             ),
          };
       }
+      // Checked as a single scope is: `environment` must agree with every
+      // entry, and a package that is not served here is an error, not a
+      // quiet gap in the list.
+      const contradicting = environment
+         ? params.scopes!.find((s) => s.environment !== environment)
+         : undefined;
+      if (contradicting) {
+         return {
+            kind: "error",
+            environment,
+            error: new InvalidArgumentError(
+               `Invalid environment: "${environment}" contradicts scopes[${params.scopes!.indexOf(contradicting)}].environment "${contradicting.environment}". Fix: drop \`environment\`, or make the two the same.`,
+            ),
+         };
+      }
+      const unknown = params.scopes!.filter((s) => {
+         const env = catalog.find((e) => e.name === s.environment);
+         // An environment whose packages could not be read may hold it; its
+         // warning says so.
+         if (env?.error) return false;
+         return !env?.packages.some((p) => p.name === s.package);
+      });
+      if (unknown.length > 0) {
+         return {
+            kind: "error",
+            ...(environment ? { environment } : {}),
+            error: new InvalidArgumentError(
+               `Invalid scopes: ${names(unknown.map((s) => `${s.environment}/${s.package}`))} ${unknown.length === 1 ? "is" : "are"} not served here. Fix: send one entry naming a package list_packages lists, e.g. [{"environment": "<environment>", "package": "<package>"}].`,
+            ),
+         };
+      }
+      // Every named package's environment, failed and loading packages
+      // included, so the warnings say why one is not listed.
       const envs = catalog
          .map((env) => ({
             ...env,
@@ -426,7 +460,12 @@ export async function resolveLevel(
                named.has(`${env.name}\u0000${p.name}`),
             ),
          }))
-         .filter((env) => env.packages.some(isServed));
+         .filter(
+            (env) =>
+               env.packages.length > 0 ||
+               (env.error !== undefined &&
+                  params.scopes!.some((s) => s.environment === env.name)),
+         );
       return listPackages(envs, envs, {
          unscopedSearch: true,
          namedInScopes: true,

@@ -198,10 +198,13 @@ export function resultKey(request: ResolvedRequest): string {
       modelPath: request.modelPath ?? null,
       source: request.sourceName ?? null,
       entity: request.entityName ?? null,
+      // A target's example values change value search, the pick prompt and
+      // the values returned, so they are part of what was asked.
       searches: request.searches.map((s) => [
          s.targetIndex,
          s.targetType,
          s.text,
+         s.exampleValues ?? [],
       ]),
       valueSearches: request.valueSearches.map((s) => [s.targetIndex, s.text]),
       textlessValueTargets: request.textlessValueTargets ?? 0,
@@ -232,7 +235,9 @@ export function canonicalJson(value: unknown): string {
 /**
  * The result's warnings and clusters without a word about a field the page
  * dropped to fit (pages.ts, dropFields): no warning names one (as
- * `source.field`), and no `clusters` entry lists it among its picks.
+ * `source.field`), and no `clusters` entry lists it among its picks. A name
+ * matches whole: dropping `flights.state` keeps a warning about
+ * `flights.state_code` or `flights.state.name`.
  */
 export function withoutDropped(
    result: HeldResult,
@@ -242,12 +247,16 @@ export function withoutDropped(
    const dropped = new Set(droppedIds);
    const names = droppedIds.map((id) => {
       const [, source, ...rest] = id.split(":");
-      return `${source}.${rest.join(":")}`;
+      const name = `${source}.${rest.join(":")}`.replace(
+         /[.*+?^${}()|[\]\\]/g,
+         "\\$&",
+      );
+      // Not inside a longer name: no name character before it, and no name
+      // character or `.` plus one after it.
+      return new RegExp(`(?<![\\w.])${name}(?![\\w]|\\.\\w)`);
    });
    return {
-      warnings: result.warnings.filter(
-         (w) => !names.some((n) => w.includes(n)),
-      ),
+      warnings: result.warnings.filter((w) => !names.some((n) => n.test(w))),
       clusters: result.clusters.map((c) => {
          const entry = c as { picks?: Record<string, string[]> };
          if (!entry.picks) return c;

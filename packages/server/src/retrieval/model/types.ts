@@ -424,8 +424,18 @@ export interface PackageIndex {
    entityCount: number;
    /** Per-source context, keyed by source name. Built once with the index. */
    sourceContext: Map<string, SourceContextEntry>;
-   /** Sources dropped for an unconditional deny-all gate; cardFor refuses these. */
+   /**
+    * Sources dropped for an unconditional deny-all gate; cardFor refuses
+    * these. A request's copy also holds the sources the caller's lock hides
+    * (get_context_tool.ts), which it lists again in `lockedSources`.
+    */
    droppedSources: Set<string>;
+   /**
+    * On a request's copy only: the sources in `droppedSources` that are there
+    * because the caller's `#(authorize)` lock hides them, not for a deny-all
+    * gate. Their givens are still declared (declared_inputs.ts).
+    */
+   lockedSources?: ReadonlySet<string>;
    /**
     * True when some model could not say which givens it declares (it exposes
     * no compiled sources), so `sourceContext` may leave givens out.

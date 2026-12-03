@@ -44,6 +44,7 @@
 
 import type { FcjIndex } from "../index/index_build";
 import type { CatalogNode } from "../model/catalog";
+import { reachOf, type ReachEntry } from "../model/reach";
 import { joinedKey } from "./fields";
 import type { Hit, Hits } from "./find";
 
@@ -196,38 +197,30 @@ export const JOIN_PATHS_PER_FIELD = 3;
 function joinedOffers(
    index: FcjIndex,
    from: string,
+   /** `from`'s {@link reachOf} at {@link JOIN_REACH_DEPTH}. */
+   reach: ReadonlyMap<string, ReachEntry>,
    node: CatalogNode,
    allow: (node: CatalogNode) => boolean,
 ): string[] {
    if (node.kind !== "dimension" && node.kind !== "measure") return [];
-   if (node.joinPath) return [];
+   if (node.joinPath || node.sourceKey === from) return [];
    const source = index.catalog.sources.get(from);
    if (!source) return [];
-   return (index.catalog.joins.get(from) ?? [])
-      .filter(
-         (h) =>
-            h.to === node.sourceKey &&
-            h.to !== from &&
-            h.path.length <= JOIN_REACH_DEPTH,
-      )
-      .sort(
-         (a, b) =>
-            a.path.length - b.path.length ||
-            (a.path.join(".") < b.path.join(".") ? -1 : 1),
-      )
-      .filter((hop) =>
+   // Shortest first, then by path, as reachOf orders them.
+   return (reach.get(node.sourceKey)?.paths ?? [])
+      .filter((path) =>
          allow({
             ...node,
-            key: joinedKey(from, hop.path, node.key),
+            key: joinedKey(from, path, node.key),
             sourceKey: from,
             source: source.name,
-            name: `${hop.path.join(".")}.${node.name}`,
-            joinPath: hop.path.join("."),
+            name: `${path.join(".")}.${node.name}`,
+            joinPath: path.join("."),
             modelPaths: source.modelPaths,
          }),
       )
       .slice(0, JOIN_PATHS_PER_FIELD)
-      .map((hop) => joinedKey(from, hop.path, node.key));
+      .map((path) => joinedKey(from, path, node.key));
 }
 
 /** Box 4: group `hits` by source and keep the most likely sources. */
@@ -261,6 +254,7 @@ export function groupBySource(args: {
       namesPeriod(args.question ?? "") ||
       hits.some((h) => namesPeriod(h.target.text));
    const sources: SourceGroup[] = kept.map((source) => {
+      const reach = reachOf(index.catalog.joins, source, JOIN_REACH_DEPTH);
       const offers = new Map<number, Offer[]>();
       for (const h of hits) {
          const byKey = new Map<string, Offer>();
@@ -280,7 +274,13 @@ export function groupBySource(args: {
                void _values;
                const shown =
                   home && !home.gated && !home.partitionKey ? hit : bare;
-               for (const key of joinedOffers(index, source, node, allow)) {
+               for (const key of joinedOffers(
+                  index,
+                  source,
+                  reach,
+                  node,
+                  allow,
+               )) {
                   found.push({
                      hit: { ...shown, key },
                      rank: i + 1,

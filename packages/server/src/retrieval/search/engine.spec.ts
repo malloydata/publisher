@@ -351,6 +351,8 @@ describe("the search engine", () => {
             "The final ranking step was unavailable, so these results are the top few search matches without it.",
          );
          expect(payload.retrieval_trace_full.fcj.rerank.mode).toBe("degraded");
+         // The typed signal a client branches on, not the warning's text.
+         expect(payload.ranking).toBe("search");
          // Two attempts per pick call.
          expect(
             payload.retrieval_trace_full.fcj.rerank.calls.every(

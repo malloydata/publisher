@@ -472,6 +472,47 @@ describe("get_context with no package named", () => {
       );
    });
 
+   it("checks several scopes as it checks one: an unknown package or a contradicting environment is an error, and a failed one is named", async () => {
+      const search = [{ target_type: "measure", search_text: "revenue" }];
+      const unknown = await call(TWO_ENVS, {
+         search_targets: search,
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "prod", package: "nope" },
+         ],
+      });
+      expect(unknown.isError).toBe(true);
+      expect(unknown.payload.error).toContain(
+         "Invalid scopes: prod/nope is not served here.",
+      );
+      const contradicting = await call(TWO_ENVS, {
+         search_targets: search,
+         environment: "prod",
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "dev", package: "scratch" },
+         ],
+      });
+      expect(contradicting.isError).toBe(true);
+      expect(contradicting.payload.error).toContain(
+         'Invalid environment: "prod" contradicts scopes[1].environment "dev".',
+      );
+      const failed = await call(TWO_ENVS, {
+         search_targets: search,
+         scopes: [
+            { environment: "prod", package: "sales" },
+            { environment: "prod", package: "broken" },
+         ],
+      });
+      expect(failed.isError).toBe(false);
+      expect(failed.payload.packages).toEqual([
+         expect.objectContaining({ environment: "prod", package: "sales" }),
+      ]);
+      expect(failed.payload.warnings).toContain(
+         "A package failed to load and is not listed: prod/broken. list_packages and get_status say why.",
+      );
+   });
+
    it("refuses several scopes on a listing, or several entries for one package", async () => {
       const listing = await call(TWO_ENVS, {
          scopes: [

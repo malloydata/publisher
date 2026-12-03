@@ -265,13 +265,25 @@ class EntityHits(unittest.TestCase):
         self.assertIsNone(h["matched_targets"])
         self.assertIsNone(h["relevance"])
 
-    def test_position_is_not_a_rank(self):
-        # Kept because it is occasionally useful for reading a response back,
-        # never because it orders by relevance: the response sorts globally
-        # and then buckets into source cards.
+    def test_position_follows_the_response_order(self):
+        # A current Publisher sends no score: sources and each card's
+        # entities are best first, so this order is the ranking.
         hits = entity_hits(self.PAYLOAD)
         self.assertEqual([h["position"] for h in hits], [1, 2, 3])
         self.assertEqual([h["position_in_source"] for h in hits], [0, 1, 2])
+
+    def test_a_response_with_no_scores_reads_none_not_zero(self):
+        ranked = {"sources": [{"source_info": {"resource_id": {"source": "f"}},
+                               "entities": [
+                                   {"entity_id": "measure:f:x",
+                                    "matched_targets": [{"search_text": "x"}]},
+                                   {"entity_id": "dimension:f:y"}]}]}
+        hits = entity_hits(ranked)
+        self.assertEqual([h["relevance"] for h in hits], [None, None, None])
+        self.assertEqual(hits[1]["matched_targets"],
+                         [{"search_text": "x", "relevance": None}])
+        self.assertEqual([h["entity_id"] for h in hits[1:]],
+                         ["measure:f:x", "dimension:f:y"])
 
     def test_a_duplicate_entity_is_taken_once(self):
         dup = {"sources": [

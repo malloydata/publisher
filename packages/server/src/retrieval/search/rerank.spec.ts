@@ -258,6 +258,42 @@ describe("rerank (box 5)", () => {
       }
    });
 
+   it("counts the ordering call against the concurrency limit: at 1, one request is in flight at a time", async () => {
+      const g = grouped();
+      expect(g.sources.length).toBeGreaterThan(1);
+      const { chat, calls } = fakeChat(pickFirst, reversed);
+      let inFlight = 0;
+      let most = 0;
+      const counted =
+         <A extends unknown[], R>(fn: (...a: A) => Promise<R>) =>
+         async (...a: A): Promise<R> => {
+            most = Math.max(most, ++inFlight);
+            try {
+               await new Promise((r) => setTimeout(r, 5));
+               return await fn(...a);
+            } finally {
+               inFlight--;
+            }
+         };
+      const out = await rerank({
+         index: f.index,
+         grouped: g,
+         targets: TARGETS,
+         chat: {
+            ...chat,
+            complete: counted(chat.complete),
+            completeJson: counted(
+               chat.completeJson,
+            ) as ChatModel["completeJson"],
+         },
+         concurrency: 1,
+         bounds: FAST,
+      });
+      expect(calls.filter((c) => c.kind === "order")).toHaveLength(1);
+      expect(out.order).toBe("ordered");
+      expect(most).toBe(1);
+   });
+
    it("keeps a source whose call fails twice, served from its own top two hits per target, unjudged and marked, in the ordering call's order", async () => {
       const g = grouped();
       const failing = g.sources[0].source;
@@ -505,6 +541,26 @@ describe("rerank (box 5)", () => {
       expect(out.sources.map((s) => s.source)).toEqual(
          g.sources.map((s) => s.source),
       );
+   });
+
+   it("answers the degraded way, warned and marked, when the LLM is configured but its client could not be built", async () => {
+      const out = await rerank({
+         index: f.index,
+         grouped: grouped(),
+         targets: TARGETS,
+         chat: null,
+         unavailable: true,
+         concurrency: 1,
+         bounds: FAST,
+      });
+      expect(out).toMatchObject({
+         mode: "degraded",
+         calls: [],
+         warnings: [DEGRADED_WARNING],
+      });
+      for (const s of out.sources) {
+         expect(s.unchecked).toEqual(s.picks.map((p) => p.target));
+      }
    });
 });
 

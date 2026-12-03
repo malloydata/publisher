@@ -261,15 +261,6 @@ export function rankTarget(
       const matches = withPhrases(
          target,
          mergeMatches(v?.matches, mv?.matches),
-         (phrase) =>
-            index.values.nominate([phrase], (d, key) =>
-               d === f.key ? valueAllow(d, key) : false,
-            ),
-         meaning,
-         (m) =>
-            index.values.nominateByMeaning([m], (d, key) =>
-               d === f.key ? valueAllow(d, key) : false,
-            ),
       );
       return {
          key: f.key,
@@ -336,40 +327,17 @@ function closeBySource(
 }
 
 /**
- * A `dimension` target's matched values, each naming the example value it
- * matched (`phrase`): the first example, in the caller's order, that
- * matches it on this dimension by spelling, else by meaning. Unchanged for
- * any other target, and when the target has one example.
+ * A `dimension` target's value matches, each naming the example it matched
+ * as `phrase`: the phrase the value search itself recorded, so no value is
+ * searched again here. Any other target's matches pass through.
  */
 function withPhrases(
    target: Target,
    matches: ValueMatch[] | undefined,
-   bySpelling: (phrase: string) => Array<{ matches: ValueMatch[] }>,
-   meaning: ReadonlyArray<{ phrase: string; vec: Float32Array }>,
-   byMeaning: (m: {
-      phrase: string;
-      vec: Float32Array;
-   }) => Array<{ matches: ValueMatch[] }>,
 ): Array<ValueMatch & { phrase?: string }> | undefined {
    const examples = target.type === "dimension" ? target.exampleValues : [];
    if (!matches || !examples?.length) return matches;
-   if (examples.length === 1)
-      return matches.map((m) => ({ ...m, phrase: examples[0] }));
-   const phraseOf = new Map<string, string>();
-   for (const phrase of examples) {
-      for (const nom of bySpelling(phrase))
-         for (const m of nom.matches)
-            if (!phraseOf.has(m.value)) phraseOf.set(m.value, phrase);
-   }
-   for (const m of meaning) {
-      for (const nom of byMeaning(m))
-         for (const x of nom.matches)
-            if (!phraseOf.has(x.value)) phraseOf.set(x.value, m.phrase);
-   }
-   return matches.map((m) => ({
-      ...m,
-      phrase: phraseOf.get(m.value) ?? examples[0],
-   }));
+   return matches.map((m) => ({ ...m, phrase: m.phrase ?? examples[0] }));
 }
 
 /** Spelling matches first, then meaning matches of other values; at most 10. */

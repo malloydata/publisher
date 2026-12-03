@@ -15,7 +15,7 @@
  * warning), or the answer for an index that is not ready yet.
  */
 
-import { sourceContextKey } from "../model/package_entities";
+import { lockedReach, sourceContextKey } from "../model/package_entities";
 import type { CatalogNode } from "../model/catalog";
 import type { FcjIndex } from "../index/index_build";
 import type { FcjState } from "../index/fcj_state";
@@ -60,6 +60,8 @@ export interface Authorized {
 /** Box 1's answer when it may not: the response to send instead. */
 export interface Refused {
    refusal: SearchResult;
+   /** The index is still being built: the normal cold path, not a refusal of the call. */
+   indexing?: true;
 }
 
 /** The targets of the Call, from the resolved request, in the caller's order. */
@@ -134,7 +136,8 @@ export function inScope(
  * Whether a field reached through joins (a joined copy the model holds, or a
  * field box 4 offers through a join) passes through, or lands on, a dropped
  * source: some prefix of its join path, read from its source's join
- * topology, reaches a deny-all source or one locked to this caller. Such a
+ * topology, reaches one locked to this caller. (A path through a deny-all
+ * source is already gone from the topology: package_entities.ts prunes it.) Such a
  * field is never searched, offered or named, so neither the pick prompt's
  * "through the join" line nor a card's `join_path` can name the path.
  *
@@ -149,15 +152,13 @@ function passesDropped(
    dropped: ReadonlySet<string>,
 ): boolean {
    const path = node.joinPath!.split(".");
-   return node.modelPaths.some((mp) =>
-      (topology.get(sourceContextKey(mp, node.source)) ?? []).some(
-         (reach) =>
-            reach.path.length <= path.length &&
-            reach.path.every((segment, i) => segment === path[i]) &&
-            dropped.has(
-               sourceContextKey(reach.targetModelPath, reach.targetSource),
-            ),
-      ),
+   return node.modelPaths.some(
+      (mp) =>
+         lockedReach(
+            topology.get(sourceContextKey(mp, node.source)),
+            path,
+            dropped,
+         ) !== undefined,
    );
 }
 
@@ -197,7 +198,10 @@ export async function authorize(args: {
    const refusal = undeclaredGivensRefusal(declared);
    if (refusal) return { refusal };
    if (state?.status !== "ready") {
-      return { refusal: unreadyAnswer(pkgIndex, state, args.warnings) };
+      return {
+         refusal: unreadyAnswer(pkgIndex, state, args.warnings),
+         ...(state?.status === "error" ? {} : { indexing: true as const }),
+      };
    }
    const index = state.index;
    const pkg = pkgIndex.pkg;
