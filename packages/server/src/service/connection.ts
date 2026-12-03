@@ -80,6 +80,7 @@ import {
 } from "./reserved_catalog_names";
 import {
    assembleEnvironmentConnections,
+   type CoreConnectionsPojo,
    attachesUnderItsName,
    EnvironmentConnectionMetadata,
    removeUndefined,
@@ -3170,6 +3171,25 @@ export async function testConnectionConfig(
 }
 
 /**
+ * `connections` with no session a driver opens as it is constructed: a pool
+ * that keeps a minimum of sessions (Snowflake's, `poolMin`) starts them at
+ * once, which for a digest read would be a login. Its minimum is zero, so
+ * constructing it opens nothing; the digest never reads the pool.
+ */
+function withoutStandingSessions(
+   connections: CoreConnectionsPojo["connections"],
+): CoreConnectionsPojo["connections"] {
+   return Object.fromEntries(
+      Object.entries(connections).map(([name, entry]) => [
+         name,
+         entry && typeof entry === "object" && "poolMin" in entry
+            ? { ...entry, poolMin: 0 }
+            : entry,
+      ]),
+   ) as CoreConnectionsPojo["connections"];
+}
+
+/**
  * How each of an environment's connections' digests is read for
  * connection_digest_peers.ts, without opening it: its `fingerprint` from
  * config; a DuckLake connection's digest from its configured name and
@@ -3180,17 +3200,20 @@ export async function testConnectionConfig(
  * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
  * out.
  */
-function connectionDigestReaders(
+export function connectionDigestReaders(
    assembled: ReturnType<typeof assembleEnvironmentConnections>,
    environmentPath: string,
    malloyConfig: MalloyConfig,
 ): DigestConnection[] {
    let unwrapped: MalloyConfig | undefined;
    const constructed = () =>
-      (unwrapped ??= new MalloyConfig(assembled.pojo, {
-         config: contextOverlay({ rootDirectory: environmentPath }),
-         gcpImpersonation: gcpImpersonationOverlay(),
-      }));
+      (unwrapped ??= new MalloyConfig(
+         { connections: withoutStandingSessions(assembled.pojo.connections) },
+         {
+            config: contextOverlay({ rootDirectory: environmentPath }),
+            gcpImpersonation: gcpImpersonationOverlay(),
+         },
+      ));
    return [...assembled.metadata.values()].flatMap((m) => {
       const name = m.apiConnection.name;
       if (!name) return [];
