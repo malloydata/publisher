@@ -296,6 +296,7 @@ export async function compilePackageBuildPlan(
    return finishPackagePlan(parts, {
       getMalloyConnection: (name) => pkg.getMalloyConnection(name),
       versionScoped: versionOwnsTables(pkg),
+      planProxiesAsHost: pkg.plansProxiesAsHost?.() === true,
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
@@ -326,6 +327,7 @@ export async function computeLoadPlan(
       const compiled = await finishPackagePlan(parts, {
          getMalloyConnection: (name) => pkg.getMalloyConnection(name),
          versionScoped: versionOwnsTables(pkg),
+         planProxiesAsHost: pkg.plansProxiesAsHost?.() === true,
          ...upstreamReaderOf(pkg, "load"),
       });
       return derivePackagePlan(compiled, pkg.getMaterializationConfig());

@@ -16,48 +16,11 @@ import * as path from "path";
 import {
    expirableSnapshots,
    expireSnapshotsSql,
-   pinSnapshots,
    readSnapshotTag,
    snapshotTag,
    tagCommitSql,
    taggedSnapshots,
 } from "./extract_snapshots";
-
-describe("pinning a generation's table to its snapshot", () => {
-   const pins = new Map([["orders__x0123456789abcdef__g1", 7]]);
-
-   it("replaces the qualified path with a subquery read at the snapshot, keeping Malloy's alias", () => {
-      expect(
-         pinSnapshots(
-            'SELECT base."id" FROM "xsnaplake"."extracts"."orders__x0123456789abcdef__g1" as base',
-            pins,
-         ),
-      ).toBe(
-         'SELECT base."id" FROM (SELECT * FROM "xsnaplake"."extracts"."orders__x0123456789abcdef__g1" AT (VERSION => 7)) as base',
-      );
-      expect(
-         pinSnapshots(
-            "SELECT 1 FROM xsnaplake.extracts.ORDERS__X0123456789ABCDEF__G1 b JOIN xsnaplake.extracts.orders__x0123456789abcdef__g1 c ON true",
-            pins,
-         ),
-      ).toBe(
-         "SELECT 1 FROM (SELECT * FROM xsnaplake.extracts.ORDERS__X0123456789ABCDEF__G1 AT (VERSION => 7)) b JOIN (SELECT * FROM xsnaplake.extracts.orders__x0123456789abcdef__g1 AT (VERSION => 7)) c ON true",
-      );
-   });
-
-   it("leaves a bare name, a column path, a string and a comment as written", () => {
-      for (const sql of [
-         "SELECT orders__x0123456789abcdef__g1 FROM t",
-         "SELECT a.orders__x0123456789abcdef__g1.x FROM t a",
-         "SELECT 'xsnaplake.extracts.orders__x0123456789abcdef__g1' FROM t",
-         "SELECT 1 -- xsnaplake.extracts.orders__x0123456789abcdef__g1\nFROM t",
-         "SELECT 1 /* xsnaplake.extracts.orders__x0123456789abcdef__g1 */ FROM t",
-         "SELECT E'\\' xsnaplake.extracts.orders__x0123456789abcdef__g1' FROM t",
-      ]) {
-         expect(pinSnapshots(sql, pins)).toBe(sql);
-      }
-   });
-});
 
 describe("a snapshot's tag", () => {
    it("reads back the address and generation it names, and nothing else", () => {
@@ -140,10 +103,7 @@ describe("generations as snapshots of a DuckLake catalog", () => {
    const read = async (generation: number) =>
       (
          await rows(
-            pinSnapshots(
-               `SELECT list(b.i::INTEGER ORDER BY b.i) AS l FROM ${table} AS b`,
-               new Map([[`${address}__g1`, snapshots[generation]]]),
-            ),
+            `SELECT list(b.i::INTEGER ORDER BY b.i) AS l FROM ${table} AS b AT (VERSION => ${snapshots[generation]})`,
          )
       )[0]?.l;
 

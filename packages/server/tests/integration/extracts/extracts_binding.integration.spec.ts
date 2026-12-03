@@ -45,8 +45,12 @@ const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e";
 
 /** Package A: the design's shape, a join to the database's own table, a view a data app runs. */
-const SALES = `#(extract) into="credible.orders" bytewise=["name"] freshness.window="1h"
-query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+const SALES = `#(extract) into="credible.orders" freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> {
+  select: id, account_id
+    #(column) compare="exact"
+    name, amount
+}
 
 source: orders is credible.table('orders') extend {
   measure: revenue is amount.sum()
@@ -124,6 +128,23 @@ source: fresh is credible.table('fresh') extend { measure: n is count() }
 source: undated is credible.table('undated') extend { measure: n is count() }
 source: tagged is credible.table('tagged') extend { measure: n is count() }
 source: customers is credible.table('customers') extend { measure: n is count() }
+`;
+
+/** Each kind of target: a named query, a view, a query-shaped source. */
+const SHAPES = `#(extract) into="credible.q_names"
+query: q_names is pg.table('public.orders') -> { select: id, name }
+
+source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id; aggregate: n is count() }
+}
+
+#(extract) into="credible.big"
+source: big is pg.table('public.orders') -> { select: id, amount; where: amount > 20 } extend {
+  measure: total is amount.sum()
+}
+
+source: reads_q is q_names extend { measure: c is count() }
 `;
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -401,6 +422,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
          served: { "served.malloy": SERVED },
+         shapes: { "shapes.malloy": SHAPES },
       };
       for (const [name, contents] of Object.entries(files)) {
          const dir = tempDir(`extracts-${name}-`);
@@ -429,7 +451,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
    describe("on a server watching its packages", () => {
       beforeAll(async () => {
-         await start(["sales", "other", "plain", "edges", "served"], {
+         await start(["sales", "other", "plain", "edges", "served", "shapes"], {
             PUBLISHER_WATCH: ENV,
          });
       });
@@ -671,6 +693,114 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             fs.writeFileSync(file, SALES);
             await reload("sales");
          }
+      });
+
+      it("answers a named query, a view and a query-shaped source target from its copy, never live", async () => {
+         const calls = [
+            "run: q_names",
+            "run: q_names -> { aggregate: c is count() }",
+            "run: reads_q -> { aggregate: c }",
+            "run: base -> by_acct",
+            "run: base -> by_acct -> { aggregate: s is n.sum() }",
+            "run: big -> { aggregate: total }",
+         ];
+         // Before a generation is bound, each fails EXTRACT_NOT_BUILT.
+         for (const malloy of calls) {
+            const answer = await run("shapes", "shapes.malloy", malloy);
+            expect([
+               malloy,
+               answer.status,
+               answer.body.reason,
+               answer.status === 409 ? "" : answer.body.message,
+            ]).toEqual([malloy, 409, "EXTRACT_NOT_BUILT", ""]);
+         }
+         expectNotBuilt(
+            await query("shapes", "shapes.malloy", {
+               sourceName: "base",
+               queryName: "by_acct",
+            }),
+         );
+         // A query of the source that is not the call runs as the source runs.
+         const live = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: base -> { aggregate: c is count() }",
+         );
+         expect([live.status, rows(live)]).toEqual([200, [{ c: 3 }]]);
+
+         await asHost([
+            `CREATE TABLE ${generationTable("shapes", "credible.q_names", 1)} AS SELECT * FROM (VALUES (1::BIGINT, 'COPY')) t(id, name)`,
+            `CREATE TABLE ${generationTable("shapes", "credible.by_acct", 1)} AS SELECT * FROM (VALUES (7::BIGINT, 40::BIGINT)) t(account_id, n)`,
+            `CREATE TABLE ${generationTable("shapes", "credible.big", 1)} AS SELECT * FROM (VALUES (1::BIGINT, 1000.00::DECIMAL(12,2))) t(id, amount)`,
+         ]);
+         await bindGeneration("shapes", "credible.q_names", 1);
+         await bindGeneration("shapes", "credible.by_acct", 1);
+         await bindGeneration("shapes", "credible.big", 1);
+
+         const named = await run("shapes", "shapes.malloy", "run: q_names");
+         expect([named.status, rows(named)]).toEqual([
+            200,
+            [{ id: 1, name: "COPY" }],
+         ]);
+         const later = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: q_names -> { aggregate: c is count() }",
+         );
+         expect(rows(later)).toEqual([{ c: 1 }]);
+         const reader = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: reads_q -> { aggregate: c }",
+         );
+         expect(rows(reader)).toEqual([{ c: 1 }]);
+         const view = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: base -> by_acct",
+         );
+         expect([view.status, rows(view)]).toEqual([
+            200,
+            [{ account_id: 7, n: 40 }],
+         ]);
+         const viewRest = await query("shapes", "shapes.malloy", {
+            sourceName: "base",
+            queryName: "by_acct",
+         });
+         expect(rows(viewRest)).toEqual([{ account_id: 7, n: 40 }]);
+         const staged = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: base -> by_acct -> { aggregate: s is n.sum() }",
+         );
+         expect(rows(staged)).toEqual([{ s: 40 }]);
+         const refined = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: base -> by_acct + { where: account_id = 7 }",
+         );
+         expect(rows(refined)).toEqual([{ account_id: 7, n: 40 }]);
+         const refusedRefinement = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: base -> by_acct + { where: no_such_field = 1 }",
+         );
+         expect([
+            refusedRefinement.status,
+            refusedRefinement.body.reason,
+         ]).toEqual([400, "EXTRACT_REFINEMENT_REFUSED"]);
+         expect(JSON.stringify(refusedRefinement.body)).not.toMatch(
+            /__x[0-9a-f]|credible\.table/,
+         );
+         const source = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: big -> { aggregate: total }",
+         );
+         expect([source.status, rows(source)]).toEqual([
+            200,
+            [{ total: 1000 }],
+         ]);
       });
 
       it("binds a compile_model what-if to the targets its own text declares", async () => {

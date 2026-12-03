@@ -93,6 +93,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "classified",
             "tableId": "38ce5f3db9c65fb2c67e1dd4e7e5d6d52666932eabcb5ddc9b2ad503b52cfeeb"
           }
         ],
@@ -173,6 +174,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "classified",
             "tableId": "38ce5f3db9c65fb2c67e1dd4e7e5d6d52666932eabcb5ddc9b2ad503b52cfeeb"
           }
         ],

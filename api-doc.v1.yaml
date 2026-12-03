@@ -178,7 +178,8 @@ info:
     connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a
     package keeps them from that package's callers at its gateway.
 
-    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds. `/status`
+    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds, except a
+    503 `CONNECTION_UNRECOVERABLE`, which has none. `/status`
     is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports `initializing`
     and `draining` in its body.
 
@@ -1156,7 +1157,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying
-            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `MANIFEST_UNAVAILABLE`,
+            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`,
             `PACKAGE_FETCH_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -1219,7 +1220,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1381,7 +1382,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `MANIFEST_UNAVAILABLE`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1472,7 +1473,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1584,7 +1585,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1666,7 +1667,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1711,8 +1712,9 @@ paths:
               $ref: "#/components/headers/RequestId"
         "400":
           $ref: "#/components/responses/BadRequest"
-          description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `COMPILE_ERROR`, `QUERY_REJECTED`.
+          description: "The request is malformed, or the Malloy or SQL in it was refused, or it crashed its connection's
+            database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
+            `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`.
             `EXTRACT_REFINEMENT_REFUSED` (in development): a refinement of an extract's target that its stored copy cannot answer.
             `EXTRACT_TIMEZONE_REFUSED` (in development): a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field.
             `EXTRACT_SQL_REFUSED` (in development): SQL the query runs on an extract-bound connection reads past its extracts' scope."
@@ -1744,7 +1746,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1813,7 +1816,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1881,7 +1884,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1950,7 +1953,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2050,7 +2053,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2107,7 +2110,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2167,7 +2170,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2222,7 +2225,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2280,7 +2283,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2349,7 +2352,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2416,7 +2419,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2485,7 +2488,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2543,7 +2546,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2622,7 +2625,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2678,7 +2681,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2729,7 +2732,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2834,7 +2837,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2895,7 +2898,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2948,7 +2951,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3088,7 +3091,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3327,7 +3330,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3376,7 +3379,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3436,7 +3439,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3487,7 +3490,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3535,7 +3538,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3666,7 +3669,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
+            engine; a server restart reruns the same setup)."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3722,7 +3726,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3789,7 +3793,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3845,7 +3849,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3912,7 +3916,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -4304,7 +4309,12 @@ components:
           $ref: "#/components/headers/RequestId"
     Unavailable:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
-        `ADMISSION_REFUSED`). Retry after `Retry-After` seconds.
+        `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`CONNECTION_REPLACING`)
+        or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
+        `Retry-After`; a hold kept only while a dead instance drains clears when the drain ends, and the server's other
+        connections are unaffected), or the server's own database could not be
+        reopened and the server is restarting (`STORE_UNRECOVERABLE`). Retry after `Retry-After` seconds where it is
+        sent. A router reruns the request on another replica for any of the three.
       content:
         application/json:
           schema:
@@ -5266,9 +5276,11 @@ components:
                   enum:
                     - CONNECTION_FAILED
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SETUP_CRASHED
                     - GATEWAY_TIMEOUT
                   description: "`CONNECTION_FAILED`: the database could not be reached. `CONNECTION_AUTH_FAILED`: it refused the
-                    credentials. `GATEWAY_TIMEOUT`: it did not answer in time."
+                    credentials. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine. `GATEWAY_TIMEOUT`:
+                    it did not answer in time."
       readOnly: true
 
     ContentChangedDetails:
@@ -6065,6 +6077,11 @@ components:
         - INTERNAL
         - UNAVAILABLE
         - ADMISSION_REFUSED
+        - CONNECTION_REPLACING
+        - CONNECTION_UNRECOVERABLE
+        - STORE_UNRECOVERABLE
+        - CONNECTION_CRASHED_BY_QUERY
+        - CONNECTION_SETUP_CRASHED
         - RATE_LIMITED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED
@@ -7383,11 +7400,13 @@ components:
                     - CONNECTION_AUTH_FAILED
                     - CONNECTION_FAILED
                     - CONNECTION_NOT_FOUND
+                    - CONNECTION_SETUP_CRASHED
                     - INTERNAL
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
-                    the load reads refused its credentials, could not be reached or does not exist; `INTERNAL`, the
-                    stored content could not be read."
+                    the load reads refused its credentials, could not be reached or does not exist;
+                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -7401,7 +7420,7 @@ components:
         transient:
           type: boolean
           description: "The database refused: a transient database error (out of sessions, shutting down, a session
-            lost, a connect refused or timed out), not a fault in the version. Without `stale`, its load failed on every
+            lost, a connect refused or timed out, a DuckDB instance being replaced, a lost DuckLake catalog), not a fault in the version. Without `stale`, its load failed on every
             attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
             the store or its manifest bind failed for that window, or its stored tables (`sources`) serve over an
             upstream a transient error left unread, until a read succeeds. A wrong host or port reads as transient too,
@@ -10725,6 +10744,12 @@ components:
           type: boolean
           description: True while the version serves a model older than its content because the newer content failed to
             compile; `status` stays `ready` and `error` says why. As `LoadError.stale` on `/status`.
+        unrecoverable:
+          type: boolean
+          description: "True while this version's own DuckDB sandbox answers 503 `CONNECTION_UNRECOVERABLE` and this
+            server will not reopen it until it restarts or is redeployed. Absent otherwise, as `stale` is. As
+            `WarehouseHandleStatus.unrecoverable` on a connection or destination; `GET /health/liveness?strict=true`
+            fails exactly while one is true."
         error:
           description: "Present when the last load or compile failed: with `status: failed`, why nothing answers; with `stale`,
             why the newer content did not compile while the last good compile keeps serving. Absent otherwise.
@@ -10748,11 +10773,13 @@ components:
                     - CONNECTION_AUTH_FAILED
                     - CONNECTION_FAILED
                     - CONNECTION_NOT_FOUND
+                    - CONNECTION_SETUP_CRASHED
                     - INTERNAL
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
-                    the load reads refused its credentials, could not be reached or does not exist; `INTERNAL`, the
-                    stored content could not be read."
+                    the load reads refused its credentials, could not be reached or does not exist;
+                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -10833,6 +10860,16 @@ components:
         configStamp:
           type: string
           description: The `configStamp` last pushed with the configuration, exactly as sent. Absent when the last write sent none.
+        unrecoverable:
+          type: boolean
+          description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
+            will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
+            be closed safely. Absent otherwise, as `LoadError.stale` is. It clears on a restart, on an edit that opens
+            the handle under a new file or new settings (the same file stays refused), and, for a handle held only for a
+            dead instance still draining, when that instance closes. A connection whose own setup crashes DuckDB is
+            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not clear. `GET /health/liveness?strict=true` fails
+            exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
+            scope no live environment or package owns is neither."
       readOnly: true
 
     WithheldFields:

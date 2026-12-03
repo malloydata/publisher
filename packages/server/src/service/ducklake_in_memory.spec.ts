@@ -9,7 +9,7 @@ import * as path from "path";
 import { components } from "../api";
 import {
    applyConnectionFingerprint,
-   buildDuckLakeConnection,
+   buildDuckDBConnection,
 } from "./connection";
 import { assembleEnvironmentConnections } from "./connection_config";
 import {
@@ -46,7 +46,7 @@ const opened: DuckDBConnection[] = [];
 /** A DuckLake connection as the environment builds it, before any attach. */
 function open(connection: ApiConnection, directory = envPath) {
    const assembled = assembleEnvironmentConnections([connection], directory);
-   const built = buildDuckLakeConnection(
+   const built = buildDuckDBConnection(
       assembled.metadata.get(connection.name!)!,
       assembled.pojo.connections[connection.name!],
    );

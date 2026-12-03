@@ -13,7 +13,7 @@
  *   never by "the current snapshot after the commit", which a concurrent
  *   writer on the shared catalog may already have moved.
  * - A read pins a table to a snapshot by replacing its qualified path with a
- *   subquery ({@link pinSnapshots}): DuckDB reads `AT (…)` only after a
+ *   subquery (the binding's `renameIdentifiers`): DuckDB reads `AT (…)` only after a
  *   table's alias (`t AS a AT (…)`), never before it, and Malloy writes the
  *   alias, so the subquery keeps Malloy's own alias valid wherever it is.
  * - Expiry names an explicit version list ({@link expirableSnapshots}): a
@@ -171,132 +171,6 @@ export async function tableHead(
    if (head === null || head === undefined) return undefined;
    const n = Number(head);
    return Number.isSafeInteger(n) ? n : undefined;
-}
-
-/**
- * `sql` with each table `pins` names (by its lower-case name, the last part
- * of a qualified path) read at its snapshot: the whole path replaced by
- * `(SELECT * FROM <path> AT (VERSION => <n>))`, so the alias Malloy writes
- * after it stays valid. Only a qualified path is pinned (a bound
- * generation's is always `<catalog>.<schema>.<table>`), never a name inside
- * a string literal or a comment, and never one followed by another `.`
- * (a column of a table of that name).
- */
-export function pinSnapshots(
-   sql: string,
-   pins: ReadonlyMap<string, number>,
-): string {
-   if (pins.size === 0) return sql;
-   let out = "";
-   /** Where the dotted path the last identifier belongs to starts in `out`. */
-   let pathStart = -1;
-   /** Whether the last token emitted (not whitespace) was an identifier, or a `.` after one. */
-   let inPath: "ident" | "dot" | undefined;
-   const n = sql.length;
-   let i = 0;
-   const nextNonSpace = (from: number) => {
-      let j = from;
-      while (j < n && /\s/.test(sql[j])) j++;
-      return sql[j];
-   };
-   const identifier = (text: string, name: string, end: number) => {
-      const start = inPath === "dot" ? pathStart : out.length;
-      out += text;
-      const qualified = inPath === "dot";
-      const pin = pins.get(name.toLowerCase());
-      if (qualified && pin !== undefined && nextNonSpace(end) !== ".") {
-         const path = out.slice(start);
-         out = `${out.slice(0, start)}(SELECT * FROM ${path} AT (VERSION => ${pin}))`;
-         inPath = undefined;
-         pathStart = -1;
-         return;
-      }
-      pathStart = start;
-      inPath = "ident";
-   };
-   while (i < n) {
-      const c = sql[i];
-      if (c === "'") {
-         const escapes =
-            i > 0 &&
-            (sql[i - 1] === "E" || sql[i - 1] === "e") &&
-            (i < 2 || !/[A-Za-z0-9_$]/.test(sql[i - 2]));
-         let j = i + 1;
-         while (j < n) {
-            if (escapes && sql[j] === "\\") {
-               j += 2;
-               continue;
-            }
-            if (sql[j] === "'") {
-               if (sql[j + 1] === "'") {
-                  j += 2;
-                  continue;
-               }
-               break;
-            }
-            j++;
-         }
-         out += sql.slice(i, j + 1);
-         i = j + 1;
-         inPath = undefined;
-         continue;
-      }
-      if (c === "-" && sql[i + 1] === "-") {
-         const end = sql.indexOf("\n", i);
-         const j = end < 0 ? n : end;
-         out += sql.slice(i, j);
-         i = j;
-         continue;
-      }
-      if (c === "/" && sql[i + 1] === "*") {
-         const end = sql.indexOf("*/", i + 2);
-         const j = end < 0 ? n : end + 2;
-         out += sql.slice(i, j);
-         i = j;
-         continue;
-      }
-      if (c === '"') {
-         let j = i + 1;
-         let inner = "";
-         while (j < n) {
-            if (sql[j] === '"') {
-               if (sql[j + 1] === '"') {
-                  inner += '"';
-                  j += 2;
-                  continue;
-               }
-               break;
-            }
-            inner += sql[j];
-            j++;
-         }
-         identifier(sql.slice(i, j + 1), inner, j + 1);
-         i = j + 1;
-         continue;
-      }
-      if (/[A-Za-z_]/.test(c)) {
-         let j = i + 1;
-         while (j < n && /[A-Za-z0-9_$]/.test(sql[j])) j++;
-         identifier(sql.slice(i, j), sql.slice(i, j), j);
-         i = j;
-         continue;
-      }
-      if (c === "." && inPath === "ident") {
-         out += c;
-         inPath = "dot";
-         i++;
-         continue;
-      }
-      if (/\s/.test(c)) {
-         out += c;
-         i++;
-         continue;
-      }
-      out += c;
-      inPath = undefined;
-      i++;
-   }
-   return out;
 }
 
 /**

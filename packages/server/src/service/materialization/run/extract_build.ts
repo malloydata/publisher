@@ -59,7 +59,6 @@ import {
 } from "../domain/extract_generation";
 import {
    markTableSql,
-   pinSnapshots,
    tableHead,
    tagCommitSql,
    taggedSnapshots,
@@ -505,7 +504,8 @@ async function buildChained(
    const { planned } = order;
    const renames = new Map<string, string>();
    for (const u of upstreams) renames.set(u.address, u.table);
-   const renamed = renameIdentifiers(planned.sql, renames);
+   const extractSchema = site.schema.toLowerCase();
+   const renamed = renameIdentifiers(planned.sql, renames, extractSchema);
    const read = await boundCatalogReads(renamed, {
       catalog: site.destinationName.toLowerCase(),
       schemas: await context.managedSchemas(planned.connection),
@@ -535,7 +535,7 @@ async function buildChained(
             site.destinationName,
             upstreams.map((u) => u.address),
          );
-         const pins = new Map<string, number>();
+         const pinned = new Map<string, { table: string; snapshot?: number }>();
          for (const u of upstreams) {
             const own = tagged.find(
                (t) => t.address === u.address && t.generation === u.generation,
@@ -545,9 +545,12 @@ async function buildChained(
                   `its upstream ${u.target}'s generation ${u.generation} is not at snapshot ${u.snapshot} in the catalog`,
                );
             }
-            if (own) pins.set(u.table, own.snapshot);
+            pinned.set(u.address, {
+               table: u.table,
+               ...(own ? { snapshot: own.snapshot } : {}),
+            });
          }
-         const sql = pinSnapshots(renamed, pins);
+         const sql = renameIdentifiers(planned.sql, pinned, extractSchema);
          if (order.mode === "incremental") {
             return commitDelta(
                order,

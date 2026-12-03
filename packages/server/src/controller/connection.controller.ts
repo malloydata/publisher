@@ -23,6 +23,7 @@ import {
    StorageAccessDeniedError,
    storageAccessFailure,
    InvalidArgumentError,
+   isRaisedRefusal,
    PackageNotFoundError,
    PayloadTooLargeError,
    TableNotFoundError,
@@ -241,7 +242,8 @@ function driverErrorToPublisherError(message: string): Error {
 function classifyDriverFailure(error: unknown): Error {
    if (
       error instanceof TableNotFoundError ||
-      error instanceof InvalidArgumentError
+      error instanceof InvalidArgumentError ||
+      isRaisedRefusal(error)
    ) {
       return error;
    }
@@ -271,9 +273,7 @@ function sqlRunFailure(
    subject?: string,
    environment?: Pick<Environment, "isConfiguredStorageUrl">,
 ): Error {
-   // Already classified (an exhausted pool), with a message written for the
-   // caller.
-   if (error instanceof ConnectionError) return error;
+   if (isRaisedRefusal(error)) return error;
    return (
       databaseAccessFailure(error) ??
       // The storage behind a table refused the read: 403, as on the query
@@ -895,6 +895,8 @@ export class ConnectionController {
          }
          // A connection problem is logged once, at warn, where it is mapped.
          if (databaseAccessFailure(classified)) throw classified;
+         // Its cause chain can hold a DuckDB message, which must not be logged.
+         if (isRaisedRefusal(error)) throw classified;
          logger.error("fetchTableSchema error", {
             error,
             tableKey,
@@ -1620,7 +1622,7 @@ export class ConnectionController {
                   // Already classified, with a message written for the caller.
                   if (
                      error instanceof PayloadTooLargeError ||
-                     error instanceof ConnectionError
+                     isRaisedRefusal(error)
                   )
                      throw error;
                   if (error instanceof UnreadableRowError) {

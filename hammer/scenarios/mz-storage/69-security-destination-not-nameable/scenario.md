@@ -90,10 +90,10 @@ Expect:
 
 ## Rejected reader
 
-The `table()` form dies in the schema fetch, which reports the unresolvable
-connection as an import-reference failure. The package does not serve.
+The `table()` form names the connection it could not look up, at the line that
+reads through it. The package does not serve.
 
-cites: import reference failure
+cites: No connection named
 
 ## Rejected reader_sql
 

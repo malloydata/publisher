@@ -45,6 +45,7 @@ import {
    ModelNotFoundError,
    NotQueryableError,
    OffSurfaceError,
+   ExtractRefinementRefusedError,
 } from "../errors";
 import {
    renderTagFindingsCache,
@@ -218,6 +219,12 @@ import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { managedTablePathRefusal } from "./managed_catalog_scope";
 import { sameCatalogTablesReadable } from "./same_catalog_tables";
 import { withExtractTargetsDenied } from "./extracts/extract_target_denial";
+import { extractBinderOf } from "./extracts/extract_binding";
+import {
+   rerootViewCall,
+   type ViewTarget,
+} from "./extracts/extract_reroot_query";
+import { viewRerootQueryName } from "./extracts/extract_scan";
 import {
    type ColumnContract,
    parseContract,
@@ -3664,6 +3671,9 @@ export class Model {
       request: QueryRequest,
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
+      // A call of an extract's view target answers from its stored copy,
+      // never live (extracts/extract_reroot_query.ts).
+      const rerooted = this.rerootExtractViewCall(request);
       return withSpan(
          "publisher.query",
          {
@@ -3672,8 +3682,56 @@ export class Model {
          },
          // How it was served is set on the span by the pipeline, under
          // the query metrics' names (model_serving.ts querySpanAttributes).
-         () => this.serving.run(audit, request, privileges),
+         () =>
+            rerooted
+               ? this.serving
+                    .run(audit, { ...request, ...rerooted.request }, privileges)
+                    .catch((error: unknown) => {
+                       throw rerooted.refined && error instanceof MalloyError
+                          ? refinementRefused(rerooted.target, error)
+                          : error;
+                    })
+               : this.serving.run(audit, request, privileges),
       );
+   }
+
+   /**
+    * `request` re-rooted when it calls one of the package's view targets
+    * declared on the source this model compiles under that name, else
+    * undefined.
+    */
+   private rerootExtractViewCall(
+      request: QueryRequest,
+   ): ReturnType<typeof rerootViewCall> {
+      const targets =
+         extractBinderOf(this.servedCopyContext?.[1])?.viewTargets() ?? [];
+      if (targets.length === 0) return undefined;
+      return rerootViewCall(request, (source, view) => {
+         const def = this.modelDef?.contents[source] as
+            | { location?: { url?: string } }
+            | undefined;
+         const url = def?.location?.url;
+         if (!url) return undefined;
+         const target = targets.find(
+            (t) =>
+               t.viewName === view &&
+               decodeURI(url).endsWith(`/${t.modelPath}`),
+         );
+         // Its re-root is defined in the view's file: a model that reached
+         // the source without it (a selective import) cannot answer the call
+         // from the copy, so the call is refused, never run live.
+         if (
+            target &&
+            !this.modelDef?.contents[
+               viewRerootQueryName(target.sourceName, target.viewName)
+            ]
+         ) {
+            throw new ExtractRefinementRefusedError(
+               `${source} -> ${view} is an extract's target, answered only from its stored copy, which this model does not import: import ${target.modelPath} whole, or run the query in it`,
+            );
+         }
+         return target;
+      });
    }
 
    /** This model's query pipeline (model_serving.ts), made on first use. */
@@ -4371,4 +4429,23 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
+}
+
+/**
+ * A refined call of view target `target` that does not compile against its
+ * stored copy, in the target's model names: never the re-root or a table.
+ */
+function refinementRefused(
+   target: ViewTarget,
+   error: MalloyError,
+): ExtractRefinementRefusedError {
+   const needs = error.message
+      .split("\n")[0]
+      .replaceAll(
+         viewRerootQueryName(target.sourceName, target.viewName),
+         target.viewName,
+      );
+   return new ExtractRefinementRefusedError(
+      `A refinement of ${target.sourceName} -> ${target.viewName}, an extract's target, does not compile against its stored copy: ${needs}`,
+   );
 }

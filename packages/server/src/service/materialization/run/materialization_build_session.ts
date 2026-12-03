@@ -99,6 +99,7 @@ import {
    attachDuckLakeReadOnlyIfPresent,
    attachDuckLakeReadWrite,
 } from "../../connection";
+import { DUCKDB_FATAL_ERROR } from "../../duckdb_fatal";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
 import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
 import { withStatementGate } from "../../duckdb_statement_gate";
@@ -313,9 +314,6 @@ export function removeStaleBuildDirs(
 const TRANSACTION_SAFE_ERROR =
    /^(Binder|Catalog|Connection|Parameter Not Allowed|Parser|Permission) Error:/;
 
-/** The two error types that invalidate a DuckDB instance; DuckDB puts the type first, so a quoted value never matches. */
-const FATAL_ERROR = /^(INTERNAL|FATAL) Error:/;
-
 /** Whether `sql` is a ROLLBACK (or its alias ABORT), the one statement a refusing session still runs. */
 function isRollback(sql: string): boolean {
    const [verb, ...rest] = tokenizeDuckDBSQL(sql).filter(
@@ -452,7 +450,7 @@ export class IsolatedSessionConnection extends DuckDBConnection {
 
    private async latch(err: unknown, rollback: boolean): Promise<void> {
       const error = err instanceof Error ? err : new Error(String(err));
-      if (FATAL_ERROR.test(error.message)) {
+      if (DUCKDB_FATAL_ERROR.test(error.message)) {
          await this.latchFatal(error);
       } else if (
          !rollback &&
@@ -485,7 +483,8 @@ export class IsolatedSessionConnection extends DuckDBConnection {
          return false;
       } catch (err) {
          const error = err instanceof Error ? err : new Error(String(err));
-         if (FATAL_ERROR.test(error.message)) await this.latchFatal(error);
+         if (DUCKDB_FATAL_ERROR.test(error.message))
+            await this.latchFatal(error);
          return true;
       }
    }
@@ -619,7 +618,7 @@ async function rollbackBeforeDisconnect(
 ): Promise<void> {
    if (session.fatal) {
       // Only the matched type, never the message, which can quote a value.
-      const fatalType = FATAL_ERROR.exec(session.fatal.message)?.[1];
+      const fatalType = DUCKDB_FATAL_ERROR.exec(session.fatal.message)?.[1];
       logger.error("A fatal DuckDB error ended a build session", {
          sessionName,
          fatalType,

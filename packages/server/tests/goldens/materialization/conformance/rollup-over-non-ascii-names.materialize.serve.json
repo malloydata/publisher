@@ -58,9 +58,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "地域"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "bestellungen",
             "tableId": "d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323"
           }
         ],
