@@ -63,6 +63,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3"
           }
         ],
@@ -140,6 +141,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3"
           }
         ],
@@ -216,6 +218,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "9bb02ad5a6d9a5376a2b6505820469260321bc0737501bc008f516da04b133b3"
           }
         ],

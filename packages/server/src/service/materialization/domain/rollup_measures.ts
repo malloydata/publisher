@@ -16,8 +16,11 @@
 
 import type { DeclaredFreshness } from "./freshness";
 
-/** The aggregates whose partials merge. */
-export type MergeableAggregate = "sum" | "count" | "min" | "max";
+/**
+ * The aggregates whose partials merge. `distinct` is `count(x)`, stored only
+ * when `x` is in the rollup's grain (`AggregateLeaf.counted`).
+ */
+export type MergeableAggregate = "sum" | "count" | "min" | "max" | "distinct";
 
 /** The aggregate applied to a stored partial to merge it. */
 export type Reaggregate = "sum" | "min" | "max";
@@ -35,7 +38,13 @@ export type MeasureExpr =
    | { kind: "binary"; op: BinaryOp; left: MeasureExpr; right: MeasureExpr }
    | { kind: "paren"; expr: MeasureExpr }
    /** A stored partial, merged: only in a decomposed measure's `merged`. */
-   | { kind: "partial"; column: string; reaggregate: Reaggregate };
+   | { kind: "partial"; column: string; reaggregate: Reaggregate }
+   /**
+    * A `count(x)` partial, merged: a count of the stored grain column
+    * `counted` over the rows whose partial `column` counted a value, so the
+    * leaf's own filters still apply. Only in a decomposed measure's `merged`.
+    */
+   | { kind: "distinct_partial"; column: string; counted: string };
 
 export type BinaryOp =
    | "+"
@@ -67,6 +76,13 @@ export interface AggregateLeaf {
    reads: string[][];
    /** A join path the aggregate is taken at (`carriers` in `carriers.count()`). */
    joinPath: string[];
+   /**
+    * A `distinct` leaf's counted field, as written (`["species", "code"]` in
+    * `count(species.code)`). The rollup stores it only when the path is one
+    * of its grain entries: the grain column then holds each value, and the
+    * merge counts that column's distinct values.
+    */
+   counted?: string[];
 }
 
 /** The aggregate applied to the STORED partial column to merge it. */

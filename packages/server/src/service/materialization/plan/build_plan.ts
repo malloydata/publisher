@@ -214,6 +214,7 @@ import {
 } from "./rollup_plan";
 import {
    resolveConnectionTypes,
+   resolveRemoteConnectionTypes,
    resolveManagedConnections,
 } from "../../connection_type";
 import { sourceReads } from "../../governance/ir/source_reads";
@@ -3068,6 +3069,28 @@ export function projectRefusals(
 }
 
 /**
+ * The plan's `connectionTypes` and `proxiedConnections`: each connection's
+ * configured type, and, when its caller asked to plan proxies as the host,
+ * each proxy whose host named its type recorded as that type and listed as
+ * proxied. A proxy whose host named no type keeps `publisher` and plans as a
+ * proxy (refused).
+ */
+export function connectionTypesOf(ctx: {
+   connections: Map<string, MalloyConnection>;
+   planProxiesAsHost?: boolean;
+}): { connectionTypes: Record<string, string>; proxiedConnections?: string[] } {
+   const connectionTypes = resolveConnectionTypes(ctx.connections);
+   if (!ctx.planProxiesAsHost) return { connectionTypes };
+   const host = resolveRemoteConnectionTypes(ctx.connections);
+   const proxied = Object.keys(host).sort();
+   if (proxied.length === 0) return { connectionTypes };
+   return {
+      connectionTypes: { ...connectionTypes, ...host },
+      proxiedConnections: proxied,
+   };
+}
+
+/**
  * A package's collected parts as its compiled build plan, the one tail of
  * both plan paths (compilePackageBuildPlan on the main thread, and the load
  * worker): each author `name=` its own table, decided over every source
@@ -3099,6 +3122,13 @@ export function finishBuildPlan(
        * that plans incremental machinery on DuckDB, which no load or run does.
        */
       keepIncrementalUnbuildable?: boolean;
+      /**
+       * Plan each `publisher` proxy as the host connection it stands for
+       * ({@link CompiledBuildPlan.proxiedConnections}). Set by the caller
+       * for simulated materialization of an unversioned package; read
+       * nowhere else, since plan/ reads no setting.
+       */
+      planProxiesAsHost?: boolean;
    },
 ): FinishedBuildPlan {
    const kept = withoutFailedPersistLegSources(parts);
@@ -3125,7 +3155,7 @@ export function finishBuildPlan(
       ),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
-      connectionTypes: resolveConnectionTypes(ctx.connections),
+      ...connectionTypesOf(ctx),
       managedConnections: resolveManagedConnections(ctx.connections),
       connections: ctx.connections,
       ...(ctx.keyCheckCompilers && ctx.keyCheckCompilers.size > 0
@@ -3755,6 +3785,9 @@ export function derivePackagePlan(
       builds: compiled.builds,
       connectionDigests: compiled.connectionDigests,
       connectionTypes: compiled.connectionTypes ?? {},
+      ...(compiled.proxiedConnections
+         ? { proxiedConnections: compiled.proxiedConnections }
+         : {}),
       managedConnections: compiled.managedConnections ?? [],
       buildConnectionNames: [
          ...new Set(compiled.builds.map((b) => b.connectionName)),

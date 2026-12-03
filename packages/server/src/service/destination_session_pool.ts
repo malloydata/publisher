@@ -17,8 +17,8 @@
  *   the lookup that needs it, as a lone connection is. The others join in the
  *   background, one at a time, once the instance is locked ({@link fill}); a
  *   lookup never waits for one, and picks among settled members only. A join
- *   that settles after the pool was retired (released, or evicted for a lost
- *   catalog) discards its own member and never serves. A join that fails
+ *   that settles after the pool was retired (released, evicted for any
+ *   reason, or its instance died) discards its own member and never serves. A join that fails
  *   (its catalog missing, say) fails only itself; a later lookup retries.
  * - **Reservations.** {@link pick} takes the member with the lowest load,
  *   `reserved + inFlight`, and reserves it before returning, so a burst of

@@ -4727,6 +4727,22 @@ components:
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
             in-flight queries are already running on this pod.
+          * A DuckDB instance invalidated by a fatal error. With
+            `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
+            connection's instance is being replaced, or died under this
+            statement: retry shortly. With `reason: CONNECTION_UNRECOVERABLE`
+            and no `Retry-After` the instance could not be closed safely, and
+            this server does not reopen that connection until it restarts or
+            is redeployed (or, for a refusal held only while a dead instance
+            drains, until the drain ends); its other connections are
+            unaffected. Either way
+            the fault is this pod's own and the query never ran to an answer,
+            so a router reruns it on another replica. A DuckLake catalog lost
+            from its locked instance answers the first form.
+          * This server's own database (publisher.db) could not be reopened
+            after a fatal error: `reason: STORE_UNRECOVERABLE` and
+            `Retry-After: 30`. `/health/liveness` fails, so the server
+            restarts, and a retry after that succeeds.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -4767,11 +4783,13 @@ components:
       description: |
         The connection is misconfigured, so the query never ran. `reason`
         says how: CONNECTION_AUTH_FAILED (the database rejected the
-        connection's credentials) or CONNECTION_NOT_FOUND (the model names a
-        connection the environment does not have). The query is fine, and a
-        retry fails the same way until the connection is fixed. For
-        CONNECTION_AUTH_FAILED the body carries a fixed message, because the
-        driver's text can name a user; it is logged.
+        connection's credentials), CONNECTION_NOT_FOUND (the model names a
+        connection the environment does not have) or CONNECTION_SETUP_CRASHED
+        (the connection's own setup, an attached database or its setup SQL,
+        crashes its DuckDB engine). The query is fine, and a retry fails the
+        same way until the connection is fixed; a server restart
+        reruns the same setup. For CONNECTION_AUTH_FAILED the body carries a fixed
+        message, because the driver's text can name a user; it is logged.
       content:
         application/json:
           schema:
@@ -5211,9 +5229,10 @@ components:
                 description: >-
                   When true, the database refused: a transient database error
                   (out of sessions, shutting down or not yet accepting them, a
-                  session lost, a connect refused or timed out), not a fault in
-                  the package. Without stale, the package's first load failed
-                  on every attempt the server made for about 5 minutes,
+                  session lost, a connect refused or timed out, a DuckDB
+                  instance being replaced, a lost DuckLake catalog), not a
+                  fault in the package. Without stale, the package's first
+                  load failed on every attempt the server made for about 5 minutes,
                   retrying in the background with backoff, so it is not
                   serving (the next request for it tries again). With stale =
                   true, the package still serves: a version's rebind from the
@@ -5247,6 +5266,59 @@ components:
                 description:
                   The last attempt's error, as the database or its driver
                   reported it. Only present alongside transient = true.
+        unrecoverable:
+          type: array
+          readOnly: true
+          description: >-
+            The connections, storage destinations and package sandboxes that
+            answer 503 `CONNECTION_UNRECOVERABLE`: a DuckDB instance a fatal
+            error invalidated could not be closed safely, so nothing reopens
+            it in this process until a restart (an entry held only while its
+            dead instance drains clears on its own). The server's
+            other connections are unaffected. An entry clears on a restart, on
+            an edit that opens the connection under a new file or new settings
+            (the same file stays refused), and, for one held only because its
+            dead instance was still draining, when that instance closes. A
+            connection whose own setup crashes DuckDB is not listed: it
+            answers 424 `CONNECTION_SETUP_CRASHED`, which a restart would
+            rerun, so it is not listed. A connection or destination the environment's
+            current config no longer names drops out. Names only, never paths. Present only when
+            something is down, so a healthy server omits the field.
+            `GET /health/liveness?strict=true` reads this same list: it answers
+            503 exactly while the list is non-empty (or the server's own
+            database is lost), so an orchestrator that restarts on it recovers
+            the pod. A scope nothing live owns (a deleted environment, a package
+            version not loaded, a connection test, a build session) is in
+            neither; the server log
+            names it (`duckdb_connection_unrecoverable`).
+          items:
+            type: object
+            required:
+              - environment
+              - kind
+              - name
+            properties:
+              environment:
+                type: string
+                description: Name of the environment the entry belongs to.
+              kind:
+                type: string
+                enum: ["connection", "destination", "package"]
+                description: >-
+                  Whether it is one of the environment's connections, one of
+                  its storage destinations, or a package's own DuckDB sandbox.
+              name:
+                type: string
+                description: >-
+                  The connection's or destination's configured name, or the
+                  package's name.
+              versionId:
+                type: string
+                description: >-
+                  With `kind: package`, the id of the loaded version whose
+                  sandbox is down; a package is listed once per version. Absent
+                  for a package held in the single unversioned slot, and for
+                  the other kinds.
         frozenConfig:
           type: boolean
           description:
@@ -6777,7 +6849,8 @@ components:
             declares, which rules out an inline time truncation such as
             `order_time.day`; a measure that cannot be correctly
             re-aggregated to a coarser grain, whether because its aggregate has no
-            exact merge function (`count(distinct)`, `median`, percentiles, `mode`,
+            exact merge function (a distinct count `count(x)` whose `x` is not in
+            the grain, `median`, percentiles, `mode`,
             and `avg` until it is decomposed) or because it carries its own filter,
             an ungrouping (`all`, `exclude`), or a required group-by; a measure
             whose expression cannot be POSITIVELY classified as re-aggregatable,
@@ -10160,6 +10233,28 @@ components:
             names it. `kind: materialized` is `persist` or `materialize`.
             Absent when `kind` is `live`, or when the table's mechanism is not
             known.
+        sourceName:
+          type: string
+          description: >-
+            The source the table materializes; for a rollup, the source it
+            rolls up, as `QueryPathNearby.sourceName`. A name to say to a
+            person, beside `tableId`, which is the table's identity. Absent
+            for a persisted view's or named query's table (the query's
+            `viewName` names it), for a source the caller cannot list, and
+            when the source is not known.
+        grain:
+          type: array
+          description: >-
+            For a rollup: the dimensions it groups by, the ones a query may
+            name (a `private` or `internal` grain dimension is left out), so
+            two rollups of one source can be told apart ("the rollup of
+            `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
+            rollup of a source with a row-level gate or one read past an entry
+            point's gate, used or skipped (a gate's fields are grain
+            dimensions, and the report never names what a gate reads), and for
+            any other kind of table.
+          items:
+            type: string
         outcome:
           type: string
           enum: [used, skipped]
@@ -11512,6 +11607,37 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
+            CONNECTION_REPLACING, on a 503 with `Retry-After: 5`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and is being replaced, or died under this statement. The query
+            never ran to an answer, and the next one gets a fresh instance, so
+            retry shortly. The fault is this pod's own, so a router reruns the
+            query on another replica. A DuckLake catalog lost from its locked
+            instance carries the same reason and the same advice.
+
+            CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and could not be closed safely, so this server does not reopen
+            that connection until it restarts or is redeployed, unless the
+            connection recovers on its own (a drain that was its only reason
+            ends) or an edit opens it fresh. Its other connections are
+            unaffected. A router reruns the query on another replica;
+            retrying here fails the same way. `/health/liveness?strict=true`
+            answers 503, and plain `/health/liveness` does not.
+
+            STORE_UNRECOVERABLE, on a 503 with `Retry-After: 30`, means this
+            server's own database (publisher.db) could not be reopened after a
+            fatal error. `/health/liveness` answers 503, so the server
+            restarts; retry after that.
+
+            CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
+            the request crashed its connection's DuckDB instance (an INTERNAL
+            or FATAL error; the message names the class but not DuckDB's text,
+            which can quote a value). The connection is replaced
+            for the next request, or held down as above. Do not resend the
+            request unchanged, here or on another replica: each run takes a
+            connection down. Report it to the operator with the request.
+
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
             than it reported and no row limit cut them: a BigQuery answer
             larger than one results page (about 10 MB) whose later pages were
@@ -11533,6 +11659,20 @@ components:
             CONNECTION_NOT_FOUND, on a 424, means the model names a connection
             the environment does not have, usually one deleted after the
             package was loaded.
+
+            CONNECTION_SETUP_CRASHED, on a 424, means the connection's own
+            setup (an attached database, its setup SQL, a DuckLake attach, a
+            package sandbox's session setup) crashed its DuckDB engine with an
+            INTERNAL or FATAL error; the message names the class but not
+            DuckDB's text, which can quote a value. It is the connection's
+            configuration, so no request reruns the setup and a retry fails
+            the same way and a server restart reruns the same setup. Fix the connection; an edit of
+            that connection clears the latch, and an unrelated edit does not.
+            A file connection whose attach crashed also keeps its file refused
+            until a restart: a lookup of the edited connection that meets that
+            file answers 503 `CONNECTION_UNRECOVERABLE` and is listed.
+            `/status` `unrecoverable` does not list it and
+            `/health/liveness?strict=true` does not fail on it.
 
             STORAGE_ACCESS_DENIED, on a 403, means an object store refused the
             database's read under a data path the environment configures (a
@@ -11727,7 +11867,9 @@ components:
                 the manifest does not declare.
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
-            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
+            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
+            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
@@ -13507,6 +13649,11 @@ components:
             partial rollup and no per-measure omission to check: a measure that
             cannot be correctly re-aggregated is refused at publish, so a rollup
             that exists carries everything that asked to be in it.
+
+
+            A measure declared over these alone, with no line of its own
+            (`aov is revenue / order_count`), is served from this rollup too
+            and is not listed here; `docs/preaggregation.md` has the rule.
 
     Realization:
       type: string

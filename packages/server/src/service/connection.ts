@@ -8,12 +8,17 @@ import "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { errMessage } from "../utils";
 import {
+   heldDownRefusal,
    installDuckDBInstanceSharing,
+   latchSetupCrash,
    mayHoldAttachments,
+   mustEvictDuckDBConnection,
    recordAttachments,
    recordedAttachments,
    type RecordedAttachment,
    serializeAttachRun,
+   setupCrashKey,
+   setupCrashOf,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import "@malloydata/db-duckdb/native";
@@ -55,6 +60,8 @@ import {
    BadRequestError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   isLoadRefusal,
    noFreeDatabaseSessionMessage,
    TableNotFoundError,
    UnconfiguredConnectionError,
@@ -107,7 +114,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
-import { PUBLISHER } from "./dialects/publisher";
+import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -135,13 +142,22 @@ import {
 } from "./ducklake_catalog_unavailable";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import {
-   disownDuckDBConnection,
+   duckDBKillerOf,
+   duckDBErrorLogFields,
+   fatalLogFields,
+   watchDuckDBKillers,
+} from "./duckdb_fatal";
+import {
    duckDBCallsInFlight,
    hardCloseOwnedDuckDBConnections,
-   hardCloseWhenIdle,
    installDuckDBHardClose,
+   invalidatedInstanceOf,
    onDuckDBCallStart,
+   onDuckDBInstanceDead,
    ownDuckDBConnection,
+   retireEvictedDuckDBConnection,
+   type DuckDBActiveInstance,
+   type DuckDBEviction,
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
 import {
@@ -211,9 +227,7 @@ async function isDatabaseAttached(
    } catch (error) {
       // Redact in case the error text carries a connection string.
       logger.warn("Failed to check existing databases", {
-         error: redactPgSecrets(
-            error instanceof Error ? error.message : String(error),
-         ),
+         ...duckDBErrorLogFields(error, redactPgSecrets),
       });
       return false;
    }
@@ -465,15 +479,16 @@ async function attachAzureStorage(
 }
 
 /**
- * A digest of the settings one database is attached with. Keys are sorted, so
+ * A digest of the settings one database, or one whole connection, is attached
+ * or configured with. Keys are sorted, so
  * the same settings digest the same whatever order they arrive in: an echoed
  * update has its withheld credentials put back after the other fields
  * (mergeConnectionUpdate), and a JSON column may store keys in its own order.
  * An order-sensitive digest would re-attach every such database on an edit
  * that did not touch it, failing queries in flight against it.
  */
-export function attachmentDigest(attachedDb: AttachedDatabase): string {
-   const canonical = JSON.stringify(attachedDb, (_key, value: unknown) =>
+export function attachmentDigest(config: object): string {
+   const canonical = JSON.stringify(config, (_key, value: unknown) =>
       value !== null && typeof value === "object" && !Array.isArray(value)
          ? Object.fromEntries(
               Object.entries(value as Record<string, unknown>).sort(
@@ -542,7 +557,7 @@ async function attachDatabasesToDuckDB(
             } catch (error) {
                // Kept in the record, so the next generation tries again.
                logger.warn(`Failed to detach removed database ${name}`, {
-                  error: redactPgSecrets(errMessage(error)),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                });
             }
          }
@@ -612,13 +627,16 @@ async function attachDatabasesToDuckDB(
                }
                held.set(name, { digest, type: attachedDb.type ?? "" });
             } catch (error) {
+               // A refusal keeps its own 503; it is no attach failure.
+               if (isLoadRefusal(error)) throw error;
                // Attach errors echo the connection string (DuckDB embeds the
                // DSN).
                logger.error(`Failed to attach database ${attachedDb.name}`, {
-                  error: redactPgSecrets(errMessage(error)),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
+                  { cause: error },
                );
             }
          }
@@ -1134,6 +1152,8 @@ export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
             // serve a view from a destination that does not exist.
             const message =
                error instanceof Error ? error.message : String(error);
+            // Compile and rerooting always name the connection, so `!name`
+            // only guards the stand-in's own name.
             if (
                !name ||
                error instanceof ConnectionNotFoundError ||
@@ -1181,6 +1201,8 @@ export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
 export type EnvironmentMalloyConfig = {
    malloyConfig: MalloyConfig;
    apiConnections: InternalConnection[];
+   /** A newer generation replaces this one, which now only drains: its lookups no longer list a held-down connection. */
+   retire: () => void;
    // Releases both core-managed connections and Publisher wrapper-managed
    // DuckDB connections captured by wrapConnections.
    releaseConnections: () => Promise<void>;
@@ -1491,31 +1513,25 @@ function statementTimeoutSetupSQL(
    return ms === undefined ? undefined : `SET statement_timeout = ${ms}`;
 }
 
-export function buildDuckLakeConnection(
+/**
+ * The wrapper a DuckDB-backed connection is served through: DuckLake,
+ * Azure-attached or plain (`duckdb`, `motherduck`). A plain one takes the
+ * options Malloy's own `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ */
+export function buildDuckDBConnection(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
-): DuckLakeConnection {
-   return new DuckLakeConnection(
-      entryToDuckDBOptions(
-         metadata.apiConnection.name!,
-         entry,
-         metadata.workingDirectory,
-      ),
+): DuckDBConnection {
+   const options = entryToDuckDBOptions(
+      metadata.apiConnection.name!,
+      entry,
+      metadata.workingDirectory,
    );
-}
-
-function buildAzureDuckDBConnection(
-   metadata: EnvironmentConnectionMetadata,
-   entry: CoreConnectionEntry,
-): AzureDuckDBConnection {
-   return new AzureDuckDBConnection(
-      entryToDuckDBOptions(
-         metadata.apiConnection.name!,
-         entry,
-         metadata.workingDirectory,
-      ),
-      metadata.attachedDatabases,
-   );
+   if (metadata.isDuckLake) return new DuckLakeConnection(options);
+   if (metadata.hasAzureAttachment) {
+      return new AzureDuckDBConnection(options, metadata.attachedDatabases);
+   }
+   return new DuckDBConnection(options);
 }
 
 function getMetadataForLookup(
@@ -1567,8 +1583,8 @@ const checkedDuckLakeCatalogs = new WeakMap<object, Set<string>>();
 /** Per instance, the catalogs found missing from it, logged once. */
 const missingDuckLakeCatalogs = new WeakMap<object, Set<string>>();
 
-/** The instances whose loss was reported to `onDuckLakeReopened`, once each. */
-const reportedDuckLakeInstances = new WeakSet<object>();
+/** The instances whose death or lost catalog was reported to `onDuckDBReopened`, once each. */
+const reportedDeadInstances = new WeakSet<object>();
 
 function duckLakeInstanceKey(connection: DuckDBConnection): object {
    return duckDBInstanceOf(connection) ?? connection;
@@ -1650,10 +1666,11 @@ function proxyRemoteType(
  *   prior attach state. Only the DuckLake branch reads it.
  * @param options.origin "storage-destination" for the operator's own storage
  *   destinations, which the S3 credential-chain policy treats differently.
- * @param options.onDuckLakeReopened Called when a DuckLake connection was
- *   found without its catalog on its locked instance and closed so the next
- *   lookup reopens it: anything memoized against the closed connection (a
- *   compiled serve shape) must be dropped.
+ * @param options.onDuckDBReopened Called when a DuckDB connection was closed
+ *   so the next lookup reopens it, because its instance died or a DuckLake
+ *   one was found without its catalog on its locked instance: anything
+ *   memoized against the closed connection (a compiled serve shape) must be
+ *   dropped.
  */
 export function buildEnvironmentMalloyConfig(
    connections: ApiConnection[] = [],
@@ -1662,12 +1679,12 @@ export function buildEnvironmentMalloyConfig(
    {
       origin = "connection",
       openProxy: openTunnel = openProxy,
-      onDuckLakeReopened,
+      onDuckDBReopened,
       sessionsPerDestination,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
-      onDuckLakeReopened?: (name: string) => void;
+      onDuckDBReopened?: (name: string) => void;
       /**
        * Sessions per DuckLake storage destination; the setting when omitted.
        * Only a storage destination pools: an environment DuckLake connection
@@ -1690,8 +1707,8 @@ export function buildEnvironmentMalloyConfig(
    const generation = ++environmentConfigGenerations;
    // Promises are cached so concurrent lookups share one build and never leak a
    // losing instance's pool. One cache per branch keeps the concrete subtype.
-   const duckLakeCache = new Map<string, Promise<DuckLakeConnection>>();
-   // A storage destination's session pool, keyed like duckLakeCache, whose
+   const duckDBCache = new Map<string, Promise<DuckDBConnection>>();
+   // A storage destination's session pool, keyed like duckDBCache, whose
    // entry is the pool's primary (destination_session_pool.ts).
    const duckLakePools = new Map<
       string,
@@ -1700,12 +1717,18 @@ export function buildEnvironmentMalloyConfig(
    // The member each pool is joining, a holder of its instance before it
    // settles, so a lost-catalog check does not count it as another's.
    const duckLakeJoining = new Map<string, Set<DuckLakeConnection>>();
+   // Destinations whose join statement killed an instance: no session joins them again.
+   const joinsKilled = new Set<string>();
+   // Each DuckDB connection's setup-crash latch key, which digests its whole config: computed once per generation, since a lookup reads it on every call.
+   const setupCrashKeys = new Map<string, string>();
+   let stopWatchingDeaths: (() => void) | undefined;
    let poolsReleased = false;
+   // Set when a newer generation replaces this one, which then only drains.
+   let retired = false;
    const snowflakeConnectionCache = new Map<
       string,
       Promise<SnowflakeConnection>
    >();
-   const azureDuckDBCache = new Map<string, Promise<AzureDuckDBConnection>>();
    const proxyConnectionCache = new Map<
       string,
       Promise<EnvironmentPooledPostgresConnection>
@@ -1718,16 +1741,16 @@ export function buildEnvironmentMalloyConfig(
    const attachPromises = new WeakMap<Connection, Promise<void>>();
    // One DuckLake ATTACH per connection object, shared by concurrent lookups.
    const duckLakeAttaches = new WeakMap<Connection, Promise<void>>();
-   // DuckLake connections closed because their instance lost the catalog: a
+   // DuckDB connections evicted (their instance lost the catalog or died): a
    // lookup holding one looks up again rather than return it.
-   const reopenedDuckLakes = new WeakSet<Connection>();
-   // Each reopened connection's close, which a lookup going on to the fresh
+   const evictedDuckDBs = new WeakMap<Connection, DuckDBEviction>();
+   // Each evicted connection's close, which a lookup going on to the fresh
    // instance waits for: opened sooner, the fresh connection would join the
    // old instance while the closing connection still holds it.
-   const duckLakeClosing = new WeakMap<Connection, Promise<void>>();
-   // The connection each cached DuckLake promise resolves to, read
+   const duckDBClosing = new WeakMap<Connection, Promise<void>>();
+   // The connection each cached DuckDB promise resolves to, read
    // synchronously so a reopen drops it before any other lookup runs.
-   const duckLakeCurrent = new Map<string, DuckLakeConnection>();
+   const duckDBCurrent = new Map<string, DuckDBConnection>();
    const closePromises = new WeakMap<Connection, Promise<void>>();
    // An evicted tunnel has left the caches, so release finds its cleanup here.
    const evictions = new Set<Promise<void>>();
@@ -1762,6 +1785,7 @@ export function buildEnvironmentMalloyConfig(
                (resolved !== undefined
                   ? assembled.metadata.get(resolved)?.apiConnection.type
                   : undefined) ?? "unknown",
+            current: () => !retired && !poolsReleased,
          },
          build,
       );
@@ -1885,7 +1909,7 @@ export function buildEnvironmentMalloyConfig(
                   connection: name,
                   origin,
                   instance: duckDBInstanceId(connection),
-                  error: redactPgSecrets(errMessage(error)),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                },
             );
          });
@@ -1908,8 +1932,8 @@ export function buildEnvironmentMalloyConfig(
     * join it again, so the connection is kept and this lookup fails with
     * {@link DuckLakeCatalogUnavailableError}, which a routed query answers
     * live. A lookup that reopens looks up again onto the fresh instance
-    * ({@link resolveDuckLake}), so it succeeds. The loss is logged once per
-    * instance, and `onDuckLakeReopened` is called once per instance, when it
+    * ({@link resolveDuckDB}), so it succeeds. The loss is logged once per
+    * instance, and `onDuckDBReopened` is called once per instance, when it
     * is reopened.
     */
    async function verifyLockedDuckLake(
@@ -1922,7 +1946,7 @@ export function buildEnvironmentMalloyConfig(
          if (attached === false) {
             // Throws while another holder keeps the instance; otherwise the
             // connection is reopened, and the caller looks up again.
-            catalogMissing(connection, name);
+            evictDuckDB(connection, name, "catalog_missing");
             return;
          }
          // A check that failed says nothing, so it is not cached.
@@ -1946,26 +1970,19 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
-    * Close a DuckLake session that will never serve again (reopened for a
-    * lost catalog, or a pool member that joined late or failed to join), and
-    * hard-close it once idle. Released here, so the generation's release has
-    * nothing left for it. Never rejects.
+    * Close a pool member that will never serve again (its pool retired, or it
+    * joined late or failed to join). Never rejects.
     */
-   function retireDuckLakeSession(
-      connection: DuckLakeConnection,
+   function retirePoolMember(
+      member: DuckLakeConnection,
       name: string,
    ): Promise<void> {
-      duckLakeAttaches.delete(connection);
-      reopenedDuckLakes.add(connection);
-      disownDuckDBConnection(malloyConfig, connection);
-      return closeOnce(connection)
-         .then(() => hardCloseWhenIdle(connection))
-         .catch((error) => {
-            logger.warn("Failed to close a retired DuckLake session", {
-               connection: name,
-               error: errMessage(error),
-            });
-         });
+      return retireEvictedDuckDBConnection(
+         malloyConfig,
+         member,
+         { connection: name, origin, reason: "pool_member" },
+         () => closeOnce(member),
+      );
    }
 
    /**
@@ -1982,9 +1999,9 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
-    * Retire `primary`'s session pool for a lost catalog: drop its
-    * reservations, close every member but the primary (the caller's), and
-    * wait out a join in flight, which closes its own member.
+    * Retire `primary`'s session pool: drop its reservations, close every
+    * member but the primary (the caller's), and wait out a join in flight,
+    * which closes its own member.
     */
    function evictDuckLakePool(
       name: string,
@@ -1997,9 +2014,22 @@ export function buildEnvironmentMalloyConfig(
       return [
          ...members
             .filter((member) => member !== primary)
-            .map((member) => retireDuckLakeSession(member, name)),
+            .map((member) => retirePoolMember(member, name)),
          joinSettled,
       ];
+   }
+
+   /** Retires a dead instance's pools at its death, so no lookup reaches one and no join between two members opens the replacement unlocked. */
+   function retirePoolsOnDeath(dead: DuckDBActiveInstance): void {
+      for (const [name, pool] of duckLakePools) {
+         if (invalidatedInstanceOf(pool.primary) !== dead) continue;
+         const retired = Promise.all(
+            evictDuckLakePool(name, pool.primary),
+         ).then(() => {
+            evictions.delete(retired);
+         });
+         evictions.add(retired);
+      }
    }
 
    /**
@@ -2048,6 +2078,16 @@ export function buildEnvironmentMalloyConfig(
       if (metadata.apiConnection.managed === true) {
          await setManagedSearchPath(member, name);
       }
+      // A lookup hands the member out with nothing awaited after pick(), so its session is set up here.
+      await prepareDuckDBSession(member, name, metadata);
+      // A death or eviction during the awaits above: the member never serves.
+      if (
+         invalidatedInstanceOf(member) ||
+         invalidatedInstanceOf(primary) ||
+         evictedDuckDBs.has(primary)
+      ) {
+         throw new DuckDBInstanceReplacingError();
+      }
    }
 
    /** A session pool for the destination `primary` serves. */
@@ -2057,10 +2097,13 @@ export function buildEnvironmentMalloyConfig(
       primary: DuckLakeConnection,
    ): DestinationSessionPool<DuckLakeConnection> {
       const entry = assembled.pojo.connections[name];
+      stopWatchingDeaths ??= onDuckDBInstanceDead(retirePoolsOnDeath);
       return new DestinationSessionPool<DuckLakeConnection>(primary, poolSize, {
          join: async () => {
-            const member = inIsolationScope(name, () =>
-               buildDuckLakeConnection(metadata, entry),
+            const member = inIsolationScope(
+               name,
+               () =>
+                  buildDuckDBConnection(metadata, entry) as DuckLakeConnection,
             );
             ownDuckDBConnection(malloyConfig, member);
             let joining = duckLakeJoining.get(name);
@@ -2073,20 +2116,39 @@ export function buildEnvironmentMalloyConfig(
                await joinPoolMember(member, primary, name, metadata);
                return member;
             } catch (error) {
-               await retireDuckLakeSession(member, name);
+               const killer = duckDBKillerOf(error);
+               if (killer && !joinsKilled.has(name)) {
+                  joinsKilled.add(name);
+                  logger.error(
+                     "A storage destination session's join killed its DuckDB instance; no session of the destination joins again",
+                     {
+                        code: "destination_session_join_killed_instance",
+                        connection: name,
+                        instance: duckDBInstanceId(
+                           primary,
+                           invalidatedInstanceOf(primary)?.instance,
+                        ),
+                        ...fatalLogFields(killer),
+                     },
+                  );
+               }
+               await retirePoolMember(member, name);
                throw error;
             } finally {
                joining.delete(member);
             }
          },
-         discard: (member) => retireDuckLakeSession(member, name),
+         discard: (member) => retirePoolMember(member, name),
          joinFailed: (error) =>
             logger.warn(
                "A storage destination session failed to join; reads use the sessions it has, and a later lookup joins again",
                {
                   connection: name,
-                  instance: duckDBInstanceId(primary),
-                  error: redactPgSecrets(errMessage(error)),
+                  instance: duckDBInstanceId(
+                     primary,
+                     invalidatedInstanceOf(primary)?.instance,
+                  ),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                },
             ),
          inFlight: duckDBCallsInFlight,
@@ -2096,12 +2158,12 @@ export function buildEnvironmentMalloyConfig(
 
    /**
     * Join `name`'s missing pool members in the background, once a lookup has
-    * checked the catalog on its primary's locked instance: a member joining
-    * earlier would miss the lock's setup, or join an instance whose catalog
-    * nobody has confirmed.
+    * checked the catalog on its primary's locked instance and set its session
+    * up: a member joining earlier would miss the lock's setup, or join an
+    * instance whose catalog nobody has confirmed.
     */
-   function fillDuckLakePool(name: string | undefined): void {
-      if (name === undefined) return;
+   function fillDuckLakePool(name: string): void {
+      if (joinsKilled.has(name)) return;
       const pool = duckLakePools.get(name);
       if (
          pool &&
@@ -2113,117 +2175,280 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
-    * {@link verifyLockedDuckLake} found `name` missing: report it, then throw
-    * while another holder keeps the instance, or reopen the connection and
-    * return, so the caller looks up again ({@link resolveDuckLake}), as it
-    * does for a connection a concurrent lookup already reopened.
+    * Evict a cached DuckDB connection, so the caller looks up again
+    * ({@link resolveDuckDB}), as it does for one a concurrent lookup already
+    * evicted. `catalog_missing` ({@link verifyLockedDuckLake} found `name`
+    * missing) throws while a holder outside its pool keeps the instance, since
+    * a reopen would only join it again. `invalidated` is a fatal error's death,
+    * which closed the instance's wrappers, so a reopen waits only for
+    * statements still in flight to drain. `draining` is a wrapper that never
+    * bound an instance (its open was refused while the dead one drained), so
+    * the death it follows was already reported. The whole session pool goes
+    * with its primary, whatever the reason.
     */
-   function catalogMissing(connection: DuckLakeConnection, name: string): void {
-      if (reopenedDuckLakes.has(connection)) return;
-      const instanceKey = duckLakeInstanceKey(connection);
-      const first = noteDuckLakeCatalogMissing(connection, name);
-      const context = {
-         code: DUCKLAKE_CATALOG_UNAVAILABLE,
-         connection: name,
-         origin,
-         instance: duckDBInstanceId(connection),
-      };
-      // A destination's own pool holds the instance too; only a holder outside
-      // it (a draining generation's connection) keeps the reopen waiting.
-      if (
-         duckDBInstanceHasHoldersOutside(
-            connection,
-            poolHoldersOf(name, connection),
-         )
-      ) {
+   function evictDuckDB(
+      connection: DuckDBConnection,
+      name: string,
+      reason: DuckDBEviction,
+   ): void {
+      if (evictedDuckDBs.has(connection)) return;
+      const dead = invalidatedInstanceOf(connection)?.instance;
+      // A draining wrapper bound none: its lookup would name the replacement's.
+      const instanceId =
+         reason === "draining" ? undefined : duckDBInstanceId(connection, dead);
+      const instanceKey =
+         reason === "catalog_missing"
+            ? duckLakeInstanceKey(connection)
+            : reason === "invalidated"
+              ? dead
+              : undefined;
+      if (reason === "catalog_missing") {
+         const first = noteDuckLakeCatalogMissing(connection, name);
+         const context = {
+            code: DUCKLAKE_CATALOG_UNAVAILABLE,
+            connection: name,
+            origin,
+            instance: duckDBInstanceId(connection),
+         };
+         // A destination's own pool holds the instance too; only a holder outside
+         // it (a draining generation's connection) keeps the reopen waiting.
+         if (
+            duckDBInstanceHasHoldersOutside(
+               connection,
+               connection instanceof DuckLakeConnection
+                  ? poolHoldersOf(name, connection)
+                  : [],
+            )
+         ) {
+            if (first) {
+               logger.error(
+                  "DuckLake catalog is missing from its locked DuckDB instance; the connection reopens once the instance's other holders are released",
+                  context,
+               );
+            }
+            throw new DuckLakeCatalogUnavailableError(name);
+         }
          if (first) {
             logger.error(
-               "DuckLake catalog is missing from its locked DuckDB instance; the connection reopens once the instance's other holders are released",
+               "DuckLake catalog is missing from its locked DuckDB instance; reopening the connection",
+               context,
+            );
+         } else {
+            logger.info(
+               "Reopening a DuckLake connection whose instance lost its catalog, now that it is the instance's only holder",
                context,
             );
          }
-         throw new DuckLakeCatalogUnavailableError(name);
       }
-      if (first) {
-         logger.error(
-            "DuckLake catalog is missing from its locked DuckDB instance; reopening the connection",
-            context,
-         );
-      } else {
-         logger.info(
-            "Reopening a DuckLake connection whose instance lost its catalog, now that it is the instance's only holder",
-            context,
-         );
+      if (duckDBCurrent.get(name) === connection) {
+         duckDBCache.delete(name);
+         duckDBCurrent.delete(name);
       }
-      if (duckLakeCurrent.get(name) === connection) {
-         duckLakeCache.delete(name);
-         duckLakeCurrent.delete(name);
-      }
-      // The whole pool goes with its primary: every member is a session on
-      // the instance that lost the catalog. Its late join closes itself.
+      duckLakeAttaches.delete(connection);
+      evictedDuckDBs.set(connection, reason);
+      // Released here, so the generation's release has nothing left for it.
       const eviction = Promise.all([
-         retireDuckLakeSession(connection, name),
-         ...evictDuckLakePool(name, connection),
+         retireEvictedDuckDBConnection(
+            malloyConfig,
+            connection,
+            { connection: name, origin, reason, instance: instanceId },
+            () => closeOnce(connection),
+         ),
+         ...(connection instanceof DuckLakeConnection
+            ? evictDuckLakePool(name, connection)
+            : []),
       ]).then(() => {
          evictions.delete(eviction);
       });
       evictions.add(eviction);
-      duckLakeClosing.set(connection, eviction);
-      if (!reportedDuckLakeInstances.has(instanceKey)) {
-         reportedDuckLakeInstances.add(instanceKey);
-         onDuckLakeReopened?.(name);
+      duckDBClosing.set(connection, eviction);
+      if (instanceKey && !reportedDeadInstances.has(instanceKey)) {
+         reportedDeadInstances.add(instanceKey);
+         onDuckDBReopened?.(name);
       }
    }
 
-   /**
-    * The DuckLake connection for `name`, attached, and checked when its
-    * instance is locked. A lookup whose connection was reopened, by its own
-    * check or a concurrent lookup's (its attach or check failing on the
-    * closed connection, or passing just before the close), looks up once
-    * more, onto the fresh instance, rather than fail or return a closed
-    * connection.
-    */
-   async function resolveDuckLake(
+   /** The one wrapper for `name`, built on its first lookup and owned by this generation. */
+   function cachedDuckDB(
       name: string,
       metadata: EnvironmentConnectionMetadata,
-   ): Promise<DuckLakeConnection> {
-      // Before anything opens or looks: `SHOW DATABASES` always lists DuckDB's
-      // own catalogs, so the already-attached check below would answer a
-      // reserved name as attached and never reach the attach's own refusal.
-      assertAttachableCatalogName(name);
-      for (let attempt = 0; ; attempt++) {
-         let connectionPromise = duckLakeCache.get(name);
-         if (!connectionPromise) {
-            const entry = assembled.pojo.connections[name];
-            const built = inIsolationScope(name, () =>
-               buildDuckLakeConnection(metadata, entry),
+   ): Promise<DuckDBConnection> {
+      let connectionPromise = duckDBCache.get(name);
+      if (!connectionPromise) {
+         // Every build, a rebuild after an eviction too, opens in this environment's isolation scope.
+         const built = inIsolationScope(name, () =>
+            buildDuckDBConnection(metadata, assembled.pojo.connections[name]),
+         );
+         ownDuckDBConnection(malloyConfig, built);
+         connectionPromise = Promise.resolve(built);
+         duckDBCache.set(name, connectionPromise);
+         duckDBCurrent.set(name, built);
+      }
+      return connectionPromise;
+   }
+
+   /**
+    * A DuckDB connection's session setup, run on every lookup and returning at
+    * once on a pinned or locked one: the extension pin, and for a networked
+    * instance the lock before any caller or model SQL reaches it (Malloy locks
+    * the sandboxed and local tiers itself, duckdb_lockdown.ts).
+    */
+   async function prepareDuckDBSession(
+      connection: DuckDBConnection,
+      name: string,
+      metadata: EnvironmentConnectionMetadata | undefined,
+   ): Promise<void> {
+      await applyExtensionSessionSettings(connection);
+      if (isLockedByOptions(connection)) return;
+      // A `duckdb` connection with attached databases still reads its
+      // environment's local files, relative ones included; a DuckLake catalog
+      // reads only its data path.
+      const localRoot =
+         metadata &&
+         !metadata.isDuckLake &&
+         metadata.attachedDatabases.length > 0
+            ? metadata.workingDirectory
+            : undefined;
+      const relative = localRoot
+         ? relativeReadEntries(localRoot)
+         : { directories: [], files: [] };
+      await lockDownDuckDBSession(connection, {
+         ...(metadata?.apiConnection.type === "motherduck"
+            ? { motherDuck: name }
+            : {}),
+         allow: localRoot ? [localRoot, ...relative.directories] : [],
+         // Its own database file, which checkpoints write.
+         paths: [
+            ...(metadata?.databasePath
+               ? [metadata.databasePath, `${metadata.databasePath}.wal`]
+               : []),
+            ...relative.files,
+         ],
+      });
+   }
+
+   /**
+    * The DuckDB-backed connection for `name`, after `prepare` (its attach, and
+    * for DuckLake the catalog check) and its session setup. A lookup whose
+    * connection was evicted, by its own check or a concurrent lookup's (a step
+    * failing on the closed connection, or passing just before the close), or
+    * whose instance died, looks up once more, onto a fresh instance, rather
+    * than fail or return a closed connection. Concurrent lookups converge on
+    * one fresh wrapper through the cache. The package sandbox (package.ts)
+    * keeps its own loop: its wrapper lives in the package's closure, not here.
+    */
+   async function resolveDuckDB(
+      name: string,
+      metadata: EnvironmentConnectionMetadata,
+      prepare: (connection: DuckDBConnection) => Promise<void>,
+   ): Promise<DuckDBConnection> {
+      const owner =
+         origin === "storage-destination" ? "destination" : "environment";
+      let crashKey = setupCrashKeys.get(name);
+      if (crashKey === undefined) {
+         crashKey = setupCrashKey(
+            { owner, root: environmentPath, connection: name },
+            attachmentDigest(metadata.apiConnection),
+         );
+         setupCrashKeys.set(name, crashKey);
+      }
+      const latchKey = crashKey;
+      // The refusal for a setup whose own statement crashed its engine: latched, so no retry and no next request runs it on a fresh instance.
+      const setupCrash = (killer?: Error) => {
+         if (killer) {
+            latchSetupCrash(
+               latchKey,
+               {
+                  owner,
+                  root: environmentPath,
+                  connection: name,
+                  kind: metadata.apiConnection.type ?? "unknown",
+               },
+               killer,
             );
-            ownDuckDBConnection(malloyConfig, built);
-            connectionPromise = Promise.resolve(built);
-            duckLakeCache.set(name, connectionPromise);
-            duckLakeCurrent.set(name, built);
          }
-         const connection = await connectionPromise;
-         try {
-            await attachDuckLakeOnce(connection, name, metadata);
-            if (isConfigurationFrozen(connection)) {
-               await verifyLockedDuckLake(connection, name, metadata);
-            }
-         } catch (error) {
-            if (
-               attempt === 0 &&
-               reopenedDuckLakes.has(connection) &&
-               !(error instanceof DuckLakeCatalogUnavailableError)
-            ) {
-               await duckLakeClosing.get(connection);
+         return setupCrashOf(latchKey);
+      };
+      for (let attempt = 0; ; attempt++) {
+         // Before a wrapper is built: only an edit of this connection's config clears a latched crash.
+         const latched = setupCrash();
+         if (latched) throw latched;
+         const connection = await cachedDuckDB(name, metadata);
+         if (mustEvictDuckDBConnection(connection)) {
+            evictDuckDB(
+               connection,
+               name,
+               invalidatedInstanceOf(connection) ? "invalidated" : "draining",
+            );
+         } else {
+            const refusal = await heldDownRefusal(connection);
+            if (refusal) throw refusal;
+            // A fresh wrapper's open settles in that await, so it is judged only now; its replacement waits out the drain on its own lookup.
+            if (mustEvictDuckDBConnection(connection)) {
+               const died = invalidatedInstanceOf(connection) !== undefined;
+               evictDuckDB(connection, name, died ? "invalidated" : "draining");
+               // A death during the open retries once onto a fresh instance, as a death in a step does; a drain keeps its refusal.
+               if (!died || attempt > 0)
+                  throw new DuckDBInstanceReplacingError();
+               await duckDBClosing.get(connection);
                continue;
             }
-            throw error;
+            // A crash latched while this wrapper opened: no step runs on a second instance.
+            const crashedMeanwhile = setupCrash();
+            if (crashedMeanwhile) throw crashedMeanwhile;
+            const step = watchDuckDBKillers(
+               async () => {
+                  await prepare(connection);
+                  // An evicted wrapper is closing, so its session setup would only fail on it and hide why it was evicted.
+                  if (!evictedDuckDBs.has(connection)) {
+                     await prepareDuckDBSession(connection, name, metadata);
+                  }
+               },
+               // Latched the moment the killer is marked, so a concurrent lookup never builds another instance to crash.
+               (killer) => setupCrash(killer),
+            );
+            try {
+               await step.done;
+            } catch (error) {
+               // A death inside a step is answered as one before it.
+               if (invalidatedInstanceOf(connection)) {
+                  evictDuckDB(connection, name, "invalidated");
+               }
+               // The step's own statement killed it (or a concurrent lookup's did): a retry would rerun it on a fresh instance, and so would the next request.
+               const crashed = setupCrash(step.killer());
+               if (crashed) throw crashed;
+               if (
+                  attempt === 0 &&
+                  evictedDuckDBs.has(connection) &&
+                  !(error instanceof DuckLakeCatalogUnavailableError)
+               ) {
+                  await duckDBClosing.get(connection);
+                  continue;
+               }
+               if (evictedDuckDBs.get(connection) === "invalidated") {
+                  throw new DuckDBInstanceReplacingError();
+               }
+               throw error;
+            }
+            // A death inside a step that swallowed it (a failed check says nothing).
+            if (invalidatedInstanceOf(connection)) {
+               evictDuckDB(connection, name, "invalidated");
+            }
+            // A killer the step swallowed counts too: its statement, not the caller's, crashed DuckDB.
+            const swallowed = setupCrash(step.killer());
+            if (swallowed) throw swallowed;
          }
-         if (!reopenedDuckLakes.has(connection)) {
+         const evicted = evictedDuckDBs.get(connection);
+         if (!evicted) {
             // A lookup on a released generation (a model still holding it)
             // gets a lone session, as before pools: nothing would close more.
-            if (poolSize <= 1 || poolsReleased) return connection;
+            if (
+               poolSize <= 1 ||
+               poolsReleased ||
+               !(connection instanceof DuckLakeConnection)
+            ) {
+               return connection;
+            }
             // Picked here, inside the retry loop and so after the primary's
             // check, and handed out only through the wrapped lookup below,
             // which records it as managed before its first statement.
@@ -2235,10 +2460,24 @@ export function buildEnvironmentMalloyConfig(
             fillDuckLakePool(name);
             return pool.pick();
          }
-         if (attempt > 0) throw new DuckLakeCatalogUnavailableError(name);
-         await duckLakeClosing.get(connection);
+         if (attempt > 0) {
+            throw evicted === "catalog_missing"
+               ? new DuckLakeCatalogUnavailableError(name)
+               : new DuckDBInstanceReplacingError();
+         }
+         await duckDBClosing.get(connection);
       }
    }
+
+   // Every entry Malloy builds with its `duckdb` factory: plain, motherduck and
+   // Azure-attached DuckDB, and a `ducklake` one too, so its branch comes first.
+   const isMalloyDuckDB = (name: string | undefined): boolean =>
+      name !== undefined && assembled.pojo.connections[name]?.is === "duckdb";
+
+   // A DuckDB default is looked up by name, so it gets the wrapper a named lookup gets.
+   const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
+      ? defaultConnectionName
+      : undefined;
 
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
@@ -2247,7 +2486,22 @@ export function buildEnvironmentMalloyConfig(
             metadata: EnvironmentConnectionMetadata | undefined,
          ): Promise<Connection> => {
             if (metadata?.isDuckLake) {
-               return resolveDuckLake(name!, metadata);
+               // Before anything opens: `SHOW DATABASES` lists DuckDB's own catalogs, so the attached check would pass a reserved name.
+               assertAttachableCatalogName(name!);
+               return resolveDuckDB(name!, metadata, async (connection) => {
+                  await attachDuckLakeOnce(
+                     connection as DuckLakeConnection,
+                     name!,
+                     metadata,
+                  );
+                  if (isConfigurationFrozen(connection)) {
+                     await verifyLockedDuckLake(
+                        connection as DuckLakeConnection,
+                        name!,
+                        metadata,
+                     );
+                  }
+               });
             }
 
             if (metadata?.proxy) {
@@ -2346,20 +2600,12 @@ export function buildEnvironmentMalloyConfig(
                return connectionPromise;
             }
 
-            if (metadata?.hasAzureAttachment) {
-               let connectionPromise = azureDuckDBCache.get(name!);
-               if (!connectionPromise) {
-                  const entry = assembled.pojo.connections[name!];
-                  const built = inIsolationScope(name, () =>
-                     buildAzureDuckDBConnection(metadata, entry),
-                  );
-                  ownDuckDBConnection(malloyConfig, built);
-                  connectionPromise = Promise.resolve(built);
-                  azureDuckDBCache.set(name!, connectionPromise);
-               }
-               const connection = await connectionPromise;
-               await attachOnce(connection, metadata);
-               return connection;
+            // Plain, motherduck and Azure-attached DuckDB: every entry Malloy
+            // would build with its `duckdb` factory.
+            if (metadata && isMalloyDuckDB(name)) {
+               return resolveDuckDB(name!, metadata, (connection) =>
+                  attachOnce(connection, metadata),
+               );
             }
 
             // Plain (non-proxied) Postgres, which would otherwise fall through
@@ -2385,14 +2631,10 @@ export function buildEnvironmentMalloyConfig(
                return connection;
             }
 
-            // Malloy's registry builds a DuckDB or MotherDuck connection
-            // inside this lookup, so the scope reaches its constructor.
+            // resolveDuckDB takes every configured DuckDB entry; scoped anyway, so one never opens unscoped.
             const connection = await inIsolationScope(name, () =>
                base.lookupConnection(name),
             );
-            // This generation's lookup created it, so releasing the generation
-            // hard-closes it.
-            ownDuckDBConnection(malloyConfig, connection);
             if (metadata?.apiConnection.type === "bigquery") {
                guardBigQueryTruncation(connection);
                extendBigQueryRequestTimeout(connection);
@@ -2400,11 +2642,18 @@ export function buildEnvironmentMalloyConfig(
             if (metadata) {
                await attachOnce(connection, metadata);
             }
+            // A DuckDB the registry yields anyway never leaves a lookup unpinned and unlocked.
+            if (isDuckDBConnection(connection)) {
+               await prepareDuckDBSession(connection, name ?? "", metadata);
+            }
             return connection;
          };
 
          return {
-            lookupConnection: async (name?: string): Promise<Connection> => {
+            lookupConnection: async (
+               requested?: string,
+            ): Promise<Connection> => {
+               const name = requested ?? defaultDuckDBName;
                const metadata = getMetadataForLookup(assembled.metadata, name);
                let connection: Connection;
                try {
@@ -2420,55 +2669,19 @@ export function buildEnvironmentMalloyConfig(
                   ) {
                      throw new UnconfiguredConnectionError(name, {
                         cause: error,
+                        known: Object.keys(assembled.pojo.connections),
                      });
                   }
-                  throw error;
-               }
-               // Every resolution branch exits here, so the extension pin and
-               // the fingerprint apply whichever branch produced the
-               // connection, including one that does not attach. (The
-               // per-package sandbox is pinned in package.ts.)
-               if (isDuckDBConnection(connection)) {
-                  await applyExtensionSessionSettings(connection);
-                  // A networked instance's setup is done: lock it before any
-                  // caller or model SQL reaches it. Malloy locks the sandboxed
-                  // and local tiers itself (duckdb_lockdown.ts).
-                  if (!isLockedByOptions(connection)) {
-                     // A `duckdb` connection with attached databases still
-                     // reads its environment's local files, relative ones
-                     // included; a DuckLake catalog reads only its data path.
-                     const localRoot =
-                        metadata &&
-                        !metadata.isDuckLake &&
-                        metadata.attachedDatabases.length > 0
-                           ? metadata.workingDirectory
-                           : undefined;
-                     const relative = localRoot
-                        ? relativeReadEntries(localRoot)
-                        : { directories: [], files: [] };
-                     await lockDownDuckDBSession(connection, {
-                        ...(metadata?.apiConnection.type === "motherduck"
-                           ? { motherDuck: name ?? "motherduck" }
-                           : {}),
-                        allow: localRoot
-                           ? [localRoot, ...relative.directories]
-                           : [],
-                        // Its own database file, which checkpoints write.
-                        paths: [
-                           ...(metadata?.databasePath
-                              ? [
-                                   metadata.databasePath,
-                                   `${metadata.databasePath}.wal`,
-                                ]
-                              : []),
-                           ...relative.files,
-                        ],
-                     });
+                  if (metadata?.apiConnection.type === PUBLISHER.type) {
+                     const refused = refusedProxyCredentials(name!, error);
+                     if (refused) throw refused;
                   }
-                  // The instance is locked now: a destination's other
-                  // sessions may join it.
-                  if (metadata?.isDuckLake) fillDuckLakePool(name);
+                  throw redactLookupFailure(error, metadata?.apiConnection);
                }
+               // Every resolution branch exits here, so the fingerprint applies
+               // whichever branch produced the connection, including one that
+               // does not attach. (The per-package sandbox is pinned in
+               // package.ts.)
                // Its configured type, and whether it is `managed`, which a
                // build's eligibility reads (a dialect does not tell DuckDB
                // from DuckLake, nor a managed catalog from another).
@@ -2490,12 +2703,17 @@ export function buildEnvironmentMalloyConfig(
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
+      retire: () => {
+         retired = true;
+      },
       releaseConnections: async () => {
          if (origin === "storage-destination") {
             forgetDestinationSessions(environmentPath, malloyConfig);
          }
          // Every pool's epoch moves on, so a join in flight closes its own
-         // member, and every member (the primary is in duckLakeCache) closes.
+         // member, and every member (the primary is in duckDBCache) closes.
+         stopWatchingDeaths?.();
+         stopWatchingDeaths = undefined;
          poolsReleased = true;
          const poolCloses = [...duckLakePools.values()].flatMap((pool) => {
             const { members, joinSettled } = pool.retire();
@@ -2508,21 +2726,28 @@ export function buildEnvironmentMalloyConfig(
          });
          duckLakePools.clear();
          const wrapperPromises: Promise<Connection>[] = [
-            ...duckLakeCache.values(),
+            ...duckDBCache.values(),
             ...snowflakeConnectionCache.values(),
-            ...azureDuckDBCache.values(),
             ...proxyConnectionCache.values(),
             ...postgresConnectionCache.values(),
          ];
+         const close = async (promise: Promise<Connection>) => {
+            await closeOnce(await promise);
+         };
          const closeResults = await Promise.allSettled([
             malloyConfig.shutdown("close"),
-            ...wrapperPromises.map(async (promise) => {
-               const connection = await promise;
-               await closeOnce(connection);
-            }),
+            ...wrapperPromises.map(close),
             ...poolCloses,
             ...evictions,
          ]);
+         // A lookup that waited on an eviction rebuilds into this generation once it settles, after the snapshot above.
+         closeResults.push(
+            ...(await Promise.allSettled(
+               [...duckDBCache.values()]
+                  .filter((promise) => !wrapperPromises.includes(promise))
+                  .map(close),
+            )),
+         );
          // Every DuckDB connection this generation created is closed now, so
          // free each native database as soon as its last query settles.
          hardCloseOwnedDuckDBConnections(malloyConfig);
@@ -2532,10 +2757,9 @@ export function buildEnvironmentMalloyConfig(
          const endpointResults = await Promise.allSettled(
             [...proxyEndpoints.values()].map((ep) => ep.close()),
          );
-         duckLakeCache.clear();
-         duckLakeCurrent.clear();
+         duckDBCache.clear();
+         duckDBCurrent.clear();
          snowflakeConnectionCache.clear();
-         azureDuckDBCache.clear();
          proxyConnectionCache.clear();
          postgresConnectionCache.clear();
          proxyEndpoints.clear();
@@ -2714,6 +2938,22 @@ async function testDuckDBConnection(
          `DuckDB connection test failed for attached databases:\n${failedAttachments.join("\n")}`,
       );
    }
+}
+
+/**
+ * `error` with its message redacted as a connection-test failure is
+ * (`redactTestFailure`): the credential values `config` carries, then secret
+ * shapes. Opening a connection fails with the driver's text, which an author
+ * now reads at the model line, so it gets the test path's treatment. The
+ * error object is kept, so its type and cause still classify it; hosts and
+ * ports stay readable, as in the test path, since they tell a wrong host from
+ * a wrong password.
+ */
+export function redactLookupFailure(error: unknown, config: unknown): unknown {
+   if (!(error instanceof Error) || config === undefined) return error;
+   const redacted = redactTestFailure(error.message, config);
+   if (redacted !== error.message) error.message = redacted;
+   return error;
 }
 
 /**

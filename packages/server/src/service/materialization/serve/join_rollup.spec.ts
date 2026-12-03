@@ -34,7 +34,10 @@ function join(over: Partial<SourceJoin> = {}): SourceJoin {
    };
 }
 
-const leaf = (aggregate: "sum" | "count" | "min" | "max", expr: unknown) => ({
+const leaf = (
+   aggregate: "sum" | "count" | "min" | "max" | "distinct",
+   expr: unknown,
+) => ({
    column: "x__partial",
    leaf: { aggregate, expr, reads: [], joinPath: [] },
 });
@@ -366,6 +369,19 @@ describe("unmatchedRowProblem", () => {
       )[0]!.branch;
    };
    const read = new Set(["seg_miles"]);
+
+   it("declines a distinct count, which a rollup answers only on its own source", () => {
+      const distinct = withPartials([
+         leaf("distinct", {
+            kind: "call",
+            name: "count",
+            args: [{ kind: "path", path: ["miles"] }],
+         }),
+      ]);
+      expect(unmatchedRowProblem(distinct, read, isColumn, noJoin)).toBe(
+         "`segments.seg_miles` is a distinct count, which a rollup answers only on its own source, not through a join",
+      );
+   });
 
    it("declines a min or max of a value that is not NULL on an unmatched parent", () => {
       const constant = withPartials([
