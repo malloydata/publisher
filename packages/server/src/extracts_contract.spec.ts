@@ -1025,7 +1025,7 @@ describe("the extracts contract", () => {
          "`extract.snapshot` (required on an incremental generation, absent on a full one)",
          "it expires an explicit list of snapshots, never everything older than a cut-off",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
-         "**phase 3 (extract builds).** DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
+         "DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
          expect(d).toContain(phrase);
@@ -1134,9 +1134,10 @@ describe("the extracts contract", () => {
             "so they are a second way to pass upstreams, for extracts only",
             "An incremental build always extends the table's head",
             "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (for a full base, the snapshot that created the table)",
-            "So the next build after a rollback to an older generation is a full reseed, and of two incremental builds on one base only the first commits.",
+            "So the next build after a rollback to an older generation is a full reseed. Two incremental builds on one base must never both commit.",
+            "a chained extract's delta likewise reads its upstream's rows at or past that mark, less `lookback=`, and trusts no echoed upstream snapshot for where to start",
             "`max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, never from the echoed `watermark`, which is informational",
-            "A `400` answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
+            "A `400` (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field) answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
             "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
          ]) {
@@ -1165,6 +1166,113 @@ describe("the extracts contract", () => {
          "the head-equality check inside the commit's transaction",
       );
       expect(d).not.toContain("a URL, by ETag");
+      expect(d).not.toContain("only the first commits");
+      expect(d).toContain(
+         "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
+      );
+      expect(d).toContain(
+         "proving on the pinned engine, with a concurrency test, that two incremental builds on one base never both commit",
+      );
+      expect(d).toContain(
+         "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
+      );
+      // upstreams on the manifest entry stay {target, generation}.
+      for (const schemas of [v0, v1]) {
+         expect(
+            keys(
+               schemas.ExtractManifestFields.properties?.upstreams?.items ?? {},
+            ),
+         ).toEqual(sorted(["target", "generation"]));
+      }
+   });
+
+   it("the origin streams' additions", () => {
+      const origin =
+         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
+      for (const schemas of [v0, v1]) {
+         expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-collation-unsupported",
+         );
+         expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-precision-lost",
+         );
+         expect(
+            flat(schemas.ExtractStatus.properties?.state?.description),
+         ).toContain(origin);
+      }
+      const d = flat(docs);
+      expect(d.split(origin).length - 1).toBe(2);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      expect(row("| `extract-collation-unsupported`")).toContain(
+         "(Snowflake's `-pi`)",
+      );
+      expect(row("| `extract-collation-unsupported`")).toContain(
+         "none (`fix: []`)",
+      );
+      expect(row("| `extract-precision-lost`")).toContain(
+         "`an extract must hold every value exactly, and its timestamps hold microseconds`",
+      );
+      // A build failure, never a load finding.
+      expect(row("| `extract-precision-lost`")).toContain(
+         "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`.",
+      );
+      expect(row("| `extract-precision-lost`")).toContain(
+         "with none bound the extract stays `not_built`",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(schemas.ExtractStatus.properties?.state?.description),
+         ).not.toContain("extract-precision-lost");
+         expect(flat(schemas.ExtractFindingCode.description)).toContain(
+            "`extract-precision-lost` appears only on a build failure, as that build's `SourceFailure` (with `extractFinding`), never at load.",
+         );
+         const failure = propertyOf(schemas.SourceFailure, "extractFinding");
+         expect(failure?.$ref).toBe(ref("ExtractFinding"));
+      }
+      expect(propertyOf(v1.SourceFailure, "reason")?.enum).toContain(
+         "EXTRACT_PRECISION_LOST",
+      );
+      const v0Code = flat(propertyOf(v0.SourceFailure, "code")?.description);
+      expect(v0Code).toContain(
+         "`table-ownership-unverified` (who holds it could not be read), or `contract_capture_failed`",
+      );
+      expect(v0Code).toContain(
+         "`extract-precision-lost` (in development: an extract's build met a timestamp",
+      );
+      expect(v0Code).toContain(
+         "It is not `retryable`: a rebuild fails the same way until the origin's data or the model changes.",
+      );
+      expect(v0Code.indexOf("`extract-precision-lost`")).toBeGreaterThan(
+         v0Code.indexOf("`instruction_unresolved`"),
+      );
+      const v1Reason = flat(
+         propertyOf(v1.SourceFailure, "reason")?.description,
+      );
+      expect(v1Reason).toContain(
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes.",
+      );
+      expect(v1Reason).toContain(
+         "a client treats a reason it does not know as a generic build failure",
+      );
+      for (const phrase of [
+         "a column that compares punctuation-insensitively (`extract-collation-unsupported`), which no inferred `compare=` can acknowledge",
+         "a hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a rewritten declaration fails the load",
+         "and any column recollated punctuation-insensitively (`-pi`)",
+         "Reporting `extract-precision-lost` as a `SourceFailure` (v0 `code`, v1 `reason` `EXTRACT_PRECISION_LOST`) and populating `SourceFailure.extractFinding`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      for (const phrase of [
+         "Snowflake `TIMESTAMP_LTZ` is stored as a UTC `TIMESTAMP`, so its Malloy type stays `timestamp`.",
+         "**Collations are never kept.** DuckLake stores no collation",
+         "a DuckDB column collated `NOCASE` or `NOACCENT` included",
+         "`POST {connectionUri}/extractDescribe` on the v0 `/environments` routes and the `/projects` alias, added by #2218. Its request, response and errors are **pending #2218's shape**.",
+         "the proxy describe route, `POST {connectionUri}/extractDescribe` (v0 `/environments` and the `/projects` alias, and its v1 form)",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(d).not.toContain("keep their collation");
    });
 
    it("docs/extracts.md words every finding code with its class", () => {

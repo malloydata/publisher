@@ -6200,14 +6200,19 @@ components:
         equals `base.entry.extract.snapshot` (for a full base, the snapshot
         that created the table), and otherwise fails, reported in
         `failures`; the host then reseeds with a full generation. So the next
-        build after a rollback to an older generation is a full reseed, and
-        of two incremental builds on one base only the first commits. The
-        delta starts from a high-water mark Publisher derives from the data,
+        build after a rollback to an older generation is a full reseed. Two
+        incremental builds on one base must never both commit. The delta
+        starts from a high-water mark Publisher derives from the data,
         `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
-        never from the echoed `watermark`, which is informational.
+        never from the echoed `watermark`, which is informational; a
+        chained extract's delta likewise reads its upstream's rows at or past
+        that mark, less `lookback=`, and trusts no echoed upstream snapshot
+        for where to start.
 
 
-        Each echoed entry is checked. A `400` answers: `base.entry` whose
+        Each echoed entry is checked. A `400` (v0 `reason`
+        `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
+        `InvalidRequestDetails` naming the field) answers: `base.entry` whose
         `extract.generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or
@@ -6457,7 +6462,7 @@ components:
               by a load finding (`finding`), with no generation bound.
               Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
               still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained` and `extract-collation-unacknowledged`), on an extract with a generation
+              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
               bound at its current address in the manifest bound at (re)load,
               does not refuse it: it stays `bound` and keeps serving that
               generation, with `finding` set and a package warning naming it,
@@ -6535,6 +6540,8 @@ components:
         - extract-type-unmapped
         - extract-numeric-unconstrained
         - extract-collation-unacknowledged
+        - extract-collation-unsupported
+        - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
         - extract-origin-unsupported
@@ -6542,7 +6549,10 @@ components:
         In development; not yet emitted by any release. The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
         carries it. Every one is a refusal (`error`): the extract's readers
-        fail `EXTRACT_REFUSED`, and the rest of the package serves.
+        fail `EXTRACT_REFUSED`, and the rest of the package serves. One
+        exception: `extract-precision-lost` appears only on a build failure,
+        as that build's `SourceFailure` (with `extractFinding`), never at
+        load.
 
         `extract-collation-order` is not an `ExtractFindingCode`: it is a
         notice, which refuses nothing and is never an `ExtractFinding`. It
@@ -9684,12 +9694,18 @@ components:
               description: Why this source failed, in the words the warehouse or compiler reported, redacted against the source's
                 connection.
             reason:
-              description: "Present exactly when the eligibility check refused the source before any build ran, so
-                retrying returns the same answer until the model changes: the check's reason. One flat list: `RefusalReason`'s
+              description: "Present when the source was refused, or failed for a reason a client may branch on: the
+                eligibility check's codes, the two build-time shape codes, and `EXTRACT_PRECISION_LOST`, which the origin's
+                data decides, so a rebuild can succeed once the data changes. A refusal by the eligibility check, before
+                any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
                 (the built table's captured shape does not compile in DuckDB, so a storage destination cannot serve it)
                 or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a storage build
-                refuses rather than store columns the source hides)."
+                refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
+                extract's build met a timestamp with a digit past the microsecond; `message` is the finding's message and
+                `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
+                extract stays `not_built`). An open set: a client treats a reason it does not know as a generic build
+                failure."
               type: string
               enum:
                 - FREE_PARAMETER
@@ -9703,6 +9719,14 @@ components:
                 - ADDRESS_UNRESOLVED
                 - NOT_DUCKDB_PORTABLE
                 - PUBLIC_SURFACE_UNKNOWN
+                - EXTRACT_PRECISION_LOST
+            extractFinding:
+              $ref: "#/components/schemas/ExtractFinding"
+              description: >-
+                In development; not yet emitted by any release. Present on an
+                extract's build failure that carries an `ExtractFinding` (today
+                `extract-precision-lost`), so its fix reaches an agent. Absent
+                otherwise.
             callerTableId:
               type: string
               description: The caller's own table id from the instruction, so an orchestrator can match the failure to what it
