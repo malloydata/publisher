@@ -20,7 +20,10 @@
  * {@link BindingLifecycle.dispose}.
  */
 
-import { digestSharedConnectionsOf } from "../connection_digest_peers";
+import {
+   digestSharedConnections,
+   digestSharedConnectionsOf,
+} from "../connection_digest_peers";
 import {
    type ColumnContract,
    compatible,
@@ -1143,6 +1146,9 @@ export class BindingLifecycle implements BoundTables {
     * always has.
     */
    async bindCompiled(update: BindUpdate) {
+      // Which connections may share a digest, read before the bind holds an
+      // entry to them (connectionGuard); unread, every one may.
+      await digestSharedConnections(this.owner.malloyConfig?.());
       await this.commit(() => this.applyBind(update), update.models);
       this.afterBind(update);
    }

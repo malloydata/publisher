@@ -76,6 +76,11 @@ export function recordDigestConnections(
    names: readonly string[],
 ): void {
    let pending: Promise<DigestPeers> | undefined;
+   // No connections: none can share a digest, known without a read.
+   if (names.length === 0) {
+      byConfig.set(config, { read: async () => NO_PEERS, known: NO_PEERS });
+      return;
+   }
    const registered: Registered = {
       read: () =>
          (pending ??= digestPeersOf(names, async (name) => {

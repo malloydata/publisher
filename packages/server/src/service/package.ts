@@ -6,6 +6,7 @@ import {
    type DigestPeers,
    digestSharedConnections,
    inheritDigestConnections,
+   recordDigestConnections,
 } from "./connection_digest_peers";
 import {
    bigqueryBuildCompareBinary,
@@ -787,6 +788,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       { buckets: LOAD_DURATION_BUCKETS_MS },
    );
 
+   /**
+    * A config with no connections of its own (a package constructed without
+    * one): none of its connections can share a digest, which it records so a
+    * bind does not read it as unknown.
+    */
+   private static bareMalloyConfig(): MalloyConfig {
+      const config = new MalloyConfig({ connections: {} });
+      recordDigestConnections(config, []);
+      return config;
+   }
+
    /** The `#@ persist name=` mistakes the raw text of its models shows. */
    private persistNameProblems: PersistNameProblem[] = [];
 
@@ -797,7 +809,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageMetadata: ApiPackage,
       databases: ApiDatabase[],
       models: Map<string, Model>,
-      malloyConfig: MalloyConfig = new MalloyConfig({ connections: {} }),
+      malloyConfig: MalloyConfig = Package.bareMalloyConfig(),
       /**
        * The policy `models` were hydrated with. Omitted only where `models`
        * are not this package's own hydrations (spec doubles, an empty map).
