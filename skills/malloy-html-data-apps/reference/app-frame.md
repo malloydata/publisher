@@ -93,7 +93,7 @@ source: sales is order_items extend {
     returned is count() { where: status = 'Returned' }
     #(rollup) grain=["order_date", "category", "channel", "status"]
     return_rate is returned / nullif(items, 0)        // a ratio of rolled-up sums rolls up when it says so too
-    aov is net_sales / nullif(order_count, 0)          // a distinct count does not roll up: from the stored source
+    aov is net_sales / nullif(order_count, 0)          // a distinct count rolls up only with its field in the grain: from the stored source
 }
 ```
 

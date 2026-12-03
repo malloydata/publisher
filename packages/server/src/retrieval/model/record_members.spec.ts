@@ -292,10 +292,24 @@ describe("record members (#1526)", () => {
       const { KEYWORD_DISPLAY_NAMES } = (await import(
          path.join(dir, "dist/lang/lib/Malloy/keyword-display-names.js")
       )) as { KEYWORD_DISPLAY_NAMES: Record<string, string> };
-      const bare = Object.values(KEYWORD_DISPLAY_NAMES)
-         .filter((word) => !word.endsWith(":"))
-         .sort();
-      expect([...MALLOY_RESERVED_WORDS].sort()).toEqual(bare);
+      const bare = Object.values(KEYWORD_DISPLAY_NAMES).filter(
+         (word) => !word.endsWith(":"),
+      );
+      // The lexer reads each timeframe with or without a plural `s`
+      // (`minutes`), which the display names spell once.
+      const plurals = [
+         "second",
+         "minute",
+         "hour",
+         "day",
+         "week",
+         "month",
+         "quarter",
+         "year",
+      ].map((w) => `${w}s`);
+      expect([...MALLOY_RESERVED_WORDS].sort()).toEqual(
+         [...bare, ...plurals].sort(),
+      );
    });
 
    it("splits a member's name into the segments of its field reference", () => {

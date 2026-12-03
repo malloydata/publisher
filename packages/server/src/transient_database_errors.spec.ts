@@ -5,9 +5,20 @@ import { describe, expect, it } from "bun:test";
 import {
    ConnectionPoolExhaustedError,
    DatabaseBusyError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    noFreeDatabaseSessionMessage,
+   StoreUnrecoverableError,
 } from "./errors";
+import { markDuckDBKiller } from "./service/duckdb_fatal";
 import {
+   INTERNAL_ERROR,
+   INVALIDATED_ERROR,
+} from "./test_helpers/duckdb_fatal_fake";
+import {
+   databaseFailureClass,
+   type DatabaseFailureClass,
    isTransientDatabaseError,
    isTransientDatabaseMessage,
 } from "./transient_database_errors";
@@ -298,4 +309,152 @@ describe("isTransientDatabaseError", () => {
       expect(isTransientDatabaseError({ code: "53300" })).toBe(false);
       expect(isTransientDatabaseMessage(undefined)).toBe(false);
    });
+});
+
+/** A killer as the hard close returns it: its text and its mark. */
+function killer(message: string): Error {
+   const error = new Error(message);
+   markDuckDBKiller(error);
+   return error;
+}
+
+const REPLACING = new DuckDBInstanceReplacingError().message;
+const UNRECOVERABLE = new DuckDBInstanceUnrecoverableError().message;
+const DRAIN_OVERDUE =
+   "This connection's DuckDB instance was invalidated by an internal error and a call on it has not ended, so it is refused while that call runs; it is freed when the call ends and the instance closes, or by a server restart.";
+const CATALOG = new DuckLakeCatalogUnavailableError("lake").message;
+const STORE_LOST = new StoreUnrecoverableError().message;
+
+/** One order for a failure, whatever its code or text would say on their own. */
+const CLASS_ROWS: [string, unknown, DatabaseFailureClass | undefined][] = [
+   ["a replacing refusal", new DuckDBInstanceReplacingError(), "transient"],
+   ["its text, bare", REPLACING, "transient"],
+   [
+      "its text, as a schema read prefixes it",
+      `Error fetching schema for public.t: ${REPLACING}`,
+      "transient",
+   ],
+   [
+      "its text, as a .sql() read prefixes it",
+      `Invalid SQL, ${REPLACING}`,
+      "transient",
+   ],
+   [
+      "a replacing refusal wrapped by a step",
+      new Error("load failed", { cause: new DuckDBInstanceReplacingError() }),
+      "transient",
+   ],
+   ["a lost catalog", new DuckLakeCatalogUnavailableError("lake"), "transient"],
+   ["its text, bare", CATALOG, "transient"],
+   [
+      "its text, prefixed",
+      `Error fetching schema for lake.t: ${CATALOG}`,
+      "transient",
+   ],
+   [
+      "a replacing refusal that carries a permanent code",
+      Object.assign(new DuckDBInstanceReplacingError(), { code: "53100" }),
+      "transient",
+   ],
+   [
+      "an instance lost until a restart",
+      new DuckDBInstanceUnrecoverableError(),
+      "unrecoverable",
+   ],
+   ["its text, bare", UNRECOVERABLE, "unrecoverable"],
+   [
+      "its text, prefixed",
+      `Error fetching schema for public.t: ${UNRECOVERABLE}`,
+      "unrecoverable",
+   ],
+   [
+      "its text while a call on a dead instance has not ended, bare",
+      DRAIN_OVERDUE,
+      "unrecoverable",
+   ],
+   [
+      "its text while a call on a dead instance has not ended, prefixed",
+      `Error fetching schema for public.t: ${DRAIN_OVERDUE}`,
+      "unrecoverable",
+   ],
+   ["the store lost", new StoreUnrecoverableError(), "unrecoverable"],
+   ["its text, bare", STORE_LOST, "unrecoverable"],
+   [
+      "its text, prefixed",
+      `Error fetching schema for public.t: ${STORE_LOST}`,
+      "unrecoverable",
+   ],
+   [
+      "an unrecoverable refusal wrapped by a step",
+      new Error("load failed", { cause: new StoreUnrecoverableError() }),
+      "unrecoverable",
+   ],
+   [
+      "a refusal that also carries a transient code",
+      Object.assign(new DuckDBInstanceUnrecoverableError(), {
+         code: "ECONNRESET",
+      }),
+      "unrecoverable",
+   ],
+   ["a marked killer", killer(INTERNAL_ERROR), "fatal"],
+   [
+      "a killer a step wrapped",
+      new Error("query failed", { cause: killer(INTERNAL_ERROR) }),
+      "fatal",
+   ],
+   [
+      "a killer that carries a transient code",
+      Object.assign(killer(INTERNAL_ERROR), { code: "ECONNRESET" }),
+      "fatal",
+   ],
+   ["fatal text, bare", INTERNAL_ERROR, "fatal"],
+   ["fatal text on an error", new Error(INTERNAL_ERROR), "fatal"],
+   [
+      "another database's text, prefixed, that starts like the fatal error",
+      `Error fetching schema for public.t: ${INTERNAL_ERROR}`,
+      undefined,
+   ],
+   [
+      "the answer of an instance already invalidated",
+      INVALIDATED_ERROR,
+      undefined,
+   ],
+   [
+      "a table named with the replacing words",
+      `Error fetching schema for public.t: Table with name "${REPLACING}" does not exist`,
+      undefined,
+   ],
+   [
+      "a table named with the unrecoverable words",
+      `Catalog Error: Table with name ${UNRECOVERABLE} does not exist`,
+      undefined,
+   ],
+   [
+      "a busy database",
+      new DatabaseBusyError("pg", "sorry, too many clients already"),
+      "transient",
+   ],
+   [
+      "a busy database whose detail is a replacing refusal",
+      new DatabaseBusyError("duckdb", REPLACING),
+      "transient",
+   ],
+   ["a permanent code", driverError("x", { code: "53100" }), undefined],
+   ["nothing", undefined, undefined],
+];
+
+describe("databaseFailureClass", () => {
+   for (const [label, failure, expected] of CLASS_ROWS) {
+      it(`${label}: ${expected ?? "unclassified"}`, () => {
+         expect(databaseFailureClass(failure)).toBe(expected);
+         expect(isTransientDatabaseError(failure)).toBe(
+            expected === "transient",
+         );
+         if (typeof failure === "string") {
+            expect(isTransientDatabaseMessage(failure)).toBe(
+               expected === "transient",
+            );
+         }
+      });
+   }
 });

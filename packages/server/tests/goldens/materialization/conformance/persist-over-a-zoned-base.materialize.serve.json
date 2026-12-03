@@ -74,6 +74,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "inherits_zone",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -159,6 +160,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "inherits_zone",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -240,6 +242,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "sets_zone",
             "tableId": "7087a145c021bb3abb6d843089ba74ee113f6841371adbd448bc5ce0667f9cd1"
           }
         ],

@@ -435,9 +435,11 @@ export function duckDBInstanceOf(connection: unknown): object | undefined {
 const instanceIds = new WeakMap<object, number>();
 let lastInstanceId = 0;
 
-/** {@link duckDBInstanceOf}'s number for logs; undefined before it opens. */
-export function duckDBInstanceId(connection: unknown): number | undefined {
-   const instance = duckDBInstanceOf(connection);
+/** {@link duckDBInstanceOf}'s number for logs (or that of an explicit `instance`, such as a dead one); undefined before it opens. */
+export function duckDBInstanceId(
+   connection: unknown,
+   instance: object | undefined = duckDBInstanceOf(connection),
+): number | undefined {
    if (!instance) return undefined;
    let id = instanceIds.get(instance);
    if (id === undefined) {
@@ -445,20 +447,6 @@ export function duckDBInstanceId(connection: unknown): number | undefined {
       instanceIds.set(instance, id);
    }
    return id;
-}
-
-/**
- * Whether anything besides `connection` holds its native instance: another
- * connection object (a draining generation's), or an open still joining it.
- */
-export function duckDBInstanceHasOtherHolders(connection: unknown): boolean {
-   const shareKey = (connection as { shareKey?: string }).shareKey;
-   if (!shareKey) return false;
-   const own = (connection as { connection?: unknown }).connection;
-   const holders = DuckDBConnectionClass.activeDBs[shareKey]?.connections as
-      | unknown[]
-      | undefined;
-   return (holders ?? []).some((holder) => holder !== own);
 }
 
 /**
@@ -482,20 +470,22 @@ export function duckDBInstanceHasHoldersOutside(
       | object[]
       | undefined;
    return (holders ?? []).some(
-      (holder) => !own.has(holder) && !mine.has(instancePinOwners.get(holder)),
+      (holder) =>
+         !own.has(holder) && !mine.has(instancePinOwners.get(holder)?.deref()),
    );
 }
 
 /**
  * The connection each placeholder in an instance's connection list holds
- * it open for, while that connection's open joins it
- * (duckdb_instance_sharing.ts).
+ * it open for: while that connection's open joins it, or a closed one's call
+ * still runs (duckdb_instance_sharing.ts).
  */
-const instancePinOwners = new WeakMap<object, object>();
+const instancePinOwners = new WeakMap<object, WeakRef<object>>();
 
 /** Record that `pin` holds an instance open for `owner`'s joining open. */
 export function recordInstancePin(pin: object, owner: object): void {
-   instancePinOwners.set(pin, owner);
+   // Weak: a pin outlives a stream its reader dropped, and must not keep that connection alive.
+   instancePinOwners.set(pin, new WeakRef(owner));
 }
 
 /** Record that `connection`'s instance is locked. */
@@ -912,6 +902,63 @@ const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
 const IDENT_START = /[A-Za-z_\u0080-￿]/;
 
 /**
+ * The `--` comment (ended by `\n` or `\r`) or nested block comment starting at
+ * `i`, with its text and the index just past it; undefined when none starts
+ * there. An unterminated block comment runs to the end.
+ */
+function commentAt(
+   sql: string,
+   i: number,
+): { value: string; end: number } | undefined {
+   const n = sql.length;
+   if (sql[i] === "-" && sql[i + 1] === "-") {
+      let end = i + 2;
+      while (end < n && sql[end] !== "\n" && sql[end] !== "\r") end++;
+      return { value: sql.slice(i + 2, end), end };
+   }
+   if (sql[i] === "/" && sql[i + 1] === "*") {
+      let depth = 1;
+      let end = i + 2;
+      while (end < n && depth > 0) {
+         if (sql[end] === "/" && sql[end + 1] === "*") {
+            depth++;
+            end += 2;
+         } else if (sql[end] === "*" && sql[end + 1] === "/") {
+            depth--;
+            end += 2;
+         } else {
+            end++;
+         }
+      }
+      return { value: sql.slice(i + 2, end), end };
+   }
+   return undefined;
+}
+
+/**
+ * The first bare word of `sql` (lowercased) past leading whitespace and
+ * comments, or undefined when it starts with anything else. Linear in the
+ * text, and reads comments as the tokenizer does.
+ */
+export function firstDuckDBWord(sql: string): string | undefined {
+   let i = 0;
+   while (i < sql.length) {
+      const comment = commentAt(sql, i);
+      if (comment) {
+         i = comment.end;
+      } else if (/\s/.test(sql[i])) {
+         i++;
+      } else {
+         break;
+      }
+   }
+   if (i >= sql.length || !IDENT_START.test(sql[i])) return undefined;
+   let end = i + 1;
+   while (end < sql.length && IDENT_CHAR.test(sql[end])) end++;
+   return sql.slice(i, end).toLowerCase();
+}
+
+/**
  * DuckDB's lexical grammar, as far as the gate needs it: `--` comments (ended
  * by `\n` or `\r`, as DuckDB's scanner ends them) and nested block comments,
  * string literals (`'…'` with `''`, `E'…'` with backslash escapes,
@@ -928,28 +975,12 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    const n = sql.length;
    while (i < n) {
       const c = sql[i];
+      const comment = commentAt(sql, i);
       if (/\s/.test(c)) {
          i++;
-      } else if (c === "-" && sql[i + 1] === "-") {
-         const start = i + 2;
-         while (i < n && sql[i] !== "\n" && sql[i] !== "\r") i++;
-         tokens.push({ kind: "comment", value: sql.slice(start, i) });
-      } else if (c === "/" && sql[i + 1] === "*") {
-         const start = i + 2;
-         let depth = 1;
-         i += 2;
-         while (i < n && depth > 0) {
-            if (sql[i] === "/" && sql[i + 1] === "*") {
-               depth++;
-               i += 2;
-            } else if (sql[i] === "*" && sql[i + 1] === "/") {
-               depth--;
-               i += 2;
-            } else {
-               i++;
-            }
-         }
-         tokens.push({ kind: "comment", value: sql.slice(start, i) });
+      } else if (comment) {
+         tokens.push({ kind: "comment", value: comment.value });
+         i = comment.end;
       } else if (
          c === "'" ||
          ((c === "e" || c === "E") && sql[i + 1] === "'")

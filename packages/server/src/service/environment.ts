@@ -109,6 +109,7 @@ import {
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
+   type DestinationAbsence,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -1182,9 +1183,10 @@ export class Environment {
             false,
             {
                origin: "storage-destination",
-               // A destination reopened without its catalog: serve shapes
-               // compiled against the closed connection recompile.
-               onDuckLakeReopened: () => this.invalidateCompiledLegs(),
+               // A destination reopened after its instance died or lost its
+               // catalog: serve shapes compiled against the closed connection
+               // recompile.
+               onDuckDBReopened: () => this.invalidateCompiledLegs(),
             },
          );
          // Where a read through this generation is metered, fixed with the
@@ -1217,6 +1219,7 @@ export class Environment {
          );
       }
       if (previous && previous !== this.destinationMalloyConfig) {
+         previous.retire();
          this.retireConnectionGeneration(
             `environment ${this.environmentName} destinations`,
             () => previous.releaseConnections(),
@@ -1595,6 +1598,22 @@ export class Environment {
     */
    public getLoadedPackages(): Package[] {
       return [...this.packages.values()];
+   }
+
+   /** The loaded package whose directory is `path`, with its version id when it is a loaded version rather than the single slot; never loads anything. */
+   public loadedPackageAt(
+      path: string,
+   ): { name: string; versionId?: string } | undefined {
+      for (const pkg of this.packages.values()) {
+         if (pkg.getPackagePath() === path) {
+            return { name: pkg.getPackageName() };
+         }
+      }
+      for (const [name, version, pkg] of this.versionService?.cache.entries() ??
+         []) {
+         if (pkg.getPackagePath() === path) return { name, versionId: version };
+      }
+      return undefined;
    }
 
    /**
@@ -2713,7 +2732,7 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
-         const missing = new Map<string, Promise<boolean>>();
+         const missing = new Map<string, ReturnType<DestinationAbsence>>();
          const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
@@ -2721,16 +2740,29 @@ export class Environment {
             packageName,
             packagePath: pkg.getPackagePath(),
             cache,
-            // A lookup attaches read-only and never creates a catalog.
-            destinationCatalogMissing: (name) => {
+            // A lookup attaches read-only and never creates a catalog. A
+            // `publisher` entry is never found by name, so nothing here
+            // builds into it.
+            destinationAbsence: (name) => {
                let known = missing.get(name);
                if (!known) {
-                  known = this.getStorageDestinationMalloyConfig()
-                     .connections.lookupConnection(name)
-                     .then(
-                        () => false,
-                        (err) => isCatalogNotCreatedYet(err),
-                     );
+                  known = this.hasStorageDestination(name)
+                     ? this.getStorageDestinationMalloyConfig()
+                          .connections.lookupConnection(name)
+                          .then(
+                             () => undefined,
+                             (err) =>
+                                isCatalogNotCreatedYet(err)
+                                   ? ("catalog_missing" as const)
+                                   : undefined,
+                          )
+                     : Promise.resolve(
+                          this.destinations.some(
+                             (d) => d.name === name && isProxyDestination(d),
+                          )
+                             ? ("proxy" as const)
+                             : ("not_declared" as const),
+                       );
                   missing.set(name, known);
                }
                return known;
@@ -3647,8 +3679,11 @@ export class Environment {
                         );
                         return "done";
                      } catch (error) {
-                        // A busy database is not retried here: the load
-                        // already retried its refused reads.
+                        // A busy database or a DuckDB refusal reaches here only
+                        // when the reload had no models to keep
+                        // (keepModelsThroughRefusedReload): no model compiled,
+                        // or a file changed since.
+                        // Any 503 but a busy database is retried here; past the retries a transient one keeps serving only under keepServingOnTransient.
                         const workersBusy =
                            error instanceof ServiceUnavailableError &&
                            !(error instanceof DatabaseBusyError);
@@ -6750,6 +6785,7 @@ export class Environment {
       // fallback list the desired state. See {@link connectionsAuthoritative}.
 
       if (previousMalloyConfig !== malloyConfig) {
+         previousMalloyConfig.retire();
          this.retireConnectionGeneration(
             `environment ${this.environmentName}`,
             async () => {

@@ -3,6 +3,7 @@
 
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
+import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
@@ -115,6 +116,23 @@ export type ErrorReason =
    | "CONNECTION_AUTH_FAILED"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
+   // 400: the request crashed its connection's database engine; resending it
+   // unchanged crashes it again.
+   | "CONNECTION_CRASHED_BY_QUERY"
+   // 424: the connection's own setup (an ATTACH, its setupSQL, a DuckLake
+   // attach) crashes its database engine; the fault is its configuration, so
+   // a retry fails the same way and a restart reruns the same setup.
+   | "CONNECTION_SETUP_CRASHED"
+   // 503: the connection's DuckDB instance is being replaced, or its DuckLake
+   // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
+   // reason); retry shortly.
+   | "CONNECTION_REPLACING"
+   // 503: this server cannot reopen the connection until it restarts; other
+   // connections, and other replicas, are unaffected.
+   | "CONNECTION_UNRECOVERABLE"
+   // 503: this server's own database (publisher.db) cannot be reopened;
+   // liveness fails, so a supervised server restarts and a retry then succeeds.
+   | "STORE_UNRECOVERABLE"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -515,6 +533,7 @@ export function internalErrorToHttpError(
       logInternalFailure(...args);
       onLogged?.();
    };
+   if (log) countDuckDBRefusal(error);
    const access = filesystemAccessFailure(error);
    if (access) {
       // Must precede the table: a PackageNotFoundError wrapping an EACCES
@@ -648,8 +667,19 @@ export class BadRequestError extends Error {
       return "bad_request";
    }
 
-   constructor(message: string) {
-      super(message);
+   constructor(message: string, options?: ErrorOptions) {
+      super(message, options);
+   }
+}
+
+/**
+ * A request whose statement crashed its connection's DuckDB instance (an
+ * INTERNAL or FATAL error). A 400, so no router reruns it on another replica:
+ * every run of it takes a connection down.
+ */
+export class DuckDBQueryCrashedError extends BadRequestError {
+   override get kind(): "duckdb_query_crashed" {
+      return "duckdb_query_crashed";
    }
 }
 
@@ -899,8 +929,9 @@ export class ConnectionNotFoundError extends Error {
 /**
  * The connection is reachable and authenticated but holds no table at that
  * path: the caller's bad reference, so 404. Distinct from
- * {@link ConnectionError} (502) because a 5xx counts against the router's
- * error budget and pages on-call for a typo in someone's model.
+ * {@link ConnectionError} (502 unless its row says otherwise) because a 5xx
+ * counts against the router's error budget and pages on-call for a typo in
+ * someone's model.
  */
 export class TableNotFoundError extends Error {
    get kind(): "table_not_found" {
@@ -977,8 +1008,28 @@ export class UnconfiguredConnectionError extends Error {
       return "unconfigured_connection";
    }
 
-   constructor(name: string, options?: { cause?: unknown }) {
-      super(`No connection named "${name}" found in config`, options);
+   /**
+    * The message without the list of configured connections: what a query
+    * caller is told (the 424 `CONNECTION_NOT_FOUND`), since a caller behind a
+    * gateway need not learn every connection in the environment. The full
+    * message, with the list, is what an author reads at the model line.
+    */
+   readonly callerMessage: string;
+
+   /** `known`, when given, is the names the environment does have. */
+   constructor(name: string, options?: { cause?: unknown; known?: string[] }) {
+      const known = options?.known;
+      const callerMessage = `No connection named "${name}" found in config`;
+      super(
+         callerMessage +
+            (known === undefined
+               ? ""
+               : known.length === 0
+                 ? `; none is configured here besides each package's own "duckdb"`
+                 : `; the connections configured here are ${known.map((k) => `"${k}"`).join(", ")}, and each package's own "duckdb"`),
+         options,
+      );
+      this.callerMessage = callerMessage;
    }
 }
 
@@ -996,6 +1047,87 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    constructor(message: string) {
       super(message, { callerSafe: true });
       this.name = "ConnectionPoolExhaustedError";
+   }
+}
+
+/** The fixed words of {@link DuckDBInstanceUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
+const DUCKDB_UNRECOVERABLE_MESSAGE =
+   "This connection's DuckDB instance was invalidated by an internal " +
+   "error and cannot be recovered without a server restart.";
+
+/** The fixed words of the refusal held only while a call still on a dead instance has not ended, which that call's end clears; read back like {@link DUCKDB_UNRECOVERABLE_MESSAGE}. */
+export const DUCKDB_DRAIN_OVERDUE_MESSAGE =
+   "This connection's DuckDB instance was invalidated by an internal " +
+   "error and a call on it has not ended, so it is refused while that call runs; it is freed when the call ends and the instance closes, or by a server restart.";
+
+/** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
+const STORE_UNRECOVERABLE_MESSAGE =
+   "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.";
+
+/** The fixed words of {@link DuckDBInstanceReplacingError}. */
+const DUCKDB_REPLACING_MESSAGE =
+   "This connection's DuckDB instance is temporarily unavailable: it " +
+   "is being replaced after an internal error. Retry shortly.";
+
+/**
+ * A connection's DuckDB instance was invalidated by an internal error and
+ * cannot be closed safely (it attached a catalog, a connection on it failed to
+ * disconnect, its own close failed, or a call on it never ends), so only a
+ * restart reopens it. A 503 though a connection error: the fault is this pod's
+ * own, so a router reruns the query on another replica.
+ */
+export class DuckDBInstanceUnrecoverableError extends ConnectionError {
+   override get kind():
+      | "duckdb_instance_unrecoverable"
+      | "store_unrecoverable" {
+      return "duckdb_instance_unrecoverable";
+   }
+
+   constructor(message: string = DUCKDB_UNRECOVERABLE_MESSAGE) {
+      super(message, { callerSafe: true });
+      this.name = "DuckDBInstanceUnrecoverableError";
+   }
+}
+
+/**
+ * A connection's own setup (an `attachedDatabases` ATTACH, its `setupSQL`, a
+ * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
+ * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
+ * the fault is the connection's configuration, so a retry fails the same way
+ * (the latch answers it) and a restart reruns the same setup. It names the
+ * error class only, as
+ * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
+ */
+export class ConnectionSetupCrashedError extends ConnectionError {
+   override get kind(): "connection_setup_crashed" {
+      return "connection_setup_crashed";
+   }
+
+   constructor(readonly fatalType: "INTERNAL" | "FATAL") {
+      super(
+         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.`,
+         { callerSafe: true },
+      );
+      this.name = "ConnectionSetupCrashedError";
+   }
+}
+
+/**
+ * The publisher.db store's instance could not be reopened after a fatal error:
+ * the whole process is down, and `/health/liveness` fails. A subclass so
+ * the store's refusal still reads as a DuckDB refusal wherever a load or a
+ * reload asks.
+ */
+export class StoreUnrecoverableError extends DuckDBInstanceUnrecoverableError {
+   override get kind(): "store_unrecoverable" {
+      return "store_unrecoverable";
+   }
+
+   readonly retryAfterSeconds = 30;
+
+   constructor() {
+      super(STORE_UNRECOVERABLE_MESSAGE);
+      this.name = "StoreUnrecoverableError";
    }
 }
 
@@ -2024,6 +2156,16 @@ export class ServiceUnavailableError extends Error {
    }
 }
 
+/** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
+export function isRaisedRefusal(
+   error: unknown,
+): error is ConnectionError | ServiceUnavailableError {
+   return (
+      error instanceof ServiceUnavailableError ||
+      (error instanceof ConnectionError && error.callerSafe)
+   );
+}
+
 /**
  * A package load read a table or SQL schema while its database was reachable
  * but had no room for the read (every session this server may open was busy,
@@ -2047,6 +2189,139 @@ export class DatabaseBusyError extends ServiceUnavailableError {
       this.name = "DatabaseBusyError";
       this.connectionName = connectionName;
       this.detail = detail;
+   }
+}
+
+/**
+ * A DuckDB instance invalidated by an internal error is being replaced, or
+ * died under this statement: the query never ran to an answer, so a 503 to
+ * retry, here once the replacement is up or on another replica. The words
+ * "temporarily unavailable" are how a build classifier reads it as transient.
+ */
+export class DuckDBInstanceReplacingError extends ServiceUnavailableError {
+   override get kind(): "duckdb_instance_replacing" {
+      return "duckdb_instance_replacing";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(options?: ErrorOptions) {
+      super(DUCKDB_REPLACING_MESSAGE, options);
+      this.name = "DuckDBInstanceReplacingError";
+   }
+}
+
+/**
+ * What a package load settles with when the database, or a DuckDB instance
+ * being replaced, refused one of its reads: a 503 to retry or restart, never
+ * a compile error, since the package itself may be fine.
+ */
+export type LoadRefusal =
+   | ServiceUnavailableError
+   | DuckDBInstanceUnrecoverableError;
+
+export function isLoadRefusal(error: unknown): error is LoadRefusal {
+   return (
+      error instanceof ServiceUnavailableError ||
+      error instanceof DuckDBInstanceUnrecoverableError
+   );
+}
+
+/** Whether `error` is one of the refusals a DuckDB instance's loss or replacement raises. */
+export function isDuckDBRefusal(
+   error: unknown,
+): error is
+   | DuckDBInstanceReplacingError
+   | DuckDBInstanceUnrecoverableError
+   | DuckLakeCatalogUnavailableError {
+   return (
+      error instanceof DuckDBInstanceReplacingError ||
+      error instanceof DuckDBInstanceUnrecoverableError ||
+      error instanceof DuckLakeCatalogUnavailableError
+   );
+}
+
+/** Count `error` once as an answer refused by a DuckDB instance's loss or replacement, or by a setup that crashes it, by the reason code the caller gets; anything else is not counted. */
+export function countDuckDBRefusal(error: unknown): void {
+   const reason = errorReason(error);
+   if (
+      (isDuckDBRefusal(error) ||
+         error instanceof ConnectionSetupCrashedError) &&
+      reason
+   ) {
+      recordDuckDBRefusal(reason);
+   }
+}
+
+/**
+ * The DuckDB refusal whose own message `message` starts with, for a read that
+ * reports a failure only as text (Malloy returns a table's error message).
+ * Anchored on the fixed words, so a message quoting them mid-sentence (a table
+ * named after one) never matches.
+ */
+export function duckDBRefusalOfMessage(
+   message: string | undefined,
+):
+   | DuckDBInstanceReplacingError
+   | DuckDBInstanceUnrecoverableError
+   | DuckLakeCatalogUnavailableError
+   | undefined {
+   if (!message) return undefined;
+   const driverMessage = driverMessageOf(message);
+   if (driverMessage.startsWith(DUCKDB_REPLACING_MESSAGE)) {
+      return new DuckDBInstanceReplacingError();
+   }
+   if (driverMessage.startsWith(DUCKDB_UNRECOVERABLE_MESSAGE)) {
+      return new DuckDBInstanceUnrecoverableError();
+   }
+   if (driverMessage.startsWith(DUCKDB_DRAIN_OVERDUE_MESSAGE)) {
+      return new DuckDBInstanceUnrecoverableError(DUCKDB_DRAIN_OVERDUE_MESSAGE);
+   }
+   if (driverMessage.startsWith(STORE_UNRECOVERABLE_MESSAGE)) {
+      return new StoreUnrecoverableError();
+   }
+   const lake = DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE.exec(driverMessage);
+   return lake ? new DuckLakeCatalogUnavailableError(lake[1]) : undefined;
+}
+
+/** The log and error code for {@link DuckLakeCatalogUnavailableError}, and its kind. */
+export const DUCKLAKE_CATALOG_UNAVAILABLE = "ducklake_catalog_unavailable";
+
+/**
+ * The typed error's message as a compile's problem or a table's read error
+ * quotes it, with the catalog name captured. Anchored: text quoting some other
+ * error that happens to contain this (a table named after it) must not match.
+ */
+export const DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE =
+   /^DuckLake catalog "([^"]+)" is not attached on its DuckDB instance/;
+
+/**
+ * A DuckLake catalog is missing from the locked DuckDB instance that should
+ * hold it. A locked instance cannot ATTACH again, so the lookup that finds it
+ * missing closes that connection and the next lookup opens a fresh instance
+ * (connection.ts). A 503 to retry, like a DuckDB instance being replaced,
+ * which it is raised beside for the same state. A query routed to a storage
+ * destination that hits this answers live (materialization/serve/leg.ts),
+ * which reads `code` and the message.
+ */
+export class DuckLakeCatalogUnavailableError extends ServiceUnavailableError {
+   override get kind(): typeof DUCKLAKE_CATALOG_UNAVAILABLE {
+      return DUCKLAKE_CATALOG_UNAVAILABLE;
+   }
+
+   readonly code = DUCKLAKE_CATALOG_UNAVAILABLE;
+   readonly retryAfterSeconds = 5;
+
+   constructor(
+      readonly connectionName: string,
+      options?: { cause?: unknown },
+   ) {
+      super(
+         `DuckLake catalog "${connectionName}" is not attached on its DuckDB instance; ` +
+            `the connection is reopened on the next lookup`,
+         options,
+      );
+      this.name = "DuckLakeCatalogUnavailableError";
    }
 }
 
@@ -2264,6 +2539,7 @@ type BadRequestKind =
    | "table_ownership"
    | "build_instructions_invalid"
    | "extract_sql_refused"
+   | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
    | "invalid_query_request"
@@ -2272,6 +2548,9 @@ type ConnectionKind =
    | "connection"
    | "connection_failed"
    | "connection_pool_exhausted"
+   | "duckdb_instance_unrecoverable"
+   | "connection_setup_crashed"
+   | "store_unrecoverable"
    | "result_truncated"
    | "result_shape";
 type NotQueryableKind = "not_queryable" | "off_surface";
@@ -2279,6 +2558,8 @@ type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
 type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
+   | "duckdb_instance_replacing"
+   | "ducklake_catalog_unavailable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2294,6 +2575,7 @@ interface ErrorByKind {
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    extract_sql_refused: ExtractSqlRefusedError;
+   duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
    invalid_model_path: InvalidModelPathError;
@@ -2314,6 +2596,8 @@ interface ErrorByKind {
    connection_failed: ConnectionFailedError;
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
+   duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError;
+   store_unrecoverable: StoreUnrecoverableError;
    result_truncated: ResultTruncatedError;
    result_shape: ResultShapeError;
    destination_not_found: DestinationNotFoundError;
@@ -2321,6 +2605,7 @@ interface ErrorByKind {
    storage_destination_not_found: StorageDestinationNotFoundError;
    storage_catalog_not_found: StorageCatalogNotFoundError;
    connection_auth: ConnectionAuthError;
+   connection_setup_crashed: ConnectionSetupCrashedError;
    storage_access_denied: StorageAccessDeniedError;
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
@@ -2356,6 +2641,8 @@ interface ErrorByKind {
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
+   duckdb_instance_replacing: DuckDBInstanceReplacingError;
+   ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2396,6 +2683,7 @@ const ERROR_CLASSES: {
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    extract_sql_refused: ExtractSqlRefusedError,
+   duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
    invalid_model_path: InvalidModelPathError,
@@ -2416,6 +2704,8 @@ const ERROR_CLASSES: {
    connection_failed: ConnectionFailedError,
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
+   duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError,
+   store_unrecoverable: StoreUnrecoverableError,
    result_truncated: ResultTruncatedError,
    result_shape: ResultShapeError,
    destination_not_found: DestinationNotFoundError,
@@ -2423,6 +2713,7 @@ const ERROR_CLASSES: {
    storage_destination_not_found: StorageDestinationNotFoundError,
    storage_catalog_not_found: StorageCatalogNotFoundError,
    connection_auth: ConnectionAuthError,
+   connection_setup_crashed: ConnectionSetupCrashedError,
    storage_access_denied: StorageAccessDeniedError,
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
@@ -2458,6 +2749,8 @@ const ERROR_CLASSES: {
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
+   duckdb_instance_replacing: DuckDBInstanceReplacingError,
+   ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2672,6 +2965,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
+   duckdb_query_crashed: {
+      status: 400,
+      reason: "CONNECTION_CRASHED_BY_QUERY",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This request crashed the connection's database engine. Do not resend it unchanged or with cosmetic edits: each run takes the connection down again.",
+            "Report it to the operator with the request.",
+         ],
+      },
+   },
    table_ownership: {
       status: 400,
       reason: (error) =>
@@ -2869,6 +3173,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
+   // The message is fixed and names the error class only; a retry fails the same way and a restart reruns the same setup.
+   connection_setup_crashed: {
+      status: 424,
+      reason: "CONNECTION_SETUP_CRASHED",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
+            "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
    storage_access_denied: {
       // The driver's text quotes the object's URL: logged in full, never
       // sent. warn: the storage credentials are the operator's to fix.
@@ -2906,10 +3223,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    unconfigured_connection: {
       status: 424,
       reason: "CONNECTION_NOT_FOUND",
+      message: (error) => error.callerMessage,
       mcp: {
          advice: "fixed",
          message: (error, { identifier }) =>
-            `${error.message}. The model for ${identifier} uses a connection this environment does not have, so the query never ran.`,
+            `${error.callerMessage}. The model for ${identifier} uses a connection this environment does not have, so the query never ran.`,
          suggestions: [
             "The query is fine. Do not rewrite it, and do not retry: it fails the same way until the connection exists.",
             "Report that the environment is missing this connection; it was likely deleted or renamed.",
@@ -2954,6 +3272,37 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             "If it persists, run fewer queries at once on this connection, or ask the operator to raise PUBLISHER_POSTGRES_POOL_MAX.",
          ],
       },
+   },
+   // A 503 though a connection error: the fault is this pod's own and the
+   // query never ran, so a router reruns it on another replica. No
+   // Retry-After: under the default liveness probe nothing clears it here.
+   duckdb_instance_unrecoverable: {
+      ...CONNECTION,
+      status: 503,
+      reason: "CONNECTION_UNRECOVERABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not rewrite the query or retry it in a loop: this server is not reopening this connection's database now, and a restart or a redeploy clears that.",
+            "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   // The whole process is down: liveness fails, so a supervised server restarts.
+   store_unrecoverable: {
+      ...CONNECTION,
+      status: 503,
+      reason: "STORE_UNRECOVERABLE",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a minute: this server's own database could not be reopened, and a supervised server restarts on its own.",
+            "A local or npx server must be restarted by hand, so ask the user to restart it.",
+         ],
+      },
+      mcpSetup: "resource",
    },
    result_truncated: {
       ...CONNECTION,
@@ -3077,6 +3426,31 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          suggestions: [
             "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
             "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   duckdb_instance_replacing: {
+      status: 503,
+      reason: "CONNECTION_REPLACING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   // The same state and the same client action as an instance being replaced: retry.
+   ducklake_catalog_unavailable: {
+      status: 503,
+      reason: "CONNECTION_REPLACING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one.",
          ],
       },
       mcpSetup: "resource",
