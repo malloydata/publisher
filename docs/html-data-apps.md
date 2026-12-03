@@ -457,12 +457,14 @@ reply to the page's `auth.token.request`, and an identity switch reloads the
 frame. A query waits for the bind first, so the first request already carries the
 token. When a query gets a `401`:
 
-- while the page's proof is outstanding, it waits for the host's reply, and
-  retries at once if that reply brought a new token;
+- while its link is unbound, it waits for that link to settle (its bind, its
+  replacement, or its 15 second wait, so at most 15 seconds from the proof, not
+  from the query), and retries at once if the bind brought a new token;
 - if the page already holds a newer token than the request carried, it retries at
   once;
-- otherwise it sends the request `auth.token.request`, waits up to 10 seconds
-  for the host's `{ token }`, and retries once.
+- otherwise it sends the request `auth.token.request` once, waits up to 10 seconds
+  for the host's `{ token }`, and retries once; a request still out when its link
+  is replaced is posted again on the new link.
 
 A `getToken` that has not settled in 10 seconds is dropped: the bind goes
 without a token, a late result is ignored, and the next request asks again, so a
@@ -574,11 +576,12 @@ the runtime speaks for you. A page that nobody embeds never sends anything.
 An `id` makes it a request. The answer repeats the `type` and `id` and adds
 `"reply": true` with either a `payload` or `"error": { "code", "message" }`. A
 request nobody handles is answered with error code `unhandled` (a handler that
-throws gives `handler_error`); an event nobody handles is dropped. Readers are
-tolerant: an unknown event is ignored, an unknown request gets `unhandled`,
-unknown fields are ignored, and an error code a reader does not know counts as a
-generic failure. A reply to a proof of a kind the page does not know is an ack
-(see Handshake, step 4). A message with another
+throws gives `handler_error`); an event nobody handles is dropped, and a handler
+that throws on an event is logged with `console.error`, on a page and in a host.
+Readers are tolerant: an unknown event is ignored, an unknown request gets
+`unhandled`, unknown fields are ignored, and an error code a reader does not know
+counts as a generic failure. A reply to a proof of a kind the page does not know
+is ignored (see Handshake, step 4). A message with another
 `protocol`, a `v` other than `1` (the major version of the bus), or a missing
 `type` is ignored.
 
@@ -597,61 +600,58 @@ travels on a `MessagePort`.
    parent that matches no pattern is offered nothing. A page with no nonce neither
    offers nor accepts a hello.
 2. **Hello.** The host answers every offer, and every `load` of its iframe, with
-   `hello` (no payload), transferring a fresh port; `createDataAppBridge` also
-   says hello when it is created, which covers an iframe that has already loaded
-   (`Publisher.embed` makes its own iframe, so it has no such case). A hello carries
-   one port, and the page uses the first and ignores any others. The page takes a
-   `hello` only from `window.parent` at one of its `hostOrigins`. It sends on the
-   port of the newest proof the host has answered (below), and keeps handling every
-   port it was given.
-3. **Proof.** On the port the page sends the request `hello` with `{ nonce, doc,
-   handles }`: the nonce from its URL (below), a `doc` id it makes once per
-   document, and the event types it handles. It goes out at `DOMContentLoaded` or
-   at the page's first query, whichever comes first, so a deferred script has
-   registered its handlers before the host reads `handles`. **A page proves on
-   every hello it is handed, not only the first**: both hosts queue their `send`
-   until the newest hello's port has proved, so a page that proved once would
-   bind, and then answer no `send` after the iframe's load.
-4. **Bind, or ack.** The host's reply to the first proof it accepts from a
-   document is the bind, `{ kind: "bind", token?, givens? }`, sent once per document per host
-   after `getToken` settles (a host answers a proof within 10 seconds of
-   receiving it, since `getToken` is bounded at 10 seconds): `token` (bare, with no `Bearer `) when the host has one, and
-   `givens` (the host's held givens) when they are non-empty and `handles` includes
-   `givens.set`. A later proof of that document (the iframe's `load` says hello a
-   second time, so a page proves twice) is answered at once with the ack,
-   `{ kind: "ack" }`: no token, no givens, only the word that the host holds
-   that port too. **A page binds only on `kind: "bind"`**: a reply of any other
-   kind, with no `kind`, or that is not an object is an ack, which applies no
-   token or givens and releases no query. **A host sends nothing on a port
-   until the nonce checks out**, so a document that navigated into the frame, and
-   never saw the nonce, gets nothing.
+   `hello` `{ host, n }`, transferring a fresh port: `host` is an id the host
+   makes at random per embed or bridge instance, and `n` counts the hellos that
+   host has posted, this one included. `createDataAppBridge` also says hello when
+   it is created, which covers an iframe that has already loaded
+   (`Publisher.embed` makes its own iframe, so it has no such case). A hello
+   carries one port, and the page uses the first and ignores any others. The page
+   takes a `hello` only from `window.parent` at one of its `hostOrigins`. It keeps
+   one link, to one host: a hello from another host replaces it.
+3. **Proof.** On the link's port, which is the port of the newest hello it has
+   from that host, the page sends the request `hello` with `{ nonce, handles, n }`:
+   the nonce from its URL (below), the event types it handles, and the number of
+   the newest hello it has seen from that host. It goes out at `DOMContentLoaded`
+   or at the page's first query, whichever comes first, so a deferred script has
+   registered its handlers before the host reads `handles`. **A page proves once
+   per host.** A later hello from the same host is answered at once, even before
+   the bind, with the event `hello.seen` `{ n }` on the link's port, and the page
+   closes the port that hello carried; a later hello that arrives before the proof
+   has gone out moves the link to its newer port instead. A host keeps at most 4
+   candidate ports whose proof has not arrived, closing the oldest first; on a
+   proof carrying `n` it closes every other candidate numbered `n` or lower, and
+   it ignores a `hello.seen` that arrives off the link's port or names a hello it
+   has not posted.
+4. **Bind.** The host's one reply to the proof is the bind,
+   `{ kind: "bind", token?, givens }`, sent after `getToken` settles (a host
+   answers a proof within 10 seconds of receiving it, since `getToken` is bounded
+   at 10 seconds): `token` (bare, with no `Bearer `) when the host has one, and
+   `givens`, the host's held givens, which is `{}` when it holds none. A link
+   binds once, and **a page binds only on `kind: "bind"`**: a reply of any other
+   kind, with no `kind`, or that is not an object is ignored. **A host sends
+   nothing on a port until the nonce checks out**, so a document that navigated
+   into the frame, and never saw the nonce, gets nothing.
 
-On the bind, and only the bind, the page dispatches the host's givens through its
-`givens.set` handlers, so they win over defaults the page set at startup, then
-takes the token, and releases its waiting queries. An ack moves the page onto that
-port and releases what it held for it, and does nothing else. When a host
-answers, a page tells it what it has not heard: `givens.changed` with its store,
-when the store is not empty, differs from the one it last posted, and the bind
-brought no givens of its own, which is how a host, or a replacement host, learns
-the givens a page starts with; and `handles.changed` when its handles differ
-from what the host last heard. The host that binds has heard its proof and what
-the page posted on that port or a newer one, so at a bind the page forgets what
-it posted only on older ports, even when an ack on a newer port reached it first.
+On the bind the page takes the token, posts the events it queued, tells the host
+its handles if they changed since the proof, applies the host's givens through its
+`givens.set` handlers, so they win over defaults the page set at startup, and
+releases its waiting queries. `handles.changed` and `givens.changed` are
+snapshots, not events: they go only on a bound link, and only when they differ
+from what that link was last told, the baseline being the proof's handles and the
+bind's givens. `givens.changed` is never sent for a store the page has not set.
 
-**The page sends only on a port the host has answered.** Events it sends before
-then (`Publisher.emit`, `givens.changed`, `handles.changed`, `query.ran`) queue
-and are delivered in order once the host answers. If no host binds within the 5
-second bind wait, the queue is dropped. Once a port has answered, a newer
-proof (a replacement host on a loaded frame, say, where the old host's port is
-closed) is unanswered for a moment, and the page holds everything it would post on
-the old port, requests such as `auth.token.request` included, until the newer
-proof is answered by an ack or a bind, then posts it in order on the new port. If
-no answer comes in 15 seconds from the proof, which outlasts the 10 a host may
-take, it posts what it holds on the old port and stops waiting for that proof; a
-late answer still moves it. A token request still held when the bind that
-releases it brings a token is dropped, not posted. `Publisher.emit` returns `true` when the event
-was posted or queued, and `false` when the bus is off, no host can bind, or the
-payload cannot be cloned.
+**Only events queue.** What the page sends before its link binds
+(`Publisher.emit`, `query.ran`, `version.unavailable`) is queued, up to 100, and
+posted in order at the bind; at the cap `Publisher.emit` returns `false` and the
+oldest are kept. Two waits bound the queue. The 5 second wait from the runtime's
+start releases queries and, while no hello has arrived, also drops the queued
+events, after which `emit` returns `false` until a hello arrives. Once a hello is
+in, the link's own wait owns the queue: 15 seconds from the proof, which outlasts
+the 10 a host may take. With no bind by then the page drops the queued events and
+`emit` returns `false`. A late bind still binds, and the same host's next hello
+is proved afresh. `Publisher.emit` returns `true` when the event was posted or
+queued, and `false` when the bus is off, no host has said hello in time, the
+link's wait has run out, the queue is full, or the payload cannot be cloned.
 
 **Queries wait for the bind**, up to 5 seconds from the runtime's start, so the
 host's token and givens ride the first request and the first render has the
@@ -660,17 +660,26 @@ parent's origin is known and matches no `hostOrigins` pattern. If no host binds,
 the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
-store. The host remembers the givens it last sent with `givens.set` (merged in
-order, a `null` removing a key) and the givens a document last reported in
-`givens.changed`, and gives them to each new document: in the bind reply when
-the page already handles `givens.set`, and otherwise with a `givens.set` once it
-first does. Until the document has been given them, its `givens.changed` is only
-its startup defaults and lies under what the host holds (`{...report,
-...held}`), so the host's givens win over the defaults of a page that reloaded;
-the document's own reports replace one another, so its last value of a key stands
-and a key it removed is gone. After the document has been given the held givens,
-a report replaces them. `Publisher.embed` and `createDataAppBridge` both do
+store. The host holds the givens it puts in every bind: its own `givens.set`
+sends, merged in order (a `null` removing a key), replaced whole by a
+`givens.changed` from a page that handles `givens.set`. A report from a page that
+does not handle `givens.set` yet is kept as that page's last report and becomes
+held when its handles first list it; a page that never handles it never changes
+what the host holds, since what it reports is only its startup defaults. Held
+carries to the next document. `Publisher.embed` and `createDataAppBridge` both do
 this.
+
+**The page keeps what it is given until it can apply it.** A page with no givens
+handler (neither `onGivensChange` nor `Publisher.on("givens.set")`) keeps every
+givens patch it receives, the bind's and each `givens.set` (still answered
+`unhandled`), in one seed, merged in arrival order, with a `null` kept as a
+removal. The seed is never dropped while the document lives. It applies when the
+page first takes `givens.set`: through the handlers first, then a
+`givens.changed` if the store differs from what the host was told, then
+`handles.changed`. **A givens handler registered while a seed is held runs before
+`onGivensChange` or `Publisher.on` returns**, so a handler must not rely on the
+unsubscribe function those calls return. The page's own `setGivens` applies when
+made; made before registration, it loses to the seed on the seed's keys.
 
 **The nonce.** The host puts a random `#publisher-nonce=<n>` in the iframe's
 URL fragment (a fragment, so it never reaches a log or a `Referer`; `embed` does it
@@ -709,16 +718,16 @@ call that names anything else throws a `TypeError`:
 | Type | Direction | Payload | Notes |
 |---|---|---|---|
 | `offer` | page → host | none | Window message; the page's offer of a handshake |
-| `hello` | host → page | none | Window message carrying one port |
-| `hello` | page → host | `{ nonce, doc, handles }` | Request on the port, the proof |
-| `hello` (reply, the bind) | host → page | `{ kind: "bind", token?, givens? }` | To the first proof of a document; `token` is bare, with no `Bearer ` |
-| `hello` (reply, the ack) | host → page | `{ kind: "ack" }` | To a later proof of a document the host has accepted; a reply of any other kind is read as this one |
+| `hello` | host → page | `{ host, n }` | Window message carrying one port |
+| `hello` | page → host | `{ nonce, handles, n }` | Request on the link's port, the proof |
+| `hello` (reply, the bind) | host → page | `{ kind: "bind", token?, givens }` | The one reply to the proof; `token` is bare, with no `Bearer `, and `givens` is `{}` when the host holds none |
+| `hello.seen` | page → host | `{ n }` | Event on the link's port, to a later hello from the linked host; `n` is the newest hello the page has seen |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
-| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled` and applies nothing |
-| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and to a host that has not heard it (at its bind, or its ack) when the store is not empty and the bind brought no givens |
+| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
+| `givens.changed` | page → host | `{ givens }` | The whole store, once the page has set it, when it differs from what the link was last told (the bind's givens are the baseline); never for a store the page has not set |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`. The query still rejects as usual |
-| `auth.token.request` | page → host | none | Request: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds |
+| `auth.token.request` | page → host | none | Request, posted only on a bound link: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds |
 | `app.*` | either | yours | Custom types a host and its pages agree on |
 
 **`query.ran` sends the text of every query the page runs, and the givens they
@@ -734,8 +743,15 @@ one with `Publisher.on(type, fn)`: `fn(payload, meta)` may return a value (or a
 promise), which becomes the reply to a request. The built-in `givens.set`
 handler is advertised only once the page has called `Publisher.onGivensChange`,
 so a host is never offered a filter command the page would ignore; a page that
-registers its own `Publisher.on("givens.set", fn)` replaces it, and then updates
-the store itself with `setGivens`. This is how a host drives a page's filters:
+registers its own `Publisher.on("givens.set", fn)` replaces it, and then owns its
+givens: the host hears them only through `setGivens`, and the page does not
+reconcile givens when they go to that handler. A page whose handler keeps givens
+outside the store, and which also calls `setGivens`, replaces what the host holds
+with its store, at registration or at its next `setGivens`, so the host's own
+sends are not in the next reload's bind; such a handler should write the givens
+it wants restored on reload into the store, through `setGivens`. A listener of
+`onGivensChange` that throws is logged with `console.error`, and the others still
+run. This is how a host drives a page's filters:
 
 ```js
 // in the page: apply filters, whether the viewer clicked or the host asked
@@ -755,8 +771,10 @@ dropped and removes nothing.
 `embed`'s `on(type, fn)` handles the page's events and requests and returns an
 unsubscribe; `send(type, payload)` resolves with the reply's payload and rejects
 with an `Error` (carrying `.code`) for an error reply or a timeout, and rejects
-if the payload cannot be cloned. A `send` made before the page has proved itself
-is queued and posts once it has.
+if the payload cannot be cloned. A `send` waits until the page's link has seen the
+host's newest hello, so a send made after the iframe's load goes to the document
+that load made: queued sends post at the proof, ahead of the bind, and one still
+waiting after 5 seconds rejects.
 
 **React hosts.** `createDataAppBridge` in `@malloy-publisher/sdk` is the same
 host side for an `<iframe>` you render yourself:

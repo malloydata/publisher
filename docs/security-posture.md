@@ -444,7 +444,7 @@ same origin as the REST API. The consequences follow from that and are all inten
     only on a port it transferred to the iframe it made, at the page's origin.
   - **A nonce against navigated frames, and a port as the capability.** The host puts a random
     value in the iframe URL fragment; the page reads it once, removes it from its URL (restoring
-    it only before its own reload) and proves it, in a request on the port, on every hello it is handed. **A host sends
+    it only before its own reload) and proves it, in a request on its link's port, once per host. **A host sends
     nothing on a port until that nonce checks out**, and only the document that took the port can
     read it, so a document that navigated into the frame gets no token and no reply: it holds no
     port, and the host never sends it the nonce. Without this, origin and source checks alone

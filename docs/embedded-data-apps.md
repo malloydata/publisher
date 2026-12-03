@@ -98,14 +98,16 @@ Pass `nonce` whenever the bridge is created again for an iframe that has already
 reads its nonce once at load, so a bridge with a new random one could never match it. Keep one
 bridge per iframe at a time, and `destroy()` the old one before creating the next. A bridge says
 hello when it is created, which covers an iframe that has already loaded, and again on each offer
-from the page and each `load`; the page holds what it sends while the new bridge has not yet
-answered its proof, and delivers it to the new bridge. It returns `{ nonce, send, on, ready, handles, destroy }` and the SDK
+from the page and each `load`. Each bridge has its own random `host` id: the page links to one host,
+so a new bridge's hello replaces the link and the page proves to it afresh; the events the page emits
+meanwhile queue, and post to the new bridge at its bind. It returns `{ nonce, send, on, ready, handles, destroy }` and the SDK
 exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
 `PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
 `givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and
 `givens.set`; any other type throws a `TypeError`. `query.ran` carries each query's text and givens
-to the host. Call `destroy()` when the iframe unmounts. A `send` made before the page has proved
-itself is queued and posts once it has.
+to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
+the bridge's newest hello, so a send made after the iframe's load goes to the document that load
+made: queued sends post at the proof, ahead of the bind, and one still waiting after 5 s rejects.
 
 ## Advanced reference: `examples/data-app`
 
