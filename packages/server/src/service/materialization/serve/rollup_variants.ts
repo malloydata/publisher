@@ -3422,7 +3422,7 @@ function declaredRollupColumns(
 }
 
 /**
- * Why a `sum` or `count` partial stored as a non-numeric type cannot merge,
+ * Why a `sum`, `count` or distinct count partial stored as a non-numeric type cannot merge,
  * or undefined. A `min` or `max` partial takes its argument's type, which
  * {@link storedRollupReads} checks against the build source's declared one.
  */
@@ -3434,7 +3434,9 @@ function partialTypeRefusal(
    const aggregate = partial.leaf.aggregate;
    if (
       !storedColumn ||
-      (aggregate !== "sum" && aggregate !== "count") ||
+      (aggregate !== "sum" &&
+         aggregate !== "count" &&
+         aggregate !== "distinct") ||
       storedTypeServesAs(storedColumn.type, "number") !== false
    ) {
       return undefined;
