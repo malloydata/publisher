@@ -383,6 +383,8 @@ class ImproveQualityTest(Base):
         model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
         for code, words in record.STEP_REASON_LABEL.items():
             self.assertIn(f"when '{code}' then '{words}'", model)
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
         sql = history_model.step_reason_sql("reason")
         r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
                             "select " + sql + " from (values ('logs_unreadable'), ('exit 2'), ('warehouse_down'), "
