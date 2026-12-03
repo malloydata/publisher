@@ -98,12 +98,15 @@ export interface ResourceRepository {
     * row throws, writing nothing, unless `createPackage` is set: then the
     * package's row is written in the same transaction, so a package's first
     * version and its row commit together and a crash cannot leave one
-    * without the other.
+    * without the other. `packageDescription`, when given (null clears it),
+    * is written to the package's row in the same transaction, so a crash
+    * cannot keep the old description beside the new version; it never creates
+    * a row.
     */
    commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options?: { createPackage?: boolean },
+      options?: { createPackage?: boolean; packageDescription?: string | null },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
     * Whether a publish of `versionId` would clear run records: the settled

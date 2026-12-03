@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a crash during a publish no longer keeps the old package description
+
+**[fix] A package's description is now written in the same transaction as the version that sets it (pre-existing, 0.18.10 and earlier).** A publish that sent a `description`, or that was a package's first version (which clears a description synced from an old unversioned tree), wrote it in a second statement after the version committed. A process killed between the two left the new version committed beside the old description until the same publish was sent again. The version and the description now commit together or not at all. Nothing changes for a caller: the request, the response and the description a successful publish leaves are the same, and a delete of the package that lands after the commit still wins (the description is never written to a package row that is gone).
+
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
 **[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.10 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed on that server until it restarted; its other connections were unaffected. Now the statement that crashed the instance answers a `400` (`reason: CONNECTION_CRASHED_BY_QUERY`, below). Every other statement in flight on that instance is interrupted, so a long query does not hold the replacement, and answers a retryable `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), since the same query succeeds on the fresh instance. The next lookup gets a fresh instance. What recovers:

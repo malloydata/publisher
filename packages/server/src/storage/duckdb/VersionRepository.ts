@@ -119,7 +119,10 @@ export class VersionRepository {
    async commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options: { createPackage?: boolean } = {},
+      options: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+      } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
       return this.db.transaction(async (tx) => {
@@ -140,6 +143,12 @@ export class VersionRepository {
                   environmentId,
                   packageName,
                ],
+            );
+         }
+         if (options.packageDescription !== undefined) {
+            await tx.run(
+               "UPDATE packages SET description = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
+               [options.packageDescription, now, environmentId, packageName],
             );
          }
          const current = await readLatest(tx, environmentId, packageName);

@@ -448,7 +448,8 @@ const boundaries: Boundary[] = [
    },
    {
       id: "publish-before-description",
-      between: "commitPublish (one transaction) and setPackageDescription",
+      between:
+         "commitPublish of a further version that sets the package description, and the end of the publish",
       trigger: (signal) =>
          publish("pub-desc", "1.1.0", 22, "new description", signal),
       async observe() {
@@ -924,14 +925,11 @@ describe("crash matrix: publish", () => {
       expect(s.descriptionAfterRetry).toBe("new description");
    });
 
-   // F11: setPackageDescription is a separate write after commitPublish.
-   knownFailure(
-      "publish-before-description (F11): the committed version's description is what the package reads after the crash",
-      () => {
-         const s = seen["publish-before-description"];
-         expect(s.description).toBe("new description");
-      },
-   );
+   // F11: the description used to be a separate write after commitPublish.
+   it("publish-before-description (F11): the committed version's description is what the package reads after the crash", () => {
+      const s = seen["publish-before-description"];
+      expect(s.description).toBe("new description");
+   });
 
    it("publish-legacy-held: the unversioned tree is put back, whole, and the retry versions it", () => {
       const s = seen["publish-legacy-held"];
@@ -990,7 +988,7 @@ describe("crash matrix: delete", () => {
 });
 
 describe("crash matrix: the boot after each boundary", () => {
-   it("loads every package the boundary left (F12's boundary is its own known-failure case)", () => {
+   it("loads every package the boundary left (F13's boundary is its own known-failure case)", () => {
       for (const boundary of boundaries) {
          if (boundary.id === "delete-last-version-row") continue;
          expect([boundary.id, bootLoadErrors[boundary.id]]).toEqual([
@@ -1000,10 +998,10 @@ describe("crash matrix: the boot after each boundary", () => {
       }
    });
 
-   // F12: a crash after a package's last version row is deleted, before the
+   // F13: a crash after a package's last version row is deleted, before the
    // package row is, leaves a package with no versions.
    knownFailure(
-      "delete-last-version-row (F12): the package is gone or loads, and the boot reports no error",
+      "delete-last-version-row (F13): the package is gone or loads, and the boot reports no error",
       () => {
          expect(bootLoadErrors["delete-last-version-row"]).toEqual([]);
          const s = seen["delete-last-version-row"];

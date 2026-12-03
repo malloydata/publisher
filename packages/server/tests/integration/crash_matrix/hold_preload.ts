@@ -9,7 +9,7 @@
  *
  * It patches the method at one persistence boundary (the boundary named by
  * CRASH_HOLD_AT), and when the first call after the spec has armed it returns
- * (or, for a `before-` boundary, is about to run), it prints
+ * it prints
  * `CRASH_HELD <boundary>` and never resolves. The spec waits for that line and
  * SIGKILLs the process, so the kill lands between two persistent writes
  * without a sleep. A hold that survives SIGKILL has to live in the process:
@@ -23,7 +23,6 @@
 import fs from "fs";
 import { VersionStore } from "../../../src/service/versions/version_store";
 import { MaterializationRepository } from "../../../src/storage/duckdb/MaterializationRepository";
-import { PackageRepository } from "../../../src/storage/duckdb/PackageRepository";
 import { VersionRepository } from "../../../src/storage/duckdb/VersionRepository";
 import { StorageManager } from "../../../src/storage/StorageManager";
 import { RunLifecycle } from "../../../src/service/materialization/run/run_lifecycle";
@@ -105,22 +104,6 @@ function after<T extends object>(
    };
 }
 
-/** Replace `target[name]` with a wrapper that holds before it runs. */
-function before<T extends object>(
-   target: T,
-   name: keyof T & string,
-   at: string,
-): void {
-   const original = target[name] as unknown as (...a: unknown[]) => unknown;
-   (target as Record<string, unknown>)[name] = async function (
-      this: unknown,
-      ...args: unknown[]
-   ) {
-      await hold(at);
-      return original.apply(this, args);
-   };
-}
-
 if (boundary) {
    // publish
    after(VersionStore.prototype, "stage", "publish-staged");
@@ -141,9 +124,12 @@ if (boundary) {
       "publish-committed-legacy",
    );
    after(VersionStore.prototype, "dropLegacy", "publish-legacy-dropped");
-   before(
-      PackageRepository.prototype,
-      "setPackageDescription",
+   // A further version published with a new package description: the
+   // description is written by the commit, so the point after it is the
+   // one that used to sit between the commit and a separate write (F11).
+   after(
+      VersionRepository.prototype,
+      "commitPublish",
       "publish-before-description",
    );
    // delete
