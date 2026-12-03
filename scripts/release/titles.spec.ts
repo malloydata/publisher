@@ -38,13 +38,20 @@ describe("parseTitle", () => {
     expect(parseTitle('Revert "fix: x"')?.pr).toBeNull();
   });
 
+  it("reads a type it does not know, into Other changes, and its !", () => {
+    const title = parseTitle("skills(malloy-analysis): six answer habits");
+    expect(title).toMatchObject({ type: "skills", scope: "malloy-analysis" });
+    expect(groupOf(title!)).toBe("other");
+    expect(parseTitle("skills!: drop a skill")?.breaking).toBe(true);
+  });
+
   it.each([
     "Persist v2 phase 1: StoredParent (#2080)",
     "0.15.1: an incremental delta (#1899)",
-    "feature(server): not a type we accept",
+    "docs, skills: two scopes as a list",
     "fix(server):missing space",
     "fix: ",
-  ])("refuses %s", (title) => {
+  ])("does not read %s", (title) => {
     expect(parseTitle(title)).toBeNull();
   });
 });

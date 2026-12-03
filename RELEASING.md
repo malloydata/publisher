@@ -190,10 +190,13 @@ one changes nothing: any PR can prune old ones when the directory grows long.
 Every PR runs the `Release` check, on `pull_request` and `merge_group` and with no secrets. It fails
 when:
 
-- the title is not a conventional commit title;
 - the title has `!` and the PR carries no changeset;
-- a changeset is `major`;
+- a changeset is `minor` and the title has no `!`, or a changeset is `major`;
 - a changeset does not parse, or names a package that does not exist.
+
+A title it cannot read as `type(scope): subject` only warns: the release lists it under Other
+changes, as a patch. Any lowercase word is a type, so `skills(malloy-analysis): …` is read, and
+sorted under Other changes like any type other than feat, fix and perf.
 
 Apart from a breaking change, nothing in it asks whether a changeset exists, because a missing one
 changes nothing about what ships.

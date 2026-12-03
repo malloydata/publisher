@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { checkPullRequest } from "./check.mjs";
+import { checkPullRequest, titleWarning } from "./check.mjs";
 
 const PATCH = '---\n"@malloy-publisher/server": patch\n---\n\nTitle\n';
 const MINOR =
@@ -13,8 +13,17 @@ describe("checkPullRequest", () => {
     expect(checkPullRequest({ title: "fix(server): answer 400" })).toEqual([]);
   });
 
-  it("refuses a title that is not conventional", () => {
-    expect(checkPullRequest({ title: "Persist v2 phase 1" })).toHaveLength(1);
+  it("passes a title that is not conventional, with a warning", () => {
+    expect(checkPullRequest({ title: "Persist v2 phase 1" })).toEqual([]);
+    expect(titleWarning("Persist v2 phase 1")).toContain("Other changes");
+    expect(titleWarning("skills(analysis): a habit")).toBeNull();
+  });
+
+  it("still refuses a minor changeset on a title it cannot read", () => {
+    const changesets = [{ path: ".changeset/a.md", text: MINOR }];
+    expect(
+      checkPullRequest({ title: "Persist v2 phase 1", changesets }),
+    ).toHaveLength(1);
   });
 
   it("lets a breaking change into main with its changeset", () => {

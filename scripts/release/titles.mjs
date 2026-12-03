@@ -8,20 +8,6 @@
 // title decides two things: whether the change is breaking (a minor bump) or
 // not (a patch), and which group of the release notes its entry goes in.
 
-export const TYPES = [
-  "feat",
-  "fix",
-  "perf",
-  "refactor",
-  "chore",
-  "docs",
-  "test",
-  "ci",
-  "build",
-  "style",
-  "revert",
-];
-
 const TITLE =
   /^(?<type>[a-z]+)(?:\((?<scope>[^()]+)\))?(?<bang>!)?: (?<subject>\S.*?)(?: \(#(?<pr>\d+)\))?$/;
 
@@ -29,8 +15,8 @@ const TITLE =
 const GITHUB_REVERT = /^Revert "(?<subject>.+)"(?: \(#(?<pr>\d+)\))?$/;
 
 /**
- * Parse a PR title or squash-commit subject. Returns null when it is not a
- * conventional commit title this repository accepts. GitHub's own
+ * Parse a PR title or squash-commit subject, `type(scope)!: subject`. Returns
+ * null when it does not have that shape. GitHub's own
  * `Revert "…"` title reads as `revert:`, a patch; a revert that breaks
  * something is retitled `revert!: …`.
  */
@@ -46,10 +32,11 @@ export function parseTitle(text) {
       pr: pr ? Number(pr) : null,
     };
   }
+  // Any lowercase word is a type: feat, fix and perf sort into Features and
+  // Fixes, and any other into Other changes (groupOf), so `skills(x): …` reads
+  // as well as `docs: …`, and its `!` still counts.
   const match = TITLE.exec(text.trim());
-  if (!match || !TYPES.includes(match.groups.type)) {
-    return null;
-  }
+  if (!match) return null;
   const { type, scope, bang, subject, pr } = match.groups;
   return {
     type,

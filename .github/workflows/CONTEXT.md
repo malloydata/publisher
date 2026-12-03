@@ -252,8 +252,9 @@ it is the merge base and not the tag.
 ### The workflows
 
 - **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
-  `scripts/release/check.mjs` holds the rules: a conventional title; a breaking change carries a
-  changeset; and changesets that parse and name real packages.
+  `scripts/release/check.mjs` holds the rules: a breaking change carries a changeset; a `minor`
+  changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
+  read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
