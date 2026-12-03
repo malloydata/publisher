@@ -5,10 +5,9 @@
  * An extract query's result columns as Postgres types them, read at load
  * with the query never executed, no row read and no object created, so it
  * works for a role without `TEMP` and on a hot standby. The caller's SQL is
- * first checked as one SELECT that only reads ({@link assertOneSelect}),
- * and is only ever sent as one extended-protocol statement inside a
- * `READ ONLY` transaction that is rolled back, so no text in it can add a
- * statement or end the transaction:
+ * only ever sent inside one extended-protocol Parse ({@link
+ * describeOneSelect}), in a `READ ONLY` transaction that is rolled back, so
+ * no text in it can add a statement, end the transaction, or run:
  *
  *  - types: the extended protocol's Parse and Describe of
  *    `SELECT * FROM (<sql>)`, never Bind or Execute ({@link parseDescribe}):
@@ -78,7 +77,6 @@ type DescribedField = Awaited<
  */
 class ParseDescribe {
    private fields: DescribedField[] = [];
-   private error: unknown;
    readonly done: Promise<DescribedField[]>;
    private settle!: (fields: DescribedField[]) => void;
    private fail!: (err: unknown) => void;
@@ -104,13 +102,14 @@ class ParseDescribe {
       this.fields = msg.fields;
    }
 
+   // The client drops this query when an error arrives, so the Sync's
+   // ReadyForQuery never reaches it: the error settles it.
    handleError(err: unknown): void {
-      this.error = err;
+      this.fail(err);
    }
 
    handleReadyForQuery(): void {
-      if (this.error !== undefined) this.fail(this.error);
-      else this.settle(this.fields);
+      this.settle(this.fields);
    }
 
    // Nothing else arrives for a Parse and Describe; these are the client's
@@ -474,7 +473,7 @@ async function withText(
          textCast: {
             cast: '::"text"',
             changesValues: true,
-            note: "drops the trailing spaces, so the extract compares the values as Postgres compares them",
+            note: 'casts to text, which drops the trailing spaces, and declares the column compare="exact": equality then matches the origin\'s, and the copy orders by bytes where the origin orders by its default collation (Malloy cannot write a COLLATE in the cast)',
          },
       };
    }
@@ -594,58 +593,33 @@ async function aggregateNumeric(
    };
 }
 
-/** Plan nodes a SELECT that only reads never has. */
-const WRITING_NODES = new Set(["ModifyTable", "LockRows"]);
-
-/** Whether a JSON plan holds any of {@link WRITING_NODES}. */
-function planWrites(node: unknown, depth = 0): boolean {
-   if (depth > 1000 || node === null || typeof node !== "object") return false;
-   if (Array.isArray(node)) return node.some((n) => planWrites(n, depth + 1));
-   const n = node as Record<string, unknown>;
-   if (
-      typeof n["Node Type"] === "string" &&
-      WRITING_NODES.has(n["Node Type"])
-   ) {
-      return true;
-   }
-   return Object.values(n).some((v) => planWrites(v, depth + 1));
-}
-
 /**
- * Throws unless `body` is one SELECT that only reads, checked by Postgres's
- * own parser and planner before anything runs it: `EXPLAIN` (which plans
- * and never executes) of the describe's own wrapping, sent over the extended
- * protocol, which refuses more than one statement whatever the text's
- * parentheses, comments, dollar quotes or `E''` strings try. A subquery
- * cannot hold a data-modifying `WITH`, and the plan must hold no write or
- * row lock. Every later statement on the SQL is one extended-protocol
- * statement too, in a `READ ONLY` transaction that is rolled back.
+ * The columns `body` returns, from the extended protocol's Parse and
+ * Describe of `SELECT * FROM (<body>)`: the only statement that carries the
+ * caller's text. Parse refuses more than one statement, whatever the text's
+ * parentheses, comments, dollar quotes or `E''` strings try, and a subquery
+ * cannot hold a data-modifying `WITH`. Nothing is planned or executed, so
+ * no function in the text runs, not even an `IMMUTABLE` one a planner would
+ * fold. A syntax error, or a statement a subquery cannot hold, is reported
+ * as not one SELECT.
  */
-async function assertOneSelect(
+async function describeOneSelect(
    session: PgDescribeSession,
    body: string,
-): Promise<void> {
-   let plan: Awaited<ReturnType<PgDescribeSession["query"]>>;
+): Promise<Awaited<ReturnType<typeof parseDescribe>>> {
    try {
-      plan = await session.query({
-         text: `EXPLAIN (FORMAT JSON) SELECT * FROM (${body}) AS extract_check LIMIT 0`,
-         queryMode: "extended",
-      });
+      return await parseDescribe(
+         session,
+         `SELECT * FROM (${body}) AS extract_describe`,
+      );
    } catch (err) {
       const code = (err as { code?: unknown }).code;
-      // A syntax error (42601: more than one statement among them) or a
-      // statement a subquery cannot hold (0A000): not one SELECT.
       if (code === "42601" || code === "0A000") {
          throw new Error(
             `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
          );
       }
       throw err;
-   }
-   if (planWrites(plan.rows)) {
-      throw new Error(
-         "the extract query is not one SELECT: it writes or locks rows",
-      );
    }
 }
 
@@ -668,12 +642,8 @@ export async function describePostgresColumns(
       const ms = Math.max(1, Math.floor(timeoutMs));
       await session.query(`SET LOCAL statement_timeout = ${ms}`);
       await session.query(`SET LOCAL lock_timeout = ${ms}`);
-      await assertOneSelect(session, body);
       const catalog = new PgCatalog(session);
-      const fields = await parseDescribe(
-         session,
-         `SELECT * FROM (${body}) AS extract_describe`,
-      );
+      const fields = await describeOneSelect(session, body);
       const out: OriginColumn[] = [];
       for (const f of fields) {
          const shape = shapes.get(f.name);

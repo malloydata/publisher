@@ -19,6 +19,7 @@
  */
 
 import {
+   castAndCompareFix,
    castFix,
    compareExactFix,
    type ExtractFinding,
@@ -336,20 +337,22 @@ export function judgeExtractColumns(
                      c.kind === "equality"
                         ? "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open"
                         : "if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted",
-                  fix: [
-                     ...(top && t.textCast
+                  // A type that compares differently (`character(n)`) takes
+                  // its cast and `compare="exact"` together, as one fix:
+                  // `exact` alone would stop padded values matching. Under a
+                  // list or record no edit can cast it, so it takes none.
+                  fix: t.textCast
+                     ? top
                         ? [
-                             castFix(
+                             castAndCompareFix(
                                 ctx.target,
                                 column.name,
                                 castExpression(column, t.textCast.cast),
-                                t.textCast.changesValues,
                                 t.textCast.note,
                              ),
                           ]
-                        : []),
-                     compareExactFix(ctx.target, column.name),
-                  ],
+                        : []
+                     : [compareExactFix(ctx.target, column.name)],
                });
             } else if (c.kind === "order" && !listed) {
                notices.push({

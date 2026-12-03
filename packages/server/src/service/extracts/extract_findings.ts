@@ -153,6 +153,28 @@ export function compareExactFix(
    };
 }
 
+/**
+ * The fix that casts output `column` and declares it
+ * `#(column) compare="exact"`, in one: for text whose type compares
+ * differently (`character(n)`), where the cast alone leaves a computed
+ * column of unknown collation and `exact` alone stops padded values
+ * matching. Always the author's call.
+ */
+export function castAndCompareFix(
+   target: ExtractTarget | undefined,
+   column: string,
+   expression: string,
+   note: string | undefined,
+): ExtractFix {
+   const cast = castFix(target, column, expression, true, note);
+   const exact = compareExactFix(target, column);
+   return {
+      requiresConfirmation: true,
+      ...(note !== undefined ? { note } : {}),
+      edits: [...cast.edits, ...exact.edits],
+   };
+}
+
 /** The fix that casts output `column` of the extract query. */
 export function castFix(
    target: ExtractTarget | undefined,
