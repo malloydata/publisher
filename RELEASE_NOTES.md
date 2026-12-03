@@ -21,6 +21,12 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a package's run history is read once between commits, and `?limit` on the run list is checked
+
+**[fix] Each load, build commit, rebind and reclaim scan no longer re-reads and re-parses every run of the package (pre-existing, 0.18.10 and earlier).** A package's run history is now read from the store once per package (once per environment and package name) and kept in memory until a write that can change it: a run is created, updated (a status change, a commit, a reclaim or archive mark), or deleted, or a version or package or environment is published over, deleted or removed. A burst of loads between two commits reads the store once instead of once per load. What each caller computes is unchanged: it folds the same runs it folded before. Nothing to configure.
+
+**[fix] `GET …/materializations?limit=` is checked.** `limit` must be an integer of at least 1, as the API spec already says. `?limit=abc` used to answer every run, `?limit=0` an empty list, and the legacy `/projects/…/materializations` route passed `NaN` to the query. Each now answers `400`. A request with no `limit` is unchanged, and so is the shape of every response.
+
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
 **[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.10 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed on that server until it restarted; its other connections were unaffected. Now the statement that crashed the instance answers a `400` (`reason: CONNECTION_CRASHED_BY_QUERY`, below). Every other statement in flight on that instance is interrupted, so a long query does not hold the replacement, and answers a retryable `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), since the same query succeeds on the fresh instance. The next lookup gets a fresh instance. What recovers:

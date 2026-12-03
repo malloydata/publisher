@@ -9,6 +9,7 @@ import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
 import { PackageRepository } from "./PackageRepository";
+import { RunHistoryCache } from "./RunHistoryCache";
 import { VersionRepository } from "./VersionRepository";
 
 /**
@@ -26,6 +27,35 @@ export function createDuckDBRepository(
    const destinations = new StorageDestinationRepository(db);
    const materializations = new MaterializationRepository(db);
    const ledger = new IncrementalLedgerRepository(db);
+   const history = new RunHistoryCache();
+
+   /**
+    * `write`, then the history it may have changed is dropped: once the write
+    * has completed (a read that began earlier is never kept), and also when it
+    * threw, since a write that failed part-way may have landed.
+    */
+   async function writing<T>(
+      write: () => Promise<T>,
+      slot?: (
+         result: T,
+      ) => { environmentId: string; packageName: string } | undefined,
+   ): Promise<T> {
+      try {
+         const result = await write();
+         if (slot) {
+            const written = slot(result);
+            if (written) {
+               history.invalidate(written.environmentId, written.packageName);
+            }
+         } else {
+            history.invalidateAll();
+         }
+         return result;
+      } catch (err) {
+         history.invalidateAll();
+         throw err;
+      }
+   }
 
    return {
       listEnvironments: () => environments.listEnvironments(),
@@ -35,7 +65,8 @@ export function createDuckDBRepository(
          environments.createEnvironment(environment),
       updateEnvironment: (id, updates) =>
          environments.updateEnvironment(id, updates),
-      deleteEnvironment: (id) => environments.deleteEnvironmentCascade(id),
+      deleteEnvironment: (id) =>
+         writing(() => environments.deleteEnvironmentCascade(id)),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
@@ -43,7 +74,7 @@ export function createDuckDBRepository(
          packages.getPackageByName(environmentId, name),
       createPackage: (pkg) => packages.createPackage(pkg),
       updatePackage: (id, updates) => packages.updatePackage(id, updates),
-      deletePackage: (id) => versions.deletePackage(id),
+      deletePackage: (id) => writing(() => versions.deletePackage(id)),
       setPackageDescription: (environmentId, name, description) =>
          packages.setPackageDescription(environmentId, name, description),
       async hasPackageRunState(environmentId, packageName) {
@@ -64,7 +95,7 @@ export function createDuckDBRepository(
       getVersion: (environmentId, packageName, versionId) =>
          versions.get(environmentId, packageName, versionId),
       commitPublish: (version, promote, options) =>
-         versions.commitPublish(version, promote, options),
+         writing(() => versions.commitPublish(version, promote, options)),
       hasRunRecordsClearedByPublish: (environmentId, packageName, versionId) =>
          versions.hasRunRecordsClearedByPublish(
             environmentId,
@@ -112,9 +143,11 @@ export function createDuckDBRepository(
             status,
          ),
       deleteVersion: (environmentId, packageName, versionId) =>
-         versions.delete(environmentId, packageName, versionId),
+         writing(() => versions.delete(environmentId, packageName, versionId)),
       deletePackageIfNoVersions: (environmentId, packageName) =>
-         versions.deletePackageIfNoVersions(environmentId, packageName),
+         writing(() =>
+            versions.deletePackageIfNoVersions(environmentId, packageName),
+         ),
 
       listConnections: (environmentId) =>
          connections.listConnections(environmentId),
@@ -139,6 +172,13 @@ export function createDuckDBRepository(
 
       listMaterializations: (environmentId, packageName, options) =>
          materializations.list(environmentId, packageName, options),
+      listRunHistory: (environmentId, packageName, options) =>
+         history.read(
+            environmentId,
+            packageName,
+            () => materializations.list(environmentId, packageName),
+            options,
+         ),
       listEnvironmentMaterializations: (environmentId) =>
          materializations.listByEnvironment(environmentId),
       getLatestScheduledFireAt: (environmentId, packageName, version) =>
@@ -157,18 +197,30 @@ export function createDuckDBRepository(
          metadata,
          options,
       ) =>
-         materializations.create(
-            environmentId,
-            packageName,
-            status,
-            metadata,
-            options,
+         writing(
+            () =>
+               materializations.create(
+                  environmentId,
+                  packageName,
+                  status,
+                  metadata,
+                  options,
+               ),
+            (run) => run,
          ),
       updateMaterialization: (id, updates) =>
-         materializations.update(id, updates),
+         writing(
+            () => materializations.update(id, updates),
+            (run) => run,
+         ),
       updateMaterializationFrom: (id, updates, fromStatuses) =>
-         materializations.updateFrom(id, updates, fromStatuses),
-      deleteMaterialization: (id) => materializations.deleteById(id),
+         writing(
+            () => materializations.updateFrom(id, updates, fromStatuses),
+            // Null: the status was another, and nothing was written.
+            (run) => run ?? undefined,
+         ),
+      deleteMaterialization: (id) =>
+         writing(() => materializations.deleteById(id)),
 
       getIncrementalLedgerEntry: (environmentId, table) =>
          ledger.get(environmentId, table),
