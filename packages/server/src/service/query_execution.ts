@@ -24,17 +24,12 @@ import {
    ConnectionError,
    databaseAccessFailure,
    DuckDBQueryCrashedError,
-   driverMessageOf,
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
 } from "../errors";
 import { redactStorageUrls } from "../pg_helpers";
-import {
-   duckDBKillerOf,
-   fatalLogFields,
-   redactedKillerType,
-} from "./duckdb_fatal";
+import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";
@@ -303,23 +298,6 @@ interface RunErrorContext {
    logFailure: (errorMessage: string, err: unknown) => void;
 }
 
-/** The 400 for a statement that crashed its connection's DuckDB instance. DuckDB's text can quote a value: the log and the answer carry its error class only. */
-function queryCrashedError(
-   cause: unknown,
-   ctx: RunErrorContext,
-   fatalType: "INTERNAL" | "FATAL" | undefined,
-): DuckDBQueryCrashedError {
-   logger.warn("A request crashed its connection's DuckDB instance", {
-      packageName: ctx.packageName,
-      modelPath: ctx.modelPath,
-      ...(fatalType && { fatalType }),
-   });
-   return new DuckDBQueryCrashedError(
-      `${ctx.failurePrefix}: this request crashed the connection's database engine (a DuckDB ${fatalType ?? "fatal"} error); do not resend it unchanged.`,
-      { cause },
-   );
-}
-
 /**
  * Map a failure from preparing or running a query onto the error the caller
  * sees. Bad client-supplied givens surface as a Malloy `runtime-given-*` error
@@ -350,13 +328,7 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
       );
    }
 
-   if (err instanceof MalloyError) {
-      // Malloy returns a schema read's failure as text, so a killer reaches here as the fixed words markDuckDBKiller wrote.
-      const crashType = err.problems
-         .map((problem) => redactedKillerType(driverMessageOf(problem.message)))
-         .find((type) => type !== undefined);
-      throw crashType ? queryCrashedError(err, ctx, crashType) : err;
-   }
+   if (err instanceof MalloyError) throw err;
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
@@ -369,7 +341,17 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    const errorMessage = err instanceof Error ? err.message : String(err);
    const killer = duckDBKillerOf(err);
    if (killer) {
-      throw queryCrashedError(err, ctx, fatalLogFields(killer)?.fatalType);
+      // DuckDB's text can quote a value: the log and the answer carry its error class only.
+      const fatal = fatalLogFields(killer);
+      logger.warn("A request crashed its connection's DuckDB instance", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         ...fatal,
+      });
+      throw new DuckDBQueryCrashedError(
+         `${ctx.failurePrefix}: this request crashed the connection's database engine (a DuckDB ${fatal?.fatalType ?? "fatal"} error); do not resend it unchanged.`,
+         { cause: err },
+      );
    }
    // Unreachable database (502) or rejected credentials (424): the query never
    // ran, so a 400 would wrongly tell the caller to fix it.

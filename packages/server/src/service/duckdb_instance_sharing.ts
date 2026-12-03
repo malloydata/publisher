@@ -1049,7 +1049,7 @@ export function logSetupCrash(
    logger.error(
       scope.owner === "package"
          ? "A package's DuckDB sandbox setup crashed its database engine; its lookups fail until the package is loaded again"
-         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited or the server restarts",
       { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
    );
 }

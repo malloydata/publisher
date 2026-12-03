@@ -1081,7 +1081,7 @@ export class ConnectionSetupCrashedError extends ConnectionError {
       connection: string,
    ) {
       super(
-         `Connection "${connection}"'s own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a server restart reruns the same setup, so it helps only when the cause was outside the configuration, such as a file the setup reads.`,
+         `The setup of connection "${connection}" crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a restart reruns the same setup, so a restart helps only when the cause was outside the configuration, such as a file the setup reads.`,
          { callerSafe: true },
       );
       this.name = "ConnectionSetupCrashedError";
@@ -2289,7 +2289,7 @@ const SCHEMA_READ_PREFIXES = [
 ];
 
 /** The driver's own message inside a schema read's error. */
-export function driverMessageOf(message: string): string {
+function driverMessageOf(message: string): string {
    let driverMessage = message;
    for (const prefix of SCHEMA_READ_PREFIXES) {
       driverMessage = driverMessage.replace(prefix, "");
@@ -3051,7 +3051,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
-            "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
+            "A server restart reruns the same setup, so it helps only when the cause was outside the connection's configuration (a file the setup SQL reads, say). Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
          ],
       },
       mcpSetup: "resource",

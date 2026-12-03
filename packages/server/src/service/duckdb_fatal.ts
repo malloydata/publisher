@@ -41,18 +41,6 @@ const watchedSteps = new AsyncLocalStorage<WatchedStep>();
 const KILLER_WORDS =
    "this statement crashed its DuckDB instance and its text is withheld";
 
-const REDACTED_KILLER = new RegExp(`^(INTERNAL|FATAL) Error: ${KILLER_WORDS}`);
-
-/** The error type of a message {@link markDuckDBKiller} wrote, or undefined for any other text: how a schema read's failure, which Malloy returns as text, is recognised as a crash. */
-export function redactedKillerType(
-   message: string,
-): "INTERNAL" | "FATAL" | undefined {
-   return REDACTED_KILLER.exec(message)?.[1] as
-      | "INTERNAL"
-      | "FATAL"
-      | undefined;
-}
-
 /** Mark `error` as the statement that killed its instance, and replace its message (and the copy in its stack) with fixed words that keep the `INTERNAL Error:` or `FATAL Error:` prefix every reader keys on. */
 export function markDuckDBKiller(error: Error): void {
    killers.add(error);

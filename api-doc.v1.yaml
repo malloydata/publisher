@@ -1738,7 +1738,7 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
             way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
-            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
+            setup crashes its database engine; a server restart reruns the same setup, so it helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3593,7 +3593,7 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
             way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
-            engine; a server restart reruns the same setup)."
+            engine; a server restart reruns the same setup, so it helps only when the cause was outside the configuration)."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3840,7 +3840,7 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
             way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
-            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
+            setup crashes its database engine; a server restart reruns the same setup, so it helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":

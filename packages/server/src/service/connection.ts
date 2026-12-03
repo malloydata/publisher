@@ -2353,7 +2353,6 @@ export function buildEnvironmentMalloyConfig(
          setupCrashKeys.set(name, crashKey);
       }
       const latchKey = crashKey;
-      // TODO(duckdb-2.0): once DuckDB frees an instance that died in a catalog statement (see the abandon set in duckdb_hard_close.ts), a rerun no longer leaks one; reconsider whether the latch is still needed or only to stop a crash loop.
       // The refusal for a setup whose own statement crashed its engine: latched, so no retry and no next request runs it on a fresh instance.
       const setupCrash = (killer?: Error) => {
          if (killer) {

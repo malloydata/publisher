@@ -11666,9 +11666,9 @@ components:
             INTERNAL or FATAL error; the message names the connection and the
             class but not DuckDB's text, which can quote a value. It is the connection's
             configuration, so no request reruns the setup and a retry fails
-            the same way and a server restart reruns the same setup, which
-            helps only when the cause was outside the configuration (a file
-            the setup SQL reads, say). Fix the connection; an edit of
+            the same way and a server restart reruns the same setup, so a
+            restart helps only when the cause was outside the configuration
+            (a file the setup SQL reads, say). Fix the connection; an edit of
             that connection clears the latch, and an unrelated edit does not.
             A file connection whose attach crashed also keeps its file refused
             until a restart: a lookup of the edited connection that meets that

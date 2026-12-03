@@ -122,7 +122,7 @@ describe("a package load against a connection whose setup crashes DuckDB", () =>
                environment: "sales",
                package: "orders",
                message: expect.stringContaining(
-                  "setup crashed its database engine",
+                  "crashed its database engine (a DuckDB INTERNAL error)",
                ),
             }),
          ]);

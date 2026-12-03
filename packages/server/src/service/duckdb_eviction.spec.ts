@@ -6,7 +6,7 @@
 // with a fresh wrapper rather than the dead one.
 import { DuckDBConnection as NativeConnection } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig, MalloyError, Runtime } from "@malloydata/malloy";
+import { MalloyConfig } from "@malloydata/malloy";
 import {
    afterEach,
    beforeEach,
@@ -37,7 +37,6 @@ import {
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,
-   failLikeDuckDB,
    invalidateInstanceOf,
    kill,
    killBySibling,
@@ -1139,71 +1138,6 @@ describe("an environment's DuckDB connection whose instance died", () => {
       } finally {
          warn.mockRestore();
       }
-   });
-
-   for (const [form, source] of [
-      ["sql", `plain.sql("SELECT 1 AS x")`],
-      ["table", `plain.table("orders")`],
-   ] as const) {
-      it(`types a compile-time schema read of a ${form} source that killed its instance as the same fixed 400, quoting nothing`, async () => {
-         const quoted = "secret-value-42";
-         const serverPath = "/srv/secret-dir/duckdb_extension.cpp";
-         const env = environment();
-         const connection = await opened(env);
-         failLikeDuckDB(
-            handleOf(connection),
-            `${INTERNAL_ERROR} reading '${quoted}' at ${serverPath}:42`,
-         );
-         const runtime = new Runtime({
-            urlReader: { readURL: async () => "" },
-            config: env.malloyConfig,
-         });
-
-         const failure = await runtime
-            .loadQuery(`run: ${source} -> { select: * }`)
-            .getSQL()
-            .then(
-               () => undefined,
-               (error: unknown) => error,
-            );
-
-         expect(failure).toBeInstanceOf(MalloyError);
-         expect(hardClose.isInvalidatedDuckDBConnection(connection)).toBe(true);
-         const answer = answerOf(failure);
-         expect(answer.status).toBe(400);
-         expect(answer.json.reason).toBe("CONNECTION_CRASHED_BY_QUERY");
-         expect(answer.json.message).toBe(
-            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
-         );
-         expect(JSON.stringify(answer)).not.toContain(quoted);
-         expect(JSON.stringify(answer)).not.toContain(serverPath);
-      });
-   }
-
-   it("keeps the compile 400 of a schema read whose fatal error its instance survived", async () => {
-      const env = environment();
-      const connection = await opened(env);
-      failLikeDuckDB(handleOf(connection), INTERNAL_ERROR, () => true, {
-         invalidates: false,
-      });
-      const runtime = new Runtime({
-         urlReader: { readURL: async () => "" },
-         config: env.malloyConfig,
-      });
-
-      const failure = await runtime
-         .loadQuery(`run: plain.sql("SELECT 1 AS x") -> { select: * }`)
-         .getSQL()
-         .then(
-            () => undefined,
-            (error: unknown) => error,
-         );
-
-      expect(failure).toBeInstanceOf(MalloyError);
-      expect(hardClose.isInvalidatedDuckDBConnection(connection)).toBe(false);
-      const answer = answerOf(failure);
-      expect(answer.status).toBe(400);
-      expect(answer.json.reason).not.toBe("CONNECTION_CRASHED_BY_QUERY");
    });
 
    const s3Attachment = {
