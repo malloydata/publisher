@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { resolveWorkspaceRanges } from "./pack-npm.mjs";
-import { distTag, publishTag } from "./publish-npm.mjs";
+import { distTag, inPublishOrder, publishTag } from "./publish-npm.mjs";
 
 describe("resolveWorkspaceRanges", () => {
   const versions = new Map([["@malloy-publisher/sdk", "0.18.9"]]);
@@ -69,5 +69,27 @@ describe("distTag", () => {
     expect(() =>
       distTag("@malloy-publisher/server", "canary", failing("ETIMEDOUT")),
     ).toThrow(/could not read/);
+  });
+});
+
+describe("inPublishOrder", () => {
+  it("publishes a package after what it depends on, and the scaffolder last", () => {
+    // The order the tarballs' file names glob in.
+    const globbed = [
+      "@malloy-publisher/app",
+      "@malloy-publisher/cli",
+      "@malloy-publisher/create-malloy-package",
+      "@malloy-publisher/sdk",
+      "@malloy-publisher/server",
+      "@malloy-publisher/skills",
+    ].map((name) => ({ name, tarball: `${name}.tgz` }));
+    expect(inPublishOrder(globbed).map((t) => t.name)).toEqual([
+      "@malloy-publisher/sdk",
+      "@malloy-publisher/server",
+      "@malloy-publisher/cli",
+      "@malloy-publisher/app",
+      "@malloy-publisher/skills",
+      "@malloy-publisher/create-malloy-package",
+    ]);
   });
 });

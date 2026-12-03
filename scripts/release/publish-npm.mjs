@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PUBLISH_ORDER } from "./paths.mjs";
 import { compareVersions } from "./plan.mjs";
 
 function npm(args, options = {}) {
@@ -100,6 +101,15 @@ function publishedIntegrity(name, version, attempts = 1) {
   }
 }
 
+/** Tarballs, each with its package `name`, in PUBLISH_ORDER. */
+export function inPublishOrder(entries) {
+  const rank = (name) => {
+    const index = PUBLISH_ORDER.indexOf(name);
+    return index === -1 ? PUBLISH_ORDER.length : index;
+  };
+  return [...entries].sort((a, b) => rank(a.name) - rank(b.name));
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2));
 }
@@ -119,8 +129,9 @@ function main(args) {
     process.exit(1);
   }
 
-  for (const tarball of tarballs) {
-    const { name, version } = manifestOf(tarball);
+  for (const { tarball, name, version } of inPublishOrder(
+    tarballs.map((tarball) => ({ tarball, ...manifestOf(tarball) })),
+  )) {
     const ours = integrityOf(readFileSync(tarball));
     const check = (attempts) => {
       const theirs = publishedIntegrity(name, version, attempts);

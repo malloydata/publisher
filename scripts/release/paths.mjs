@@ -26,6 +26,20 @@ export const PUBLISHER_GROUP = [
 /** Every package a release can version. */
 export const RELEASED_PACKAGES = [...PUBLISHER_GROUP, SKILLS, SCAFFOLDER];
 
+/**
+ * The order a release publishes in: a package after what it depends on (app
+ * on sdk), and the scaffolder, which pins the server, last. A publish that
+ * stops partway leaves no published package naming one that is not there.
+ */
+export const PUBLISH_ORDER = [
+  "@malloy-publisher/sdk",
+  "@malloy-publisher/server",
+  "@malloy-publisher/cli",
+  "@malloy-publisher/app",
+  SKILLS,
+  SCAFFOLDER,
+];
+
 /** Each released package's directory. */
 export const DIRS = {
   "@malloy-publisher/sdk": "packages/sdk",
