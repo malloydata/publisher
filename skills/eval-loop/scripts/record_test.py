@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import shlex
 import unittest
 
 sys.dont_write_bytecode = True
@@ -1731,61 +1732,155 @@ class ReviewTest(Base):
 
 
 class PushTest(Base):
-    """Laptop loading: append to the keyed table when the CLI can, else a
-    table per batch; a failed append falls back."""
+    """Loading with the set's [storage]: local files, or the host's commands,
+    which a fake loader stands in for here, recording what it was given."""
 
     def setUp(self):
         super().setUp()
-        self.runs = []
-        self._run, self._can, self._pq = record.subprocess.run, record.cred_can_append, record.to_parquet
+        self.cmds = []
+        self._run, self._pq = record.subprocess.run, record.to_parquet
         record.to_parquet = lambda f: f.with_suffix(".parquet")
         self.append_rc = 0
 
-        def run(argv, **kw):
-            self.runs.append(argv)
-            rc = self.append_rc if argv[1:3] == ["add", "load"] else 0
+        def run(cmd, **kw):
+            if not kw.get("shell"):
+                return self._run(cmd, **kw)
+            self.cmds.append(shlex.split(cmd))
+            rc = self.append_rc if cmd.startswith("fake-append") else 0
             return mock_result(rc)
         record.subprocess.run = run
 
     def tearDown(self):
-        record.subprocess.run, record.cred_can_append, record.to_parquet = self._run, self._can, self._pq
+        record.subprocess.run, record.to_parquet = self._run, self._pq
         super().tearDown()
 
-    def push(self, can: bool):
-        record.cred_can_append = lambda cred: can
+    def storage(self, text: str):
+        (self.set / "eval.toml").write_text(text)
+
+    COMMAND = ('[storage]\nkind = "command"\ndatabase = "my db"\n'
+               'append = "fake-append {database} {table} {parquet} --key {key}"\n'
+               'create = "fake-create {database} {name} {csv}"\n')
+
+    def push(self, *extra):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.assertEqual(self.R("push", "--database", "store")[0], 0)
-        return (self.out / "tables.txt").read_text().split()
+        return self.R("push", *extra)[0]
 
-    def test_appends_to_keyed_tables(self):
-        names = self.push(True)
-        self.assertEqual(names, ["opt.step", "opt.workflow"])
-        loads = [r for r in self.runs if r[1:3] == ["add", "load"]]
-        self.assertEqual(loads[0][3:5], ["store", "opt.step"])
-        self.assertEqual(loads[0][-2:], ["--key", "key"])
+    def test_no_storage_is_refused_and_says_to_ask(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("no [storage]", self.err)  # said at the start of the run
+        msg = self.refused("push")
+        self.assertIn("ask the person", msg)
+        self.assertIn('kind = "local"', msg)
 
-    def test_a_revisioned_table_keys_on_its_revision_too(self):
-        self.assertEqual(record.keyed_table("opt_golden__x_k1.csv"), ("opt.golden", "key,revision"))
-        self.assertEqual(record.keyed_table("opt_answer__q_x_1a.csv"), ("opt.answer", "key"))
-        self.assertIsNone(record.keyed_table("tables.txt"))
+    def test_a_command_loader_gets_each_batch_with_its_keyed_table(self):
+        self.storage(self.COMMAND)
+        self.assertEqual(self.push(), 0)
+        appends = [c for c in self.cmds if c[0] == "fake-append"]
+        self.assertEqual([c[2] for c in appends], ["opt.step", "opt.workflow"])
+        db, table, pq, flag, key = appends[0][1:]
+        self.assertEqual((db, table, flag, key), ("my db", "opt.step", "--key", "key"))
+        self.assertTrue(pq.endswith(".parquet") and pathlib.Path(pq).name.startswith("opt_step__"))
+        self.assertEqual((self.out / "tables.txt").read_text().split(), ["opt.step", "opt.workflow"])
+        self.assertIn("--tables", self.err)
 
-    def test_no_append_in_the_cli_loads_a_table_per_batch(self):
-        names = self.push(False)
-        self.assertTrue(all(n.startswith("opt_") and "__" in n for n in names))
-        self.assertFalse([r for r in self.runs if r[1:3] == ["add", "load"]])
-
-    def test_a_refused_append_falls_back_to_a_table_per_batch(self):
+    def test_a_failed_append_falls_back_to_create(self):
+        self.storage(self.COMMAND)
         self.append_rc = 1
-        names = self.push(True)
+        self.assertEqual(self.push(), 0)
+        creates = [c for c in self.cmds if c[0] == "fake-create"]
+        self.assertEqual(len(creates), 2)
+        self.assertEqual(creates[0][1], "my db")
+        self.assertTrue(creates[0][2].startswith("opt_step__"))
+        self.assertTrue(creates[0][3].endswith(".csv"))
+        names = (self.out / "tables.txt").read_text().split()
         self.assertTrue(all(n.startswith("opt_") and "__" in n for n in names))
-        self.assertEqual(len([r for r in self.runs if r[1:3] == ["add", "table"]]), 2)
+
+    def test_per_batch_never_appends_and_database_can_be_named(self):
+        self.storage(self.COMMAND)
+        self.assertEqual(self.push("--per-batch", "--database", "other"), 0)
+        self.assertEqual({c[0] for c in self.cmds}, {"fake-create"})
+        self.assertEqual({c[1] for c in self.cmds}, {"other"})
 
     def test_a_loaded_batch_is_not_loaded_again(self):
-        self.push(True)
-        n = len(self.runs)
-        self.assertEqual(self.R("push", "--database", "store")[0], 0)
-        self.assertEqual(len(self.runs), n)
-        self.assertEqual((self.out / "tables.txt").read_text().split(), ["opt.step", "opt.workflow"])
+        self.storage(self.COMMAND)
+        self.push()
+        n = len(self.cmds)
+        self.assertEqual(self.R("push")[0], 0)
+        self.assertEqual(len(self.cmds), n)
+
+    def test_a_placeholder_the_command_may_not_use_is_refused(self):
+        self.storage('[storage]\nkind = "command"\ndatabase = "d"\ncreate = "x {table}"\n')
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("{table}", self.refused("push"))
+
+    def test_manual_storage_leaves_loading_to_the_host(self):
+        self.storage('[storage]\nkind = "manual"\n')
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("your host loads", self.refused("push"))
+
+    def test_local_storage_copies_each_batch_into_its_table_folder_in_order(self):
+        store = self.tmp / "opt-pkg" / "data"
+        self.storage(f'[storage]\nkind = "local"\ndir = "{store}"\n')
+        self.assertEqual(self.push(), 0)
+        self.assertEqual(self.cmds, [])
+        for t in record.SCHEMA:  # every table has a folder the model's glob matches
+            self.assertTrue((store / t / f"{0:016d}__empty.csv").is_file(), t)
+        steps = sorted(f.name for f in (store / "step").glob("*.csv"))
+        self.assertEqual(len(steps), 2)
+        self.assertRegex(steps[1], r"^\d{16}__")
+        self.assertIn("--local", self.err)
+        self.R("begin", "--task", "measure-quality")  # a second step: one more batch
+        self.R("push")
+        later = sorted(f.name for f in (store / "step").glob("*.csv"))
+        self.assertGreater(len(later), len(steps))
+        self.assertEqual(later[:len(steps)], steps)  # loaded later, sorted after the first push
+
+    def test_local_storage_defaults_to_the_opt_package_data_folder(self):
+        pkg = self.tmp / "t-opt"
+        pkg.mkdir()
+        self.storage(f'[truth]\npackage_dir = "{pkg}"\n[storage]\nkind = "local"\n')
+        self.assertEqual(self.push(), 0)
+        self.assertTrue(any((pkg / "data" / "workflow").glob("*__*.csv")))
+
+    def test_flush_loads_with_a_local_store_and_confirms(self):
+        store = self.tmp / "store"
+        self.storage(f'[storage]\nkind = "local"\ndir = "{store}"\n')
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--origin", "hosted")
+        rc, out = self.R("flush")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "")  # nothing left for a host to load
+        self.assertTrue(any((store / "step").glob("*__*_l001*.csv")))
+        self.assertEqual(self.R("flush")[0], 0)  # nothing printed, nothing to retry
+
+    def test_pull_set_reads_local_storage(self):
+        import pull_set
+        store = self.tmp / "store"
+        src = self.tmp / "batches"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(src, "case", "s", [{"target": TARGET, "qid": "a", "revision": 1, "split": "dev",
+                                             "state": "selected", "question": "how many?"}])
+        record.local_load(store, src / "opt_case__s.csv")
+        rows = pull_set.from_csv([store])
+        self.assertEqual([r["qid"] for r in rows["case"]], ["a"])
+
+    def test_a_revision_and_then_the_later_file_win_in_duckdb(self):
+        import shutil as sh
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        store = self.tmp / "store"
+        src = self.tmp / "batches"
+        rows = [("b0", 1, "one"), ("b1", 3, "three"), ("b2", 2, "two"), ("b3", 3, "three again")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for batch, rev, v in rows:
+                record.write(src, "golden", batch, [{"target": "t", "qid": "a", "revision": rev,
+                                                     "workflow_run_id": "w", "kind": "scalar",
+                                                     "status": "verified", "value_json": v}])
+        for batch, _, _ in rows:
+            record.local_load(store, src / f"opt_golden__{batch}.csv")
+        sql = history_model.raw_sql("golden", [history_model.local_part(store / "golden")], "t")
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select value_json from ({sql})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "three again", r.stderr)
 
 
 def mock_result(rc: int):
@@ -2439,7 +2534,7 @@ class HistoryAppTest(unittest.TestCase):
 OLD_WORDS = ["sp" + "eed", "fla" + "ke", "change" + "_id", "optimize" + "_quality"]
 # Host-specific names that never appear under skills/.
 HOST_WORDS = ["agent " + "computer", "create_database" + "_table", "stage" + "_work", "cred" + "ible",
-              "cred " + "token"]
+              "cred " + "add", "cred " + "token"]
 # The files the optimize workflows added under skills/eval-loop. Older files
 # still use some of the old words.
 OWNED = ["record.py", "record_test.py", "history_model.py", "flip_triage.py", "sample_logs.py",

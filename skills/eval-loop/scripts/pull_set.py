@@ -107,7 +107,9 @@ def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {t: [] for t in tables}
     for d in dirs:
         for t in tables:
-            for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
+            # record.py's CSVs, or local storage's folder per table (files in load order).
+            files = sorted(d.glob(f"{PREFIX}{t}__*.csv")) + sorted((d / t).glob("*__*.csv"))
+            for f in files:
                 with f.open(newline="") as fh:
                     out[t] += list(csv.DictReader(fh))
     return out
@@ -169,7 +171,7 @@ def main(argv: list[str]) -> int:
                     help="the <target>-opt version to read (default: [truth] version in "
                          "<out>/eval.toml, else its latest)")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
-                    help="offline: a folder of stored CSVs (repeatable)")
+                    help="offline: a folder of stored CSVs, or local storage's folder (repeatable)")
     ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
                     help="this run's CSVs, read last; skipped when the folder is not there")
     ap.add_argument("--answers", default=None, metavar="WORKFLOW",

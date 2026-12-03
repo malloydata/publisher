@@ -20,7 +20,14 @@ own, for when you only want the app:
 
 ## Rebuild the app
 
-Two cases, by how the rows were loaded (your host's setup says which):
+Three cases, by how the rows were loaded (`[storage]` in the set's
+`eval.toml`, `concepts.md`, "Where the rows go"):
+
+- **Local files** (`kind = "local"`). The model reads each table's folder
+  whole, so it names no batch and prints `static yes`. Rebuild it once, and
+  again only when `eval-loop` changes; new rows show without a rebuild. The
+  copy is the local `<target>-opt` package itself: there is no pull request
+  (see `reference/optimizing-locally.md`).
 
 - **Each batch is its own table** (storage that cannot append). The app
   reads only the tables that exist when you write its model, so every run
@@ -32,7 +39,7 @@ Two cases, by how the rows were loaded (your host's setup says which):
   give the published app's address.
 
 Rebuild it last: inside another workflow, after that workflow's `R end` and
-after every CSV `R` printed (or `R flush` printed) is loaded into storage.
+after `R push` (or `R flush`) has loaded every CSV `R` wrote.
 There these steps are not recorded, because the step has already ended; a
 step left open would show as running in the app until a later step of the
 run begins.
@@ -43,8 +50,10 @@ run begins.
 2. **List the stored tables** and write every name, one a line, to
    `<out>/tables.txt`: every schema, so the keyed tables appear as
    `opt.<table>` beside the batch tables (`opt.case`, `opt.golden` and
-   `opt.set_meta` hold the set). Locally, `R push` writes that file. `<db>`
-   is the storage the tables were loaded into (your host's setup names it).
+   `opt.set_meta` hold the set). With a command loader, `R push` writes that
+   file, and `<db>` is `[storage] database`. With local files there is no
+   listing: pass `--local <copy>/data` in place of `--database` and
+   `--tables` in step 3.
 3. **Write the app:**
 
        python3 <eval-loop>/scripts/history_model.py --target <target> \

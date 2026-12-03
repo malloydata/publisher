@@ -51,15 +51,16 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     INVALID with the test `abandoned`
   R options --simulation DIR
   R flush [--loaded TABLE ...]
-                    hosted: print what to load since the last flush, once a turn:
+                    hosted: what to load since the last flush, once a turn:
                     a table resume reads by name batch by batch, every other
-                    table's batches merged into one table; a table printed
-                    before and not confirmed --loaded prints again
+                    table's batches merged into one table. With a local or
+                    command [storage] R loads them; else it prints them, and
+                    a table printed before and not confirmed --loaded prints
+                    again
   R parquet FILE.csv ...      each batch as Parquet, with its keyed table and key
-  R push --database DB [--cred cred] [--per-batch]
-                    laptop: load every CSV not yet loaded, appended to the
-                    keyed table opt.<table> when `cred add load` exists, else
-                    as a table of its own
+  R push [--database DB] [--per-batch]
+                    load every CSV not yet loaded, with the set's [storage]:
+                    local files, or the host's append/create commands
 
 Every verb takes --out (/tmp/opt), --set (/tmp/set), --workdir (from the
 set's eval.toml) and --env-file (/tmp/eval-env.sh).
@@ -838,7 +839,17 @@ def cmd_begin(a) -> int:
     write_step(a, st, seq, "started", a.task)
     print(f"# workflow {wf}: step {seq} {a.task} started; this run's own asks in the logs are "
           f"those since @{run_started(wf)} (UTC)", file=sys.stderr)
+    storage_note(a)
     return 0
+
+
+def storage_note(a) -> None:
+    """Say at the start of a run when the set does not say where rows go,
+    so the conductor asks before the first R push instead of at the end."""
+    try:
+        storage(a)
+    except Refused as exc:
+        print("# " + str(exc).replace("\n", "\n# "), file=sys.stderr)
 
 
 def resume(a) -> int:
@@ -2737,8 +2748,24 @@ def cmd_flush(a) -> int:
         if unknown:
             print(f"# not a table R flush printed: {', '.join(unknown)}", file=sys.stderr)
         return 0
+    # With a loader R can run (local, command), R loads what it would print;
+    # with none set, or `manual`, it prints each file for the host to load.
+    try:
+        auto = storage(a)
+    except Refused:
+        auto = None
+    if auto and auto["kind"] == "manual":
+        auto = None
     earlier = [json.loads(l) for l in printed_path.read_text().splitlines()] if printed_path.is_file() else []
     retry = [l for l in {e["table"]: e for e in earlier}.values() if l["table"] not in loaded]
+    if auto:
+        for line in list(retry):
+            if load_one(auto, pathlib.Path(line["dir"]) / line["filename"]) is not None:
+                loaded.add(line["table"])
+                loaded_path.parent.mkdir(parents=True, exist_ok=True)
+                with loaded_path.open("a") as fh:
+                    fh.write(line["table"] + "\n")
+        retry = [l for l in retry if l["table"] not in loaded]
     written = (a.out / WRITTEN).read_text().splitlines() if (a.out / WRITTEN).is_file() else []
     done = set((a.out / FLUSHED).read_text().splitlines()) if (a.out / FLUSHED).is_file() else set()
     pending = list(dict.fromkeys(f for f in written if f and f not in done and (a.out / f).is_file()))
@@ -2776,10 +2803,22 @@ def cmd_flush(a) -> int:
     st.save()
     with printed_path.open("a") as fh:
         fh.write("".join(line + "\n" for line in lines))
-    for line in lines:
-        print(line, flush=True)
     with (a.out / FLUSHED).open("a") as fh:
         fh.write("".join(f + "\n" for f in pending))
+    if auto:
+        # A loader R can run itself: load each table now and confirm it.
+        ok = []
+        for line in lines:
+            d = json.loads(line)
+            if load_one(auto, pathlib.Path(d["dir"]) / d["filename"]) is not None:
+                ok.append(d["table"])
+        if ok:
+            with loaded_path.open("a") as fh:
+                fh.write("".join(t + "\n" for t in ok))
+        print(f"# flush {n}: {len(pending)} batch(es) in {len(lines)} table(s); {len(ok)} loaded", file=sys.stderr)
+        return 0 if len(ok) == len(lines) else 1
+    for line in lines:
+        print(line, flush=True)
     print(f"# flush {n}: {len(pending)} batch(es) in {len(lines)} table(s) to load", file=sys.stderr)
     return 0
 
@@ -2799,54 +2838,181 @@ def cmd_parquet(a) -> int:
     return 0
 
 
-def cred_can_append(cred: list[str]) -> bool:
-    """The cred CLI has `add load` (keyed loads). Tests replace this function."""
-    r = subprocess.run([*cred, "add", "load", "--help"], capture_output=True, text=True)
-    return r.returncode == 0 and "--key" in r.stdout
+# ---------------------------------------------------------------- storage
+# Where the rows go is eval.toml's [storage], set once per set. `kind` is one of:
+#
+#   local    files, no host needed: each batch is copied to <dir>/<table>/ as
+#            <order>__<batch>.csv, and <target>-opt's model reads every file
+#            of a table with one glob (history_model.py --local <dir>). <dir>
+#            is [storage] dir, else <[truth] package_dir>/data: inside the
+#            -opt package, so the server that serves it may read the files.
+#   command  a loader your host gives you, run by the shell. `append` loads a
+#            batch into its keyed table, `create` loads it as a table of its
+#            own; either may be left out. Placeholders, each shell-quoted:
+#              append: {database} {table} {key} {csv} {parquet}
+#              create: {database} {name} {csv}
+#            {table} is the keyed table (opt.<table>), {key} its key columns,
+#            comma-separated, {name} the batch's table name. {parquet} makes
+#            R write the batch as Parquet first. Exit 0 means loaded.
+#   manual   R prints each file to load; your host loads it with its own
+#            tool, and `R flush --loaded <table> ...` confirms it.
+#
+# With no [storage], R push and R flush refuse: the conductor asks the person
+# which they want and writes it into eval.toml (workflows/concepts.md).
+
+STORAGE_KINDS = ("local", "command", "manual")
+LOCAL_ORDER = re.compile(r"^(\d{16})__")
+
+
+def storage(a) -> dict:
+    """The set's [storage], checked. Refused when it is missing or invalid."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except SystemExit as exc:
+        raise Refused(f"the set's eval.toml cannot be read ({exc}).", "fix it, then load")
+    st = dict(cfg.data.get("storage") or {}) if cfg.path else {}
+    if not st:
+        raise Refused(f"{cfg.file_hint if cfg.path else a.set_dir / 'eval.toml'} has no [storage]: R does not "
+                      f"know where the rows go.",
+                      "ask the person which they want, then write it into eval.toml: "
+                      "[storage] kind = \"local\" (files beside <target>-opt, no host needed), or "
+                      "kind = \"command\" with the append/create commands their host gives them")
+    kind = st.get("kind")
+    if kind not in STORAGE_KINDS:
+        raise Refused(f"[storage] kind is {kind!r}.", "kind = \"local\", \"command\" or \"manual\"")
+    if kind == "local":
+        d = cfg.get("storage", "dir")
+        if not d:
+            pkg = cfg.get("truth", "package_dir")
+            if not pkg:
+                raise Refused("[storage] kind = \"local\" names no dir, and [truth] has no package_dir.",
+                              "set [storage] dir, or [truth] package_dir (the <target>-opt package)")
+            d = pathlib.Path(pkg) / "data"
+        st["dir"] = pathlib.Path(d)
+    if kind == "command":
+        if not (st.get("append") or st.get("create")):
+            raise Refused("[storage] kind = \"command\" names neither append nor create.",
+                          "append = \"<loader> {database} {table} {parquet} --key {key}\", "
+                          "create = \"<loader> {database} {name} {csv}\"")
+        if a.database:
+            st["database"] = a.database
+        if not st.get("database"):
+            raise Refused("[storage] kind = \"command\" names no database.", "database = \"<name>\"")
+    return st
+
+
+def init_local_store(store: pathlib.Path) -> None:
+    """A folder per table, each with a header-only file sorted first, so the
+    model's glob for a table always matches a file, and a table with no rows
+    yet reads as empty instead of failing."""
+    for t in SCHEMA:
+        d = store / t
+        d.mkdir(parents=True, exist_ok=True)
+        empty = d / f"{0:016d}__empty.csv"
+        if not empty.is_file():
+            write_csv(empty, columns(t), [])
+
+
+def local_load(store: pathlib.Path, src: pathlib.Path) -> str:
+    """Copy one batch into the local store, ordered after every file there:
+    the model reads a later file's row over an earlier one's with the same
+    key and revision. Returns the stored path, relative to the store."""
+    import shutil
+    import time
+    stem = src.stem
+    table, batch = stem[len(PREFIX):].split("__", 1)
+    if table not in SCHEMA:
+        raise OSError(f"{src.name} is not a batch of a table record.py declares")
+    init_local_store(store)
+    last = max([int(m[1]) for f in store.glob("*/*.csv") for m in [LOCAL_ORDER.match(f.name)] if m] or [0])
+    order = max(last + 1, time.time_ns() // 1000)
+    dst = store / table / f"{order:016d}__{batch}.csv"
+    shutil.copyfile(src, dst)
+    return f"{table}/{dst.name}"
+
+
+def run_loader(template: str, **values: str) -> tuple[int, str]:
+    """One [storage] command, its placeholders shell-quoted. Tests replace
+    subprocess.run."""
+    try:
+        cmd = template.format(**{k: shlex.quote(v) for k, v in values.items()})
+    except (KeyError, IndexError, ValueError) as e:
+        raise Refused(f"[storage] command {template!r} uses a placeholder it may not ({e!r}).",
+                      "use only " + ", ".join("{" + k + "}" for k in values)
+                      + "; double a literal brace") from None
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def command_load(st: dict, src: pathlib.Path, per_batch: bool = False) -> str | None:
+    """Load one batch with the host's commands: append to its keyed table when
+    `append` is set, else (or when the append fails) `create` a table of its
+    own. Returns the stored table's name, or None when nothing loaded it."""
+    keyed = None if per_batch or not st.get("append") else keyed_table(src.name)
+    db = str(st["database"])
+    if keyed:
+        try:
+            pq = str(to_parquet(src)) if "{parquet}" in st["append"] else ""
+            rc, out = run_loader(st["append"], database=db, table=keyed[0], key=keyed[1],
+                                 csv=str(src), parquet=pq)
+            if rc == 0:
+                return keyed[0]
+            print(f"{src.stem}: append to {keyed[0]} failed" + (", loading it as its own table"
+                  if st.get("create") else "") + f"\n{out[-300:]}", file=sys.stderr)
+        except OSError as exc:
+            print(f"{src.stem}: {exc}", file=sys.stderr)
+    if not st.get("create"):
+        return None
+    rc, out = run_loader(st["create"], database=db, name=src.stem, csv=str(src))
+    # A create that says the table exists was loaded by an earlier push.
+    if rc != 0 and "EXISTS" not in out.upper():
+        print(f"{src.stem}: failed\n{out[-600:]}", file=sys.stderr)
+        return None
+    return src.stem
+
+
+def load_one(st: dict, f: pathlib.Path, per_batch: bool = False) -> str | None:
+    if st["kind"] == "local":
+        return f"{st['dir']}/{local_load(st['dir'], f)}"
+    return command_load(st, f, per_batch)
 
 
 def cmd_push(a) -> int:
-    """Laptop: load every CSV in --out not loaded before, mark it loaded, and
-    keep every loaded name in <out>/tables.txt for history_model.py. Appends to
-    the keyed table when the CLI can (`cred add load`), else loads the batch
-    as its own table (`cred add table`); a failed append falls back too."""
+    """Load every CSV in --out not loaded before, with the set's [storage]
+    loader, and mark it loaded. A command loader also keeps every loaded table
+    name in <out>/tables.txt for history_model.py; local storage needs no
+    listing, since the model reads each table's folder whole."""
+    st = storage(a)
+    if st["kind"] == "manual":
+        raise Refused("[storage] kind = \"manual\": your host loads each file R printed.",
+                      "load them with your host's tool; R flush --loaded <table> ... confirms them")
     done = a.out / ".loaded"
     loaded = [l.split("\t") for l in done.read_text().splitlines() if l.strip()] if done.is_file() else []
     seen = {r[0] for r in loaded}
-    cred = a.cred.split()
-    append = not a.per_batch and cred_can_append(cred)
+    failed = 0
+    if st["kind"] == "local":
+        init_local_store(st["dir"])
     for f in sorted(a.out.glob(f"{PREFIX}*.csv")):
         if f.name in seen:
             continue
-        name = None
-        keyed = keyed_table(f.name) if append else None
-        if keyed:
-            try:
-                pq = to_parquet(f)
-                r = subprocess.run([*cred, "add", "load", a.database, keyed[0], str(pq), "--key", keyed[1]],
-                                   capture_output=True, text=True)
-                if r.returncode == 0:
-                    name = keyed[0]
-                else:
-                    print(f"{f.stem}: append to {keyed[0]} failed, loading it as its own table\n"
-                          f"{(r.stdout + r.stderr)[-300:]}", file=sys.stderr)
-            except OSError as exc:
-                print(f"{f.stem}: {exc}; loading it as its own table", file=sys.stderr)
+        name = load_one(st, f, a.per_batch)
         if name is None:
-            r = subprocess.run([*cred, "add", "table", a.database, str(f), "--name", f.stem],
-                               capture_output=True, text=True)
-            if r.returncode != 0 and "EXISTS" not in (r.stdout + r.stderr):
-                print(f"{f.stem}: failed\n{r.stdout[-400:]}{r.stderr[-400:]}", file=sys.stderr)
-                continue
-            name = f.stem
+            failed += 1
+            continue
         print(f"{f.stem}: loaded into {name}")
         loaded.append([f.name, name])
         seen.add(f.name)
         with done.open("a") as m:
             m.write(f"{f.name}\t{name}\n")
-    names = sorted({r[1] if len(r) > 1 else r[0][:-4] for r in loaded})
-    (a.out / "tables.txt").write_text("".join(n + "\n" for n in names))
-    return 0
+    if st["kind"] == "local":
+        print(f"# history_model.py reads it with --local {st['dir']}", file=sys.stderr)
+    else:
+        names = sorted({r[1] if len(r) > 1 else r[0][:-4] for r in loaded})
+        (a.out / "tables.txt").write_text("".join(n + "\n" for n in names))
+        print(f"# history_model.py reads it with --tables {a.out / 'tables.txt'} --database {st['database']}",
+              file=sys.stderr)
+    return 1 if failed else 0
 
 
 # ---------------------------------------------------------------- main
@@ -2872,6 +3038,7 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--request", default="")
     b.add_argument("--agents-version", default="")
     b.add_argument("--new", action="store_true", help="always a new workflow run")
+    b.set_defaults(database=None)
     b.add_argument("--resume", metavar="WORKFLOW")
     b.add_argument("--tables", type=pathlib.Path, help="with --resume: stored table names, one a line")
     b.add_argument("--rows", type=pathlib.Path, default=None,
@@ -2971,17 +3138,17 @@ def parser() -> argparse.ArgumentParser:
     o.add_argument("--run", default="", help="the replay simulated; default the baseline replay")
 
     fl = P("flush", "print what to load since the last flush, merged into few tables (hosted: once a turn)")
+    fl.set_defaults(database=None)
     fl.add_argument("--loaded", nargs="+", default=None, metavar="TABLE",
                     help="the tables a load confirmed (READY or DATABASE_TABLE_EXISTS); the rest print again")
 
     pq = P("parquet", "each CSV as Parquet, for an append to its keyed table")
     pq.add_argument("files", nargs="+", type=pathlib.Path)
 
-    pu = P("push", "laptop: load every CSV not loaded yet")
-    pu.add_argument("--cred", default="cred")
-    pu.add_argument("--database", required=True)
+    pu = P("push", "load every CSV not loaded yet, with the set's [storage] loader")
+    pu.add_argument("--database", default=None, help="command storage: overrides [storage] database")
     pu.add_argument("--per-batch", action="store_true",
-                    help="load each batch as its own table, never append (storage that cannot append)")
+                    help="command storage: load each batch as its own table, never append")
     return ap
 
 

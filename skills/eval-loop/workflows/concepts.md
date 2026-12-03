@@ -3,6 +3,11 @@
 Read this file whole before any workflow in this folder. Each workflow uses
 these words and rules without defining them again.
 
+The workflows say "your host's setup" where the answer depends on where they
+run: how the set is pulled, where rows are loaded, how the logs are read,
+where the editable copy is and whether a pull request is opened. On a laptop
+with a local Publisher, `../reference/optimizing-locally.md` is that setup.
+
 ## What is optimized
 
 The **target** is a Malloy semantic model: one **package**, a folder of Malloy
@@ -436,10 +441,37 @@ when a person asks for a golden to be derived again.
 verb. `R` holds the workflow run, step numbers, roles and links in
 `<out>/state.json`, refuses a step out of order, and writes each batch of rows
 as a small CSV named for what it holds. It prints one line per CSV: load each
-into storage (your host's setup says how; locally, `R push`). Where loading
-is slow (`R begin --origin hosted`), it prints nothing until `R flush`, once
-a turn, which merges the batches into few tables to load. `R begin` of the
+into storage with `R push` (Where the rows go, below). Where loading is slow
+(`R begin --origin hosted`), it prints nothing until `R flush`, once a turn,
+which merges the batches into few tables and loads them. `R begin` of the
 next task in a workflow run ends the step left open.
+
+**Where the rows go.** The set's `eval.toml` says, under `[storage]`, and
+once it is set nobody is asked again. When it has no `[storage]` (`R begin`
+says so, and `R push` refuses), stop before the first measurement and ask
+the person which they want, with one line on each:
+
+- **Local files** (`kind = "local"`): the rows stay on this machine, in the
+  `data/` folder of the `<target>-opt` package, and a local Publisher serves
+  the history app from them. Nothing to set up; nobody else sees them.
+- **A loader command** (`kind = "command"`): the rows go to your host's
+  storage, where the team's hosted `<target>-opt` reads them. The person
+  gives the `append` and `create` commands their host provides.
+
+Write the answer into `eval.toml` and go on:
+
+    [storage]
+    kind = "local"            # dir defaults to <[truth] package_dir>/data
+
+    [storage]
+    kind     = "command"
+    database = "<name>"
+    append   = "<loader> {database} {table} {parquet} --key {key}"
+    create   = "<loader> {database} {name} {csv}"
+
+A host that sets `[storage]` itself (`kind = "manual"` when its own tool
+loads what `R flush` prints) is never asked. `python3 record.py --help` and
+the comment above `storage()` in `record.py` list every placeholder.
 
 Storage holds two kinds of rows:
 

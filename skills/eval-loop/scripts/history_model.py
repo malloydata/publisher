@@ -120,8 +120,11 @@ def raw_sql(table: str, batches: list[str], target: str | None, every_revision: 
     names = ["key", *(c for c, _, _ in cols)]
     empty = ", ".join(f'null::varchar as "{c}"' for c in names)
     # `__part` is the order a batch was read in: the tie-break after revision.
-    parts = [f"select {empty}, null::integer as \"__part\" where false",
-             *(f"select *, {i} as \"__part\" from {b}" for i, b in enumerate(batches))]
+    # A part that is already a select (local storage's glob, `local_part`)
+    # brings its own order: the file it was read from.
+    parts = [f"select {empty}, null::bigint as \"__part\" where false",
+             *(b if b.startswith("select ") else f"select *, {i} as \"__part\" from {b}"
+               for i, b in enumerate(batches))]
     union = "\n        union all by name\n        ".join(parts)
     casts = ['"key"::varchar as "key"'] + [
         f'try_cast("{c}" as {t}) as "{c}"' if t != "varchar" else f'"{c}"::varchar as "{c}"'
@@ -132,6 +135,15 @@ def raw_sql(table: str, batches: list[str], target: str | None, every_revision: 
             f"\n    from (\n        {union}\n    ){where}"
             f"\n    qualify row_number() over (partition by \"key\""
             + (', "revision"' if every_revision else "") + f" order by {order}) = 1\n    )")
+
+
+def local_part(folder: pathlib.Path | str) -> str:
+    """Every file of one table in local storage (record.py's local loader),
+    as one part. A file's name starts with the order it was loaded in, so a
+    later file's row wins a tie, as a later batch's does."""
+    return (f"select * exclude (\"filename\"), "
+            f"try_cast(regexp_extract(\"filename\", '([0-9]+)__[^/]*$', 1) as bigint) as \"__part\" "
+            f"from read_csv('{folder}/*.csv', all_varchar = true, union_by_name = true, filename = true)")
 
 
 def label(col: str, labels: dict[str, str]) -> str:
@@ -1675,7 +1687,7 @@ def is_static(batches: dict[str, list[str]]) -> bool:
     """Every table read is keyed: the model names no batch, so it does not
     change when a run appends rows."""
     names = [b for v in batches.values() for b in v]
-    return bool(names) and all(b.startswith(KEYED_SCHEMA + ".") for b in names)
+    return bool(names) and all(b.startswith((KEYED_SCHEMA + ".", "select ")) for b in names)
 
 
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -1821,7 +1833,10 @@ def main(argv: list[str]) -> int:
     src = ap.add_mutually_exclusive_group()
     src.add_argument("--tables", type=pathlib.Path, help="table names, one a line, as the database lists them")
     src.add_argument("--csv", type=pathlib.Path, help="a folder of record.py CSVs, read with DuckDB")
-    ap.add_argument("--database", help="the connection that holds the tables")
+    src.add_argument("--local", type=pathlib.Path,
+                     help="local storage (record.py's [storage] kind = \"local\"): a folder per table, each "
+                          "read whole; inside the package, so its server may read it")
+    ap.add_argument("--database", help="with --tables: the connection that holds the tables")
     ap.add_argument("--target", default=None, help="keep only this target's rows in every source")
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("history.malloy"))
     ap.add_argument("--package", type=pathlib.Path, default=None,
@@ -1849,8 +1864,8 @@ def main(argv: list[str]) -> int:
             ap.error("--published-version-of needs --publisher and --environment")
         print(f"highest published {highest_published(a.publisher, a.environment, a.published_version_of) or 'none'}")
         return 0
-    if not (a.tables or a.csv) or not a.database:
-        ap.error("name the tables (--tables FILE or --csv DIR) and --database")
+    if not (a.tables or a.csv or a.local) or (a.tables and not a.database):
+        ap.error("name the tables: --tables FILE with --database, --local DIR, or --csv DIR")
     if a.run and not a.package:
         raise SystemExit("--run needs --package: the run is named in the app's page.")
     if a.run and not SAFE_RUN.match(a.run):
@@ -1858,7 +1873,19 @@ def main(argv: list[str]) -> int:
     if a.package:
         a.out = a.package / "history.malloy"
     batches: dict[str, list[str]] = {t: [] for t in SCHEMA}
-    if a.csv:
+    if a.local:
+        from record import init_local_store
+        db = "duckdb"
+        store = a.local.resolve()
+        init_local_store(store)
+        home = a.out.resolve().parent
+        if not store.is_relative_to(home):
+            print(f"# {store} is outside {home}: a server that serves only the package's own files "
+                  f"cannot read it", file=sys.stderr)
+        rel = store.relative_to(home) if store.is_relative_to(home) else store
+        for t in SCHEMA:
+            batches[t].append(local_part(f"{rel}/{t}"))
+    elif a.csv:
         db = "duckdb"
         home = a.out.resolve().parent
         for f in sorted(a.csv.resolve().glob(f"{PREFIX}*__*.csv")):

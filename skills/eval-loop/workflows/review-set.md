@@ -25,8 +25,7 @@ Before step 1, your host's setup has pulled the set into `<set>`
    It refuses a question the set does not hold, and a golden that is not
    waiting for a review, and says which. Tell the person; do not work
    around it.
-4. `R end`. Load every CSV `R` printed (your host's setup says how;
-   locally, `R push`).
+4. `R end`. Load every CSV `R` printed: `R push`.
 5. Pull the set again and read the counts `pull_set.py` prints: they show
    the decisions took effect.
 6. Rebuild the app (`build-history-app.md`, "Rebuild the app"), so its
