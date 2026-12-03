@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for derive_keys.py: a derived key has the shape verify_goldens checks."""
 import json
+import contextlib
+import io
 import pathlib
 import sys
 import unittest
@@ -97,6 +99,7 @@ class TruthMode(unittest.TestCase):
             spawned.append(kw)
             r = mock.Mock()
             r.text = json.dumps({"two_readings": ["a", "b"]})
+            r.cost_usd = 0.4213
             return r
         env = {k: v for k, v in os.environ.items() if not k.startswith("EVAL_TRUTH_")}
         with mock.patch.object(publisher_rest, "get_json", lambda base, path: served[path]), \
@@ -136,6 +139,7 @@ class TruthMode(unittest.TestCase):
         def spawn(prompt, **kw):
             r = mock.Mock()
             r.text = json.dumps({"two_readings": ["a", "b"]})
+            r.cost_usd = None
             return r
         env = {k: v for k, v in os.environ.items() if not k.startswith("EVAL_TRUTH_")}
         with mock.patch.object(publisher_rest, "get_json", get_json), \
@@ -215,6 +219,58 @@ class TruthQuery(unittest.TestCase):
         self.assertEqual(got, [("u", "demo", "t-opt", "truth/truth.malloy", "run: t -> {}", None)])
         self.assertEqual(len(json.loads(out.getvalue().splitlines()[0])), truth_query.MAX_ROWS)
         self.assertIn("250 rows", out.getvalue())
+
+
+
+
+class JsonAndCost(unittest.TestCase):
+    """A truth model with no dimension for a JSON column the target parses
+    fails every derivation that needs it, each one a model call."""
+
+    def test_unparsed_json_names_what_the_truth_model_lacks(self):
+        target = ["dimension: c is json_value!(payload, '$.geo.country')\nselect to_json_string(attrs)"]
+        self.assertEqual(derive_keys.unparsed_json(target, ["source: t is x.table('e')"]), ["attrs", "payload"])
+        self.assertEqual(derive_keys.unparsed_json(
+            target, ["dimension: c is json_value!(payload, '$.geo.country')\n"
+                     "dimension: a is to_json_string!(attrs)"]), [])
+
+    def run_main(self, truth_text, *extra):
+        import json
+        import os
+        import tempfile
+        from unittest import mock
+        import publisher_rest
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        (tmp / "model").mkdir()
+        (tmp / "model" / "m.malloy").write_text("dimension: c is json_value!(payload, '$.c')")
+        (tmp / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "model"\n')
+        (tmp / "candidates.jsonl").write_text(json.dumps({"question": "q?"}) + "\n")
+        base = "api/v0/environments/demo/packages/t-opt/models"
+        served = {base: [{"path": "truth.malloy"}], f"{base}/truth.malloy": {"sourceText": truth_text}}
+
+        def spawn(prompt, **kw):
+            r = mock.Mock()
+            r.text = json.dumps({"two_readings": ["a", "b"]})
+            r.cost_usd = 0.25
+            return r
+        env = {k: v for k, v in os.environ.items() if not k.startswith("EVAL_TRUTH_")}
+        err = io.StringIO()
+        with mock.patch.object(publisher_rest, "get_json", lambda b, p: served[p]), \
+                mock.patch.object(derive_keys.agent_harness, "spawn_agent", spawn), \
+                mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = derive_keys.main(["--candidates", str(tmp / "candidates.jsonl"), "--set", str(tmp),
+                                   "--source", "logs", "--truth-url", "https://d", "--truth-environment",
+                                   "demo", "--truth-package", "t-opt", "--parallel", "1", *extra])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_derivation_is_refused_up_front_with_the_fix(self):
+        with self.assertRaises(SystemExit) as e:
+            self.run_main("source: t is x.table('e')")
+        self.assertIn("payload", str(e.exception))
+        self.assertIn("Fix: add a JSON-path dimension", str(e.exception))
+        rc, _, _ = self.run_main("source: t is x.table('e')", "--allow-unparsed-json")
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

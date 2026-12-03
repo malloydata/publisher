@@ -215,6 +215,33 @@ def fetch_truth(a, into: pathlib.Path) -> list[str]:
     return list(models)
 
 
+def unparsed_json(target_texts: list[str], truth_texts: list[str]) -> list[str]:
+    """The JSON columns the target model parses that the truth model never
+    does. The truth server refuses JSON functions in an ad-hoc query, so a
+    key that needs one of these cannot be derived there: each such
+    derivation spends a model call and fails. Matched by column name."""
+    import init_truth_package as itp
+    target = {col.split(".")[-1].lower() for t in target_texts for _, col, _ in itp.json_columns(t)}
+    truth = {col.split(".")[-1].lower() for t in truth_texts for _, col, _ in itp.json_columns(t)}
+    return sorted(target - truth)
+
+
+def target_texts(a) -> list[str]:
+    """The target model's text: [model] repo in the set's eval.toml, else
+    --target-dir; none when neither names a folder."""
+    import config
+    root = None
+    try:
+        repo = config.load(a.set_dir).get("model", "repo")
+        root = pathlib.Path(repo) if repo else None
+    except Exception:  # noqa: BLE001 -- no eval.toml: fall back to the flag
+        root = None
+    root = root or a.target_dir
+    if not root or not pathlib.Path(root).is_dir():
+        return []
+    return [f.read_text(errors="replace") for f in config.malloy_files(pathlib.Path(root))]
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--candidates", required=True, type=pathlib.Path)
@@ -233,6 +260,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--model", default="opus")
     ap.add_argument("--parallel", type=int, default=6)
     ap.add_argument("--minutes", type=float, default=7)
+    ap.add_argument("--allow-unparsed-json", action="store_true",
+                    help="derive even when the target parses a JSON column the truth model does not")
     a = ap.parse_args(argv)
 
     out = a.candidates.parent / "new_cases.jsonl"
@@ -248,6 +277,15 @@ def main(argv: list[str]) -> int:
             ap.error("--truth-url needs --truth-environment and --truth-package")
         cwd = a.candidates.parent / "truth-model"
         files = fetch_truth(a, cwd)
+        missing = unparsed_json(target_texts(a), [(cwd / f).read_text() for f in files])
+        if missing and not a.allow_unparsed_json:
+            raise SystemExit(
+                f"Refused: the target model parses the JSON column(s) {', '.join(missing)}, and the truth "
+                f"model {a.truth_model} parses none of them. The truth server refuses JSON functions "
+                f"(json_value! and the like) in an ad-hoc query, so a key that needs one fails, one model "
+                f"call each.\nFix: add a JSON-path dimension to the truth model for each path the keys "
+                f"need (init_truth_package.py prints one per parse), reload it, then derive again; or pass "
+                f"--allow-unparsed-json if no question needs them.")
         os.environ.update(EVAL_TRUTH_URL=a.truth_url, EVAL_TRUTH_ENVIRONMENT=a.truth_environment,
                           EVAL_TRUTH_PACKAGE=a.truth_package, EVAL_TRUTH_MODEL=a.truth_model)
         if a.truth_version:
