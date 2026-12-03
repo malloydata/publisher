@@ -8,6 +8,7 @@ import { EnvironmentRepository } from "./EnvironmentRepository";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
+import type { RunLeasePolicy } from "./run_lease";
 import { PackageRepository } from "./PackageRepository";
 import { RunHistoryCache } from "./RunHistoryCache";
 import { VersionRepository } from "./VersionRepository";
@@ -19,13 +20,16 @@ import { VersionRepository } from "./VersionRepository";
  */
 export function createDuckDBRepository(
    db: DuckDBConnection,
+   // The lease a run created through this repository holds; a spec's own
+   // clock and owner, otherwise this process's.
+   lease?: RunLeasePolicy,
 ): ResourceRepository {
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
    const versions = new VersionRepository(db);
    const connections = new ConnectionRepository(db);
    const destinations = new StorageDestinationRepository(db);
-   const materializations = new MaterializationRepository(db);
+   const materializations = new MaterializationRepository(db, lease);
    const ledger = new IncrementalLedgerRepository(db);
    const history = new RunHistoryCache();
 
@@ -219,6 +223,9 @@ export function createDuckDBRepository(
             // Null: the status was another, and nothing was written.
             (run) => run ?? undefined,
          ),
+      forgetRunHistory: () => history.invalidateAll(),
+      // A lease renewal changes no field a run-history reader folds.
+      renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) =>
          writing(() => materializations.deleteById(id)),
 

@@ -31,6 +31,14 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[fix] `GET …/materializations?limit=` is checked.** `limit` must be an integer of at least 1, as the API spec already says. `?limit=abc` used to answer every run, `?limit=0` an empty list, and the legacy `/projects/…/materializations` route passed `NaN` to the query. Each now answers `400`. A request with no `limit`, or an empty `?limit=`, is unchanged, and so is the shape of every response.
 
+## [Unreleased] — a hung or stopped materialization run no longer holds its slot until a restart
+
+**[fix] A materialization run holds a lease, and a run that stops renewing it is failed without a restart.** A run's slot (its package, or its version) was freed only by the run settling or by the sweep at store open, so a run whose process hung, or whose open-time sweep failed, answered every later create with `409 MATERIALIZATION_CONFLICT` until a restart. Now a running run renews a lease (`<hostname>:<pid>:<bootId>`) every 30 seconds, valid for 2 minutes, and a sweep every 30 seconds fails (`FAILED`) any run whose lease lapsed, which frees its slot. Until the open-time sweep has succeeded once, each tick retries it instead. The open-time sweep itself now spares a run whose unexpired lease is held by another host or by a live process of this host; a run written by an earlier release (no lease) is failed at open as before.
+
+**[fix] `POST …/materializations/{id}:stop` settles a run that ignores its abort.** The stop still aborts the run and lets it record `CANCELLED` itself as it unwinds. A run stuck in an await that never returns is now recorded `CANCELLED` by the stop after 10 seconds, conditionally on the run still being active, and its slot is free; the run aborts itself at its next renewal.
+
+No API response changes. `publisher.db` gains two nullable columns on `materializations` (`lease_owner`, `lease_expires_at`) through the existing column reconcile, so the previous release still opens the store and ignores them, and a store from an earlier release upgrades in place.
+
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
 **[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.10 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed on that server until it restarted; its other connections were unaffected. Now the statement that crashed the instance answers a `400` (`reason: CONNECTION_CRASHED_BY_QUERY`, below). Every other statement in flight on that instance is interrupted, so a long query does not hold the replacement, and answers a retryable `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), since the same query succeeds on the fresh instance. The next lookup gets a fresh instance. What recovers:

@@ -226,6 +226,11 @@ export interface ResourceRepository {
       options?: MaterializationListOptions,
    ): Promise<Materialization[]>;
    /**
+    * Drop any cached run history: for a writer outside this repository (the
+    * lease sweep and the open-time sweep write runs directly).
+    */
+   forgetRunHistory?(): void;
+   /**
     * A slot's whole run history, newest first, for the callers that fold it
     * (what a package serves, what a run owns, what a reclaim may drop). Kept
     * in memory until a write that can change it, so a burst of loads, commits
@@ -283,6 +288,12 @@ export interface ResourceRepository {
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
    ): Promise<Materialization | null>;
+   /**
+    * Extend the lease of a run this process owns, while the run is still
+    * active: false when it is not (it was stopped, failed by a sweep, or is
+    * gone), so its owner knows to stop.
+    */
+   renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
 
    // Incremental ledger
@@ -447,6 +458,13 @@ export interface Materialization {
    version: string | null;
    createdAt: Date;
    updatedAt: Date;
+   /**
+    * The lease a non-terminal run holds, `<hostname>:<pid>:<bootId>` and
+    * when it lapses unless renewed. Null on a run written by a release
+    * without leases. Internal: no API response carries them.
+    */
+   leaseOwner: string | null;
+   leaseExpiresAt: Date | null;
 }
 
 /** Narrows a materialization listing to one version's runs. */

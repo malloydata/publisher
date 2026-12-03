@@ -46,6 +46,10 @@ import {
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import {
+   createRunLeasePolicy,
+   ownerOf,
+} from "../../../storage/duckdb/run_lease";
 
 // What archiving a version reclaims, and what it must leave alone: the keep
 // rules of MaterializationService.reclaimVersionTables (a table another
@@ -508,10 +512,17 @@ describe("reclaiming an archived version's tables", () => {
       service = newService(env, failingFirstCommit);
       const built = await build({ versionId: VersionRef.parse("1.0.0") });
       // As the process died mid-run: the record still says it is running and
-      // holds its version's slot. Nothing in this process tracks it.
+      // holds its version's slot, under the lease of an earlier boot.
+      // Nothing in this process tracks it.
+      const earlierBoot = createRunLeasePolicy({ bootId: "an-earlier-boot" });
       await db.run(
-         "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL WHERE id = ?",
-         [`${ENV_ID}|${PKG}@1.0.0`, built.id],
+         "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+         [
+            `${ENV_ID}|${PKG}@1.0.0`,
+            ownerOf(earlierBoot),
+            new Date(Date.now() + 60_000).toISOString(),
+            built.id,
+         ],
       );
       const active = await service
          .createMaterialization(ENV, PKG, {
