@@ -24,6 +24,9 @@ const SOURCE_DECLINES = {
    missing_table: { stage: "bind" },
    // A manifest entry's table name its dialect cannot read or quote.
    unquotable_name: { stage: "bind" },
+   // A manifest entry built on another connection than its address's
+   // sources are on, or at an address sources on two connections share.
+   connection_mismatch: { stage: "bind" },
    // The served copy's compile (`serve/served_copy_serve.ts`).
    compile_failed: { stage: "served_copy" },
    cross_connection_unbuilt: { stage: "served_copy" },
