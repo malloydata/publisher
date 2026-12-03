@@ -108,7 +108,6 @@ import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
    formatExtractFindings,
-   NO_EXTRACTS,
    scanExtracts,
    type ExtractDeclaration,
    type ExtractScan,
@@ -293,7 +292,7 @@ const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** `extract-into-invalid`'s message, after `#(extract) on <q>: `. */
 const INTO_INVALID =
-   'into= must name a managed database\'s connection and a table on it, each of letters, digits and underscores, as into="credible.orders"';
+   'into= must name a managed database\'s connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"';
 
 /** `extract-destination-unconfigured`'s message for `<connection>.<name>` `declared`. */
 function destinationUnconfigured(declared: string, connection: string): string {
@@ -332,6 +331,7 @@ export function generationOf(
    entries: readonly ExtractManifestEntry[],
    target: { declared: string; address: string },
    destination: string,
+   now: number = Date.now(),
 ): ServedGeneration | { problem?: string } {
    const named = entries.filter(
       (e) =>
@@ -353,11 +353,11 @@ export function generationOf(
    }
    if (
       typeof generation !== "number" ||
-      !Number.isInteger(generation) ||
+      !Number.isSafeInteger(generation) ||
       generation < 1
    ) {
       return {
-         problem: `its entry's generation ${String(generation)} is not an integer of 1 or more`,
+         problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
    const table = `${target.address}__g${generation}`;
@@ -374,11 +374,35 @@ export function generationOf(
          problem: `its entry's destination ${String(entry.storageDestinationName)} is not ${destination}, the storage destination over the target's catalog`,
       };
    }
-   if (!entry.dataAsOf || dateOf(entry.dataAsOf) === undefined) {
-      return { problem: "its entry has no dataAsOf" };
+   if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
+   const asOf = ISO_TIMESTAMP.test(entry.dataAsOf)
+      ? dateOf(entry.dataAsOf)
+      : undefined;
+   if (asOf === undefined) {
+      return {
+         problem: `its entry's dataAsOf ${JSON.stringify(entry.dataAsOf)} is not an ISO 8601 timestamp`,
+      };
+   }
+   // A dataAsOf ahead of now would hold freshness.max off for as long.
+   if (asOf.getTime() - now > DATA_AS_OF_SKEW_MS) {
+      return {
+         problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
+      };
    }
    return { generation, table, dataAsOf: entry.dataAsOf };
 }
+
+/** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
+const ISO_TIMESTAMP =
+   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+
+/**
+ * How far ahead of this server's clock an entry's `dataAsOf` may be: the
+ * clock skew between the host that wrote it and this replica. Five minutes,
+ * as for a signed request's timestamp; past that the entry is refused, not
+ * read as young.
+ */
+export const DATA_AS_OF_SKEW_MS = 5 * 60 * 1000;
 
 /** What a statement was admitted on: the snapshot it was checked at, and what it reads. */
 interface Admission {
@@ -395,8 +419,9 @@ function dateOf(text: string | undefined): Date | undefined {
 
 /**
  * `sql` with each identifier `names` maps (by its lower case) replaced by
- * the name it maps to, bare or as a whole double-quoted identifier, and
- * never inside a string literal or a comment. What it misses is not read in
+ * the name it maps to, bare or as a whole double-quoted identifier, as the
+ * last part of a qualified table path only, and never inside a string
+ * literal (an `E'…'` escape string included) or a comment. What it misses is not read in
  * its place: a statement is checked after it is renamed, and an address it
  * still names reads no table a binding admits.
  */
@@ -406,13 +431,30 @@ export function renameIdentifiers(
 ): string {
    if (names.size === 0) return sql;
    let out = "";
+   /** The last character emitted that is not whitespace. */
+   let last = "";
+   const emit = (text: string) => {
+      out += text;
+      const trimmed = text.trimEnd();
+      if (trimmed.length > 0) last = trimmed[trimmed.length - 1];
+   };
    let i = 0;
    const n = sql.length;
    while (i < n) {
       const c = sql[i];
       if (c === "'") {
+         // DuckDB's E'…' escape string reads a backslash as escaping the
+         // next character, a quote included.
+         const escapes =
+            i > 0 &&
+            (sql[i - 1] === "E" || sql[i - 1] === "e") &&
+            (i < 2 || !/[A-Za-z0-9_$]/.test(sql[i - 2]));
          let j = i + 1;
          while (j < n) {
+            if (escapes && sql[j] === "\\") {
+               j += 2;
+               continue;
+            }
             if (sql[j] === "'") {
                if (sql[j + 1] === "'") {
                   j += 2;
@@ -422,7 +464,7 @@ export function renameIdentifiers(
             }
             j++;
          }
-         out += sql.slice(i, j + 1);
+         emit(sql.slice(i, j + 1));
          i = j + 1;
          continue;
       }
@@ -440,6 +482,10 @@ export function renameIdentifiers(
          i = j;
          continue;
       }
+      // A name is renamed only as the last part of a qualified table path
+      // (`<catalog>.<schema>.<address>`), which is how a reader names it:
+      // never an alias or a column that happens to be spelled the same.
+      const qualified = last === ".";
       if (c === '"') {
          let j = i + 1;
          let inner = "";
@@ -455,8 +501,8 @@ export function renameIdentifiers(
             inner += sql[j];
             j++;
          }
-         const to = names.get(inner.toLowerCase());
-         out += to !== undefined ? `"${to}"` : sql.slice(i, j + 1);
+         const to = qualified ? names.get(inner.toLowerCase()) : undefined;
+         emit(to !== undefined ? `"${to}"` : sql.slice(i, j + 1));
          i = j + 1;
          continue;
       }
@@ -464,11 +510,11 @@ export function renameIdentifiers(
          let j = i + 1;
          while (j < n && /[A-Za-z0-9_$]/.test(sql[j])) j++;
          const word = sql.slice(i, j);
-         out += names.get(word.toLowerCase()) ?? word;
+         emit((qualified ? names.get(word.toLowerCase()) : undefined) ?? word);
          i = j;
          continue;
       }
-      out += c;
+      emit(c);
       i++;
    }
    return out;
@@ -1163,9 +1209,25 @@ export class ExtractBoundConnection implements Connection {
       if (!this.args.destination) return this.args.managed.runSQL(sql, options);
       const destination = await this.destinationConnection();
       const admitted = await this.admit(sql, destination);
-      const result = await destination.runSQL(admitted.sql, options);
+      const result = await destination
+         .runSQL(admitted.sql, options)
+         .catch((error: unknown) => {
+            throw this.namedAsWritten(error);
+         });
       await this.recheck(admitted.admission, destination);
       return result;
+   }
+
+   /**
+    * `error`, raised by the destination running a renamed statement, with
+    * its text naming extract tables as the model writes them: a generation
+    * or an address never reaches a caller in an error's message.
+    */
+   private namedAsWritten(error: unknown): unknown {
+      if (!(error instanceof Error)) return error;
+      error.message = this.asWritten(error.message);
+      if (error.stack) error.stack = this.asWritten(error.stack);
+      return error;
    }
 
    async *runSQLStream(
@@ -1184,12 +1246,20 @@ export class ExtractBoundConnection implements Connection {
       const destination = await this.destinationConnection();
       const admitted = await this.admit(sql, destination);
       if (!destination.canStream()) {
-         const result = await destination.runSQL(admitted.sql, options);
+         const result = await destination
+            .runSQL(admitted.sql, options)
+            .catch((error: unknown) => {
+               throw this.namedAsWritten(error);
+            });
          await this.recheck(admitted.admission, destination);
          for (const row of result.rows) yield row;
          return;
       }
-      yield* destination.runSQLStream(admitted.sql, options);
+      try {
+         yield* destination.runSQLStream(admitted.sql, options);
+      } catch (error) {
+         throw this.namedAsWritten(error);
+      }
       // The stream ends in an error, never complete, when the recheck fails.
       await this.recheck(admitted.admission, destination);
    }
@@ -1200,7 +1270,11 @@ export class ExtractBoundConnection implements Connection {
       }
       const destination = await this.destinationConnection();
       const admitted = await this.admit(sql, destination);
-      return destination.estimateQueryCost(admitted.sql);
+      return destination
+         .estimateQueryCost(admitted.sql)
+         .catch((error: unknown) => {
+            throw this.namedAsWritten(error);
+         });
    }
 
    isPool(): this is PooledConnection {
@@ -1399,14 +1473,18 @@ export class ExtractBinder {
    }
 
    /** The targets `connection` binds in the served models' scan, lower case. */
-   async targetsOf(connection: string): Promise<ReadonlySet<string>> {
+   async targetsOf(connection: string): Promise<ReadonlySet<string> | "every"> {
       // A scan an environment cannot place still names its targets, which
-      // are denied all the same: a denial never fails open.
-      const scan = await this.current().catch(() =>
-         scanExtracts({ packagePath: this.pkg.packagePath }).catch(
-            () => NO_EXTRACTS,
-         ),
-      );
+      // are denied all the same; one that cannot be read at all denies
+      // every table of `main`: a denial never fails open.
+      const scan = await this.current().catch(async () => {
+         try {
+            return await scanExtracts({ packagePath: this.pkg.packagePath });
+         } catch {
+            return undefined;
+         }
+      });
+      if (!scan) return "every";
       return new Set(
          scan.declarations
             .filter((d) => d.connection === connection)

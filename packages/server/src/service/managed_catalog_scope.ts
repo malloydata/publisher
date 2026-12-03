@@ -293,6 +293,12 @@ export async function boundCatalogReads(
    if (parsed.error || !Array.isArray(parsed.statements)) {
       return { refused: "SQL it cannot read as a SELECT" };
    }
+   // One SELECT: a second statement is never run beside the one checked.
+   if (parsed.statements.length !== 1) {
+      return {
+         refused: `${parsed.statements.length} statements, where it may run one SELECT`,
+      };
+   }
    return boundCatalogReadsInParse(parsed.statements, scope);
 }
 

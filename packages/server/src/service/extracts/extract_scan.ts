@@ -53,9 +53,12 @@ const EXTRACT_ROUTE = "extract";
 /** The keys of `#(extract)`'s `freshness` group. */
 const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
-/** A plain identifier, as a target and a connection name must be. */
-/** An `into=` part: letters, digits and underscores (an address lower-cases it). */
-const PLAIN = /^[A-Za-z0-9_]+$/;
+/**
+ * An `into=` part: a letter or underscore, then letters, digits and
+ * underscores, as a `.table()` name and a SQL identifier read it bare (an
+ * address lower-cases it).
+ */
+const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** `extract-raw-sql`'s message for author SQL (`what`) on a connection a package extracts into. */
 export function extractRawSqlMessage(what: string, connection: string): string {
@@ -961,7 +964,7 @@ function readDeclaration(
    ) {
       fail(
          "extract-into-invalid",
-         `into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"`,
+         `into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
       );
    }
    const window = tag.text("freshness", "window");

@@ -3952,10 +3952,11 @@ function refuseIncrementalUnbuildable<
 }
 
 /**
- * An extract's physical table (`<target>__x<16 hex>`), as an extract's
- * binding names it: a stored source reading one reads an extract's reader.
+ * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for
+ * one refused at load), which its readers compile to: a stored source
+ * reading one reads an extract's reader.
  */
-const EXTRACT_TABLE = /__x[0-9a-f]{16}"?$/i;
+const EXTRACT_TABLE = /__x(?:[0-9a-f]{16}|refused)"?$/i;
 
 /**
  * The compiled plan less every source a table of whose `reads` has no

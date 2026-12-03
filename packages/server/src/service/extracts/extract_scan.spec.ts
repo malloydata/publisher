@@ -289,11 +289,14 @@ query: again is pg.table('public.orders') -> { select: id }`,
       ]);
    });
 
-   it("takes an into= of letters, digits and underscores, and words its refusal as the contract does", async () => {
+   it("takes an into= of identifiers (a letter or underscore, then letters, digits and underscores), and words its refusal as the contract does", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
-            "m.malloy": `#(extract) into="credible.2024_orders" freshness.window="1h"
+            "m.malloy": `#(extract) into="credible._2024_orders" freshness.window="1h"
 query: a_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.2024_orders" freshness.window="1h"
+query: d_extract is pg.table('public.t') -> { select: * }
 
 #(extract) into="credible.orders-x" freshness.window="1h"
 query: b_extract is pg.table('public.t') -> { select: * }
@@ -303,11 +306,15 @@ query: c_extract is pg.table('public.t') -> { select: * }
 `,
          }),
       });
-      expect(scan.declarations.map((d) => d.target)).toEqual(["2024_orders"]);
+      expect(scan.declarations.map((d) => d.target)).toEqual(["_2024_orders"]);
       expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
          [
             "extract-into-invalid",
-            `#(extract) on b_extract: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"`,
+            `#(extract) on d_extract: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
+         ],
+         [
+            "extract-into-invalid",
+            `#(extract) on b_extract: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
          ],
          [
             "extract-invalid",

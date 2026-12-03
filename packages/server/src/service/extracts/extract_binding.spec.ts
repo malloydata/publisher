@@ -49,6 +49,7 @@ import {
    extractBinderOf,
    type ExtractEnvironment,
    type ExtractManifestEntry,
+   DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
@@ -352,6 +353,18 @@ describe("a package's extract-bound connection", () => {
       );
       expect(quoted.rows).toEqual([{ literal: address, name: "Acme" }]);
       expect(destinationLookups - before).toBe(2);
+      // An escape string's \' is no end of its literal; an alias spelled as
+      // the address is no table path, and keeps its name.
+      const escaped = await bound.runSQL(
+         `SELECT E'\\'' AS q, E'${address}' AS e, name AS "${address}" FROM credible.extracts.${address}`,
+      );
+      expect(escaped.rows).toEqual([{ q: "'", e: address, [address]: "Acme" }]);
+      // Unqualified, it is never renamed, and so never read.
+      expect(
+         errorReason(
+            await failureOf(bound.runSQL(`SELECT name FROM ${address}`)),
+         ),
+      ).toBe("EXTRACT_SQL_REFUSED");
       // Its bound generation's columns now answer the schema, at its address.
       const { schemas } = await bound.fetchSchemaForTables({ k: "orders" }, {});
       expect(schemas.k.tablePath).toBe(`credible.extracts.${address}`);
@@ -432,8 +445,9 @@ describe("a package's extract-bound connection", () => {
          "SELECT * FROM duckdb_tables()",
          "SELECT * FROM ducklake_snapshots('credible')",
          "SELECT * FROM memory.main.x",
-         // Not a SELECT.
+         // Not a SELECT, or more than one statement.
          `DELETE FROM credible.extracts.${address}`,
+         `SELECT 1 AS one; SELECT name FROM credible.extracts.${address}`,
       ]) {
          const error = await failureOf(bound.runSQL(sql));
          expect([sql, errorReason(error)]).toEqual([
@@ -562,7 +576,7 @@ query: o_extract is pg.table('main.src_orders') -> { select: id }
       );
       const error = await failureOf(binder.scan());
       expect(String((error as Error).message)).toContain(
-         `m.malloy:2: [extract-into-invalid] #(extract) on o_extract: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"`,
+         `m.malloy:2: [extract-into-invalid] #(extract) on o_extract: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
       );
    });
 
@@ -773,6 +787,12 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, generation: 0 } },
          { ...good, storageDestinationName: "elsewhere" },
          { ...good, storageDestinationName: undefined },
+         { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
+         // A dataAsOf that is not ISO 8601, or is ahead of this server's
+         // clock by more than the skew, would switch freshness.max off.
+         { ...good, dataAsOf: "12345" },
+         { ...good, dataAsOf: "2026-12-02" },
+         { ...good, dataAsOf: new Date(Date.now() + 3_600_000).toISOString() },
       ]) {
          manifest.splice(0, manifest.length, bad);
          expect([bad, await reason()]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
@@ -786,6 +806,54 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          extract: { ...good.extract, target: "CREDIBLE.Mismatch" },
       });
       expect(await reason()).toBeUndefined();
+      // Ahead of this server's clock within the skew, it binds.
+      manifest.splice(0, manifest.length, {
+         ...good,
+         dataAsOf: new Date(
+            Date.now() + DATA_AS_OF_SKEW_MS - 60_000,
+         ).toISOString(),
+      });
+      expect(await reason()).toBeUndefined();
+   });
+
+   it("names no generation or address in the destination's own error, as when a generation is dropped between the check and the run", async () => {
+      const { manifest, address, bound } = await setUp("dropped");
+      manifest.push(entryOf("credible.dropped", address, 1));
+      const previous = destinations;
+      const dropping = new MalloyConfig({ connections: {} });
+      dropping.wrapConnections(() => ({
+         lookupConnection: async () =>
+            ({
+               ...destination,
+               runSQL: async (sql: string, options?: unknown) => {
+                  // The renamed statement: the writer drops its table first.
+                  if (
+                     sql.includes(`${address}__g1`) &&
+                     sql.startsWith("SELECT id")
+                  ) {
+                     await lakeSQL(
+                        `DROP TABLE credible.extracts.${address}__g1`,
+                     );
+                  }
+                  return destination.runSQL(sql, options as never);
+               },
+               canStream: () => false,
+               fetchSchemaForTables:
+                  destination.fetchSchemaForTables.bind(destination),
+            }) as unknown as Connection,
+      }));
+      destinations = dropping;
+      try {
+         const error = await failureOf(
+            bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+         );
+         expect(error).toBeInstanceOf(Error);
+         const text = `${(error as Error).message}\n${(error as Error).stack ?? ""}`;
+         expect(text).toContain("credible.dropped");
+         expect(/__x[0-9a-f]{16}|__g[0-9]/.test(text)).toBe(false);
+      } finally {
+         destinations = previous;
+      }
    });
 });
 

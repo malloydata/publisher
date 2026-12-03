@@ -182,6 +182,40 @@ describe("the same-catalog move in a package that declares extracts", () => {
       ).toBeUndefined();
    });
 
+   it("denies every table of main when the package's declarations cannot be read at all", async () => {
+      const config = new MalloyConfig({ connections: {} });
+      new ExtractBinder(
+         {
+            packageName: "unreadable",
+            get packagePath(): string {
+               throw new Error("the package cannot be read");
+            },
+         },
+         {
+            environmentName: "e",
+            destinations: () => [],
+            destinationConfig: () => config,
+         },
+         async () => {
+            throw new Error("the denial reads no connection");
+         },
+      ).register(config);
+      const { wrapped } = ports(config);
+      expect(
+         await wrapped.managedTablePathRefusal(
+            "customers",
+            "credible",
+            new Set(["main"]),
+         ),
+      ).toContain("cannot be read");
+      expect(
+         await wrapped.sameCatalogTablesReadable(config, {
+            connection: "credible",
+            tables: [["credible", "main", "customers"]],
+         }),
+      ).toBe(false);
+   });
+
    it("leaves a package with no binder as it was", async () => {
       const bare = new MalloyConfig({ connections: {} });
       const { wrapped } = ports(bare);
