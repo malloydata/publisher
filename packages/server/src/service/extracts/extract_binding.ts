@@ -104,6 +104,7 @@ import {
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
+import { pinSnapshots, taggedSnapshots } from "./extract_snapshots";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -167,12 +168,26 @@ interface BoundTarget {
 }
 
 /** The generation a statement reads in place of a target's address. */
-interface ServedGeneration {
+export interface ServedGeneration {
    generation: number;
-   /** `<address>__g<generation>`, lower case, in the destination's schema. */
+   /**
+    * The table it is read from, lower case, in the destination's schema:
+    * `<address>__g<generation>` for a full generation, its base's
+    * `<address>__g<base>` for an incremental one.
+    */
    table: string;
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
+   /**
+    * The DuckLake snapshot the generation is read at: an incremental
+    * generation's `extract.snapshot`, or the snapshot a full generation's
+    * build committed (found by its tag, extract_snapshots.ts). A table
+    * holds every later incremental generation's rows too, so a generation
+    * is read `AT (VERSION => <snapshot>)`. Absent for a full generation
+    * whose build left no tag (a table a host wrote itself): read as it
+    * stands.
+    */
+   snapshot?: number;
 }
 
 /**
@@ -314,7 +329,17 @@ export interface ExtractManifestEntry {
    physicalTableName?: string;
    storageDestinationName?: string;
    dataAsOf?: string;
-   extract?: { target?: string; address?: string; generation?: number };
+   extract?: {
+      target?: string;
+      address?: string;
+      generation?: number;
+      /** The DuckLake snapshot holding an incremental generation. */
+      snapshot?: number;
+      /** The high-water mark an incremental extract reached. */
+      watermark?: string;
+      /** For a chained extract, each upstream generation it read. */
+      upstreams?: { target?: string; generation?: number }[];
+   };
 }
 
 /**
@@ -360,11 +385,35 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   const table = `${target.address}__g${generation}`;
-   if (entry.physicalTableName !== table) {
+   // An incremental generation is its base's table at a snapshot: the table
+   // is an earlier generation's, and only the snapshot tells the two apart
+   // (docs/extracts.md, "Incremental extracts").
+   const snapshot = entry.extract?.snapshot;
+   if (
+      snapshot !== undefined &&
+      (typeof snapshot !== "number" ||
+         !Number.isSafeInteger(snapshot) ||
+         snapshot < 0)
+   ) {
       return {
-         problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
+         problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
       };
+   }
+   let table = `${target.address}__g${generation}`;
+   if (snapshot === undefined) {
+      if (entry.physicalTableName !== table) {
+         return {
+            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
+         };
+      }
+   } else {
+      const base = generationOfTable(entry.physicalTableName, target.address);
+      if (base === undefined || base >= generation) {
+         return {
+            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<base> for a base generation before ${generation}, as an incremental generation's snapshot needs`,
+         };
+      }
+      table = `${target.address}__g${base}`;
    }
    if (
       (entry.storageDestinationName ?? "").toLowerCase() !==
@@ -389,7 +438,28 @@ export function generationOf(
          problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
       };
    }
-   return { generation, table, dataAsOf: entry.dataAsOf };
+   return {
+      generation,
+      table,
+      dataAsOf: entry.dataAsOf,
+      ...(snapshot !== undefined ? { snapshot } : {}),
+   };
+}
+
+/**
+ * The generation `table` is a table of (`<address>__g<n>`, lower case, no
+ * leading zero), or undefined when it is not one of `address`'s.
+ */
+export function generationOfTable(
+   table: string | undefined,
+   address: string,
+): number | undefined {
+   const prefix = `${address}__g`;
+   if (typeof table !== "string" || !table.startsWith(prefix)) return undefined;
+   const digits = table.slice(prefix.length);
+   if (!/^[1-9][0-9]*$/.test(digits)) return undefined;
+   const n = Number(digits);
+   return Number.isSafeInteger(n) ? n : undefined;
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -533,6 +603,11 @@ export class ExtractBoundConnection implements Connection {
     * newer one this replica has not found yet keeps it serving.
     */
    private readonly lastServed = new Map<string, ServedGeneration>();
+   /**
+    * The snapshot each full generation's build tagged, by
+    * `<address>__g<generation>`; null when it has none.
+    */
+   private readonly fullSnapshots = new Map<string, number | null>();
    /** The last problem logged for each address, so a problem logs once. */
    private readonly problemLogged = new Map<string, string>();
    /** Predictions in flight or made, by address. */
@@ -935,7 +1010,16 @@ export class ExtractBoundConnection implements Connection {
          }
          renames.set(target.address, state.served.table);
       }
-      const renamed = renameIdentifiers(sql, renames);
+      // Each generation read at its snapshot: its table holds every later
+      // generation built on it too (extract_snapshots.ts).
+      const pins = new Map<string, number>();
+      for (const target of named) {
+         const state = states.get(target.address)!;
+         if (state.state === "bound" && state.served.snapshot !== undefined) {
+            pins.set(state.served.table, state.served.snapshot);
+         }
+      }
+      const renamed = pinSnapshots(renameIdentifiers(sql, renames), pins);
       const scope = this.scope(new Set(renames.values()))!;
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
@@ -1015,13 +1099,38 @@ export class ExtractBoundConnection implements Connection {
          ]),
          destination,
       );
+      // An incremental generation is held only while its snapshot is: an
+      // expired one reads nothing, and is never read as the table's head.
+      const snapshots = await this.snapshotsHeld(
+         wanted.flatMap((w) =>
+            [w.named, w.last].flatMap((g) =>
+               g?.snapshot !== undefined ? [g.snapshot] : [],
+            ),
+         ),
+         destination,
+      );
       const holds = (g: ServedGeneration | undefined) =>
-         g !== undefined && facts.get(g.table)?.baseTable === true;
-      for (const { target, named, last } of wanted) {
-         if (holds(named)) {
+         g !== undefined &&
+         facts.get(g.table)?.baseTable === true &&
+         (g.snapshot === undefined || snapshots.has(g.snapshot));
+      // Decided before a full generation is pinned to its tagged snapshot,
+      // which the catalog held when the tag was read.
+      const held = wanted.map((w) => ({
+         ...w,
+         namedHeld: holds(w.named),
+         lastHeld: holds(w.last),
+      }));
+      await this.pinFullGenerations(
+         held.flatMap(({ target, named, namedHeld }) =>
+            namedHeld ? [{ address: target.address, served: named! }] : [],
+         ),
+         destination,
+      );
+      for (const { target, named, last, namedHeld, lastHeld } of held) {
+         if (namedHeld) {
             this.lastServed.set(target.address, named!);
             states.set(target.address, { state: "bound", served: named! });
-         } else if (holds(last)) {
+         } else if (lastHeld) {
             this.logProblem(
                target,
                `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
@@ -1039,6 +1148,76 @@ export class ExtractBoundConnection implements Connection {
          }
       }
       return states;
+   }
+
+   /** Which of `ids` the destination's catalog still holds as snapshots. */
+   private async snapshotsHeld(
+      ids: readonly number[],
+      destination: Connection,
+   ): Promise<ReadonlySet<number>> {
+      if (ids.length === 0) return new Set();
+      const d = this.args.destination!;
+      const rows = (
+         await runInternalSQL(
+            destination,
+            `SELECT snapshot_id FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${[...new Set(ids)].join(", ")})`,
+         )
+      ).rows as { snapshot_id?: unknown }[];
+      return new Set(rows.map((r) => Number(r.snapshot_id)));
+   }
+
+   /**
+    * Set each full generation's snapshot (in `served`, in place) to the one
+    * its build tagged, when it has one: a later incremental generation
+    * commits onto the same table, so the table as it stands holds rows the
+    * full generation never did. A table with no tag (a host wrote it
+    * itself) is read as it stands. A generation's snapshot never changes,
+    * so each is looked up once per binding, found or not.
+    */
+   private async pinFullGenerations(
+      generations: readonly { address: string; served: ServedGeneration }[],
+      destination: Connection,
+   ): Promise<void> {
+      const unknown = generations.filter(
+         ({ address, served }) =>
+            served.snapshot === undefined &&
+            !this.fullSnapshots.has(`${address}__g${served.generation}`),
+      );
+      if (unknown.length > 0) {
+         const d = this.args.destination!;
+         const found = await taggedSnapshots(
+            async (sql) =>
+               (await runInternalSQL(destination, sql)).rows as Record<
+                  string,
+                  unknown
+               >[],
+            d.name,
+            [...new Set(unknown.map((g) => g.address))],
+         ).catch(() => undefined);
+         // A catalog that cannot be read now is asked again next time.
+         if (found) {
+            for (const { address, served } of unknown) {
+               const tagged = found.find(
+                  (t) =>
+                     t.address === address &&
+                     t.generation === served.generation,
+               );
+               this.fullSnapshots.set(
+                  `${address}__g${served.generation}`,
+                  tagged?.snapshot ?? null,
+               );
+            }
+         }
+      }
+      for (const { address, served } of generations) {
+         if (served.snapshot !== undefined) continue;
+         const snapshot = this.fullSnapshots.get(
+            `${address}__g${served.generation}`,
+         );
+         if (snapshot !== undefined && snapshot !== null) {
+            served.snapshot = snapshot;
+         }
+      }
    }
 
    /**

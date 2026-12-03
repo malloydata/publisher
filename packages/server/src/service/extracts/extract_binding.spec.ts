@@ -51,6 +51,7 @@ import {
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
+import { tagCommitSql, taggedSnapshots } from "./extract_snapshots";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
@@ -854,6 +855,129 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       } finally {
          destinations = previous;
       }
+   });
+});
+
+describe("an extract's generations as snapshots", () => {
+   const setUp = async (name: string) => {
+      const binder = binderFor(
+         name,
+         writePackage(name, {
+            "a.malloy": `#(extract) into="credible.${name}" freshness.window="1h"
+query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
+`,
+         }),
+      );
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const address = [...bound.addresses][0];
+      const table = `credible.extracts.${address}__g1`;
+      // Generation 1, full, then 2 and 3, each a delta committed on 1's
+      // table, every one tagged as its build tags it.
+      const commit = async (generation: number, body: string[]) => {
+         await lakeSQL("BEGIN TRANSACTION");
+         for (const sql of body) await lakeSQL(sql);
+         await lakeSQL(tagCommitSql("credible", address, generation));
+         await lakeSQL("COMMIT");
+      };
+      await commit(1, [`CREATE TABLE ${table} AS SELECT 1::INTEGER AS id`]);
+      await commit(2, [`INSERT INTO ${table} VALUES (2)`]);
+      await commit(3, [`INSERT INTO ${table} VALUES (3)`]);
+      const snapshotOf = async (generation: number) =>
+         (
+            await taggedSnapshots(
+               async (sql) => (await lakeSQL(sql)) as Record<string, unknown>[],
+               "credible",
+               [address],
+            )
+         ).find((t) => t.generation === generation)!.snapshot;
+      const ids = async () =>
+         (
+            await bound.runSQL(
+               `SELECT list(o.id ORDER BY o.id) AS ids FROM credible.extracts.${address} AS o`,
+            )
+         ).rows[0]?.ids;
+      return { manifest, address, snapshotOf, ids, bound };
+   };
+
+   it("reads an incremental generation at its snapshot, on its base's table", async () => {
+      const { manifest, address, snapshotOf, ids } = await setUp("incr");
+      manifest.push({
+         ...entryOf("credible.incr", address, 2),
+         physicalTableName: `${address}__g1`,
+         extract: {
+            target: "credible.incr",
+            address,
+            generation: 2,
+            snapshot: await snapshotOf(2),
+         },
+      });
+      expect(await ids()).toEqual([1, 2]);
+   });
+
+   it("reads a full generation at the snapshot its build tagged, never the rows a later generation committed on its table", async () => {
+      const { manifest, address, ids } = await setUp("rollback");
+      manifest.push(entryOf("credible.rollback", address, 1));
+      expect(await ids()).toEqual([1]);
+   });
+
+   it("binds nothing for an incremental entry whose table is not an earlier generation's, or whose snapshot is not an id", async () => {
+      const { manifest, address, snapshotOf, bound } = await setUp("badincr");
+      const snapshot = await snapshotOf(2);
+      const good = {
+         ...entryOf("credible.badincr", address, 2),
+         physicalTableName: `${address}__g1`,
+         extract: {
+            target: "credible.badincr",
+            address,
+            generation: 2,
+            snapshot,
+         },
+      };
+      for (const bad of [
+         { ...good, physicalTableName: `${address}__g2` },
+         { ...good, physicalTableName: `${address}__g3` },
+         { ...good, physicalTableName: `${address}__g01` },
+         { ...good, extract: { ...good.extract, snapshot: -1 } },
+         { ...good, extract: { ...good.extract, snapshot: 1.5 } },
+      ]) {
+         manifest.splice(0, manifest.length, bad);
+         expect([
+            bad,
+            errorReason(
+               await failureOf(
+                  bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+               ),
+            ),
+         ]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
+      }
+      manifest.splice(0, manifest.length, good);
+      expect(
+         errorReason(
+            await failureOf(
+               bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+            ),
+         ),
+      ).toBeUndefined();
+   });
+
+   it("answers EXTRACT_NOT_BUILT, naming no snapshot, when the snapshot it names was expired", async () => {
+      const { manifest, address, bound } = await setUp("expiredsnap");
+      manifest.push({
+         ...entryOf("credible.expiredsnap", address, 2),
+         physicalTableName: `${address}__g1`,
+         extract: {
+            target: "credible.expiredsnap",
+            address,
+            generation: 2,
+            snapshot: 999_999,
+         },
+      });
+      const error = await failureOf(
+         bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_NOT_BUILT");
+      expect(String((error as Error).message)).not.toMatch(/__g[0-9]|__x/);
    });
 });
 
