@@ -178,12 +178,13 @@ def config(run: Path) -> dict[str, Any]:
 COMPARABLE = ("datasetVersion", "datasetSha", "judgeVersion", "rubricSha",
               "answererModel", "judgeModel", "answererManifest",
               "retrievalMode", "retrievalModel", "retrievalJudgeModel",
-              "engine", "modelGitSha", "targetVersion")
+              "target", "modelGitSha", "targetVersion")
 
 # The retriever's own pins, besides `retrievalMode`: the embedding model and
-# width, the retrieval judge's model, and the engine. A pair that differs in
+# width, the retrieval judge's model, and the target (which retrieval engine
+# answered: this repo's Publisher, or the hosted one). A pair that differs in
 # any of them searched differently, so `retrieval_pins_gate` refuses it.
-RETRIEVAL_PINS = ("retrievalModel", "retrievalJudgeModel", "engine")
+RETRIEVAL_PINS = ("retrievalModel", "retrievalJudgeModel", "target")
 
 
 def completeness_note(ca: dict, cb: dict, la: str, lb: str,
@@ -300,11 +301,11 @@ def retrieval_gate(ca: dict, cb: dict, la: str, lb: str,
 
 def retrieval_pins_gate(ca: dict, cb: dict, la: str, lb: str,
                         allow: bool) -> int:
-    """Refuse a pair whose retrievers differ in a model or the engine.
+    """Refuse a pair whose retrievers differ in a model or the target.
 
     Two arms with the same `retrievalMode` can still have searched with a
     different embedding model or width, a different retrieval judge, or a
-    different engine (this repo's Publisher against the hosted one). Any of
+    different target (this repo's Publisher against the hosted engine). Any of
     those moves what get_context returns, so the flips would read as a model
     change. A pin one run does not record (a run written before the harness
     recorded it) is reported and allowed, as `retrieval_gate` does for the

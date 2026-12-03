@@ -362,10 +362,18 @@ class RetrievalGate(unittest.TestCase):
     def test_a_withheld_key_stops_at_once(self):
         # `lexical` with a reason: the Publisher's credential file has no key
         # for now. Waiting here cannot give it one.
-        ready, said = self.gate([("lexical", "turn-ended")])
+        ready, said = self.gate([("lexical", "credential-withheld")])
         self.assertFalse(ready)
         self.assertIn("no embedding key for now", said)
-        self.assertIn("'turn-ended'", said)
+        self.assertIn("'credential-withheld'", said)
+
+    def test_a_failed_rebuild_stops_at_once(self):
+        # `lexical`, `provider-error`: a key arrived and building the vectors
+        # failed. The server tries again after a cool-down; the gate does not
+        # wait on a provider that is failing.
+        ready, said = self.gate([("lexical", "provider-error")])
+        self.assertFalse(ready)
+        self.assertIn("building them with its new embedding key failed", said)
 
     def test_no_credential_says_the_publisher_has_no_key(self):
         ready, said = self.gate([("error", "no-credential")])
@@ -512,16 +520,16 @@ class RetrievalOf(unittest.TestCase):
 
     def test_lexical_carries_its_reason(self):
         self.assertEqual(rb.retrieval_of(
-            {"retrieval": "lexical", "retrieval_reason": "turn-ended"}),
-            ("lexical", "turn-ended"))
+            {"retrieval": "lexical", "retrieval_reason": "credential-withheld"}),
+            ("lexical", "credential-withheld"))
 
     def test_lexical_while_vectors_build_reads_as_indexing(self):
         self.assertEqual(rb.retrieval_of({
-            "retrieval": "lexical", "retrieval_reason": "indexing",
+            "retrieval": "lexical", "retrieval_reason": "vectors-rebuilding",
             "retrieval_progress": {"embedded": 4, "total": 10}}),
             ("indexing", "4/10"))
         self.assertEqual(rb.retrieval_of(
-            {"retrieval": "lexical", "retrieval_reason": "indexing"}),
+            {"retrieval": "lexical", "retrieval_reason": "vectors-rebuilding"}),
             ("indexing", None))
 
 

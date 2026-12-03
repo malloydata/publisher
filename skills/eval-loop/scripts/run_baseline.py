@@ -898,7 +898,17 @@ ERROR_ADVICE = {
 
 
 def withheld_key_message(reason: str | None) -> str:
-    """The stop message for a lexical result that says why: no key for now."""
+    """The stop message for a lexical result that says why it is lexical.
+
+    `credential-withheld`: the credential file says there is no key for now.
+    `provider-error`: a key arrived, building the vectors with it failed, and
+    the build waits to be tried again. Either way every search would be
+    lexical until the operator acts, so the gate stops rather than waits.
+    """
+    if reason == "provider-error":
+        return ("the Publisher's index has no vectors: building them with its "
+                "new embedding key failed (retrieval_reason 'provider-error'). "
+                "Read the Publisher log, fix the provider, and re-run")
     return (f"the Publisher has no embedding key for now (retrieval_reason "
             f"{reason!r}), so every search would be lexical. Re-run once its "
             f"credential file holds a key")
@@ -1050,8 +1060,8 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     "error", or None when the field is absent (no embedding provider).
     Detail depends on the mode: for "indexing" the progress as
     "embedded/total"; for "error" the `retrieval_reason`; otherwise None.
-    A "lexical" answer whose reason is "indexing" (a key arrived and the
-    vectors are being built behind the index that answered) reads as
+    A "lexical" answer whose reason is "vectors-rebuilding" (a key arrived
+    and the vectors are being built behind the index that answered) reads as
     "indexing", so the gate waits for it.
 
     Split from `retrieval_probe` so a payload that arrived through the CLI
@@ -1060,7 +1070,8 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     if not isinstance(payload, dict):
         return None, "get_context returned no object"
     mode = payload.get("retrieval")
-    if mode == "lexical" and payload.get("retrieval_reason") == "indexing":
+    if (mode == "lexical"
+            and payload.get("retrieval_reason") == "vectors-rebuilding"):
         mode = "indexing"
     if mode == "indexing":
         prog = payload.get("retrieval_progress")
@@ -3983,9 +3994,6 @@ def main(argv: list[str] | None = None) -> int:
         targetVersion=a.target_version,
         scope=a.scope if a.target == "platform" else None,
         answererModel=a.model, judgeModel=a.judge_model,
-        # Which retrieval engine answered: this repo's Publisher, or the
-        # hosted one. Two arms on different engines are two retrievers.
-        engine="publisher-local" if a.target == "local" else "hosted",
         effort=a.effort, phase=a.phase,
         # The answerer's cap, pinned with the rest. `eval-loop` step 6 says to
         # freeze the call budget for the whole arm and this is it; until now it

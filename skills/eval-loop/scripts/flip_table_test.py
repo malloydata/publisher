@@ -109,7 +109,7 @@ class Gate(unittest.TestCase):
 
 class RetrievalPinsGate(unittest.TestCase):
     PINS = {"retrievalModel": "e@512", "retrievalJudgeModel": "openai/m",
-            "engine": "publisher-local"}
+            "target": "local"}
 
     def gate(self, a, b, allow=False):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -121,7 +121,7 @@ class RetrievalPinsGate(unittest.TestCase):
     def test_a_difference_in_any_pin_is_refused(self):
         for key, other in (("retrievalModel", "e@256"),
                            ("retrievalJudgeModel", "off"),
-                           ("engine", "hosted")):
+                           ("target", "platform")):
             with self.subTest(key=key):
                 self.assertEqual(
                     self.gate(self.PINS, {**self.PINS, key: other}), 2)
@@ -135,7 +135,7 @@ class RetrievalPinsGate(unittest.TestCase):
 
     def test_override_reports_instead_of_failing(self):
         self.assertEqual(
-            self.gate(self.PINS, {**self.PINS, "engine": "hosted"}, True), 0)
+            self.gate(self.PINS, {**self.PINS, "target": "platform"}, True), 0)
 
 
 class Main(unittest.TestCase):
@@ -168,9 +168,9 @@ class Main(unittest.TestCase):
     def test_a_retrieval_model_mismatch_exits_two(self):
         s = {"q1": "match"}
         a = write_run(self.tmp, "m-1", s, retrievalModel="e@512",
-                      retrievalJudgeModel="off", engine="publisher-local")
+                      retrievalJudgeModel="off")
         b = write_run(self.tmp, "m-2", s, retrievalModel="e@256",
-                      retrievalJudgeModel="off", engine="publisher-local")
+                      retrievalJudgeModel="off")
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 2)
 
     def test_case_set_mismatch_still_exits_one(self):

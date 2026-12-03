@@ -116,7 +116,7 @@ python3 scripts/flip_table.py --a runs/aa-1 --b runs/aa-2 --calibration   >> <se
 Each block names the flip count and the pins the number is a property of:
 `datasetVersion`, `datasetSha`, `judgeVersion`, `rubricSha`, `answererModel`,
 `judgeModel`, `answererManifest`, `retrievalMode`, `retrievalModel`,
-`retrievalJudgeModel`, `engine`. A band is quotable only for a
+`retrievalJudgeModel`, `target`. A band is quotable only for a
 run whose pins all match a block. That is not bookkeeping. A band measured with
 a bare-model answerer says nothing about a skills-loaded one, and a band
 measured under semantic retrieval says nothing about a lexical run, so a block
@@ -146,9 +146,9 @@ re-run the arm.
 `flip_table.py` refuses a pair whose arms disagree, or where either is
 `mixed`, unless `--allow-retrieval-mismatch` says to report anyway. It also
 refuses a pair that differs in `retrievalModel` (the embedding model and width
-`get_context` reported), `retrievalJudgeModel` (its judge) or `engine`
-(`publisher-local` or `hosted`): the same mode with another model is another
-retriever.
+`get_context` reported), `retrievalJudgeModel` (its judge) or `target`
+(`local`, `local-proxied` or `platform`): the same mode with another model is
+another retriever.
 Two lexical arms are a valid pair; the band they produce is a band for lexical
 retrieval and for nothing else, and the block records that.
 
