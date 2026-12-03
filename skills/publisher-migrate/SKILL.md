@@ -46,13 +46,20 @@ Find the Publisher version the files in scope pin, with file and line:
 
 The target is the version the invocation names; with none, ask. A target at or below the current version: say there is nothing to migrate.
 
-[`releases.md`](releases.md) lists only releases with breaking changes, so a target with no section of its own is normal. Say once, in the report, which release the newest section is, and that `npx -y @malloy-publisher/skills@latest install` updates the skill if the target came out after this copy was installed.
+If the target came out after this copy of the skill was installed, its checks may not cover it: say so once in the report, and that `npx -y @malloy-publisher/skills@latest install` updates the skill.
 
 Compare versions as semver, ignoring pre-release and build suffixes.
 
 ## Step 2: what is breaking
 
-From [`releases.md`](releases.md), take every section above the current version and at or below the target. An **Unreleased** section counts as the release after the newest numbered section. Each entry is one breaking change, with the check that covers it, or where it shows if no file does. For releases older than the first section, point the user to the release notes.
+Read the [release notes](https://github.com/malloydata/publisher/blob/main/RELEASE_NOTES.md) (`RELEASE_NOTES.md` at the repository root; fetch it from GitHub when there is no clone). Take every section whose version is above the current version and at or below the target, newest last. Every section headed `## [Unreleased]` counts as the release after the newest numbered one.
+
+Of those, the breaking changes are:
+
+- every section whose heading marks it breaking, in any of the spellings the file uses: `(BREAKING)` or `(BREAKING for …)` after the dash or at the end of the heading, or `breaking:` / `BREAKING:` after the dash. A release's "upgrading from …: the checklist" section summarizes the others; use it to check you missed none;
+- any change a section's text marks breaking without its heading saying so, such as `[cli, breaking for scripts]`.
+
+Each is one line of the report. A check under **Checks** covers it when the check's `since` is that release and its title names the change; otherwise say where the change shows (which files, clients or answers), from the section's own "Who is affected" and "What to do".
 
 ## Step 3: what applies here
 

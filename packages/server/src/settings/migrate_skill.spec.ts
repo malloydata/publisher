@@ -3,7 +3,7 @@
 
 /**
  * The publisher-migrate skill (skills/publisher-migrate) against what it describes:
- * its settings tables against the registry, its release map against the
+ * its settings tables against the registry, each check's `since` against the
  * breaking sections of RELEASE_NOTES.md, and every check it names against a
  * file under migrations/. Each check is one file there.
  */
@@ -29,18 +29,6 @@ const MIGRATIONS_DIR = path.join(SKILL_DIR, "migrations");
 const read = (file: string) =>
    fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
 
-/** The release the skill's map starts at; older breaking releases predate it. */
-const FIRST_MAPPED = "0.15.0";
-
-function compare(a: string, b: string): number {
-   const pa = a.split(".").map(Number);
-   const pb = b.split(".").map(Number);
-   for (let i = 0; i < 3; i++) {
-      if (pa[i] !== pb[i]) return pa[i]! - pb[i]!;
-   }
-   return 0;
-}
-
 /**
  * A breaking section's heading, in every spelling RELEASE_NOTES.md has used:
  * `— (BREAKING) …`, `— (BREAKING for generated clients) …`, `— … (BREAKING)`
@@ -55,57 +43,10 @@ function breakingHeadings(notes: string): string[] {
    return [...notes.matchAll(BREAKING_HEADING)].map((match) => match[1]!);
 }
 
-/**
- * How many breaking sections each version has, leaving out the "upgrading
- * from …: the checklist" sections, which summarize the others.
- */
-function breakingSectionCounts(notes: string): Map<string, number> {
-   const counts = new Map<string, number>();
-   for (const match of notes.matchAll(BREAKING_HEADING)) {
-      if (/: the checklist$/.test(match[0])) continue;
-      counts.set(match[1]!, (counts.get(match[1]!) ?? 0) + 1);
-   }
-   return counts;
-}
-
-/** How many change rows each section of releases.md has. */
-function mappedRowCounts(map: string): Map<string, number> {
-   const counts = new Map<string, number>();
-   for (const section of map.split(/^(?=## )/m)) {
-      const heading = /^## (\d+\.\d+\.\d+|Unreleased)$/m.exec(section);
-      if (!heading) continue;
-      const rows = section
-         .split("\n")
-         .filter((line) => line.startsWith("| "))
-         .filter(
-            (line) =>
-               !line.startsWith("| Change |") && !line.startsWith("| --- |"),
-         );
-      counts.set(heading[1]!, rows.length);
-   }
-   return counts;
-}
-
-/** The released versions RELEASE_NOTES.md marks breaking, from FIRST_MAPPED on. */
-function breakingReleases(): string[] {
-   const notes = read(path.join(REPO, "RELEASE_NOTES.md"));
-   const versions = new Set(
-      breakingHeadings(notes).filter((v) => /^\d+\.\d+\.\d+$/.test(v)),
-   );
-   return [...versions]
-      .filter((v) => compare(v, FIRST_MAPPED) >= 0)
-      .sort(compare);
-}
-
-/** The versions releases.md has a section for, and whether it has `## Unreleased`. */
-function mappedReleases(): { versions: string[]; unreleased: boolean } {
-   const map = read(path.join(SKILL_DIR, "releases.md"));
-   return {
-      versions: [...map.matchAll(/^## (\d+\.\d+\.\d+)$/gm)]
-         .map((match) => match[1]!)
-         .sort(compare),
-      unreleased: /^## Unreleased$/m.test(map),
-   };
+/** The versions a check's `since` row names, and `unreleased` when it says so. */
+function sinceVersions(check: string): string[] {
+   const row = /^\| since \| (.*) \|$/m.exec(check)?.[1] ?? "";
+   return [...row.matchAll(/\d+\.\d+\.\d+|unreleased/g)].map((m) => m[0]);
 }
 
 /** A generated table's row for one key. */
@@ -166,69 +107,40 @@ describe("the publisher-migrate skill", () => {
       ]);
    });
 
-   it("maps every breaking release in RELEASE_NOTES.md, and no other", () => {
-      const released = breakingReleases();
-      const { versions, unreleased } = mappedReleases();
-      expect(released.length).toBeGreaterThan(0);
-      expect(versions.filter((v) => !released.includes(v))).toEqual([]);
-      const newest = versions.at(-1)!;
-      const unmapped = released.filter((v) => !versions.includes(v));
-      // A release older than the newest section is a gap in the map.
-      expect(unmapped.filter((v) => compare(v, newest) < 0)).toEqual([]);
-      // A newer one is the release that stamped `## Unreleased`, until that
-      // section is renamed to its version; one release's grace, no more.
-      expect(
-         unmapped.filter((v) => compare(v, newest) > 0).length,
-      ).toBeLessThanOrEqual(unreleased ? 1 : 0);
-   });
-
-   it("gives each breaking section of RELEASE_NOTES.md at least one row in releases.md", () => {
-      const notes = read(path.join(REPO, "RELEASE_NOTES.md"));
-      const rows = mappedRowCounts(read(path.join(SKILL_DIR, "releases.md")));
-      // A positive control, so the count cannot pass by reading nothing.
-      expect(
-         mappedRowCounts(
-            "## 0.1.0\n\n| Change | Check | Shows in |\n| --- | --- | --- |\n| a | none | b |\n| c | none | d |\n",
-         ).get("0.1.0"),
-      ).toBe(2);
-      const short = [...breakingSectionCounts(notes)]
-         .filter(([version]) => rows.has(version))
-         .filter(([version, sections]) => rows.get(version)! < sections)
-         .map(
-            ([version, sections]) =>
-               `${version}: ${sections} breaking sections, ${rows.get(version)} rows`,
-         );
-      expect(short).toEqual([]);
-   });
-
-   it("has `## Unreleased` in releases.md while RELEASE_NOTES.md has an unreleased breaking section", () => {
-      const notes = read(path.join(REPO, "RELEASE_NOTES.md"));
-      if (breakingHeadings(notes).includes("Unreleased")) {
-         expect(mappedReleases().unreleased).toBe(true);
-      }
-   });
-
-   it("names only checks that exist, in releases.md and SKILL.md", () => {
-      const checks = new Set(checkFiles());
-      const map = read(path.join(SKILL_DIR, "releases.md"));
-      // The Check column, the second cell of a row: one id or a list of them.
-      const fromMap = [
-         ...map.matchAll(/^\| [^|]+ \| ((?:`[a-z0-9-]+`(?:, )?)+) \|/gm),
-      ].flatMap((match) =>
-         [...match[1]!.matchAll(/`([a-z0-9-]+)`/g)].map((id) => id[1]!),
+   it("gives every check a since that names a breaking release of RELEASE_NOTES.md", () => {
+      const breaking = new Set(
+         breakingHeadings(read(path.join(REPO, "RELEASE_NOTES.md"))),
       );
+      // A positive control, so the reading cannot pass by matching nothing.
+      expect(
+         sinceVersions(
+            "| since | 0.15.0 for `#(x)`; 0.18.7 for `#@ x`, then unreleased |",
+         ),
+      ).toEqual(["0.15.0", "0.18.7", "unreleased"]);
+      const wrong: string[] = [];
+      for (const id of checkFiles()) {
+         const versions = sinceVersions(
+            read(path.join(MIGRATIONS_DIR, `${id}.md`)),
+         );
+         if (versions.length === 0) wrong.push(`${id}: no since`);
+         for (const version of versions) {
+            const heading = version === "unreleased" ? "Unreleased" : version;
+            if (!breaking.has(heading)) wrong.push(`${id}: ${version}`);
+         }
+      }
+      expect(wrong).toEqual([]);
+   });
+
+   it("names only checks that exist in SKILL.md", () => {
+      const checks = new Set(checkFiles());
       const skill = read(path.join(SKILL_DIR, "SKILL.md"));
-      const fromSkill = [
+      const named = [
          ...skill.matchAll(
             /\[`([a-z0-9-]+)`\]\(migrations\/([a-z0-9-]+)\.md\)/g,
          ),
       ].flatMap((match) => [match[1]!, match[2]!]);
-      expect(fromMap.length).toBeGreaterThan(0);
-      expect(fromSkill.length).toBeGreaterThan(0);
-      const missing = [...new Set([...fromMap, ...fromSkill])].filter(
-         (id) => !checks.has(id),
-      );
-      expect(missing).toEqual([]);
+      expect(named.length).toBeGreaterThan(0);
+      expect(named.filter((id) => !checks.has(id))).toEqual([]);
    });
 
    it("lists every check in SKILL.md, and opens each with its id and since", () => {
@@ -237,7 +149,7 @@ describe("the publisher-migrate skill", () => {
          expect(skill).toContain(`[\`${id}\`](migrations/${id}.md)`);
          const text = read(path.join(MIGRATIONS_DIR, `${id}.md`));
          expect(text).toContain(`| id | \`${id}\` |`);
-         expect(text).toMatch(/^\| since \| \d+\.\d+\.\d+/m);
+         expect(text).toMatch(/^\| since \| (\d+\.\d+\.\d+|unreleased)/m);
          for (const section of ["## Detect", "## Fix", "## Verify"]) {
             expect(text).toContain(section);
          }

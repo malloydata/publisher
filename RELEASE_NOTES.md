@@ -25,7 +25,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[skills] A new skill, `publisher-migrate`, migrates a deployment's configuration and packages to a newer release.** Run `/publisher-migrate <version>` in the directory that holds them. It reads the Publisher version the directory pins (a `package.json`, an `npx` command, an image tag), or asks; lists every breaking change between that version and `<version>`; and offers to make the edits its checks cover, one check at a time, changing nothing until you agree. It never calls a running server, and reports settings by name, never by value.
 
-Using it is optional: each breaking change is still described in its own section of these notes, and can be migrated by hand from there. Its checks cover the settings renamed in 0.15.0 and retired in 0.18.7 and 0.18.8, `#(preaggregate)` and `#@ preaggregate` to `#(rollup)`, 0.18.8's package versions and `PATCH` refusal, and 0.18.9's skill sets and workflows; [`releases.md`](skills/publisher-migrate/releases.md) lists which breaking change each check covers.
+Using it is optional: each breaking change is still described in its own section of these notes, and can be migrated by hand from there. Its checks cover the settings renamed in 0.15.0 and retired in 0.18.7 and 0.18.8, `#(preaggregate)` and `#@ preaggregate` to `#(rollup)`, 0.18.8's package versions and `PATCH` refusal, and 0.18.9's skill sets and workflows. It reads the breaking changes from these notes, so a breaking change no check covers is still listed, with where it shows.
 
 Install it with `npx -y @malloy-publisher/skills@latest install`; Claude Code in a clone of this repository finds it through `.claude/skills/`.
 
