@@ -9,8 +9,11 @@
  * numeric with no fixed scale, or text whose equality changes once it
  * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
- * Postgres, BigQuery and Snowflake describe; any other origin is refused with
- * `extract-origin-unsupported`, and an origin that cannot describe the query
+ * Postgres, BigQuery and Snowflake describe here. Every connection type but
+ * MotherDuck is an extract origin (`docs/extracts.md`); one whose describe
+ * is not written yet is refused with `extract-origin-unsupported`, in the
+ * contract's words (`<conn> is a <dialect> connection, which an extract
+ * cannot read from`), and an origin that cannot describe the query
  * with `extract-origin-unreachable`, so an extract never falls back to
  * Malloy's own types.
  *
@@ -38,10 +41,8 @@ import {
    describePostgresColumns,
    type PgDescribeSession,
 } from "./postgres_describe";
-import {
-   describeSnowflakeColumns,
-   type SnowflakeDescribeSession,
-} from "./snowflake_describe";
+import { describeSnowflakeColumns } from "./snowflake_describe";
+import { withSnowflakeSession } from "./snowflake_session";
 
 export type {
    DescribedExtractColumn,
@@ -148,59 +149,6 @@ async function withPostgresSession<T>(
    } finally {
       await client.end().catch(() => undefined);
    }
-}
-
-/** The part of `@malloydata/db-snowflake`'s executor a describe uses. */
-interface SnowflakeExecutorPart {
-   pool_?: { use<T>(run: (conn: unknown) => Promise<T>): Promise<T> };
-   ensureSessionInitialized?: (
-      conn: unknown,
-      options: undefined,
-      timeoutMs: number,
-   ) => Promise<void>;
-   _execute?: (
-      sql: string,
-      conn: unknown,
-      options: undefined,
-      timeoutMs: number,
-      binds?: readonly string[],
-   ) => Promise<Record<string, unknown>[]>;
-}
-
-/**
- * One pooled session of `connection`'s own, with Malloy's session settings
- * (UTC, Sunday weeks, case-sensitive quoted identifiers: the executor sets
- * them on every session it hands out), every statement on that one session
- * and each cancelled past the describe's budget.
- */
-async function withSnowflakeSession<T>(
-   connection: Connection,
-   deadline: DescribeDeadline,
-   run: (session: SnowflakeDescribeSession) => Promise<T>,
-): Promise<T> {
-   const ex = (connection as unknown as { executor?: SnowflakeExecutorPart })
-      .executor;
-   const pool = ex?.pool_;
-   const init = ex?.ensureSessionInitialized;
-   const execute = ex?._execute;
-   if (
-      !ex ||
-      !pool ||
-      typeof init !== "function" ||
-      typeof execute !== "function"
-   ) {
-      throw new Error("the connection holds no Snowflake session pool");
-   }
-   return deadline.bound(
-      "the describe",
-      pool.use(async (conn) => {
-         await init.call(ex, conn, undefined, deadline.ms);
-         return run({
-            query: (sql, binds) =>
-               execute.call(ex, sql, conn, undefined, deadline.ms, binds),
-         });
-      }),
-   );
 }
 
 /**

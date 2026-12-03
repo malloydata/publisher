@@ -8,17 +8,26 @@
  * run/passthrough/snowflake.ts, on a session aligned with Malloy's live
  * settings by that module's `tagSnowflakeSession`).
  *
- * The passthrough's own conversion is not trusted to be exact; each column
- * is checked, and the build fails rather than store a rounded value:
+ * The passthrough's own conversion is not trusted to be exact:
  *
+ *  - **Timestamps travel as integers.** Each `TIMESTAMP_NTZ`, `_LTZ` and
+ *    `_TZ` column leaves the origin as its microseconds since the epoch
+ *    (`DATE_PART(EPOCH_MICROSECOND, ts)::NUMBER(18,0)`) and is rebuilt in
+ *    DuckDB (`make_timestamp(us)`, and `timezone('UTC', …)` for a stored
+ *    `TIMESTAMP WITH TIME ZONE`). That is exact over Snowflake's whole range,
+ *    years 1 to 9999, where the passthrough's nanosecond Arrow timestamps
+ *    cannot hold a year outside 1677 to 2262, and it needs no zone: an NTZ
+ *    is its wall clock, an LTZ and a TZ their instant. So an LTZ is stored as
+ *    its UTC wall clock, a plain `TIMESTAMP`, which Malloy types `timestamp`
+ *    as it types the origin; a TZ keeps the instant, not its offset (design
+ *    §7).
  *  - **What arrives.** Before reading rows, the build describes the
  *    passthrough (`DESCRIBE SELECT * FROM snowflake_query(…)`, a `LIMIT 0`)
- *    and {@link arrivedTypeProblems} compares each column with the type the
- *    origin's describe chose. A `NUMBER(p,s)` must arrive as a DECIMAL of
- *    the same scale or, at scale 0, an integer; a NUMBER read as a DOUBLE
- *    (the passthrough's lossy mode) refuses the build. A timestamp must
- *    arrive at microsecond precision or finer, and with a zone exactly when
- *    the origin's type has one.
+ *    and {@link arrivedTypeProblems} refuses any column the passthrough
+ *    delivers as a type that cannot hold every value the origin's type
+ *    can: a DECIMAL of another scale or fewer digits, an integer whose range
+ *    is short of `10^p - 1`, a NUMBER read as a DOUBLE, or a timestamp that
+ *    arrives as anything but its integer.
  *  - **Sub-microsecond digits.** Snowflake declares nanoseconds by default
  *    (`TIMESTAMP_NTZ(9)`), where DuckDB holds microseconds. The read adds
  *    one check column per such column, computed at the origin: the value's
@@ -32,17 +41,12 @@
  *    `EXTRACT_PRECISION_LOST`, not retryable, the finding as
  *    `extractFinding`). Previous generations keep serving, as for any failed
  *    build, and with none bound the extract stays `not_built`.
- *  - **`TIMESTAMP_LTZ`.** Malloy types it `timestamp`, so the copy holds its
- *    UTC wall clock as a plain `TIMESTAMP`: the origin converts it
- *    (`CONVERT_TIMEZONE('UTC', ts)::TIMESTAMP_NTZ(p)`), and it arrives
- *    naive, with no DuckDB session zone in the way.
- *  - **The cast.** {@link SnowflakeExtractRead.select} casts each column to
+ *  - **The cast.** {@link SnowflakeExtractRead.select} writes each column as
  *    its described DuckDB type and leaves the check columns out. Every cast
- *    it makes is exact once the two checks above pass.
+ *    it makes is exact once the checks above pass.
  *
- * A `TIMESTAMP_TZ`'s offset is not kept (design §7): the copy holds the
- * instant, a `TIMESTAMP WITH TIME ZONE`, which Malloy types `timestamptz` as
- * it types the origin.
+ * The extract query is closed on a line of its own, so a trailing `--`
+ * comment in it ends before the wrapper's `)`.
  */
 
 import {
@@ -85,7 +89,7 @@ function quoted(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;
 }
 
-/** The timestamp types Snowflake declares a precision for. */
+/** The timestamp types, which travel as integers. */
 const SNOWFLAKE_TIMESTAMPS = new Set([
    "TIMESTAMP_NTZ",
    "TIMESTAMP_LTZ",
@@ -93,12 +97,38 @@ const SNOWFLAKE_TIMESTAMPS = new Set([
    "DATETIME",
 ]);
 
+/** Whether `originType` is a Snowflake timestamp. */
+function isTimestamp(originType: string): boolean {
+   const base = parseSnowflakeType(originType)?.base;
+   return base !== undefined && SNOWFLAKE_TIMESTAMPS.has(base);
+}
+
 /** Whether `originType` is a timestamp whose values may hold digits past the microsecond. */
 export function finerThanMicroseconds(originType: string): boolean {
    const t = parseSnowflakeType(originType);
    if (!t || !SNOWFLAKE_TIMESTAMPS.has(t.base)) return false;
    const precision = t.args[0] === undefined ? 9 : Number(t.args[0]);
    return !(Number.isInteger(precision) && precision <= 6);
+}
+
+/** The format a value a check reports is written in: to the nanosecond, with its offset when it has one. */
+function valueFormat(originType: string): string {
+   const base = parseSnowflakeType(originType)?.base;
+   return base === "TIMESTAMP_LTZ" || base === "TIMESTAMP_TZ"
+      ? "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM"
+      : "YYYY-MM-DD HH24:MI:SS.FF9";
+}
+
+/** How a column is written into the store, from what the passthrough delivers. */
+function storedExpression(c: SnowflakeReadColumn): string {
+   const name = quoted(c.name);
+   if (isTimestamp(c.originType)) {
+      const ts = `make_timestamp(CAST(${name} AS BIGINT))`;
+      return c.duckdbType.toUpperCase() === "TIMESTAMP WITH TIME ZONE"
+         ? `timezone('UTC', ${ts})`
+         : ts;
+   }
+   return `CAST(${name} AS ${c.duckdbType})`;
 }
 
 /**
@@ -112,12 +142,9 @@ export function snowflakeExtractRead(
    const body = sql.replace(/[\s;]+$/, "");
    const taken = new Set(columns.map((c) => c.name));
    const checks: { check: string; column: string; originType: string }[] = [];
-   const ltz: { column: string; precision: number }[] = [];
+   const timestamps: string[] = [];
    for (const c of columns) {
-      const t = parseSnowflakeType(c.originType);
-      if (t?.base === "TIMESTAMP_LTZ") {
-         ltz.push({ column: c.name, precision: precisionOf(t.args[0]) });
-      }
+      if (isTimestamp(c.originType)) timestamps.push(c.name);
       if (!finerThanMicroseconds(c.originType)) continue;
       let check = `__extract_sub_us_${checks.length}`;
       while (taken.has(check)) check = `_${check}`;
@@ -125,9 +152,9 @@ export function snowflakeExtractRead(
       checks.push({ check, column: c.name, originType: c.originType });
    }
    const extra = [
-      ...ltz.map(
-         (l) =>
-            `CONVERT_TIMEZONE('UTC', q.${quoted(l.column)})::TIMESTAMP_NTZ(${l.precision}) AS ${quoted(l.column)}`,
+      ...timestamps.map(
+         (t) =>
+            `DATE_PART(EPOCH_MICROSECOND, q.${quoted(t)})::NUMBER(18,0) AS ${quoted(t)}`,
       ),
       ...checks.map(
          (k) =>
@@ -135,38 +162,21 @@ export function snowflakeExtractRead(
       ),
    ];
    const all =
-      ltz.length === 0
+      timestamps.length === 0
          ? "q.*"
-         : `q.* EXCLUDE (${ltz.map((l) => quoted(l.column)).join(", ")})`;
+         : `q.* EXCLUDE (${timestamps.map(quoted).join(", ")})`;
    const originSql =
       extra.length === 0
          ? body
-         : `SELECT ${all}, ${extra.join(", ")} FROM (${body}) q`;
+         : `SELECT ${all}, ${extra.join(", ")} FROM (\n${body}\n) q`;
    return {
       originSql,
       checks,
       select: (relation) =>
          `SELECT ${columns
-            .map(
-               (c) =>
-                  `CAST(${quoted(c.name)} AS ${c.duckdbType}) AS ${quoted(c.name)}`,
-            )
+            .map((c) => `${storedExpression(c)} AS ${quoted(c.name)}`)
             .join(", ")} FROM ${relation}`,
    };
-}
-
-/** The format a value a check reports is written in: to the nanosecond, with its offset when it has one. */
-function valueFormat(originType: string): string {
-   const base = parseSnowflakeType(originType)?.base;
-   return base === "TIMESTAMP_LTZ" || base === "TIMESTAMP_TZ"
-      ? "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM"
-      : "YYYY-MM-DD HH24:MI:SS.FF9";
-}
-
-/** A declared timestamp precision, Snowflake's default 9 when none is written. */
-function precisionOf(arg: string | undefined): number {
-   const p = arg === undefined ? 9 : Number(arg);
-   return Number.isInteger(p) && p >= 0 && p <= 9 ? p : 9;
 }
 
 /**
@@ -242,46 +252,57 @@ export function subMicrosecondFindings(
       });
 }
 
-/** DuckDB's integer types, which hold a scale-0 NUMBER exactly when it arrives as one. */
-const INTEGERS = new Set([
-   "TINYINT",
-   "SMALLINT",
-   "INTEGER",
-   "BIGINT",
-   "HUGEINT",
-   "UTINYINT",
-   "USMALLINT",
-   "UINTEGER",
-   "UBIGINT",
-   "UHUGEINT",
-]);
+/** The most decimal digits each signed DuckDB integer type holds every value of. */
+const INTEGER_DIGITS: Readonly<Record<string, number>> = {
+   TINYINT: 2,
+   SMALLINT: 4,
+   INTEGER: 9,
+   BIGINT: 18,
+   HUGEINT: 38,
+};
 
-/** DuckDB's naive timestamps at microsecond precision or finer. */
-const NAIVE_FINE = new Set(["TIMESTAMP", "TIMESTAMP_NS"]);
+/** A type name, upper-cased with its spacing normalized. */
+function normal(type: string): string {
+   return type
+      .toUpperCase()
+      .replace(/\s+/g, " ")
+      .replace(/\s*,\s*/g, ",")
+      .trim();
+}
 
-/** Whether a value of `arrived` casts to `stored` with nothing lost. */
-function holdsExactly(stored: string, arrived: string): boolean {
-   const s = stored.toUpperCase().replace(/\s+/g, " ").trim();
-   const a = arrived.toUpperCase().replace(/\s+/g, " ").trim();
-   if (s === a) return true;
-   const sd = /^DECIMAL\((\d+),\s*(\d+)\)$/.exec(s);
-   if (sd) {
-      const ad = /^DECIMAL\((\d+),\s*(\d+)\)$/.exec(a);
-      if (ad) return ad[2] === sd[2];
-      return sd[2] === "0" && INTEGERS.has(a);
+/** Whether an exact number type `arrived` holds every value of `NUMBER(p,s)`. */
+function holdsNumber(p: number, s: number, arrived: string): boolean {
+   const d = /^DECIMAL\((\d+),(\d+)\)$/.exec(arrived);
+   if (d) return Number(d[2]) === s && Number(d[1]) >= p;
+   const digits = INTEGER_DIGITS[arrived];
+   return s === 0 && digits !== undefined && digits >= p;
+}
+
+/** Whether a value of `arrived` stores as `column` with nothing lost. */
+function holdsExactly(column: SnowflakeReadColumn, arrived: string): boolean {
+   const a = normal(arrived);
+   const t = parseSnowflakeType(column.originType);
+   if (isTimestamp(column.originType)) {
+      // Microseconds since the epoch: 18 digits hold years 1 to 9999.
+      return holdsNumber(18, 0, a);
    }
-   if (s === "TIMESTAMP") return NAIVE_FINE.has(a);
-   if (s === "TIMESTAMP WITH TIME ZONE") {
-      return a === "TIMESTAMPTZ" || a === "TIMESTAMP WITH TIME ZONE";
+   if (
+      t &&
+      (t.base === "NUMBER" || t.base === "DECIMAL" || t.base === "NUMERIC")
+   ) {
+      const p = t.args[0] === undefined ? 38 : Number(t.args[0]);
+      const s = t.args[1] === undefined ? 0 : Number(t.args[1]);
+      return holdsNumber(p, s, a);
    }
-   return false;
+   return a === normal(column.duckdbType);
 }
 
 /**
  * The columns of `read` that the passthrough delivers (`arrived`, each
- * column's DuckDB type from a `DESCRIBE` of the passthrough) as a type its
- * stored type cannot hold exactly, or that it does not deliver at all: each
- * a reason the build refuses. Empty when every column arrives exactly.
+ * column's DuckDB type from a `DESCRIBE` of the passthrough) as a type that
+ * cannot hold every value of the column's origin type, or that it does not
+ * deliver at all: each a reason the build refuses. Empty when every column
+ * arrives exactly.
  */
 export function arrivedTypeProblems(
    columns: readonly SnowflakeReadColumn[],
@@ -293,15 +314,17 @@ export function arrivedTypeProblems(
       const a = arrived.get(c.name);
       if (a === undefined) {
          problems.push(`${c.name} is not in what the passthrough read`);
-      } else if (!holdsExactly(c.duckdbType, a)) {
+      } else if (!holdsExactly(c, a)) {
          problems.push(
-            `${c.name} (${c.originType}) arrived through the passthrough as ${a}, which does not hold it exactly as ${c.duckdbType}`,
+            isTimestamp(c.originType)
+               ? `${c.name} (${c.originType}) arrived through the passthrough as ${a}, not as its microseconds since the epoch in an integer of 18 digits`
+               : `${c.name} (${c.originType}) arrived through the passthrough as ${a}, which does not hold every value of it`,
          );
       }
    }
    for (const k of read.checks) {
       const a = arrived.get(k.check);
-      if (a?.toUpperCase() !== "VARCHAR") {
+      if (a === undefined || normal(a) !== "VARCHAR") {
          problems.push(
             `the check of ${k.column} arrived through the passthrough as ${a ?? "nothing"}, not VARCHAR`,
          );

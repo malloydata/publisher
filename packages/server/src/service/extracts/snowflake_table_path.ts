@@ -85,8 +85,9 @@ export function snowflakeTablePath(path: string):
 /**
  * A connection's `database` or `schema` setting as the catalog stores the
  * name: one identifier by the rules above (`analytics` is `ANALYTICS`,
- * `"Analytics"` is `Analytics`); a value that is not one identifier is kept
- * as written. Undefined for an unset or blank setting.
+ * `"Analytics"` is `Analytics`). A value that is not one identifier is kept
+ * as written, tagged `raw:` so it can never equal an identifier's name
+ * (`raw:my-db`). Undefined for an unset or blank setting.
  */
 export function snowflakeSettingName(
    value: string | null | undefined,
@@ -95,7 +96,20 @@ export function snowflakeSettingName(
       return undefined;
    }
    const parts = snowflakeNameParts(value);
-   return parts && parts.length === 1 ? parts[0].literal : value.trim();
+   return parts && parts.length === 1
+      ? parts[0].literal
+      : `raw:${value.trim()}`;
+}
+
+/**
+ * A connection setting as SQL that names it, or undefined when it is unset
+ * or not one identifier: a part the rewrite cannot fill.
+ */
+function settingSql(value: string | null | undefined): string | undefined {
+   const name = snowflakeSettingName(value);
+   return name === undefined || name.startsWith("raw:")
+      ? undefined
+      : nameSql(name);
 }
 
 /** A catalog name as SQL: bare when it reads back as itself, quoted otherwise. */
@@ -108,7 +122,7 @@ function nameSql(literal: string): string {
 /**
  * `path` named in full, `database.schema.table`, its missing parts taken
  * from the connection's `database` and `schema`; or which of those the
- * connection does not set; or `invalid` when `path` is not a table name.
+ * connection does not set as one identifier; or `invalid` when `path` is not a table name.
  * A part the path names is never replaced.
  */
 export function qualifiedSnowflakeTablePath(
@@ -123,18 +137,8 @@ export function qualifiedSnowflakeTablePath(
    | { readonly invalid: true } {
    const named = snowflakeTablePath(path);
    if (!named) return { invalid: true };
-   const database =
-      named.database?.sql ??
-      (() => {
-         const d = snowflakeSettingName(connection.database);
-         return d === undefined ? undefined : nameSql(d);
-      })();
-   const schema =
-      named.schema?.sql ??
-      (() => {
-         const s = snowflakeSettingName(connection.schema);
-         return s === undefined ? undefined : nameSql(s);
-      })();
+   const database = named.database?.sql ?? settingSql(connection.database);
+   const schema = named.schema?.sql ?? settingSql(connection.schema);
    const missing = [
       ...(database === undefined ? (["database"] as const) : []),
       ...(schema === undefined ? (["schema"] as const) : []),

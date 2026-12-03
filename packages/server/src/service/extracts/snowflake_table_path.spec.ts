@@ -49,7 +49,7 @@ describe("snowflakeSettingName", () => {
       expect(snowflakeSettingName("analytics")).toBe("ANALYTICS");
       expect(snowflakeSettingName('"Analytics"')).toBe("Analytics");
       expect(snowflakeSettingName(" PUBLIC ")).toBe("PUBLIC");
-      expect(snowflakeSettingName("my-db")).toBe("my-db");
+      expect(snowflakeSettingName("my-db")).toBe("raw:my-db");
       expect(snowflakeSettingName("")).toBeUndefined();
       expect(snowflakeSettingName(null)).toBeUndefined();
    });
@@ -80,6 +80,13 @@ describe("qualifiedSnowflakeTablePath (the rewrite's fill, design §7)", () => {
       expect(qualifiedSnowflakeTablePath("raw.orders", {})).toEqual({
          missing: ["database"],
       });
+      // A setting that is not one identifier fills nothing.
+      expect(
+         qualifiedSnowflakeTablePath("orders", {
+            database: "my-db",
+            schema: "PUBLIC",
+         }),
+      ).toEqual({ missing: ["database"] });
       expect(qualifiedSnowflakeTablePath("a..b", conn)).toEqual({
          invalid: true,
       });

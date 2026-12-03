@@ -9,7 +9,7 @@
  * snowflake.ts):
  *
  *  - types: `SELECT * FROM (<sql>) LIMIT 0`, then `DESCRIBE RESULT
- *    LAST_QUERY_ID()` on the same session, which gives each result column's
+ *    '<that statement's query id>'`, which gives each result column's
  *    type as Snowflake writes it (`NUMBER(12,2)`, `TIMESTAMP_NTZ(9)`,
  *    `VARCHAR(16777216) COLLATE 'en-ci'`); Malloy's own types drop the
  *    precision, scale and collation;
@@ -24,7 +24,8 @@
  * Snowflake gives every `NUMBER` a fixed precision and scale, aggregates and
  * arithmetic included (`SUM` of `NUMBER(10,2)` is `NUMBER(38,2)`), so no
  * Snowflake column is `extract-numeric-unconstrained`; `NUMBER(p,s)` is
- * `DECIMAL(p,s)`, every digit of `NUMBER(p,0)` kept. `TIMESTAMP_NTZ` is
+ * `DECIMAL(p,s)`, and an integer `NUMBER(p,0)` is `BIGINT` to 18 digits and
+ * `HUGEINT` past them, so Malloy types it `bigint` as it types the origin. `TIMESTAMP_NTZ` is
  * `TIMESTAMP`; `TIMESTAMP_LTZ` is `TIMESTAMP` too, its UTC wall clock, so
  * Malloy types the copy `timestamp` as it types the origin; `TIMESTAMP_TZ` is
  * `TIMESTAMP WITH TIME ZONE` (Malloy's `timestamptz` either way), the offset
@@ -50,16 +51,26 @@ import type {
 } from "./extract_types";
 import { snowflakeTablePath } from "./snowflake_table_path";
 
+/** What one statement answered: its rows, keyed as Snowflake names its columns, and its query id. */
+export interface SnowflakeStatementResult {
+   readonly rows: Record<string, unknown>[];
+   readonly queryId: string;
+}
+
 /**
- * One session of a Snowflake connection: every statement runs on the same
- * session, so `LAST_QUERY_ID()` names the one before it. Rows are keyed as
- * Snowflake names its result columns.
+ * One session of a Snowflake connection. Each call runs `sql` as exactly
+ * one statement (`MULTI_STATEMENT_COUNT = 1`, so text that smuggles a second
+ * statement after a `;` is refused by Snowflake, never run), with `binds`,
+ * cancelled after `timeoutMs`.
  */
 export interface SnowflakeDescribeSession {
    query(
       sql: string,
-      binds?: readonly string[],
-   ): Promise<Record<string, unknown>[]>;
+      binds: readonly string[] | undefined,
+      timeoutMs: number,
+      /** Compile the statement and return its shape without running it (the driver's `describeOnly`). */
+      describeOnly?: boolean,
+   ): Promise<SnowflakeStatementResult>;
 }
 
 /** A type as `DESCRIBE RESULT` writes it, split. */
@@ -133,6 +144,9 @@ const SPECIFIERS: Readonly<Record<string, TextAxis[] | "order" | "neutral">> = {
    fu: "order",
 };
 
+/** The specifiers that are also locale tags, read as the locale when they come first. */
+const LOCALE_FIRST = new Set(["cs", "as", "ps"]);
+
 /** A locale tag: `en`, `en_US`, `sr_Latn`, `zh_Hant_TW`. */
 const LOCALE = /^[a-z]{2,3}(_[a-z0-9]{2,8})*$/i;
 
@@ -170,10 +184,13 @@ export function snowflakeCollationComparison(
       rest.shift();
    } else if (
       rest[0] !== undefined &&
-      !(rest[0] in SPECIFIERS) &&
+      (!(rest[0] in SPECIFIERS) || LOCALE_FIRST.has(rest[0])) &&
       rest[0] !== "pi" &&
       LOCALE.test(rest[0])
    ) {
+      // `cs` (Czech), `as` (Assamese) and `ps` (Pashto) are locales as well
+      // as specifiers: first, they are the locale, which orders text (a
+      // notice), never the byte-wise default a lone specifier would be.
       locale = rest.shift();
    }
    const axes = new Set<TextAxis>();
@@ -321,7 +338,11 @@ export function snowflakeOriginType(
          s >= 0 &&
          s <= p
       ) {
-         return { kind: "scalar", origin, duckdb: `DECIMAL(${p},${s})` };
+         // An integer keeps Malloy's `bigint` type, as live reads it: BIGINT
+         // holds every NUMBER(18,0), HUGEINT every NUMBER(38,0).
+         const duckdb =
+            s > 0 ? `DECIMAL(${p},${s})` : p <= 18 ? "BIGINT" : "HUGEINT";
+         return { kind: "scalar", origin, duckdb };
       }
       return { kind: "unmapped", origin, fix: VARCHAR_CAST };
    }
@@ -351,7 +372,7 @@ export function snowflakeOriginType(
       // every `::TIMESTAMP_NTZ` Malloy writes), where DuckDB holds
       // microseconds. The type maps; a value with a digit past the
       // microsecond fails the build instead of being stored rounded
-      // (snowflake_extract_read.ts, `subMicrosecondColumns`).
+      // (snowflake_extract_read.ts, `subMicrosecondFindings`).
       const precision = t.args[0] === undefined ? 9 : Number(t.args[0]);
       if (Number.isInteger(precision) && precision >= 0 && precision <= 9) {
          return { kind: "scalar", origin, duckdb: ts };
@@ -373,24 +394,88 @@ function field(row: Record<string, unknown>, key: string): unknown {
    return undefined;
 }
 
-/** `sql` without trailing semicolons and space, so it nests as a subquery. */
+/**
+ * `sql` as the body of a subquery: trailing semicolons and space dropped,
+ * and closed on a line of its own by the caller, so a trailing `--` comment
+ * ends before the wrapper's `)`. Whatever it holds, it runs as one statement
+ * ({@link SnowflakeDescribeSession}).
+ */
 function bodyOf(sql: string): string {
    return sql.replace(/[\s;]+$/, "");
+}
+
+/** The describe's statement for `sql`: the query, wrapped, reading no row. */
+export function snowflakeDescribeSql(sql: string): string {
+   return `SELECT * FROM (\n${bodyOf(sql)}\n) LIMIT 0`;
 }
 
 /** The statement whose description proves a description names a collation. */
 export const SNOWFLAKE_COLLATION_CANARY_SQL = `SELECT * FROM (SELECT 'a' COLLATE 'en-ci' AS "c") LIMIT 0`;
 
-/** The columns `DESCRIBE RESULT` gives for the statement `session` ran last. */
-async function describeLast(
+/** A Snowflake query id, as the driver reports one. */
+const QUERY_ID = /^[0-9A-Za-z-]+$/;
+
+/**
+ * `sql` run on `session` within `deadline`: nothing is issued once the
+ * deadline has passed, and the statement is cancelled at what remains.
+ */
+function run(
    session: SnowflakeDescribeSession,
    deadline: DescribeDeadline,
-): Promise<{ name: string; type: string }[]> {
-   const rows = await deadline.bound(
-      "DESCRIBE RESULT",
-      session.query("DESCRIBE RESULT LAST_QUERY_ID()"),
+   what: string,
+   sql: string,
+   binds?: readonly string[],
+   describeOnly = false,
+): Promise<SnowflakeStatementResult> {
+   return deadline.bound(
+      what,
+      session.query(sql, binds, deadline.left(what), describeOnly),
    );
-   return rows.map((r) => ({
+}
+
+/**
+ * `sql` run, then `DESCRIBE RESULT '<its query id>'`: the columns of that
+ * statement's result, by its own id, never "the last query".
+ */
+async function describeResult(
+   session: SnowflakeDescribeSession,
+   deadline: DescribeDeadline,
+   what: string,
+   sql: string,
+): Promise<{ name: string; type: string }[]> {
+   // The driver's describe-only path first: compiled, never run. Whether
+   // DESCRIBE RESULT answers for a describe-only statement is not proved
+   // without an account, so a failure there falls back to running the
+   // statement, which reads no row (`LIMIT 0`).
+   try {
+      return await describeRan(session, deadline, what, sql, true);
+   } catch (err) {
+      if (err instanceof DescribeTimeoutError) throw err;
+      return describeRan(session, deadline, what, sql, false);
+   }
+}
+
+async function describeRan(
+   session: SnowflakeDescribeSession,
+   deadline: DescribeDeadline,
+   what: string,
+   sql: string,
+   describeOnly: boolean,
+): Promise<{ name: string; type: string }[]> {
+   const ran = await run(session, deadline, what, sql, undefined, describeOnly);
+   if (!QUERY_ID.test(ran.queryId)) {
+      throw new Error(`${what} reported no query id to describe`);
+   }
+   const described = await run(
+      session,
+      deadline,
+      `DESCRIBE RESULT of ${what}`,
+      `DESCRIBE RESULT '${ran.queryId}'`,
+   );
+   if (described.rows.length === 0) {
+      throw new Error(`DESCRIBE RESULT of ${what} returned no columns`);
+   }
+   return described.rows.map((r) => ({
       name: String(field(r, "name") ?? ""),
       type: String(field(r, "type") ?? ""),
    }));
@@ -402,11 +487,12 @@ async function canaryPassed(
    deadline: DescribeDeadline,
 ): Promise<boolean> {
    try {
-      await deadline.bound(
+      const [c] = await describeResult(
+         session,
+         deadline,
          "the collation canary",
-         session.query(SNOWFLAKE_COLLATION_CANARY_SQL),
+         SNOWFLAKE_COLLATION_CANARY_SQL,
       );
-      const [c] = await describeLast(session, deadline);
       return (
          parseSnowflakeType(c?.type ?? "")?.collation?.toLowerCase() === "en-ci"
       );
@@ -437,13 +523,15 @@ async function tableCollations(
    const db = named.database.sql;
    let rows: Record<string, unknown>[];
    try {
-      rows = await deadline.bound(
-         `INFORMATION_SCHEMA of ${tablePath}`,
-         session.query(
+      rows = (
+         await run(
+            session,
+            deadline,
+            `INFORMATION_SCHEMA of ${tablePath}`,
             `SELECT c.COLUMN_NAME AS "column", c.COLLATION_NAME AS "collation", t.TABLE_TYPE AS "table_type" FROM ${db}.INFORMATION_SCHEMA.COLUMNS c JOIN ${db}.INFORMATION_SCHEMA.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?`,
             [named.schema.literal, named.table.literal],
-         ),
-      );
+         )
+      ).rows;
    } catch (err) {
       if (err instanceof DescribeTimeoutError) throw err;
       return {
@@ -470,11 +558,45 @@ async function tableCollations(
    return { columns };
 }
 
+/** How strictly each comparison refuses, least first. */
+const STRICTNESS: Readonly<Record<TextComparison["kind"], number>> = {
+   bytewise: 0,
+   order: 1,
+   unknown: 2,
+   equality: 3,
+   unsupported: 4,
+};
+
+/**
+ * The stricter of two verdicts on one column: the one that refuses more,
+ * and for two equality changes, every axis either names.
+ */
+export function stricterComparison(
+   a: TextComparison,
+   b: TextComparison,
+): TextComparison {
+   if (a.kind === "equality" && b.kind === "equality") {
+      const axes = [
+         ...new Set([...(a.axes ?? []), ...(b.axes ?? [])]),
+      ] as TextAxis[];
+      return a.reason === b.reason
+         ? a
+         : { kind: "equality", reason: `${a.reason}; ${b.reason}`, axes };
+   }
+   return STRICTNESS[b.kind] > STRICTNESS[a.kind] ? b : a;
+}
+
 /**
  * Each output column of `sql` (Malloy's compiled SQL for a Snowflake
  * origin) as Snowflake types it, through `session`. `shapes` are the query's
  * IR, by output name. Throws when the query cannot be described, and a
- * {@link DescribeTimeoutError} when a statement outlasts `deadline`.
+ * {@link DescribeTimeoutError} when the describe outlasts `deadline`.
+ *
+ * A text column that is a plain projection of a table column is judged by
+ * that column's `INFORMATION_SCHEMA` collation, and by the description's
+ * when it names one, the stricter of the two: the canary never vouches for
+ * it. Any other text column is judged by the collation its description
+ * names, else byte-wise only when the canary passes, else unknown.
  */
 export async function describeSnowflakeColumns(
    session: SnowflakeDescribeSession,
@@ -482,60 +604,68 @@ export async function describeSnowflakeColumns(
    shapes: ReadonlyMap<string, ExtractColumnShape>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
-   await deadline.bound(
+   const described = await describeResult(
+      session,
+      deadline,
       "the describe",
-      session.query(`SELECT * FROM (${bodyOf(sql)}) LIMIT 0`),
+      snowflakeDescribeSql(sql),
    );
-   const described = await describeLast(session, deadline);
-   if (described.length === 0) {
-      throw new Error("DESCRIBE RESULT returned no columns");
-   }
-   // A text column whose description names a collation is judged by it now;
-   // one that names none waits on the canary and the catalog.
    const typed = described.map((c) => {
-      let unnamed = false;
+      let isText = false;
+      let named: string | undefined;
       const type = snowflakeOriginType(c.type, (collation) => {
-         if (collation !== undefined) {
-            return snowflakeCollationComparison(collation);
-         }
-         unnamed = true;
-         return { kind: "unknown", reason: "no collation is named" };
+         isText = true;
+         named = collation;
+         return collation !== undefined
+            ? snowflakeCollationComparison(collation)
+            : { kind: "unknown", reason: "no collation is named" };
       });
-      return { name: c.name, type, unnamed };
+      const shape = shapes.get(c.name);
+      const projection =
+         shape?.projection?.kind === "table" ? shape.projection : undefined;
+      return { name: c.name, type, shape, isText, named, projection };
    });
-   const canary = typed.some((c) => c.unnamed)
+   const canary = typed.some(
+      (c) => c.isText && c.named === undefined && !c.projection,
+   )
       ? await canaryPassed(session, deadline)
       : false;
    const tables = new Map<string, Promise<TableCollations>>();
    const out: OriginColumn[] = [];
    for (const c of typed) {
-      const shape = shapes.get(c.name);
       let type = c.type;
-      if (c.unnamed && type.kind === "scalar") {
+      if (c.isText && type.kind === "scalar") {
          let text: TextComparison;
-         const projection =
-            shape?.projection?.kind === "table" ? shape.projection : undefined;
-         if (canary) {
-            text = { kind: "bytewise" };
-         } else if (projection) {
+         if (c.projection) {
+            const projection = c.projection;
             let read = tables.get(projection.tablePath);
             if (!read) {
                read = tableCollations(session, deadline, projection.tablePath);
                tables.set(projection.tablePath, read);
             }
             const found = await read;
-            if ("unknown" in found) {
-               text = { kind: "unknown", reason: found.unknown };
-            } else if (!found.columns.has(projection.column)) {
-               text = {
-                  kind: "unknown",
-                  reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,
-               };
-            } else {
-               text = snowflakeCollationComparison(
-                  found.columns.get(projection.column),
-               );
-            }
+            const fromCatalog: TextComparison =
+               "unknown" in found
+                  ? { kind: "unknown", reason: found.unknown }
+                  : !found.columns.has(projection.column)
+                    ? {
+                         kind: "unknown",
+                         reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,
+                      }
+                    : snowflakeCollationComparison(
+                         found.columns.get(projection.column),
+                      );
+            text =
+               c.named !== undefined
+                  ? stricterComparison(
+                       snowflakeCollationComparison(c.named),
+                       fromCatalog,
+                    )
+                  : fromCatalog;
+         } else if (c.named !== undefined) {
+            text = snowflakeCollationComparison(c.named);
+         } else if (canary) {
+            text = { kind: "bytewise" };
          } else {
             text = {
                kind: "unknown",
@@ -548,7 +678,7 @@ export async function describeSnowflakeColumns(
       out.push({
          name: c.name,
          type,
-         ...(shape?.code !== undefined ? { code: shape.code } : {}),
+         ...(c.shape?.code !== undefined ? { code: c.shape.code } : {}),
       });
    }
    return out;

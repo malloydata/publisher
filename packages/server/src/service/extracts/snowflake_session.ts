@@ -1,0 +1,169 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A Snowflake describe's session: one pooled session of the connection's
+ * own, with Malloy's session settings (UTC, Sunday weeks, case-sensitive
+ * quoted identifiers: `@malloydata/db-snowflake`'s executor sets them on
+ * every session it hands out), every statement on that one session.
+ *
+ * Each statement goes to snowflake-sdk directly (`conn.execute`), not
+ * through the executor's `_execute`, for three things that path does not
+ * give:
+ *
+ *  - **One statement only.** Each carries `MULTI_STATEMENT_COUNT = 1` as a
+ *    statement parameter, which wins over a session's or an account's
+ *    setting: text that smuggles a second statement after a `;` is refused
+ *    by Snowflake, never run.
+ *  - **Its own query id**, so `DESCRIBE RESULT` names the statement it
+ *    describes, never "the last query".
+ *  - **Describe only.** The driver's `describeOnly` compiles a statement
+ *    and returns its result's shape without running it
+ *    ({@link describeSnowflakeColumns} tries it first).
+ *  - **Its own time.** Each is cancelled at what remains of the describe's
+ *    deadline, and none is issued once it has passed.
+ *
+ * A session the describe gave up on is destroyed, never released to the
+ * pool: it may still be running a statement.
+ *
+ * Reaches into the executor (`pool_`, `ensureSessionInitialized`), which
+ * `@malloydata/db-snowflake` does not export; `snowflake_session.spec.ts`
+ * pins their shapes on a real connection.
+ */
+
+import type { Connection } from "@malloydata/malloy";
+import {
+   type DescribeDeadline,
+   DescribeTimeoutError,
+} from "./describe_timeout";
+import type {
+   SnowflakeDescribeSession,
+   SnowflakeStatementResult,
+} from "./snowflake_describe";
+
+/** The part of a snowflake-sdk connection a describe uses. */
+interface SdkConnection {
+   execute(options: {
+      sqlText: string;
+      binds?: readonly string[];
+      describeOnly?: boolean;
+      parameters?: Record<string, unknown>;
+      complete: (
+         err: Error | undefined,
+         stmt: { getQueryId(): string; cancel(cb?: () => void): void },
+         rows: Record<string, unknown>[] | undefined,
+      ) => void;
+   }): { cancel(cb?: () => void): void };
+}
+
+/** The part of `@malloydata/db-snowflake`'s executor a describe uses. */
+export interface SnowflakeExecutorPart {
+   pool_?: { use<T>(run: (conn: unknown) => Promise<T>): Promise<T> };
+   ensureSessionInitialized?: (
+      conn: unknown,
+      options: undefined,
+      timeoutMs: number,
+   ) => Promise<void>;
+}
+
+/** The executor's pool and session setup, or why the connection has none. */
+export function snowflakeExecutorOf(connection: Connection): {
+   executor: SnowflakeExecutorPart;
+   pool: NonNullable<SnowflakeExecutorPart["pool_"]>;
+   init: NonNullable<SnowflakeExecutorPart["ensureSessionInitialized"]>;
+} {
+   const executor = (
+      connection as unknown as { executor?: SnowflakeExecutorPart }
+   ).executor;
+   const pool = executor?.pool_;
+   const init = executor?.ensureSessionInitialized;
+   if (
+      !executor ||
+      !pool ||
+      typeof pool.use !== "function" ||
+      typeof init !== "function"
+   ) {
+      throw new Error("the connection holds no Snowflake session pool");
+   }
+   return { executor, pool, init };
+}
+
+/** `sql` run on `conn` as exactly one statement, cancelled after `timeoutMs`. */
+export function executeOne(
+   conn: SdkConnection,
+   sql: string,
+   binds: readonly string[] | undefined,
+   timeoutMs: number,
+   describeOnly = false,
+): Promise<SnowflakeStatementResult> {
+   return new Promise((resolve, reject) => {
+      // The timer is set once execute returns; a statement that completed
+      // before then (synchronously) needs none.
+      const timer: { id?: ReturnType<typeof setTimeout>; done?: true } = {};
+      const statement = conn.execute({
+         sqlText: sql,
+         ...(binds !== undefined ? { binds } : {}),
+         ...(describeOnly ? { describeOnly: true } : {}),
+         parameters: { MULTI_STATEMENT_COUNT: 1 },
+         complete: (err, stmt, rows) => {
+            timer.done = true;
+            clearTimeout(timer.id);
+            if (err) {
+               reject(err);
+            } else {
+               resolve({ rows: rows ?? [], queryId: stmt.getQueryId() });
+            }
+         },
+      });
+      if (!timer.done) {
+         timer.id = setTimeout(
+            () => statement.cancel(),
+            Math.max(1, timeoutMs),
+         );
+      }
+   });
+}
+
+/**
+ * `run` on one pooled session of `connection`'s own, within `deadline`.
+ * The session's setup runs within it too. When the deadline passes, the
+ * describe answers {@link DescribeTimeoutError} at once, and the session is
+ * destroyed once what it was running settles.
+ */
+export async function withSnowflakeSession<T>(
+   connection: Connection,
+   deadline: DescribeDeadline,
+   run: (session: SnowflakeDescribeSession) => Promise<T>,
+): Promise<T> {
+   const { executor, pool, init } = snowflakeExecutorOf(connection);
+   return deadline.bound(
+      "the describe",
+      pool.use(async (conn) => {
+         await deadline.bound(
+            "the session's setup",
+            init.call(
+               executor,
+               conn,
+               undefined,
+               deadline.left("the session's setup"),
+            ),
+         );
+         const result = await run({
+            query: (sql, binds, timeoutMs, describeOnly) =>
+               executeOne(
+                  conn as SdkConnection,
+                  sql,
+                  binds,
+                  timeoutMs,
+                  describeOnly,
+               ),
+         });
+         // A describe that outlasted its deadline throws, so the pool
+         // destroys the session rather than handing it out again.
+         if (deadline.remaining() <= 0) {
+            throw new DescribeTimeoutError("the describe", deadline.ms);
+         }
+         return result;
+      }),
+   );
+}

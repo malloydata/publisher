@@ -49,32 +49,69 @@ query: totals is customers -> { group_by: NAME; aggregate: total is AMOUNT.sum()
 
 /**
  * A Snowflake connection whose schema reads answer `TABLE`, and whose pool
- * hands the describe a session answering `DESCRIBE RESULT` with `result`
- * (and the canary's description with `canary`). Each statement run on a
- * pooled session is recorded with that session's number.
+ * hands the describe a snowflake-sdk session answering `DESCRIBE RESULT
+ * '<id>'` with `result` (and the canary's description with `canary`), and
+ * `INFORMATION_SCHEMA` with each column's collation in `TABLE`. Each
+ * statement is recorded with its session's number and its options.
  */
 function recordedSnowflake(result: Rows, canary: Rows) {
    const connection = fakeSnowflake(() => [], TABLE);
    const executor = (connection as unknown as { executor: object }).executor;
-   const statements: { session: number; sql: string }[] = [];
+   const statements: {
+      session: number;
+      sql: string;
+      parameters?: Record<string, unknown>;
+      describeOnly?: boolean;
+   }[] = [];
    const initialized: number[] = [];
+   const ran = new Map<string, string>();
    let sessions = 0;
-   let last = "";
+   const sdkSession = (session: number) => ({
+      session,
+      execute(options: {
+         sqlText: string;
+         parameters?: Record<string, unknown>;
+         describeOnly?: boolean;
+         complete: (
+            err: Error | undefined,
+            stmt: { getQueryId(): string },
+            rows: Rows,
+         ) => void;
+      }) {
+         const sql = options.sqlText;
+         statements.push({
+            session,
+            sql,
+            ...(options.parameters ? { parameters: options.parameters } : {}),
+            ...(options.describeOnly ? { describeOnly: true } : {}),
+         });
+         const id = `01b2-${statements.length}`;
+         ran.set(id, sql);
+         const described = /^DESCRIBE RESULT '([^']+)'$/.exec(sql);
+         const rows: Rows = described
+            ? (ran.get(described[1]) ?? "").includes(`COLLATE 'en-ci' AS "c"`)
+               ? canary
+               : result
+            : /INFORMATION_SCHEMA/.test(sql)
+              ? TABLE.map((c) => ({
+                   column: c.name,
+                   collation: /COLLATE '([^']+)'/.exec(c.type)?.[1] ?? null,
+                   table_type: "BASE TABLE",
+                }))
+              : [];
+         queueMicrotask(() =>
+            options.complete(undefined, { getQueryId: () => id }, rows),
+         );
+         return { cancel: () => undefined };
+      },
+   });
    Object.assign(executor, {
       pool_: {
          use: async <T>(run: (conn: unknown) => Promise<T>) =>
-            run({ session: ++sessions }),
+            run(sdkSession(++sessions)),
       },
       ensureSessionInitialized: async (conn: { session: number }) => {
          initialized.push(conn.session);
-      },
-      _execute: async (sql: string, conn: { session: number }) => {
-         statements.push({ session: conn.session, sql });
-         if (sql.startsWith("DESCRIBE RESULT")) {
-            return last.includes("COLLATE 'en-ci' AS \"c\"") ? canary : result;
-         }
-         last = sql;
-         return [];
       },
    });
    return { connection, statements, initialized };
@@ -111,7 +148,7 @@ function typesOf(d: ExtractDescription): Record<string, string | undefined> {
 }
 
 describe("describeExtractColumns on Snowflake (recorded)", () => {
-   it("describes Malloy's compiled query on one initialized session, LIMIT 0 then DESCRIBE RESULT", async () => {
+   it("describes Malloy's compiled query on one initialized session, one statement each, by its own query id", async () => {
       const { d, statements, initialized, sql } = await describeRecorded(
          "projection",
          TABLE,
@@ -119,11 +156,16 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       expect(initialized).toEqual([1]);
       expect(statements.every((s) => s.session === 1)).toBe(true);
       expect(statements[0].sql).toBe(
-         `SELECT * FROM (${sql.replace(/[\s;]+$/, "")}) LIMIT 0`,
+         `SELECT * FROM (\n${sql.replace(/[\s;]+$/, "")}\n) LIMIT 0`,
       );
-      expect(statements[1].sql).toBe("DESCRIBE RESULT LAST_QUERY_ID()");
+      expect(statements[0].describeOnly).toBe(true);
+      expect(statements[1].sql).toBe("DESCRIBE RESULT '01b2-1'");
+      // Every statement is one statement only, whatever the session says.
+      for (const s of statements) {
+         expect(s.parameters).toEqual({ MULTI_STATEMENT_COUNT: 1 });
+      }
       expect(typesOf(d)).toEqual({
-         ID: "DECIMAL(38,0)",
+         ID: "HUGEINT",
          AMOUNT: "DECIMAL(12,2)",
          NAME: "VARCHAR",
          EMAIL: undefined,
@@ -257,7 +299,7 @@ describe.skipIf(!LIVE)(
          const d = await describeLive("projection");
          expect(d.findings).toEqual([]);
          expect(typesOf(d)).toEqual({
-            O_ORDERKEY: "DECIMAL(38,0)",
+            O_ORDERKEY: "HUGEINT",
             O_TOTALPRICE: "DECIMAL(12,2)",
             O_ORDERSTATUS: "VARCHAR",
             O_ORDERDATE: "DATE",
@@ -282,7 +324,7 @@ describe.skipIf(!LIVE)(
       it("keeps a sum's scale, and counts as an exact integer", async () => {
          const d = await describeLive("totals");
          expect(typesOf(d).total).toBe("DECIMAL(38,2)");
-         expect(typesOf(d).n).toBe("DECIMAL(18,0)");
+         expect(typesOf(d).n).toBe("BIGINT");
       }, 120_000);
    },
 );
