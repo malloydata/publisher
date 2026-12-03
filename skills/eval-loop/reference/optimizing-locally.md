@@ -1,0 +1,158 @@
+# Optimizing a model locally
+
+Run the optimize workflows (`workflows/`) on a laptop: Claude Code, two
+local Publishers, and plain files for storage. No host is needed. This file
+is the "host's setup" the workflows refer to, for that case.
+
+## The commands, start to finish
+
+`E` is `python3 skills/eval-loop/scripts/eval.py` and `R` is
+`python3 skills/eval-loop/scripts/record.py --set <set> --out <work>/opt`,
+both run from a clone of this repository.
+
+    # 1. a truth package for the target, outside the target's folder
+    python3 skills/eval-answer/scripts/init_truth_package.py \
+      --package <repo>/<target> --out <work>/<target>-opt --name <target>-opt
+
+    # 2. eval.toml in <set> (below), then two Publishers, both watching
+    E serve model --set <set> --watch-env <model env> --reinit
+    E serve truth --set <set> --watch-env <truth env> --reinit
+
+    # 3. store the set once, from a set folder you have
+    R set-rows --from <a set folder>
+    R push
+
+    # 4. the history app, once
+    python3 skills/eval-loop/scripts/history_model.py --target <target> \
+      --local <work>/<target>-opt/rows --package <work>/<target>-opt \
+      --set <set> --new-package
+
+Then start Claude Code in the clone and say, for example:
+
+> Read skills/eval-loop/workflows/concepts.md and
+> skills/eval-loop/reference/optimizing-locally.md, then run
+> skills/eval-loop/workflows/measure-quality.md on `<target>`. The set is
+> `<set>`. R is `python3 skills/eval-loop/scripts/record.py --set <set> --out <work>/opt`.
+
+Use `improve-quality.md` to improve the model, `measure-latency.md` and
+`improve-latency.md` for speed, `review-set.md` to accept or reject keys.
+`sample-logs.md` and `optimize-quality.md` need a host's question logs: run
+them on a host.
+
+`--reinit` is for the first start only. Leave it out after that.
+
+## What you need
+
+- Node.js 24 or newer for Publisher, and Python 3.11 or newer.
+- Claude Code, with `claude` on your PATH: the scripts start the answerer,
+  the judge and the other agents with it. They cost money: `R measure` caps
+  each quality run at $15 (`--max-cost-usd`).
+- Publisher: a built clone (`bun install`, then `bun run build`), or none,
+  in which case `serve` runs the published server through npx. Pin its
+  version with `[paths] publisher_version` so every run uses the same one.
+- The target package in a git repository. Improve loops edit its files.
+
+## eval.toml
+
+Put it in `<set>`, the folder a run works on. Paths resolve from the file.
+
+    [model]                     # the server the answerer queries
+    environment = "local"
+    package     = "<target>"
+    repo        = "<repo>/<target>"
+    port        = 4811
+    mcp_port    = 4812
+
+    [truth]                     # the server only the scripts reach
+    environment = "opt"
+    package_dir = "<work>/<target>-opt"
+    port        = 4881
+    mcp_port    = 4882
+
+    [paths]
+    workdir = "<work>/runs-root"
+
+    [storage]
+    kind = "local"              # rows go to <work>/<target>-opt/rows/
+
+`set.json` names the truth package: `"truthPackage": "<target>-opt"`. Leave
+`[storage]` out and the conductor asks you whether you want local files or a
+loader command, and writes your answer here.
+
+## Why two servers, and why both watch
+
+- **The model server** serves only the target. An answerer can reach
+  anything it serves, so `<target>-opt`, which holds every answer key, is
+  never served there. `R measure` refuses a server that serves it.
+- **The truth server** serves `<target>-opt`: the truth model the keys are
+  derived on, the history model, the app, and the rows under `rows/`.
+- **The model server must watch the target.** The improve loops edit the
+  target's files and reload them. A published version never changes, so a
+  reload answers it unchanged and every candidate would measure the base.
+  `R begin` checks before an improve loop starts (`GET
+  /api/v0/watch-mode/status` on the model server) and refuses with the fix.
+  You can also look for the package as a symlink under the server root's
+  `publisher_data/<env>/`.
+  The fix: stop the server, then `E serve model --set <set> --watch-env <env>`,
+  with `--reinit` once if the package was first loaded without watching.
+- **The truth server watches `<target>-opt`** so the app reads new rows as
+  soon as `R push` writes them, with no rebuild.
+
+## How each "host's setup" step is done locally
+
+| The workflow says | Locally |
+|---|---|
+| pull the set into `<set>` | `python3 skills/eval-loop/scripts/pull_set.py --target <target> --out <set> --publisher http://localhost:4881 --environment opt --local <work>/opt` (eval.toml in `<set>` is kept) |
+| load the rows | `R push` |
+| an editable copy of the target | the watched package in your repository. Work on a branch. |
+| open a pull request | yours to open from that branch. Run `R pr --url <url>` only once one exists. |
+| an editable copy of `<target>-opt` | `<work>/<target>-opt` itself. There is no pull request. |
+| the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |
+| a token | none: a local Publisher takes no token. |
+
+## Where results land
+
+| What | Where |
+|---|---|
+| each run (answers, transcripts, verdicts) | `[paths] workdir`/`runs/<label>/` |
+| the rows `R` stores | `<work>/<target>-opt/rows/<table>/`, one file per batch |
+| `R`'s state, and CSVs not yet pushed | `<work>/opt/` |
+| the app | `http://localhost:4881/environments/opt/packages/<target>-opt/index.html` |
+
+Rebuild the app (step 4) only when `eval-loop` changes. Add `?check=1` to
+its address to see a banner that says whether any section failed.
+
+## Latency, measured locally
+
+**A local latency number is the live warehouse time, never a stored table's
+time.** A local server cannot build tables. A table's effect is only
+predicted here (`simulate`). It is measured only after a person publishes
+the change and the host builds the table, by a confirm replay there
+(`measure-latency --confirm`). Label every local latency `live`, and never
+quote it as what a table would serve. This is the rule in
+[the materialization design](../../../docs/materialization-dev-experience-design.md):
+no skill quotes a simulated latency or cost as the table's. How simulation
+works: [Simulated materialization](../../../docs/materialization.md#simulated-materialization).
+
+Say which connection produced the timing:
+
+- **A direct connection** to the warehouse: the time is from this laptop to
+  the warehouse.
+- **A proxy connection to a host** (`type: "publisher"`, which a host's dev
+  command writes): each query runs on the host's warehouse through the
+  proxy, so the time includes that extra hop.
+
+**A replay costs warehouse time.** It runs every workload query 3 times,
+cold, against the real warehouse, and `simulate --count-rows` adds one count
+per source. Before replaying against a production warehouse, tell the person
+how many queries will run and ask. Do not ask again when the set's
+`eval.toml` records their yes (`[performance] replay_approved = true`). To
+run fewer, replay a smaller written workload (`R measure --workload <file>`),
+or pass `query-replay`'s own `--only <qid>` after `--`. Keep the 3
+repeats: a replay is compared only with one replayed the same way.
+
+## What a local run cannot do
+
+- Read a host's question logs, so `sample-logs` does not run here.
+- Build a table, so no latency is ever a table's measured time.
+- Publish. A person publishes the target, and the host serves the result.
