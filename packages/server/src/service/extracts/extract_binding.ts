@@ -92,7 +92,10 @@ import {
    managedTablePathRefusal,
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
-import { tableGeneration } from "../materialization/domain/extract_generation";
+import {
+   tableGeneration,
+   type PlannedExtract,
+} from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
@@ -189,6 +192,8 @@ export interface ServedGeneration {
     * stands.
     */
    snapshot?: number;
+   /** Its entry names its snapshot: an incremental generation. */
+   incremental?: true;
 }
 
 /**
@@ -443,7 +448,7 @@ export function generationOf(
       generation,
       table,
       dataAsOf: entry.dataAsOf,
-      ...(snapshot !== undefined ? { snapshot } : {}),
+      ...(snapshot !== undefined ? { snapshot, incremental: true } : {}),
    };
 }
 
@@ -638,6 +643,152 @@ export class ExtractBoundConnection implements Connection {
    /** The addresses this binding binds, lower case: what its readers compile to. */
    get addresses(): ReadonlySet<string> {
       return new Set([...this.args.targets.values()].map((t) => t.address));
+   }
+
+   /** The destination this binding's extracts are built in, when one is configured. */
+   get destination(): ExtractDestination | undefined {
+      return this.args.destination;
+   }
+
+   /**
+    * Each target this binding binds, with why it was refused at load when
+    * it was: refused for want of an address, or by its describe (a target
+    * whose query was never described is described now, once).
+    */
+   async boundTargets(): Promise<
+      { target: BoundTarget; refusal?: ExtractRefusal }[]
+   > {
+      const out: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      for (const target of this.args.targets.values()) {
+         if (target.unaddressable) {
+            out.push({ target, refusal: target.unaddressable });
+            continue;
+         }
+         let predicted = this.predictions.get(target.address);
+         if (!predicted) {
+            predicted = predictingNow.run(new Set([target.address]), () =>
+               this.predict(target),
+            );
+            this.predictions.set(target.address, predicted);
+         }
+         const prediction = await predicted;
+         const refusal = "error" in prediction ? undefined : prediction.refused;
+         if (refusal) this.refusals.set(target.address, refusal);
+         out.push({ target, ...(refusal ? { refusal } : {}) });
+      }
+      return out;
+   }
+
+   /**
+    * What each target's readers get here now, as `/status` reports it
+    * (`ExtractStatus`): refused at load, bound to a generation (or expired
+    * past its `freshness.max=`), or not built, with the generation the
+    * bound manifest names and why its entry does not serve, when it does
+    * not.
+    */
+   async statuses(
+      now: number = Date.now(),
+   ): Promise<components["schemas"]["ExtractStatus"][]> {
+      const targets = await this.boundTargets();
+      const d = this.args.destination;
+      const destination = d
+         ? await this.destinationConnection().catch(() => undefined)
+         : undefined;
+      const states = destination
+         ? await this.targetStates(
+              targets.map((t) => t.target),
+              destination,
+           ).catch(() => undefined)
+         : undefined;
+      const entries = d ? this.args.manifestEntries() : [];
+      return targets.map(({ target, refusal }) => {
+         const declaration = target.declaration;
+         const base = {
+            target: target.declared,
+            queryName: declaration.queryName,
+            modelPath: declaration.modelPath,
+            address: target.address,
+         };
+         const max = declaration.freshnessMax
+            ? freshnessWindowSeconds(declaration.freshnessMax)
+            : undefined;
+         const named = entries.filter(
+            (e) =>
+               typeof e.extract?.target === "string" &&
+               e.extract.target.toLowerCase() === target.declared.toLowerCase(),
+         );
+         const manifestGeneration =
+            named.length === 1 &&
+            typeof named[0].extract?.generation === "number"
+               ? named[0].extract.generation
+               : undefined;
+         if (refusal) {
+            return {
+               ...base,
+               state: "refused" as const,
+               finding: {
+                  code: refusal.code as components["schemas"]["ExtractFindingCode"],
+                  severity: "error" as const,
+                  location: {
+                     file: declaration.modelPath,
+                     line: declaration.at.line,
+                     query: declaration.queryName,
+                  },
+                  message: refusal.message,
+                  why: refusal.why ?? "",
+                  fix: [],
+               },
+               ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            };
+         }
+         const state = states?.get(target.address);
+         const common = {
+            ...base,
+            ...(manifestGeneration !== undefined ? { manifestGeneration } : {}),
+            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+         };
+         if (!state || state.state !== "bound") {
+            const problem =
+               state?.state === "not_built" && state.problem
+                  ? state.problem === "not found"
+                     ? `the generation the manifest names, ${String(manifestGeneration)}, was not found in the destination`
+                     : state.problem
+                  : !states && d
+                    ? "the destination's catalog could not be read"
+                    : undefined;
+            return {
+               ...common,
+               state: "not_built" as const,
+               ...(problem ? { problem } : {}),
+            };
+         }
+         const served = state.served;
+         const asOf = dateOf(served.dataAsOf)!.getTime();
+         const expired =
+            max !== undefined && Math.floor((now - asOf) / 1000) > max;
+         const lagging =
+            manifestGeneration !== undefined &&
+            manifestGeneration !== served.generation;
+         return {
+            ...common,
+            state: expired ? ("expired" as const) : ("bound" as const),
+            physicalTableName: served.table,
+            storageDestinationName: d!.name,
+            generation: served.generation,
+            dataAsOf: served.dataAsOf,
+            ...(served.incremental && served.snapshot !== undefined
+               ? { snapshot: served.snapshot }
+               : {}),
+            ...(max !== undefined
+               ? { expiresAt: new Date(asOf + max * 1000).toISOString() }
+               : {}),
+            ...(lagging
+               ? {
+                    problem: `the generation the manifest names, ${manifestGeneration}, is not in the destination yet; generation ${served.generation} serves until it is`,
+                 }
+               : {}),
+         };
+      });
    }
 
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
@@ -1865,6 +2016,132 @@ export class ExtractBinder {
                ? await this.lookup(name, scan)
                : undefined) ?? this.base(name),
       };
+   }
+
+   /**
+    * The bound connection of each managed connection the served scan
+    * extracts into, by name.
+    */
+   private async boundConnections(
+      scan: ExtractScan,
+   ): Promise<Map<string, ExtractBoundConnection>> {
+      const out = new Map<string, ExtractBoundConnection>();
+      for (const name of new Set(scan.declarations.map((d) => d.connection))) {
+         const bound = await this.lookup(name, scan);
+         if (bound instanceof ExtractBoundConnection) out.set(name, bound);
+      }
+      return out;
+   }
+
+   /**
+    * Every extract the served models declare, as its build plan carries it
+    * (`PlannedExtract`): its address, destination, compiled SQL and output
+    * columns, the package's extracts it reads (a chained extract, whose SQL
+    * names their addresses until a build renames them), and why it was
+    * refused at load, when it was. An extract whose query does not compile
+    * on its own is left out: nothing could build it.
+    */
+   async planExtracts(): Promise<PlannedExtract[]> {
+      const scan = await this.current();
+      const bound = await this.boundConnections(scan);
+      const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      const destinationOf = new Map<string, ExtractDestination | undefined>();
+      for (const [name, connection] of bound) {
+         for (const t of await connection.boundTargets()) {
+            all.push(t);
+            destinationOf.set(t.target.address, connection.destination);
+         }
+         void name;
+      }
+      const planned: PlannedExtract[] = [];
+      for (const { target, refusal } of all) {
+         const d = target.declaration;
+         let compiled: CompiledExtractQuery | undefined;
+         try {
+            compiled = await this.compile(d, scan);
+         } catch {
+            compiled = undefined;
+         }
+         if (!compiled && !refusal) continue;
+         const sql = compiled?.sql ?? "";
+         const lower = sql.toLowerCase();
+         const upstreams = all.filter(
+            (u) =>
+               u.target !== target &&
+               !u.target.unaddressable &&
+               lower.includes(u.target.address),
+         );
+         const originConnection = compiled?.connectionName ?? d.connection;
+         const origin = await this.base(originConnection).catch(
+            () => undefined,
+         );
+         const destination = destinationOf.get(target.address);
+         const window = d.freshnessWindow
+            ? freshnessWindowSeconds(d.freshnessWindow)
+            : undefined;
+         const max = d.freshnessMax
+            ? freshnessWindowSeconds(d.freshnessMax)
+            : undefined;
+         planned.push({
+            sourceEntityId: target.address,
+            sourceID: `${d.queryName}@${d.modelPath}`,
+            target: target.declared,
+            connection: d.connection,
+            address: target.address,
+            queryName: d.queryName,
+            modelPath: d.modelPath,
+            line: d.at.line,
+            ...(destination ? { destination: { ...destination } } : {}),
+            originConnection,
+            originDialect: origin?.dialectName ?? "",
+            sql,
+            columns: (compiled?.fields ?? []).flatMap((f) =>
+               "name" in f && typeof f.name === "string"
+                  ? [{ name: f.name, type: String(f.type) }]
+                  : [],
+            ),
+            upstreams: upstreams.map((u) => u.target.declared.toLowerCase()),
+            upstreamAddresses: Object.fromEntries(
+               upstreams.map((u) => [
+                  u.target.declared.toLowerCase(),
+                  u.target.address,
+               ]),
+            ),
+            ...(d.incremental ? { incremental: { ...d.incremental } } : {}),
+            ...(window !== undefined
+               ? {
+                    freshnessWindow: d.freshnessWindow,
+                    freshnessWindowSeconds: window,
+                 }
+               : {}),
+            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            exactCompare: [...d.bytewise],
+            ...(refusal
+               ? {
+                    refusal: {
+                       code: refusal.code,
+                       message: refusal.message,
+                       ...(refusal.why ? { why: refusal.why } : {}),
+                    },
+                 }
+               : {}),
+         });
+      }
+      return planned.sort((a, b) =>
+         a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+      );
+   }
+
+   /** Each extract target the served models declare, as this replica serves it now (`/status`). */
+   async statuses(): Promise<components["schemas"]["ExtractStatus"][]> {
+      const scan = await this.current();
+      const out: components["schemas"]["ExtractStatus"][] = [];
+      for (const connection of (await this.boundConnections(scan)).values()) {
+         out.push(...(await connection.statuses()));
+      }
+      return out.sort((a, b) =>
+         a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+      );
    }
 
    /** The extract query compiled on its own, from its declaration's text. */

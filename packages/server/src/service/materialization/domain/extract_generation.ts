@@ -82,6 +82,8 @@ export interface PlannedExtract {
    /** The upstreams' addresses, by target: what its SQL names until a build renames them. */
    upstreamAddresses: Record<string, string>;
    incremental?: ExtractIncremental;
+   /** `freshness.window=`, as written, and in seconds. */
+   freshnessWindow?: string;
    freshnessWindowSeconds?: number;
    freshnessMaxSeconds?: number;
    /** The columns declared to compare exactly once extracted. */
@@ -439,4 +441,29 @@ export function extractFindingOf(
       why: refusal.why ?? "",
       fix: [],
    };
+}
+
+/**
+ * `planned` with each extract after every extract of the package it reads
+ * (a chained extract after its upstreams), otherwise in the order given. An
+ * extract in a cycle (which its compile refuses) keeps its place after the
+ * rest of the cycle.
+ */
+export function extractsInBuildOrder<
+   T extends Pick<PlannedExtract, "target" | "upstreams">,
+>(planned: readonly T[]): T[] {
+   const byTarget = new Map(planned.map((p) => [p.target.toLowerCase(), p]));
+   const ordered: T[] = [];
+   const seen = new Set<T>();
+   const visit = (p: T): void => {
+      if (seen.has(p)) return;
+      seen.add(p);
+      for (const u of p.upstreams) {
+         const upstream = byTarget.get(u.toLowerCase());
+         if (upstream) visit(upstream);
+      }
+      ordered.push(p);
+   };
+   for (const p of planned) visit(p);
+   return ordered;
 }
