@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { components } from "../api";
+import { refusesSource } from "./filter";
 import type { Model } from "./model";
 
 type ApiPackageWarning = NonNullable<
@@ -17,7 +18,8 @@ export const FILTER_ANNOTATION_NOT_READ = "filter-annotation-not-read";
  * One warning per `#(filter)` note the query path cannot apply as written,
  * on the source and in the file that declares it. A malformed note is
  * dropped alone (the source's well-formed filters still apply); a malformed
- * `required` note makes the source refuse its queries, so it is an `error`.
+ * `required` or `implicit` note makes the source refuse its queries, so it is
+ * an `error`.
  * A note under `notes` never applies, and says so.
  */
 export function filterNoteWarnings(
@@ -27,13 +29,15 @@ export function filterNoteWarnings(
       model.declaredFilterNoteFindings().map((finding): ApiPackageWarning => {
          if (finding.kind === "invalid") {
             const { note } = finding;
+            const refuses = refusesSource(note);
+            const flag = note.required ? "a required" : "an implicit";
             return {
                model: modelPath,
                subject: finding.source,
                code: FILTER_ANNOTATION_INVALID,
-               severity: note.required ? "error" : "warn",
-               message: note.required
-                  ? `Source ${finding.source} has a required #(filter) annotation that does not parse (${note.message}), so the source answers no query until it is fixed: ${note.annotation}`
+               severity: refuses ? "error" : "warn",
+               message: refuses
+                  ? `Source ${finding.source} has ${flag} #(filter) annotation that does not parse (${note.message}), so the source answers no query until it is fixed: ${note.annotation}`
                   : `Source ${finding.source} has a #(filter) annotation that does not parse (${note.message}); it is ignored and the source's other filters still apply: ${note.annotation}`,
             };
          }

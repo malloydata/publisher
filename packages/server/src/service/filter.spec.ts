@@ -265,6 +265,18 @@ describe("service/filter", () => {
          );
       });
 
+      it("refuses a source whose implicit note does not parse, so a restricting value is never dropped", () => {
+         const filters = servedFilters(
+            parseFilterNotes([
+               "#(filter) dimension=region type=in",
+               "#(filter) name=org dimension=org_id type=equl implicit",
+            ]),
+         );
+         expect(() =>
+            buildFilterClause(filters, { region: ["US"], org: "org_a" }),
+         ).toThrow(/Implicit filter "org" cannot be applied/);
+      });
+
       it("drops a malformed note that is not required, and still applies the rest", () => {
          const filters = servedFilters(
             parseFilterNotes([

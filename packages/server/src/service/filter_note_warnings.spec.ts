@@ -124,6 +124,31 @@ source: orders is ${ROWS} extend { measure: n is count() }
       );
    });
 
+   it("reports a malformed implicit note as an error, since the source refuses its queries", async () => {
+      write(
+         "models/orders.malloy",
+         `#(filter) dimension=region type=in
+#(filter) name=org dimension=id type=equl implicit
+source: orders is ${ROWS} extend { measure: n is count() }
+`,
+      );
+
+      const found = await noteWarnings();
+
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({
+         subject: "orders",
+         code: "filter-annotation-invalid",
+         severity: "error",
+      });
+      expect(found[0]!.message).toContain(
+         "has an implicit #(filter) annotation",
+      );
+      expect(found[0]!.message).toContain(
+         "the source answers no query until it is fixed",
+      );
+   });
+
    it("reports a note written on the source's name, which filters are not read from", async () => {
       write(
          "models/orders.malloy",

@@ -7230,8 +7230,8 @@ components:
             `model` naming its file and `subject` the source).
             `filter-annotation-invalid`: a `#(filter)` annotation that does
             not parse; it is ignored and the source's other filters still
-            apply (`warn`), or, when it is `required`, the source answers no
-            query until it is fixed (`error`); one per annotation, `model`
+            apply (`warn`), or, when it is `required` or `implicit`, the
+            source answers no query until it is fixed (`error`); one per annotation, `model`
             naming its file and `subject` the source.
             `filter-annotation-not-read`: a `#(filter)` annotation written
             where filters are not read (on the source's name rather than

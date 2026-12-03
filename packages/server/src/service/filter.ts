@@ -37,10 +37,12 @@ export interface FilterDefinition {
    /** Must be provided for every query (or error). */
    required: boolean;
    /**
-    * Set on a `required` note that does not parse: why it does not. Such a
-    * filter cannot be applied, so the source answers no query until the note
-    * is fixed ({@link buildFilterClause} refuses), rather than serving the rows
-    * the filter was declared to require a value for.
+    * Set on a `required` or `implicit` note that does not parse: why it does
+    * not. Such a filter cannot be applied, so the source answers no query
+    * until the note is fixed ({@link buildFilterClause} refuses), rather than
+    * serving the rows the filter was declared to restrict. An `implicit`
+    * filter is set by infrastructure (row-level security), whose value would
+    * otherwise match no filter and restrict nothing.
     */
    invalid?: string;
 }
@@ -53,8 +55,19 @@ export interface InvalidFilterNote {
    message: string;
    /** Whether the note carries the `required` flag. */
    required: boolean;
+   /** Whether the note carries the `implicit` flag. */
+   implicit: boolean;
    /** Its `name=`, else its `dimension=`, when the note gives one. */
    name?: string;
+}
+
+/**
+ * Whether a malformed note makes its source refuse every query: a `required`
+ * note, or an `implicit` one (infrastructure sets its value, so dropping it
+ * would let a restricting value restrict nothing).
+ */
+export function refusesSource(note: InvalidFilterNote): boolean {
+   return note.required || note.implicit;
 }
 
 /** A source's `#(filter)` notes, the well-formed ones and the rest. */
@@ -201,23 +214,22 @@ export function parseFilters(annotations: string[]): FilterDefinition[] {
 
 /**
  * The filters a query must apply: the well-formed definitions, plus one
- * `invalid` entry per malformed `required` note, which makes
- * {@link buildFilterClause} refuse the source's queries. A malformed note
- * that is not required is dropped (its warning says so).
+ * `invalid` entry per malformed `required` or `implicit` note
+ * ({@link refusesSource}), which makes {@link buildFilterClause} refuse the
+ * source's queries. Any other malformed note is dropped (its warning says
+ * so).
  */
 export function servedFilters(notes: ParsedFilterNotes): FilterDefinition[] {
    return [
       ...notes.filters,
-      ...notes.invalid
-         .filter((note) => note.required)
-         .map((note) => ({
-            name: note.name ?? FILTER_ANNOTATION_PREFIX,
-            dimension: "",
-            type: "equal" as const,
-            implicit: false,
-            required: true,
-            invalid: note.message,
-         })),
+      ...notes.invalid.filter(refusesSource).map((note) => ({
+         name: note.name ?? FILTER_ANNOTATION_PREFIX,
+         dimension: "",
+         type: "equal" as const,
+         implicit: note.implicit,
+         required: true,
+         invalid: note.message,
+      })),
    ];
 }
 
@@ -233,6 +245,7 @@ function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
       annotation: annotation.trim(),
       message: error instanceof Error ? error.message : String(error),
       required: tokens.some((t) => t.toLowerCase() === "required"),
+      implicit: tokens.some((t) => t.toLowerCase() === "implicit"),
       name: valueOf("name") ?? valueOf("dimension"),
    };
 }
@@ -345,12 +358,12 @@ export function buildFilterClause(
 ): string {
    const predicates: string[] = [];
 
-   // A required filter whose note does not parse cannot be applied: refuse
-   // rather than answer without it.
+   // A required or implicit filter whose note does not parse cannot be
+   // applied: refuse rather than answer without it.
    const unusable = filters.find((filter) => filter.invalid !== undefined);
    if (unusable) {
       throw new FilterValidationError(
-         `Required filter "${unusable.name}" cannot be applied: its #(filter) annotation is malformed (${unusable.invalid}). Fix the annotation to query this source.`,
+         `${unusable.implicit ? "Implicit" : "Required"} filter "${unusable.name}" cannot be applied: its #(filter) annotation is malformed (${unusable.invalid}). Fix the annotation to query this source.`,
       );
    }
 
