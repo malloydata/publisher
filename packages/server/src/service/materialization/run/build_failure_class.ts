@@ -270,7 +270,7 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (err instanceof HostSuppliedWrongTierError) return false;
    // An upstream entry that does not prove its connection: the same
    // references fail the same way until the host names it.
-   if (err instanceof UpstreamConnectionUnprovenError) return false;
+   if (err instanceof UpstreamConnectionUnprovenError) return err.retryable;
    // A table's contract did not read back: a retry reads it again.
    if (err instanceof ContractCaptureFailedError) return true;
    // The plan was stale: the package derives it again, and a retry builds

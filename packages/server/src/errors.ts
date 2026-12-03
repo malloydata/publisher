@@ -1573,6 +1573,12 @@ export class UpstreamConnectionUnprovenError extends Error {
       upstreams: readonly { name: string; detail: string }[],
       /** The upstreams' content addresses (`sourceEntityId`). */
       readonly unproven: readonly string[],
+      /**
+       * Every upstream is unproven only because a connection's digest could
+       * not be read (a timeout, an unreachable proxy): a read later may prove
+       * it, so a retry may build.
+       */
+      readonly retryable = false,
    ) {
       super(
          `Failed to materialize source '${sourceName}': ` +

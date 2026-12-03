@@ -109,7 +109,10 @@ export interface ChainedPlanFacts {
     * (connection_digest_peers.ts): an entry that names no connection is never
     * read as an upstream on one ({@link upstreamEntryIsCurrent}).
     */
-   digestSharedConnections?: { has(connectionName: string): boolean };
+   digestSharedConnections?: {
+      has(connectionName: string): boolean;
+      unread?(connectionName: string): boolean;
+   };
    /**
     * Whether the host instructed this run (orchestrated), supplying its
     * manifest and references. A host-supplied upstream entry at the wrong tier
@@ -662,6 +665,15 @@ export function upstreamConnectionUnproven(
       entry.connectionName === undefined &&
       connections.some((c) => planFacts.digestSharedConnections?.has(c))
    ) {
+      if (digestUnread(connections, planFacts)) {
+         return (
+            `'${name}''s manifest entry names no connectionName, and the ` +
+            `digest of a connection that could share ` +
+            `${connections.map((c) => `'${c}'`).join(" or ")}'s could not be ` +
+            `read, so its address does not say which connection built it ` +
+            `(a later run reads the digests again)`
+         );
+      }
       return (
          `'${name}''s manifest entry names no connectionName, and another ` +
          `configured connection may share the digest of ` +
@@ -670,6 +682,20 @@ export function upstreamConnectionUnproven(
       );
    }
    return undefined;
+}
+
+/**
+ * Whether `connections` have peers only because a digest could not be read
+ * (`DigestPeers.unread`).
+ */
+function digestUnread(
+   connections: readonly string[],
+   planFacts: Pick<ChainedPlanFacts, "digestSharedConnections">,
+): boolean {
+   const peers = planFacts.digestSharedConnections;
+   return connections.some(
+      (c) => peers?.has(c) && (peers.unread?.(c) ?? false),
+   );
 }
 
 /**
@@ -690,7 +716,12 @@ export function refuseUnprovenUpstreams(
       | "digestSharedConnections"
    >,
 ): void {
-   const unproven: { name: string; detail: string; address: string }[] = [];
+   const unproven: {
+      name: string;
+      detail: string;
+      address: string;
+      unread: boolean;
+   }[] = [];
    for (const { name, sourceID } of reached) {
       const address = planFacts.addressBySourceId[sourceID];
       if (address === undefined) continue;
@@ -702,13 +733,25 @@ export function refuseUnprovenUpstreams(
          entry,
          planFacts,
       );
-      if (detail !== undefined) unproven.push({ name, detail, address });
+      if (detail !== undefined) {
+         const connections = planFacts.connectionsByAddress?.[address] ?? [];
+         unproven.push({
+            name,
+            detail,
+            address,
+            unread:
+               entry.connectionName === undefined &&
+               !planFacts.withheldKeys?.has(address) &&
+               digestUnread(connections, planFacts),
+         });
+      }
    }
    if (unproven.length > 0) {
       throw new UpstreamConnectionUnprovenError(
          sourceName,
          unproven,
          [...new Set(unproven.map((u) => u.address))].sort(),
+         unproven.every((u) => u.unread),
       );
    }
 }
@@ -847,6 +890,7 @@ export interface BuildEnvironment {
     */
    digestSharedConnections?(): Promise<{
       has(connectionName: string): boolean;
+      unread?(connectionName: string): boolean;
    }>;
    /**
     * The scope managed connection `connectionName`'s storage secret was built

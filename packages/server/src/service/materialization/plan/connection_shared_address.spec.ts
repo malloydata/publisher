@@ -24,7 +24,12 @@ import {
    plannedTargetOf,
    withheldKeysOf,
 } from "./addressing";
-import { manifestForCompiler } from "../run/build_upstreams";
+import {
+   manifestForCompiler,
+   refuseUnprovenUpstreams,
+} from "../run/build_upstreams";
+import { UpstreamConnectionUnprovenError } from "../../../errors";
+import { classifyBuildError } from "../run/build_failure_class";
 
 function table(source: ReturnType<typeof fakeSource>) {
    return { source, target: plannedTargetOf(source)! };
@@ -248,5 +253,43 @@ describe("two sources that differ by address but share a compiler key", () => {
       expect(withheld.size).toBe(2);
       expect(typeof addresses.s).toBe("object");
       expect(typeof addresses.p).toBe("object");
+   });
+});
+
+describe("a build over an upstream entry that names no connection", () => {
+   const facts = (unread: boolean) => ({
+      addressBySourceId: { up: "addr" },
+      connectionsByAddress: { addr: ["wh"] },
+      withheldKeys: new Set<string>(),
+      digestSharedConnections: {
+         has: (c: string) => c === "wh",
+         unread: () => unread,
+      },
+   });
+   const refusal = (unread: boolean) => {
+      try {
+         refuseUnprovenUpstreams(
+            "down",
+            [{ name: "up", sourceID: "up" }],
+            { addr: { sourceEntityId: "addr", physicalTableName: "t" } },
+            facts(unread),
+         );
+      } catch (err) {
+         return err;
+      }
+      return undefined;
+   };
+
+   it("is refused, deterministically, when another connection shares its connection's digest", () => {
+      const err = refusal(false);
+      expect(err).toBeInstanceOf(UpstreamConnectionUnprovenError);
+      expect(classifyBuildError(err)).toBe(false);
+   });
+
+   it("is refused retryably, saying so, when the cause is a digest that could not be read", () => {
+      const err = refusal(true) as Error;
+      expect(err).toBeInstanceOf(UpstreamConnectionUnprovenError);
+      expect(classifyBuildError(err)).toBe(true);
+      expect(err.message).toContain("could not be read");
    });
 });

@@ -14443,10 +14443,14 @@ components:
             `referenceManifest`, does not prove it was built on this source's
             connection: it names no `connectionName` while another configured
             connection may share that connection's digest, or it names another
-            connection). Deterministic, never a refusal: `retryable: false`,
-            and `refused` and `refusalReason` absent; the same references fail
-            the same way until the host sets `connectionName` on every entry
-            and reference (or gives the connections distinct fingerprints).
+            connection). Never a refusal: `refused` and `refusalReason` are
+            absent. Deterministic, `retryable: false`: the same references
+            fail the same way until the host sets `connectionName` on every
+            entry and reference (or gives the connections distinct
+            fingerprints). Except when the only cause is a connection digest
+            that could not be read (a proxy tunnel that did not open in time):
+            then `retryable: true`, and its `reason` says the digest could
+            not be read.
             The source's table is not written. An open set; absent for a
             failure that has none.
         staleUpstreams:

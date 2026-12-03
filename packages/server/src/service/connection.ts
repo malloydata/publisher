@@ -1,7 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { recordDigestConnections } from "./connection_digest_peers";
+import {
+   type DigestConnection,
+   FINGERPRINT_FAMILY,
+   recordDigestConnections,
+} from "./connection_digest_peers";
 import { externalEnv } from "../settings";
 import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
@@ -1802,9 +1806,7 @@ export function buildEnvironmentMalloyConfig(
    // connection_digest_peers.ts).
    recordDigestConnections(
       malloyConfig,
-      [...assembled.metadata.values()].flatMap((m) =>
-         m.apiConnection.name ? [m.apiConnection.name] : [],
-      ),
+      connectionDigestReaders(assembled, environmentPath, malloyConfig),
    );
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -3165,4 +3167,96 @@ export async function testConnectionConfig(
          }
       }
    }
+}
+
+/**
+ * How each of an environment's connections' digests is read for
+ * connection_digest_peers.ts, without opening it: its `fingerprint` from
+ * config; a DuckLake connection's digest from its configured name and
+ * directory, as its own class spells it (constructed, never attached); any other
+ * from the driver's own `getDigest()` on a connection constructed from its
+ * config by an unwrapped lookup, which never attaches, tunnels or connects.
+ * Only a connection reached through a proxy tunnel is read through
+ * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
+ * out.
+ */
+function connectionDigestReaders(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   environmentPath: string,
+   malloyConfig: MalloyConfig,
+): DigestConnection[] {
+   let unwrapped: MalloyConfig | undefined;
+   const constructed = () =>
+      (unwrapped ??= new MalloyConfig(assembled.pojo, {
+         config: contextOverlay({ rootDirectory: environmentPath }),
+         gcpImpersonation: gcpImpersonationOverlay(),
+      }));
+   return [...assembled.metadata.values()].flatMap((m) => {
+      const name = m.apiConnection.name;
+      if (!name) return [];
+      const fingerprint = m.apiConnection.fingerprint;
+      if (fingerprint) {
+         return [
+            {
+               name,
+               family: FINGERPRINT_FAMILY,
+               digest: async () => fingerprint,
+            },
+         ];
+      }
+      // The driver its config builds, which its digest names first: two
+      // drivers' digests never collide.
+      const family = String(
+         (assembled.pojo.connections[name] as { is?: unknown } | undefined)
+            ?.is ?? "unknown",
+      );
+      if (m.isDuckLake) {
+         // Its own class, constructed and never attached: the digest is the
+         // one it spells from its name and directory.
+         return [
+            {
+               name,
+               family,
+               digest: async () => {
+                  const connection = buildDuckDBConnection(
+                     m,
+                     assembled.pojo.connections[name] as CoreConnectionEntry,
+                  );
+                  try {
+                     return connection.getDigest();
+                  } finally {
+                     await connection.close().catch(() => undefined);
+                  }
+               },
+            },
+         ];
+      }
+      if (m.proxy) {
+         return [
+            {
+               name,
+               family,
+               digest: async () =>
+                  (
+                     await malloyConfig.connections.lookupConnection(name)
+                  ).getDigest(),
+            },
+         ];
+      }
+      return [
+         {
+            name,
+            family,
+            digest: async () => {
+               const connection =
+                  await constructed().connections.lookupConnection(name);
+               try {
+                  return await connection.getDigest();
+               } finally {
+                  await connection.close().catch(() => undefined);
+               }
+            },
+         },
+      ];
+   });
 }
