@@ -199,9 +199,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "b8c77013015fb5c71865cb71ce01dce1056f7ae465d383a91776c24f2ca6e286",
+        "sourceEntityId": "55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33",
         "sourceID": "cart_totals@<pkg>/m.malloy",
-        "sql": "sha256:48c48565d0cbaec6"
+        "sql": "sha256:2f7254fa111bcdea"
       }
     }
   }

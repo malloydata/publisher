@@ -466,6 +466,40 @@
       ]
     }
   },
+  "SkillSetsUnavailableError": {
+    "class": "SkillSetsUnavailableError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
+        "reason": "SKILL_SETS_UNAVAILABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
+      "suggestions": [
+        "Fix the cause named above, then reload the package: its skill sets are read at load, so a retry before then fails the same way."
+      ],
+      "reason": "SKILL_SETS_UNAVAILABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "BuildPlanRefreshingError": {
     "class": "BuildPlanRefreshingError",
     "http": {
@@ -1365,27 +1399,200 @@
       ]
     }
   },
-  "AgentNotFoundError": {
-    "class": "AgentNotFoundError",
+  "WorkflowNotFoundError": {
+    "class": "WorkflowNotFoundError",
     "http": {
       "status": 404,
       "json": {
         "code": 404,
-        "message": "Agent not found"
+        "message": "Workflow not found"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "An unexpected internal error occurred during executeQuery.: Agent not found",
+      "message": "Workflow not found",
       "suggestions": [
-        "Try the request again later.",
-        "If the problem persists, check server logs or contact support."
+        "This is not transient: the package serves no such workflow until the package reloads with it fixed.",
+        "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused."
       ],
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Agent not found",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Workflow not found",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "WorkflowNotFoundError for a workflow the package refuses": {
+    "class": "WorkflowNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "Workflow 'w' is not served: a reason. Fix: correct it.",
+        "reason": "WORKFLOW_NOT_SERVED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Workflow 'w' is not served: a reason. Fix: correct it.",
+      "suggestions": [
+        "This is not transient: the package serves no such workflow until the package reloads with it fixed.",
+        "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused."
+      ],
+      "reason": "WORKFLOW_NOT_SERVED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Workflow 'w' is not served: a reason. Fix: correct it.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "WorkflowNotFoundError for a workflow the package does not declare": {
+    "class": "WorkflowNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "No workflow named 'w' is declared in package 'pkg'.",
+        "reason": "WORKFLOW_NOT_DECLARED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "No workflow named 'w' is declared in package 'pkg'.",
+      "suggestions": [
+        "This is not transient: the package serves no such workflow until the package reloads with it fixed.",
+        "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused."
+      ],
+      "reason": "WORKFLOW_NOT_DECLARED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: No workflow named 'w' is declared in package 'pkg'.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "SkillSetNotFoundError for a file the set does not hold": {
+    "class": "SkillSetNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'.",
+      "suggestions": [
+        "This is not transient: the package serves no such skill set or file until the package reloads with it fixed.",
+        "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "SkillSetNotFoundError for a set the package refuses": {
+    "class": "SkillSetNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "Skill set 's' is not served: a reason. Fix: correct it.",
+        "reason": "SKILL_SET_NOT_SERVED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Skill set 's' is not served: a reason. Fix: correct it.",
+      "suggestions": [
+        "This is not transient: the package serves no such skill set or file until the package reloads with it fixed.",
+        "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused."
+      ],
+      "reason": "SKILL_SET_NOT_SERVED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Skill set 's' is not served: a reason. Fix: correct it.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "SkillSetNotFoundError for a set the package does not declare": {
+    "class": "SkillSetNotFoundError",
+    "http": {
+      "status": 404,
+      "json": {
+        "code": 404,
+        "message": "No skill set named 's' is declared in package 'pkg'.",
+        "reason": "SKILL_SET_NOT_DECLARED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "No skill set named 's' is declared in package 'pkg'.",
+      "suggestions": [
+        "This is not transient: the package serves no such skill set or file until the package reloads with it fixed.",
+        "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused."
+      ],
+      "reason": "SKILL_SET_NOT_DECLARED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: No skill set named 's' is declared in package 'pkg'.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -1692,6 +1899,81 @@
         [
           "error",
           "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "DuckDBInstanceUnrecoverableError": {
+    "class": "DuckDBInstanceUnrecoverableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+        "reason": "CONNECTION_UNRECOVERABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+      "suggestions": [
+        "Do not rewrite the query or retry it in a loop: this server is not reopening this connection's database now, and a restart or a redeploy clears that.",
+        "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
+      ],
+      "reason": "CONNECTION_UNRECOVERABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+      "suggestions": [
+        "Do not rewrite the query or retry it in a loop: this server is not reopening this connection's database now, and a restart or a redeploy clears that.",
+        "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
+      ],
+      "reason": "CONNECTION_UNRECOVERABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "StoreUnrecoverableError": {
+    "class": "StoreUnrecoverableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
+        "reason": "STORE_UNRECOVERABLE"
+      },
+      "headers": {
+        "Retry-After": "30"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
+      "suggestions": [
+        "Retry in a minute: this server's own database could not be reopened, and a supervised server restarts on its own.",
+        "A local or npx server must be restarted by hand, so ask the user to restart it."
+      ],
+      "reason": "STORE_UNRECOVERABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
+      "suggestions": [
+        "Retry in a minute: this server's own database could not be reopened, and a supervised server restarts on its own.",
+        "A local or npx server must be restarted by hand, so ask the user to restart it."
+      ],
+      "reason": "STORE_UNRECOVERABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
         ]
       ]
     }
@@ -2637,6 +2919,77 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: Instruction references unknown sourceEntityId 'e9'",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ConnectionSetupCrashedError": {
+    "class": "ConnectionSetupCrashedError",
+    "http": {
+      "status": 424,
+      "json": {
+        "code": 424,
+        "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.",
+        "reason": "CONNECTION_SETUP_CRASHED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.",
+      "suggestions": [
+        "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
+        "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
+      ],
+      "reason": "CONNECTION_SETUP_CRASHED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.",
+      "suggestions": [
+        "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
+        "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
+      ],
+      "reason": "CONNECTION_SETUP_CRASHED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "DuckDBQueryCrashedError": {
+    "class": "DuckDBQueryCrashedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
+        "reason": "CONNECTION_CRASHED_BY_QUERY"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
+      "suggestions": [
+        "This request crashed the connection's database engine. Do not resend it unchanged or with cosmetic edits: each run takes the connection down again.",
+        "Report it to the operator with the request."
+      ],
+      "reason": "CONNECTION_CRASHED_BY_QUERY",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
@@ -3655,6 +4008,80 @@
         "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
         "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may."
       ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "DuckDBInstanceReplacingError": {
+    "class": "DuckDBInstanceReplacingError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
+        "reason": "CONNECTION_REPLACING"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
+      ],
+      "reason": "CONNECTION_REPLACING",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
+      ],
+      "reason": "CONNECTION_REPLACING",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "DuckLakeCatalogUnavailableError": {
+    "class": "DuckLakeCatalogUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
+        "reason": "CONNECTION_REPLACING"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
+      ],
+      "reason": "CONNECTION_REPLACING",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
+      ],
+      "reason": "CONNECTION_REPLACING",
       "logs": [
         [
           "warn",

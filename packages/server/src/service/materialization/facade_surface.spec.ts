@@ -62,6 +62,8 @@ const FACADE_SURFACE = [
    "incompatibleTables",
    "holdCarriedToContracts",
    "bindingState",
+   "holdBindingState",
+   "releaseBindingState",
    "boundTables",
    "chainBuildText",
    "databaseTableUnreadWarnings",
@@ -80,6 +82,7 @@ const FACADE_SURFACE = [
    "invalidateCompiledLegs",
    "isBuildPlanStale",
    "isBuildPlanUnavailable",
+   "recordIndexUpstreams",
    "isHostOwned",
    "lastBuildPlanRefreshFailedTransiently",
    "loadGateText",
@@ -90,6 +93,7 @@ const FACADE_SURFACE = [
    "markManifestSkippedUnderSimulation",
    "markServingLive",
    "markSimulated",
+   "manifestRebindUnchanged",
    "materializationDigest",
    "materializationMode",
    "materializationSummary",
@@ -106,6 +110,7 @@ const FACADE_SURFACE = [
    "pushServedCopyContextToModels",
    "readDatabaseColumns",
    "readStorageColumns",
+   "recordManifestBound",
    "recordStringCapabilitiesAtLoad",
    "refreshBuildPlan",
    "refusalsPlannedBy",
@@ -124,6 +129,7 @@ const FACADE_SURFACE = [
    "simulationManifestWarnings",
    "snapshot",
    "storedColumnTypeWarnings",
+   "storedStringsCompareUnknownWarnings",
    "unprovenGenerationWarnings",
    "upstreamStringCapability",
    "verdictWarnings",
@@ -131,6 +137,7 @@ const FACADE_SURFACE = [
    "warnings",
    "whenBuildPlanCurrent",
    "wireServingResolvers",
+   "withIndexUpstreams",
 ];
 
 describe("the package facade's public surface", () => {

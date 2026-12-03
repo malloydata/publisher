@@ -220,6 +220,7 @@ exports[`the package resource and its sub-resources each response's field set, w
 {
   "off: /status entry": [
     "archiveStatus",
+    "boundManifestDigest",
     "boundManifestUri",
     "latestVersion",
     "loaded",
@@ -259,6 +260,7 @@ exports[`the package resource and its sub-resources each response's field set, w
   ],
   "off: …/status": [
     "archiveStatus",
+    "boundManifestDigest",
     "boundManifestUri",
     "loaded",
     "manifestBindingStatus",
@@ -272,6 +274,7 @@ exports[`the package resource and its sub-resources each response's field set, w
   ],
   "on: /status entry": [
     "archiveStatus",
+    "boundManifestDigest",
     "boundManifestUri",
     "buildPlan",
     "explores",
@@ -295,6 +298,7 @@ exports[`the package resource and its sub-resources each response's field set, w
     "warnings",
   ],
   "on: listing": [
+    "boundManifestDigest",
     "boundManifestUri",
     "buildPlan",
     "explores",
@@ -317,6 +321,7 @@ exports[`the package resource and its sub-resources each response's field set, w
     "warnings",
   ],
   "on: package": [
+    "boundManifestDigest",
     "boundManifestUri",
     "buildPlan",
     "embeddingIndex",
@@ -341,6 +346,7 @@ exports[`the package resource and its sub-resources each response's field set, w
   ],
   "on: …/status": [
     "archiveStatus",
+    "boundManifestDigest",
     "boundManifestUri",
     "loaded",
     "manifestBindingStatus",

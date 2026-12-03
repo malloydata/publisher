@@ -62,6 +62,39 @@ export interface CatalogIO {
     * call it. Absent on a stand-in I/O.
     */
    tableGet?(parts: readonly string[]): Promise<BigQueryTableResource>;
+   /**
+    * BigQuery: the query statistics of the job a dry run of `sql` makes
+    * (`jobs.insert` with `dryRun`, which reads no rows and bills no bytes),
+    * through the connection's own `dryRunSQLQuery`, so it runs in the
+    * connection's location as a live query does; undefined when the job
+    * holds none. Throws when the connection runs none. Absent on a stand-in
+    * I/O.
+    */
+   dryRun?(sql: string): Promise<DryRunStatistics | undefined>;
+   /**
+    * BigQuery: whether the connection prepends setup SQL to every statement,
+    * which makes a dry run a script that lists no table. Absent on a
+    * stand-in I/O.
+    */
+   hasSetupSQL?(): boolean;
+}
+
+/**
+ * A BigQuery dry run's query statistics, as the job reports them (each value
+ * unchecked): its statement type, the tables it references (each by its
+ * project, dataset and table), the routines it references, and its result
+ * schema.
+ */
+export interface DryRunStatistics {
+   readonly statementType?: unknown;
+   /** Each table's project, dataset and name; undefined: the job lists none. */
+   readonly referencedTables?: readonly {
+      readonly project: unknown;
+      readonly dataset?: unknown;
+      readonly table?: unknown;
+   }[];
+   readonly referencedRoutines?: unknown;
+   readonly schema?: unknown;
 }
 
 /** One dialect's collation reads, each through a {@link CatalogIO}. */
@@ -130,7 +163,11 @@ type PgResult = { rows: Record<string, unknown>[] };
  * (`service/connection.ts`), which a spec checks satisfies this.
  */
 export interface HeldSessionSource {
-   heldSession(): Promise<{ client: PgClient; waiting: () => number }>;
+   heldSession(): Promise<{
+      client: PgClient;
+      waiting: () => number;
+      heldMs: () => number;
+   }>;
 }
 
 /** One Postgres session, opened on the first statement. */
@@ -147,6 +184,18 @@ interface PostgresSession {
 const SESSION_IDLE_MS = 1_000;
 
 /**
+ * How long a held session is kept, once opened, before it is handed to a
+ * query waiting for a session of the pool. Handing it over after every
+ * statement made two rounds on a full pool each other's waiter, so each
+ * reopened a session for every statement. With a slice, a waiter waits at
+ * most this plus one statement, and a round opens at most one session per
+ * slice. A collation statement takes milliseconds, so a quarter second keeps
+ * a round on one session through dozens of them, and is short beside the
+ * pool's 30 s wait for a session.
+ */
+const SESSION_SLICE_MS = 250;
+
+/**
  * One session of a connection's pool ({@link HeldSessionSource}), or
  * undefined for a connection that lends none: each statement then runs
  * through `runSQL`.
@@ -156,9 +205,13 @@ const SESSION_IDLE_MS = 1_000;
  * statement reads what it would read on a session of its own.
  *
  * Given back, and opened again on the next statement, after
- * {@link SESSION_IDLE_MS} idle, and at once after a statement while queries
- * wait for a session of the pool, so a load's reads never keep user queries
- * waiting longer than one statement. A session that fails to open, that the
+ * {@link SESSION_IDLE_MS} idle, and while queries wait for a session of the
+ * pool, once it has been held for {@link SESSION_SLICE_MS}: at the first
+ * statement boundary after that, or when the slice ends if it is idle. So a
+ * query already waiting when a statement ends waits at most a slice and one
+ * statement. One that arrives while the session sits idle, with nobody
+ * waiting at the last boundary, waits for the idle hand-back; one queued
+ * behind other rounds' sessions waits a slice for each of them. A session that fails to open, that the
  * database ends (a terminated backend, a failover), or that cannot roll back
  * is given back at once and fails every later statement: nothing reconnects
  * to a database that is failing.
@@ -171,7 +224,20 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
    let failed: unknown;
    /** How many queries wait for a session of the pool, once one was lent. */
    let waiting = () => 0;
+   /** How long the session now held has been lent. */
+   let heldMs = () => 0;
+   /** Whether the session was last given back to queries waiting for it. */
+   let yielded = false;
    const open = async (): Promise<{ client: PgClient; close(): void }> => {
+      // Handed to waiting queries: let them have it first. Asked for at
+      // once, this read's own request could take the slot just freed ahead
+      // of them. Waits while they wait, up to about a second.
+      if (yielded) {
+         yielded = false;
+         for (let i = 0; i < 50 && waiting() > 0; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         }
+      }
       const lent = await lend();
       const client = lent.client;
       waiting = lent.waiting;
@@ -182,6 +248,7 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
          failed ??= err;
       });
       // Destroyed, not returned: the pool keeps no session of ours.
+      heldMs = lent.heldMs;
       return { client, close: () => client.release(true) };
    };
    let session: ReturnType<typeof open> | undefined;
@@ -250,11 +317,31 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
             // leaves the session usable; one that ended it, or kept it from
             // opening or rolling back, fails the rest.
             if (session === current) {
-               if (failed !== undefined || waiting() > 0) {
+               const sliceLeft = SESSION_SLICE_MS - heldMs();
+               if (failed !== undefined) {
+                  giveBack();
+               } else if (waiting() > 0 && sliceLeft <= 0) {
+                  yielded = true;
                   giveBack();
                } else {
-                  idle = setTimeout(giveBack, SESSION_IDLE_MS);
-                  (idle as { unref?: () => void }).unref?.();
+                  // A waiter takes it when the slice ends, if no statement
+                  // comes first and it is still waiting then (another slot
+                  // may have answered it); else the idle hand-back stands.
+                  // The next statement's end decides again.
+                  const armIdle = () => {
+                     idle = setTimeout(giveBack, SESSION_IDLE_MS);
+                     (idle as { unref?: () => void }).unref?.();
+                  };
+                  if (waiting() > 0) {
+                     idle = setTimeout(() => {
+                        if (waiting() === 0) return armIdle();
+                        yielded = true;
+                        giveBack();
+                     }, sliceLeft);
+                     (idle as { unref?: () => void }).unref?.();
+                  } else {
+                     armIdle();
+                  }
                }
             }
          }
@@ -363,6 +450,56 @@ export function catalogIO(connection: Connection): CatalogIO {
          return [...locations];
       },
       tableGet: (parts) => bigqueryTableGet(connection, parts),
+      async dryRun(sql) {
+         const c = connection as unknown as {
+            dryRunSQLQuery?: (sql: string) => Promise<{ metadata?: unknown }>;
+         };
+         if (typeof c.dryRunSQLQuery !== "function") {
+            throw new Error("no dry run");
+         }
+         const job = await c.dryRunSQLQuery.call(connection, sql);
+         const query = (
+            job?.metadata as {
+               statistics?: {
+                  query?: {
+                     statementType?: unknown;
+                     referencedTables?: unknown;
+                     referencedRoutines?: unknown;
+                     schema?: unknown;
+                  } | null;
+               } | null;
+            } | null
+         )?.statistics?.query;
+         if (query === null || typeof query !== "object") return undefined;
+         const tables = query.referencedTables;
+         return {
+            statementType: query.statementType,
+            ...(Array.isArray(tables)
+               ? {
+                    referencedTables: tables.map(
+                       (
+                          t: {
+                             projectId?: unknown;
+                             datasetId?: unknown;
+                             tableId?: unknown;
+                          } | null,
+                       ) => ({
+                          project: t?.projectId,
+                          dataset: t?.datasetId,
+                          table: t?.tableId,
+                       }),
+                    ),
+                 }
+               : {}),
+            referencedRoutines: query.referencedRoutines,
+            schema: query.schema,
+         };
+      },
+      hasSetupSQL() {
+         const setup = (connection as unknown as { setupSQL?: unknown })
+            .setupSQL;
+         return typeof setup === "string" && setup.trim() !== "";
+      },
       jobContext() {
          const c = connection as unknown as {
             projectId?: unknown;

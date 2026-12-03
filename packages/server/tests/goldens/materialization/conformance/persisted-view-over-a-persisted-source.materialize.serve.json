@@ -65,6 +65,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "pv_base",
             "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2"
           }
         ],
@@ -141,6 +142,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "pv_base",
             "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2"
           }
         ],

@@ -1,6 +1,6 @@
 // Generated file. Do not edit.
 //
-// @malloydata/malloy-filter@0.0.438 (MIT), bundled as a browser ES
+// @malloydata/malloy-filter@0.0.441 (MIT), bundled as a browser ES
 // module by scripts/vendor-malloy-filter.mjs. Regenerate with:
 //
 //   bun run vendor:malloy-filter
@@ -433,246 +433,220 @@ var require_fexpr_number_parser = __commonJS({
   "node_modules/@malloydata/malloy-filter/dist/lib/fexpr_number_parser.js"(exports, module) {
     "use strict";
     var { numNot, mkRange, joinNumbers, mkValues } = require_clause_utils();
-    function peg$subclass(child, parent) {
-      function C() {
-        this.constructor = child;
+    var peg$SyntaxError = class extends SyntaxError {
+      constructor(message, expected, found, location) {
+        super(message);
+        this.expected = expected;
+        this.found = found;
+        this.location = location;
+        this.name = "SyntaxError";
       }
-      C.prototype = parent.prototype;
-      child.prototype = new C();
-    }
-    function peg$SyntaxError(message, expected, found, location) {
-      var self = Error.call(this, message);
-      if (Object.setPrototypeOf) {
-        Object.setPrototypeOf(self, peg$SyntaxError.prototype);
-      }
-      self.expected = expected;
-      self.found = found;
-      self.location = location;
-      self.name = "SyntaxError";
-      return self;
-    }
-    peg$subclass(peg$SyntaxError, Error);
-    function peg$padEnd(str, targetLength, padString) {
-      padString = padString || " ";
-      if (str.length > targetLength) {
+      format(sources) {
+        let str = "Error: " + this.message;
+        if (this.location) {
+          let src = null;
+          const st = sources.find((s2) => s2.source === this.location.source);
+          if (st) {
+            src = st.text.split(/\r\n|\n|\r/g);
+          }
+          const s = this.location.start;
+          const offset_s = this.location.source && typeof this.location.source.offset === "function" ? this.location.source.offset(s) : s;
+          const loc = this.location.source + ":" + offset_s.line + ":" + offset_s.column;
+          if (src) {
+            const e = this.location.end;
+            const filler = "".padEnd(offset_s.line.toString().length, " ");
+            const line = src[s.line - 1];
+            const last = s.line === e.line ? e.column : line.length + 1;
+            const hatLen = last - s.column || 1;
+            str += "\n --> " + loc + "\n" + filler + " |\n" + offset_s.line + " | " + line + "\n" + filler + " | " + "".padEnd(s.column - 1, " ") + "".padEnd(hatLen, "^");
+          } else {
+            str += "\n at " + loc;
+          }
+        }
         return str;
       }
-      targetLength -= str.length;
-      padString += padString.repeat(targetLength);
-      return str + padString.slice(0, targetLength);
-    }
-    peg$SyntaxError.prototype.format = function(sources) {
-      var str = "Error: " + this.message;
-      if (this.location) {
-        var src = null;
-        var k;
-        for (k = 0; k < sources.length; k++) {
-          if (sources[k].source === this.location.source) {
-            src = sources[k].text.split(/\r\n|\n|\r/g);
-            break;
+      static buildMessage(expected, found) {
+        function hex(ch) {
+          return ch.codePointAt(0).toString(16).toUpperCase();
+        }
+        const nonPrintable = Object.prototype.hasOwnProperty.call(RegExp.prototype, "unicode") ? new RegExp("[\\p{C}\\p{Mn}\\p{Mc}]", "gu") : null;
+        function unicodeEscape(s) {
+          if (nonPrintable) {
+            return s.replace(nonPrintable, (ch) => "\\u{" + hex(ch) + "}");
           }
+          return s;
         }
-        var s = this.location.start;
-        var offset_s = this.location.source && typeof this.location.source.offset === "function" ? this.location.source.offset(s) : s;
-        var loc = this.location.source + ":" + offset_s.line + ":" + offset_s.column;
-        if (src) {
-          var e = this.location.end;
-          var filler = peg$padEnd("", offset_s.line.toString().length, " ");
-          var line = src[s.line - 1];
-          var last = s.line === e.line ? e.column : line.length + 1;
-          var hatLen = last - s.column || 1;
-          str += "\n --> " + loc + "\n" + filler + " |\n" + offset_s.line + " | " + line + "\n" + filler + " | " + peg$padEnd("", s.column - 1, " ") + peg$padEnd("", hatLen, "^");
-        } else {
-          str += "\n at " + loc;
+        function escape(s, special) {
+          return unicodeEscape(s.replace(special, "\\$&").replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, (ch) => "\\x0" + hex(ch)).replace(/[\x10-\x1F\x7F-\x9F]/g, (ch) => "\\x" + hex(ch)));
         }
-      }
-      return str;
-    };
-    peg$SyntaxError.buildMessage = function(expected, found) {
-      var DESCRIBE_EXPECTATION_FNS = {
-        literal: function(expectation) {
-          return '"' + literalEscape(expectation.text) + '"';
-        },
-        class: function(expectation) {
-          var escapedParts = expectation.parts.map(function(part) {
-            return Array.isArray(part) ? classEscape(part[0]) + "-" + classEscape(part[1]) : classEscape(part);
-          });
-          return "[" + (expectation.inverted ? "^" : "") + escapedParts.join("") + "]";
-        },
-        any: function() {
-          return "any character";
-        },
-        end: function() {
-          return "end of input";
-        },
-        other: function(expectation) {
-          return expectation.description;
+        function literalEscape(s) {
+          return escape(s, /[\\"]/g);
         }
-      };
-      function hex(ch) {
-        return ch.charCodeAt(0).toString(16).toUpperCase();
-      }
-      function literalEscape(s) {
-        return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, function(ch) {
-          return "\\x0" + hex(ch);
-        }).replace(/[\x10-\x1F\x7F-\x9F]/g, function(ch) {
-          return "\\x" + hex(ch);
-        });
-      }
-      function classEscape(s) {
-        return s.replace(/\\/g, "\\\\").replace(/\]/g, "\\]").replace(/\^/g, "\\^").replace(/-/g, "\\-").replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, function(ch) {
-          return "\\x0" + hex(ch);
-        }).replace(/[\x10-\x1F\x7F-\x9F]/g, function(ch) {
-          return "\\x" + hex(ch);
-        });
-      }
-      function describeExpectation(expectation) {
-        return DESCRIBE_EXPECTATION_FNS[expectation.type](expectation);
-      }
-      function describeExpected(expected2) {
-        var descriptions = expected2.map(describeExpectation);
-        var i, j;
-        descriptions.sort();
-        if (descriptions.length > 0) {
-          for (i = 1, j = 1; i < descriptions.length; i++) {
-            if (descriptions[i - 1] !== descriptions[i]) {
-              descriptions[j] = descriptions[i];
-              j++;
+        function classEscape(s) {
+          return escape(s, /[\\\]^-]/g);
+        }
+        const DESCRIBE_EXPECTATION_FNS = {
+          literal(expectation) {
+            return '"' + literalEscape(expectation.text) + '"';
+          },
+          class(expectation) {
+            const escapedParts = expectation.parts.map((part) => Array.isArray(part) ? classEscape(part[0]) + "-" + classEscape(part[1]) : classEscape(part));
+            return "[" + (expectation.inverted ? "^" : "") + escapedParts.join("") + "]" + (expectation.unicode ? "u" : "");
+          },
+          any() {
+            return "any character";
+          },
+          end() {
+            return "end of input";
+          },
+          other(expectation) {
+            return expectation.description;
+          }
+        };
+        function describeExpectation(expectation) {
+          return DESCRIBE_EXPECTATION_FNS[expectation.type](expectation);
+        }
+        function describeExpected(expected2) {
+          const descriptions = expected2.map(describeExpectation);
+          descriptions.sort();
+          if (descriptions.length > 0) {
+            let j = 1;
+            for (let i = 1; i < descriptions.length; i++) {
+              if (descriptions[i - 1] !== descriptions[i]) {
+                descriptions[j] = descriptions[i];
+                j++;
+              }
             }
+            descriptions.length = j;
           }
-          descriptions.length = j;
+          switch (descriptions.length) {
+            case 1:
+              return descriptions[0];
+            case 2:
+              return descriptions[0] + " or " + descriptions[1];
+            default:
+              return descriptions.slice(0, -1).join(", ") + ", or " + descriptions[descriptions.length - 1];
+          }
         }
-        switch (descriptions.length) {
-          case 1:
-            return descriptions[0];
-          case 2:
-            return descriptions[0] + " or " + descriptions[1];
-          default:
-            return descriptions.slice(0, -1).join(", ") + ", or " + descriptions[descriptions.length - 1];
+        function describeFound(found2) {
+          return found2 ? '"' + literalEscape(found2) + '"' : "end of input";
         }
+        return "Expected " + describeExpected(expected) + " but " + describeFound(found) + " found.";
       }
-      function describeFound(found2) {
-        return found2 ? '"' + literalEscape(found2) + '"' : "end of input";
-      }
-      return "Expected " + describeExpected(expected) + " but " + describeFound(found) + " found.";
     };
     function peg$parse(input, options) {
       options = options !== void 0 ? options : {};
-      var peg$FAILED = {};
-      var peg$source = options.grammarSource;
-      var peg$startRuleFunctions = { numberFilter: peg$parsenumberFilter };
-      var peg$startRuleFunction = peg$parsenumberFilter;
-      var peg$c0 = "(";
-      var peg$c1 = ")";
-      var peg$c2 = "!=";
-      var peg$c3 = ",";
-      var peg$c4 = "=";
-      var peg$c5 = "<=";
-      var peg$c6 = ">=";
-      var peg$c7 = "[";
-      var peg$c8 = "]";
-      var peg$c9 = "-";
-      var peg$c10 = ".";
-      var peg$c11 = "not";
-      var peg$c12 = "null";
-      var peg$c13 = "none";
-      var peg$c14 = "and";
-      var peg$c15 = "or";
-      var peg$c16 = "to";
-      var peg$r0 = /^[<>]/;
-      var peg$r1 = /^[0-9]/;
-      var peg$r2 = /^[Ee]/;
-      var peg$r3 = /^[+\-]/;
-      var peg$r4 = /^[a-zA-Z]/;
-      var peg$r5 = /^[ \t]/;
-      var peg$e0 = peg$literalExpectation("(", false);
-      var peg$e1 = peg$literalExpectation(")", false);
-      var peg$e2 = peg$literalExpectation("!=", false);
-      var peg$e3 = peg$literalExpectation(",", false);
-      var peg$e4 = peg$literalExpectation("=", false);
-      var peg$e5 = peg$literalExpectation("<=", false);
-      var peg$e6 = peg$literalExpectation(">=", false);
-      var peg$e7 = peg$classExpectation(["<", ">"], false, false);
-      var peg$e8 = peg$literalExpectation("[", false);
-      var peg$e9 = peg$literalExpectation("]", false);
-      var peg$e10 = peg$literalExpectation("-", false);
-      var peg$e11 = peg$classExpectation([["0", "9"]], false, false);
-      var peg$e12 = peg$literalExpectation(".", false);
-      var peg$e13 = peg$classExpectation(["E", "e"], false, false);
-      var peg$e14 = peg$classExpectation(["+", "-"], false, false);
-      var peg$e15 = peg$literalExpectation("not", true);
-      var peg$e16 = peg$literalExpectation("null", true);
-      var peg$e17 = peg$literalExpectation("none", true);
-      var peg$e18 = peg$literalExpectation("and", true);
-      var peg$e19 = peg$literalExpectation("or", true);
-      var peg$e20 = peg$literalExpectation("to", true);
-      var peg$e21 = peg$classExpectation([["a", "z"], ["A", "Z"]], false, false);
-      var peg$e22 = peg$otherExpectation("whitespace");
-      var peg$e23 = peg$classExpectation([" ", "	"], false, false);
-      var peg$f0 = function(head, tail) {
+      const peg$FAILED = {};
+      const peg$source = options.grammarSource;
+      const peg$startRuleFunctions = {
+        numberFilter: peg$parsenumberFilter
+      };
+      let peg$startRuleFunction = peg$parsenumberFilter;
+      const peg$c0 = "(";
+      const peg$c1 = ")";
+      const peg$c2 = "!=";
+      const peg$c3 = ",";
+      const peg$c4 = "=";
+      const peg$c5 = "<=";
+      const peg$c6 = ">=";
+      const peg$c7 = "[";
+      const peg$c8 = "]";
+      const peg$c9 = "-";
+      const peg$c10 = ".";
+      const peg$c11 = "not";
+      const peg$c12 = "null";
+      const peg$c13 = "none";
+      const peg$c14 = "and";
+      const peg$c15 = "or";
+      const peg$c16 = "to";
+      const peg$e0 = peg$literalExpectation("(", false);
+      const peg$e1 = peg$literalExpectation(")", false);
+      const peg$e2 = peg$literalExpectation("!=", false);
+      const peg$e3 = peg$literalExpectation(",", false);
+      const peg$e4 = peg$literalExpectation("=", false);
+      const peg$e5 = peg$literalExpectation("<=", false);
+      const peg$e6 = peg$literalExpectation(">=", false);
+      const peg$e7 = peg$classExpectation(["<", ">"], false, false, false);
+      const peg$e8 = peg$literalExpectation("[", false);
+      const peg$e9 = peg$literalExpectation("]", false);
+      const peg$e10 = peg$literalExpectation("-", false);
+      const peg$e11 = peg$classExpectation([["0", "9"]], false, false, false);
+      const peg$e12 = peg$literalExpectation(".", false);
+      const peg$e13 = peg$classExpectation(["E", "e"], false, false, false);
+      const peg$e14 = peg$classExpectation(["+", "-"], false, false, false);
+      const peg$e15 = peg$literalExpectation("not", true);
+      const peg$e16 = peg$literalExpectation("null", true);
+      const peg$e17 = peg$literalExpectation("none", true);
+      const peg$e18 = peg$literalExpectation("and", true);
+      const peg$e19 = peg$literalExpectation("or", true);
+      const peg$e20 = peg$literalExpectation("to", true);
+      const peg$e21 = peg$classExpectation([["a", "z"], ["A", "Z"]], false, false, false);
+      const peg$e22 = peg$classExpectation([" ", "	"], false, false, false);
+      function peg$f0(head, tail) {
         return tail.reduce((left, [, cop, , right]) => joinNumbers(left, cop, right), head);
-      };
-      var peg$f1 = function(not, clause) {
+      }
+      function peg$f1(not, clause) {
         return numNot(clause, not);
-      };
-      var peg$f2 = function(clause) {
+      }
+      function peg$f2(clause) {
         return clause;
-      };
-      var peg$f3 = function() {
+      }
+      function peg$f3() {
         return { operator: "null" };
-      };
-      var peg$f4 = function() {
+      }
+      function peg$f4() {
         return { operator: "none" };
-      };
-      var peg$f5 = function(expr) {
+      }
+      function peg$f5(expr) {
         return { operator: "()", expr };
-      };
-      var peg$f6 = function(open, b, e, close) {
+      }
+      function peg$f6(open, b, e, close) {
         return mkRange(open, b, e, close);
-      };
-      var peg$f7 = function(n, nList) {
+      }
+      function peg$f7(n, nList) {
         return { operator: "!=", ...mkValues(n, nList.map((x) => x[3])) };
-      };
-      var peg$f8 = function(n, nList) {
+      }
+      function peg$f8(n, nList) {
         return { operator: "=", ...mkValues(n, nList.map((x) => x[3])) };
-      };
-      var peg$f9 = function(op, n) {
+      }
+      function peg$f9(op, n) {
         return { operator: op, values: [n] };
-      };
-      var peg$f10 = function(n, nList) {
+      }
+      function peg$f10(n, nList) {
         return { operator: "=", ...mkValues(n, nList.map((x) => x[3])) };
-      };
-      var peg$f11 = function() {
+      }
+      function peg$f11() {
         return "[";
-      };
-      var peg$f12 = function() {
+      }
+      function peg$f12() {
         return "(";
-      };
-      var peg$f13 = function() {
+      }
+      function peg$f13() {
         return "]";
-      };
-      var peg$f14 = function() {
+      }
+      function peg$f14() {
         return ")";
-      };
-      var peg$f15 = function(n) {
+      }
+      function peg$f15(n) {
         return n;
-      };
-      var peg$f16 = function() {
+      }
+      function peg$f16() {
         return "or";
-      };
-      var peg$f17 = function() {
+      }
+      function peg$f17() {
         return "and";
-      };
-      var peg$f18 = function() {
+      }
+      function peg$f18() {
         return "not";
-      };
-      var peg$currPos = options.peg$currPos | 0;
-      var peg$savedPos = peg$currPos;
-      var peg$posDetailsCache = [{ line: 1, column: 1 }];
-      var peg$maxFailPos = peg$currPos;
-      var peg$maxFailExpected = options.peg$maxFailExpected || [];
-      var peg$silentFails = options.peg$silentFails | 0;
-      var peg$result;
+      }
+      let peg$currPos = options.peg$currPos | 0;
+      let peg$savedPos = peg$currPos;
+      const peg$posDetailsCache = [{ line: 1, column: 1 }];
+      let peg$maxFailPos = peg$currPos;
+      let peg$maxFailExpected = options.peg$maxFailExpected || [];
+      let peg$silentFails = options.peg$silentFails | 0;
+      let peg$result;
+      let peg$charCode;
       if (options.startRule) {
         if (!(options.startRule in peg$startRuleFunctions)) {
           throw new Error(`Can't start parsing from rule "` + options.startRule + '".');
@@ -703,11 +677,18 @@ var require_fexpr_number_parser = __commonJS({
         location2 = location2 !== void 0 ? location2 : peg$computeLocation(peg$savedPos, peg$currPos);
         throw peg$buildSimpleError(message, location2);
       }
+      function peg$getUnicode(pos = peg$currPos) {
+        const cp = input.codePointAt(pos);
+        if (cp === void 0) {
+          return "";
+        }
+        return String.fromCodePoint(cp);
+      }
       function peg$literalExpectation(text2, ignoreCase) {
         return { type: "literal", text: text2, ignoreCase };
       }
-      function peg$classExpectation(parts, inverted, ignoreCase) {
-        return { type: "class", parts, inverted, ignoreCase };
+      function peg$classExpectation(parts, inverted, ignoreCase, unicode) {
+        return { type: "class", parts, inverted, ignoreCase, unicode };
       }
       function peg$anyExpectation() {
         return { type: "any" };
@@ -719,8 +700,8 @@ var require_fexpr_number_parser = __commonJS({
         return { type: "other", description };
       }
       function peg$computePosDetails(pos) {
-        var details = peg$posDetailsCache[pos];
-        var p;
+        let details = peg$posDetailsCache[pos];
+        let p;
         if (details) {
           return details;
         } else {
@@ -750,9 +731,9 @@ var require_fexpr_number_parser = __commonJS({
         }
       }
       function peg$computeLocation(startPos, endPos, offset2) {
-        var startPosDetails = peg$computePosDetails(startPos);
-        var endPosDetails = peg$computePosDetails(endPos);
-        var res = {
+        const startPosDetails = peg$computePosDetails(startPos);
+        const endPosDetails = peg$computePosDetails(endPos);
+        const res = {
           source: peg$source,
           start: {
             offset: startPos,
@@ -788,30 +769,12 @@ var require_fexpr_number_parser = __commonJS({
         return new peg$SyntaxError(peg$SyntaxError.buildMessage(expected2, found), expected2, found, location2);
       }
       function peg$parsenumberFilter() {
-        var s0, s1, s2, s3, s4, s5, s6, s7;
+        let s0, s1, s2, s3, s4, s5, s6, s7;
         s0 = peg$currPos;
         s1 = peg$parsenumberUnary();
         if (s1 !== peg$FAILED) {
           s2 = [];
-          s3 = peg$currPos;
-          s4 = peg$parse_();
-          s5 = peg$parseconjunction();
-          if (s5 !== peg$FAILED) {
-            s6 = peg$parse_();
-            s7 = peg$parsenumberUnary();
-            if (s7 !== peg$FAILED) {
-              s4 = [s4, s5, s6, s7];
-              s3 = s4;
-            } else {
-              peg$currPos = s3;
-              s3 = peg$FAILED;
-            }
-          } else {
-            peg$currPos = s3;
-            s3 = peg$FAILED;
-          }
-          while (s3 !== peg$FAILED) {
-            s2.push(s3);
+          for (; ; ) {
             s3 = peg$currPos;
             s4 = peg$parse_();
             s5 = peg$parseconjunction();
@@ -829,6 +792,10 @@ var require_fexpr_number_parser = __commonJS({
               peg$currPos = s3;
               s3 = peg$FAILED;
             }
+            if (s3 === peg$FAILED) {
+              break;
+            }
+            s2.push(s3);
           }
           peg$savedPos = s0;
           s0 = peg$f0(s1, s2);
@@ -839,7 +806,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parsenumberUnary() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = peg$parseNOT();
         if (s1 !== peg$FAILED) {
@@ -868,7 +835,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseclause() {
-        var s0, s1, s2, s3, s4, s5, s6, s7, s8, s9;
+        let s0, s1, s2, s3, s4, s5, s6, s7, s8, s9;
         s0 = peg$currPos;
         s1 = peg$parseNULL();
         if (s1 !== peg$FAILED) {
@@ -978,33 +945,7 @@ var require_fexpr_number_parser = __commonJS({
                   s3 = peg$parseN();
                   if (s3 !== peg$FAILED) {
                     s4 = [];
-                    s5 = peg$currPos;
-                    s6 = peg$parse_();
-                    if (input.charCodeAt(peg$currPos) === 44) {
-                      s7 = peg$c3;
-                      peg$currPos++;
-                    } else {
-                      s7 = peg$FAILED;
-                      if (peg$silentFails === 0) {
-                        peg$fail(peg$e3);
-                      }
-                    }
-                    if (s7 !== peg$FAILED) {
-                      s8 = peg$parse_();
-                      s9 = peg$parseN();
-                      if (s9 !== peg$FAILED) {
-                        s6 = [s6, s7, s8, s9];
-                        s5 = s6;
-                      } else {
-                        peg$currPos = s5;
-                        s5 = peg$FAILED;
-                      }
-                    } else {
-                      peg$currPos = s5;
-                      s5 = peg$FAILED;
-                    }
-                    while (s5 !== peg$FAILED) {
-                      s4.push(s5);
+                    for (; ; ) {
                       s5 = peg$currPos;
                       s6 = peg$parse_();
                       if (input.charCodeAt(peg$currPos) === 44) {
@@ -1030,6 +971,10 @@ var require_fexpr_number_parser = __commonJS({
                         peg$currPos = s5;
                         s5 = peg$FAILED;
                       }
+                      if (s5 === peg$FAILED) {
+                        break;
+                      }
+                      s4.push(s5);
                     }
                     peg$savedPos = s0;
                     s0 = peg$f7(s3, s4);
@@ -1057,33 +1002,7 @@ var require_fexpr_number_parser = __commonJS({
                     s3 = peg$parseN();
                     if (s3 !== peg$FAILED) {
                       s4 = [];
-                      s5 = peg$currPos;
-                      s6 = peg$parse_();
-                      if (input.charCodeAt(peg$currPos) === 44) {
-                        s7 = peg$c3;
-                        peg$currPos++;
-                      } else {
-                        s7 = peg$FAILED;
-                        if (peg$silentFails === 0) {
-                          peg$fail(peg$e3);
-                        }
-                      }
-                      if (s7 !== peg$FAILED) {
-                        s8 = peg$parse_();
-                        s9 = peg$parseN();
-                        if (s9 !== peg$FAILED) {
-                          s6 = [s6, s7, s8, s9];
-                          s5 = s6;
-                        } else {
-                          peg$currPos = s5;
-                          s5 = peg$FAILED;
-                        }
-                      } else {
-                        peg$currPos = s5;
-                        s5 = peg$FAILED;
-                      }
-                      while (s5 !== peg$FAILED) {
-                        s4.push(s5);
+                      for (; ; ) {
                         s5 = peg$currPos;
                         s6 = peg$parse_();
                         if (input.charCodeAt(peg$currPos) === 44) {
@@ -1109,6 +1028,10 @@ var require_fexpr_number_parser = __commonJS({
                           peg$currPos = s5;
                           s5 = peg$FAILED;
                         }
+                        if (s5 === peg$FAILED) {
+                          break;
+                        }
+                        s4.push(s5);
                       }
                       peg$savedPos = s0;
                       s0 = peg$f8(s3, s4);
@@ -1144,7 +1067,7 @@ var require_fexpr_number_parser = __commonJS({
                       }
                       if (s2 === peg$FAILED) {
                         s2 = input.charAt(peg$currPos);
-                        if (peg$r0.test(s2)) {
+                        if (peg$charCode = s2.charCodeAt(0), peg$charCode === 60 || peg$charCode === 62) {
                           peg$currPos++;
                         } else {
                           s2 = peg$FAILED;
@@ -1178,33 +1101,7 @@ var require_fexpr_number_parser = __commonJS({
                       s1 = peg$parseN();
                       if (s1 !== peg$FAILED) {
                         s2 = [];
-                        s3 = peg$currPos;
-                        s4 = peg$parse_();
-                        if (input.charCodeAt(peg$currPos) === 44) {
-                          s5 = peg$c3;
-                          peg$currPos++;
-                        } else {
-                          s5 = peg$FAILED;
-                          if (peg$silentFails === 0) {
-                            peg$fail(peg$e3);
-                          }
-                        }
-                        if (s5 !== peg$FAILED) {
-                          s6 = peg$parse_();
-                          s7 = peg$parseN();
-                          if (s7 !== peg$FAILED) {
-                            s4 = [s4, s5, s6, s7];
-                            s3 = s4;
-                          } else {
-                            peg$currPos = s3;
-                            s3 = peg$FAILED;
-                          }
-                        } else {
-                          peg$currPos = s3;
-                          s3 = peg$FAILED;
-                        }
-                        while (s3 !== peg$FAILED) {
-                          s2.push(s3);
+                        for (; ; ) {
                           s3 = peg$currPos;
                           s4 = peg$parse_();
                           if (input.charCodeAt(peg$currPos) === 44) {
@@ -1230,6 +1127,10 @@ var require_fexpr_number_parser = __commonJS({
                             peg$currPos = s3;
                             s3 = peg$FAILED;
                           }
+                          if (s3 === peg$FAILED) {
+                            break;
+                          }
+                          s2.push(s3);
                         }
                         peg$savedPos = s0;
                         s0 = peg$f10(s1, s2);
@@ -1247,7 +1148,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseopenInterval() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         if (input.charCodeAt(peg$currPos) === 91) {
           s1 = peg$c7;
@@ -1283,7 +1184,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parsecloseInterval() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         if (input.charCodeAt(peg$currPos) === 93) {
           s1 = peg$c8;
@@ -1319,7 +1220,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseN() {
-        var s0, s1, s2, s3, s4, s5, s6, s7, s8, s9;
+        let s0, s1, s2, s3, s4, s5, s6, s7, s8, s9;
         s0 = peg$currPos;
         s1 = peg$currPos;
         s2 = peg$currPos;
@@ -1337,29 +1238,22 @@ var require_fexpr_number_parser = __commonJS({
         }
         s4 = peg$currPos;
         s5 = [];
-        s6 = input.charAt(peg$currPos);
-        if (peg$r1.test(s6)) {
-          peg$currPos++;
-        } else {
-          s6 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e11);
-          }
-        }
-        if (s6 !== peg$FAILED) {
-          while (s6 !== peg$FAILED) {
-            s5.push(s6);
-            s6 = input.charAt(peg$currPos);
-            if (peg$r1.test(s6)) {
-              peg$currPos++;
-            } else {
-              s6 = peg$FAILED;
-              if (peg$silentFails === 0) {
-                peg$fail(peg$e11);
-              }
+        for (; ; ) {
+          s6 = input.charAt(peg$currPos);
+          if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
+            peg$currPos++;
+          } else {
+            s6 = peg$FAILED;
+            if (peg$silentFails === 0) {
+              peg$fail(peg$e11);
             }
           }
-        } else {
+          if (s6 === peg$FAILED) {
+            break;
+          }
+          s5.push(s6);
+        }
+        if (s5.length < 1) {
           s5 = peg$FAILED;
         }
         if (s5 !== peg$FAILED) {
@@ -1376,19 +1270,9 @@ var require_fexpr_number_parser = __commonJS({
             s6 = null;
           }
           s7 = [];
-          s8 = input.charAt(peg$currPos);
-          if (peg$r1.test(s8)) {
-            peg$currPos++;
-          } else {
-            s8 = peg$FAILED;
-            if (peg$silentFails === 0) {
-              peg$fail(peg$e11);
-            }
-          }
-          while (s8 !== peg$FAILED) {
-            s7.push(s8);
+          for (; ; ) {
             s8 = input.charAt(peg$currPos);
-            if (peg$r1.test(s8)) {
+            if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
               peg$currPos++;
             } else {
               s8 = peg$FAILED;
@@ -1396,6 +1280,10 @@ var require_fexpr_number_parser = __commonJS({
                 peg$fail(peg$e11);
               }
             }
+            if (s8 === peg$FAILED) {
+              break;
+            }
+            s7.push(s8);
           }
           s5 = [s5, s6, s7];
           s4 = s5;
@@ -1406,19 +1294,9 @@ var require_fexpr_number_parser = __commonJS({
         if (s4 === peg$FAILED) {
           s4 = peg$currPos;
           s5 = [];
-          s6 = input.charAt(peg$currPos);
-          if (peg$r1.test(s6)) {
-            peg$currPos++;
-          } else {
-            s6 = peg$FAILED;
-            if (peg$silentFails === 0) {
-              peg$fail(peg$e11);
-            }
-          }
-          while (s6 !== peg$FAILED) {
-            s5.push(s6);
+          for (; ; ) {
             s6 = input.charAt(peg$currPos);
-            if (peg$r1.test(s6)) {
+            if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
               peg$currPos++;
             } else {
               s6 = peg$FAILED;
@@ -1426,6 +1304,10 @@ var require_fexpr_number_parser = __commonJS({
                 peg$fail(peg$e11);
               }
             }
+            if (s6 === peg$FAILED) {
+              break;
+            }
+            s5.push(s6);
           }
           if (input.charCodeAt(peg$currPos) === 46) {
             s6 = peg$c10;
@@ -1438,29 +1320,22 @@ var require_fexpr_number_parser = __commonJS({
           }
           if (s6 !== peg$FAILED) {
             s7 = [];
-            s8 = input.charAt(peg$currPos);
-            if (peg$r1.test(s8)) {
-              peg$currPos++;
-            } else {
-              s8 = peg$FAILED;
-              if (peg$silentFails === 0) {
-                peg$fail(peg$e11);
-              }
-            }
-            if (s8 !== peg$FAILED) {
-              while (s8 !== peg$FAILED) {
-                s7.push(s8);
-                s8 = input.charAt(peg$currPos);
-                if (peg$r1.test(s8)) {
-                  peg$currPos++;
-                } else {
-                  s8 = peg$FAILED;
-                  if (peg$silentFails === 0) {
-                    peg$fail(peg$e11);
-                  }
+            for (; ; ) {
+              s8 = input.charAt(peg$currPos);
+              if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
+                peg$currPos++;
+              } else {
+                s8 = peg$FAILED;
+                if (peg$silentFails === 0) {
+                  peg$fail(peg$e11);
                 }
               }
-            } else {
+              if (s8 === peg$FAILED) {
+                break;
+              }
+              s7.push(s8);
+            }
+            if (s7.length < 1) {
               s7 = peg$FAILED;
             }
             if (s7 !== peg$FAILED) {
@@ -1478,7 +1353,7 @@ var require_fexpr_number_parser = __commonJS({
         if (s4 !== peg$FAILED) {
           s5 = peg$currPos;
           s6 = input.charAt(peg$currPos);
-          if (peg$r2.test(s6)) {
+          if (peg$charCode = s6.charCodeAt(0), peg$charCode === 69 || peg$charCode === 101) {
             peg$currPos++;
           } else {
             s6 = peg$FAILED;
@@ -1488,7 +1363,7 @@ var require_fexpr_number_parser = __commonJS({
           }
           if (s6 !== peg$FAILED) {
             s7 = input.charAt(peg$currPos);
-            if (peg$r3.test(s7)) {
+            if (peg$charCode = s7.charCodeAt(0), peg$charCode === 43 || peg$charCode === 45) {
               peg$currPos++;
             } else {
               s7 = peg$FAILED;
@@ -1500,29 +1375,22 @@ var require_fexpr_number_parser = __commonJS({
               s7 = null;
             }
             s8 = [];
-            s9 = input.charAt(peg$currPos);
-            if (peg$r1.test(s9)) {
-              peg$currPos++;
-            } else {
-              s9 = peg$FAILED;
-              if (peg$silentFails === 0) {
-                peg$fail(peg$e11);
-              }
-            }
-            if (s9 !== peg$FAILED) {
-              while (s9 !== peg$FAILED) {
-                s8.push(s9);
-                s9 = input.charAt(peg$currPos);
-                if (peg$r1.test(s9)) {
-                  peg$currPos++;
-                } else {
-                  s9 = peg$FAILED;
-                  if (peg$silentFails === 0) {
-                    peg$fail(peg$e11);
-                  }
+            for (; ; ) {
+              s9 = input.charAt(peg$currPos);
+              if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
+                peg$currPos++;
+              } else {
+                s9 = peg$FAILED;
+                if (peg$silentFails === 0) {
+                  peg$fail(peg$e11);
                 }
               }
-            } else {
+              if (s9 === peg$FAILED) {
+                break;
+              }
+              s8.push(s9);
+            }
+            if (s8.length < 1) {
               s8 = peg$FAILED;
             }
             if (s8 !== peg$FAILED) {
@@ -1558,7 +1426,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseconjunction() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         s1 = peg$parseOR();
         if (s1 !== peg$FAILED) {
@@ -1578,7 +1446,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseNOT() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c11) {
@@ -1614,7 +1482,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseNULL() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c12) {
@@ -1650,7 +1518,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseNONE() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c13) {
@@ -1686,7 +1554,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseAND() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c14) {
@@ -1722,7 +1590,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseOR() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 2);
         if (s1.toLowerCase() === peg$c15) {
@@ -1758,7 +1626,7 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseTO() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 2);
         if (s1.toLowerCase() === peg$c16) {
@@ -1794,9 +1662,9 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parseidChar() {
-        var s0;
+        let s0;
         s0 = input.charAt(peg$currPos);
-        if (peg$r4.test(s0)) {
+        if (peg$charCode = s0.charCodeAt(0), peg$charCode >= 97 && peg$charCode <= 122 || peg$charCode >= 65 && peg$charCode <= 90) {
           peg$currPos++;
         } else {
           s0 = peg$FAILED;
@@ -1807,38 +1675,35 @@ var require_fexpr_number_parser = __commonJS({
         return s0;
       }
       function peg$parse_() {
-        var s0, s1;
+        let s0, s1;
         peg$silentFails++;
         s0 = [];
-        s1 = input.charAt(peg$currPos);
-        if (peg$r5.test(s1)) {
-          peg$currPos++;
-        } else {
-          s1 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e23);
-          }
-        }
-        while (s1 !== peg$FAILED) {
-          s0.push(s1);
+        for (; ; ) {
           s1 = input.charAt(peg$currPos);
-          if (peg$r5.test(s1)) {
+          if (peg$charCode = s1.charCodeAt(0), peg$charCode === 32 || peg$charCode === 9) {
             peg$currPos++;
           } else {
             s1 = peg$FAILED;
             if (peg$silentFails === 0) {
-              peg$fail(peg$e23);
+              peg$fail(peg$e22);
             }
           }
+          if (s1 === peg$FAILED) {
+            break;
+          }
+          s0.push(s1);
         }
         peg$silentFails--;
-        s1 = peg$FAILED;
-        if (peg$silentFails === 0) {
-          peg$fail(peg$e22);
-        }
         return s0;
       }
       peg$result = peg$startRuleFunction();
+      const peg$success = peg$result !== peg$FAILED && peg$currPos === input.length;
+      function peg$throw() {
+        if (peg$result !== peg$FAILED && peg$currPos < input.length) {
+          peg$fail(peg$endExpectation());
+        }
+        throw peg$buildStructuredError(peg$maxFailExpected, peg$maxFailPos < input.length ? peg$getUnicode(peg$maxFailPos) : null, peg$maxFailPos < input.length ? peg$computeLocation(peg$maxFailPos, peg$maxFailPos + 1) : peg$computeLocation(peg$maxFailPos, peg$maxFailPos));
+      }
       if (options.peg$library) {
         return (
           /** @type {any} */
@@ -1847,17 +1712,16 @@ var require_fexpr_number_parser = __commonJS({
             peg$currPos,
             peg$FAILED,
             peg$maxFailExpected,
-            peg$maxFailPos
+            peg$maxFailPos,
+            peg$success,
+            peg$throw: peg$success ? void 0 : peg$throw
           }
         );
       }
-      if (peg$result !== peg$FAILED && peg$currPos === input.length) {
+      if (peg$success) {
         return peg$result;
       } else {
-        if (peg$result !== peg$FAILED && peg$currPos < input.length) {
-          peg$fail(peg$endExpectation());
-        }
-        throw peg$buildStructuredError(peg$maxFailExpected, peg$maxFailPos < input.length ? input.charAt(peg$maxFailPos) : null, peg$maxFailPos < input.length ? peg$computeLocation(peg$maxFailPos, peg$maxFailPos + 1) : peg$computeLocation(peg$maxFailPos, peg$maxFailPos));
+        peg$throw();
       }
     }
     module.exports = {
@@ -1976,190 +1840,168 @@ var require_fexpr_string_parser = __commonJS({
   "node_modules/@malloydata/malloy-filter/dist/lib/fexpr_string_parser.js"(exports, module) {
     "use strict";
     var { conjoin, maybeNot, matchOp } = require_clause_utils();
-    function peg$subclass(child, parent) {
-      function C() {
-        this.constructor = child;
+    var peg$SyntaxError = class extends SyntaxError {
+      constructor(message, expected, found, location) {
+        super(message);
+        this.expected = expected;
+        this.found = found;
+        this.location = location;
+        this.name = "SyntaxError";
       }
-      C.prototype = parent.prototype;
-      child.prototype = new C();
-    }
-    function peg$SyntaxError(message, expected, found, location) {
-      var self = Error.call(this, message);
-      if (Object.setPrototypeOf) {
-        Object.setPrototypeOf(self, peg$SyntaxError.prototype);
-      }
-      self.expected = expected;
-      self.found = found;
-      self.location = location;
-      self.name = "SyntaxError";
-      return self;
-    }
-    peg$subclass(peg$SyntaxError, Error);
-    function peg$padEnd(str, targetLength, padString) {
-      padString = padString || " ";
-      if (str.length > targetLength) {
+      format(sources) {
+        let str = "Error: " + this.message;
+        if (this.location) {
+          let src = null;
+          const st = sources.find((s2) => s2.source === this.location.source);
+          if (st) {
+            src = st.text.split(/\r\n|\n|\r/g);
+          }
+          const s = this.location.start;
+          const offset_s = this.location.source && typeof this.location.source.offset === "function" ? this.location.source.offset(s) : s;
+          const loc = this.location.source + ":" + offset_s.line + ":" + offset_s.column;
+          if (src) {
+            const e = this.location.end;
+            const filler = "".padEnd(offset_s.line.toString().length, " ");
+            const line = src[s.line - 1];
+            const last = s.line === e.line ? e.column : line.length + 1;
+            const hatLen = last - s.column || 1;
+            str += "\n --> " + loc + "\n" + filler + " |\n" + offset_s.line + " | " + line + "\n" + filler + " | " + "".padEnd(s.column - 1, " ") + "".padEnd(hatLen, "^");
+          } else {
+            str += "\n at " + loc;
+          }
+        }
         return str;
       }
-      targetLength -= str.length;
-      padString += padString.repeat(targetLength);
-      return str + padString.slice(0, targetLength);
-    }
-    peg$SyntaxError.prototype.format = function(sources) {
-      var str = "Error: " + this.message;
-      if (this.location) {
-        var src = null;
-        var k;
-        for (k = 0; k < sources.length; k++) {
-          if (sources[k].source === this.location.source) {
-            src = sources[k].text.split(/\r\n|\n|\r/g);
-            break;
+      static buildMessage(expected, found) {
+        function hex(ch) {
+          return ch.codePointAt(0).toString(16).toUpperCase();
+        }
+        const nonPrintable = Object.prototype.hasOwnProperty.call(RegExp.prototype, "unicode") ? new RegExp("[\\p{C}\\p{Mn}\\p{Mc}]", "gu") : null;
+        function unicodeEscape(s) {
+          if (nonPrintable) {
+            return s.replace(nonPrintable, (ch) => "\\u{" + hex(ch) + "}");
           }
+          return s;
         }
-        var s = this.location.start;
-        var offset_s = this.location.source && typeof this.location.source.offset === "function" ? this.location.source.offset(s) : s;
-        var loc = this.location.source + ":" + offset_s.line + ":" + offset_s.column;
-        if (src) {
-          var e = this.location.end;
-          var filler = peg$padEnd("", offset_s.line.toString().length, " ");
-          var line = src[s.line - 1];
-          var last = s.line === e.line ? e.column : line.length + 1;
-          var hatLen = last - s.column || 1;
-          str += "\n --> " + loc + "\n" + filler + " |\n" + offset_s.line + " | " + line + "\n" + filler + " | " + peg$padEnd("", s.column - 1, " ") + peg$padEnd("", hatLen, "^");
-        } else {
-          str += "\n at " + loc;
+        function escape(s, special) {
+          return unicodeEscape(s.replace(special, "\\$&").replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, (ch) => "\\x0" + hex(ch)).replace(/[\x10-\x1F\x7F-\x9F]/g, (ch) => "\\x" + hex(ch)));
         }
-      }
-      return str;
-    };
-    peg$SyntaxError.buildMessage = function(expected, found) {
-      var DESCRIBE_EXPECTATION_FNS = {
-        literal: function(expectation) {
-          return '"' + literalEscape(expectation.text) + '"';
-        },
-        class: function(expectation) {
-          var escapedParts = expectation.parts.map(function(part) {
-            return Array.isArray(part) ? classEscape(part[0]) + "-" + classEscape(part[1]) : classEscape(part);
-          });
-          return "[" + (expectation.inverted ? "^" : "") + escapedParts.join("") + "]";
-        },
-        any: function() {
-          return "any character";
-        },
-        end: function() {
-          return "end of input";
-        },
-        other: function(expectation) {
-          return expectation.description;
+        function literalEscape(s) {
+          return escape(s, /[\\"]/g);
         }
-      };
-      function hex(ch) {
-        return ch.charCodeAt(0).toString(16).toUpperCase();
-      }
-      function literalEscape(s) {
-        return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, function(ch) {
-          return "\\x0" + hex(ch);
-        }).replace(/[\x10-\x1F\x7F-\x9F]/g, function(ch) {
-          return "\\x" + hex(ch);
-        });
-      }
-      function classEscape(s) {
-        return s.replace(/\\/g, "\\\\").replace(/\]/g, "\\]").replace(/\^/g, "\\^").replace(/-/g, "\\-").replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, function(ch) {
-          return "\\x0" + hex(ch);
-        }).replace(/[\x10-\x1F\x7F-\x9F]/g, function(ch) {
-          return "\\x" + hex(ch);
-        });
-      }
-      function describeExpectation(expectation) {
-        return DESCRIBE_EXPECTATION_FNS[expectation.type](expectation);
-      }
-      function describeExpected(expected2) {
-        var descriptions = expected2.map(describeExpectation);
-        var i, j;
-        descriptions.sort();
-        if (descriptions.length > 0) {
-          for (i = 1, j = 1; i < descriptions.length; i++) {
-            if (descriptions[i - 1] !== descriptions[i]) {
-              descriptions[j] = descriptions[i];
-              j++;
+        function classEscape(s) {
+          return escape(s, /[\\\]^-]/g);
+        }
+        const DESCRIBE_EXPECTATION_FNS = {
+          literal(expectation) {
+            return '"' + literalEscape(expectation.text) + '"';
+          },
+          class(expectation) {
+            const escapedParts = expectation.parts.map((part) => Array.isArray(part) ? classEscape(part[0]) + "-" + classEscape(part[1]) : classEscape(part));
+            return "[" + (expectation.inverted ? "^" : "") + escapedParts.join("") + "]" + (expectation.unicode ? "u" : "");
+          },
+          any() {
+            return "any character";
+          },
+          end() {
+            return "end of input";
+          },
+          other(expectation) {
+            return expectation.description;
+          }
+        };
+        function describeExpectation(expectation) {
+          return DESCRIBE_EXPECTATION_FNS[expectation.type](expectation);
+        }
+        function describeExpected(expected2) {
+          const descriptions = expected2.map(describeExpectation);
+          descriptions.sort();
+          if (descriptions.length > 0) {
+            let j = 1;
+            for (let i = 1; i < descriptions.length; i++) {
+              if (descriptions[i - 1] !== descriptions[i]) {
+                descriptions[j] = descriptions[i];
+                j++;
+              }
             }
+            descriptions.length = j;
           }
-          descriptions.length = j;
+          switch (descriptions.length) {
+            case 1:
+              return descriptions[0];
+            case 2:
+              return descriptions[0] + " or " + descriptions[1];
+            default:
+              return descriptions.slice(0, -1).join(", ") + ", or " + descriptions[descriptions.length - 1];
+          }
         }
-        switch (descriptions.length) {
-          case 1:
-            return descriptions[0];
-          case 2:
-            return descriptions[0] + " or " + descriptions[1];
-          default:
-            return descriptions.slice(0, -1).join(", ") + ", or " + descriptions[descriptions.length - 1];
+        function describeFound(found2) {
+          return found2 ? '"' + literalEscape(found2) + '"' : "end of input";
         }
+        return "Expected " + describeExpected(expected) + " but " + describeFound(found) + " found.";
       }
-      function describeFound(found2) {
-        return found2 ? '"' + literalEscape(found2) + '"' : "end of input";
-      }
-      return "Expected " + describeExpected(expected) + " but " + describeFound(found) + " found.";
     };
     function peg$parse(input, options) {
       options = options !== void 0 ? options : {};
-      var peg$FAILED = {};
-      var peg$source = options.grammarSource;
-      var peg$startRuleFunctions = { stringFilter: peg$parsestringFilter };
-      var peg$startRuleFunction = peg$parsestringFilter;
-      var peg$c0 = "-";
-      var peg$c1 = "(";
-      var peg$c2 = ")";
-      var peg$c3 = "\\";
-      var peg$c4 = ",";
-      var peg$c5 = ";";
-      var peg$c6 = "|";
-      var peg$r0 = /^[^\n,;()|]/;
-      var peg$r1 = /^[ \t]/;
-      var peg$e0 = peg$literalExpectation("-", false);
-      var peg$e1 = peg$literalExpectation("(", false);
-      var peg$e2 = peg$literalExpectation(")", false);
-      var peg$e3 = peg$otherExpectation("match string");
-      var peg$e4 = peg$literalExpectation("\\", false);
-      var peg$e5 = peg$anyExpectation();
-      var peg$e6 = peg$classExpectation(["\n", ",", ";", "(", ")", "|"], true, false);
-      var peg$e7 = peg$literalExpectation(",", false);
-      var peg$e8 = peg$literalExpectation(";", false);
-      var peg$e9 = peg$literalExpectation("|", false);
-      var peg$e10 = peg$otherExpectation("whitespace");
-      var peg$e11 = peg$classExpectation([" ", "	"], false, false);
-      var peg$f0 = function(head, tail) {
+      const peg$FAILED = {};
+      const peg$source = options.grammarSource;
+      const peg$startRuleFunctions = {
+        stringFilter: peg$parsestringFilter
+      };
+      let peg$startRuleFunction = peg$parsestringFilter;
+      const peg$c0 = "-";
+      const peg$c1 = "(";
+      const peg$c2 = ")";
+      const peg$c3 = "\\";
+      const peg$c4 = ",";
+      const peg$c5 = ";";
+      const peg$c6 = "|";
+      const peg$e0 = peg$literalExpectation("-", false);
+      const peg$e1 = peg$literalExpectation("(", false);
+      const peg$e2 = peg$literalExpectation(")", false);
+      const peg$e3 = peg$otherExpectation("match string");
+      const peg$e4 = peg$literalExpectation("\\", false);
+      const peg$e5 = peg$anyExpectation();
+      const peg$e6 = peg$classExpectation(["\n", ",", ";", "(", ")", "|"], true, false, false);
+      const peg$e7 = peg$literalExpectation(",", false);
+      const peg$e8 = peg$literalExpectation(";", false);
+      const peg$e9 = peg$literalExpectation("|", false);
+      const peg$e10 = peg$classExpectation([" ", "	"], false, false, false);
+      function peg$f0(head, tail) {
         return tail.reduce((left, [, cop, , right]) => conjoin(left, cop, right), head);
-      };
-      var peg$f1 = function(clause) {
+      }
+      function peg$f1(clause) {
         return maybeNot([true, clause]);
-      };
-      var peg$f2 = function(clause) {
+      }
+      function peg$f2(clause) {
         return clause;
-      };
-      var peg$f3 = function(expr) {
+      }
+      function peg$f3(expr) {
         return { operator: "()", expr };
-      };
-      var peg$f4 = function(str) {
+      }
+      function peg$f4(str) {
         return matchOp(str);
-      };
-      var peg$f5 = function(s) {
+      }
+      function peg$f5(s) {
         return s;
-      };
-      var peg$f6 = function() {
+      }
+      function peg$f6() {
         return ",";
-      };
-      var peg$f7 = function() {
+      }
+      function peg$f7() {
         return ";";
-      };
-      var peg$f8 = function() {
+      }
+      function peg$f8() {
         return "|";
-      };
-      var peg$currPos = options.peg$currPos | 0;
-      var peg$savedPos = peg$currPos;
-      var peg$posDetailsCache = [{ line: 1, column: 1 }];
-      var peg$maxFailPos = peg$currPos;
-      var peg$maxFailExpected = options.peg$maxFailExpected || [];
-      var peg$silentFails = options.peg$silentFails | 0;
-      var peg$result;
+      }
+      let peg$currPos = options.peg$currPos | 0;
+      let peg$savedPos = peg$currPos;
+      const peg$posDetailsCache = [{ line: 1, column: 1 }];
+      let peg$maxFailPos = peg$currPos;
+      let peg$maxFailExpected = options.peg$maxFailExpected || [];
+      let peg$silentFails = options.peg$silentFails | 0;
+      let peg$result;
+      let peg$charCode;
       if (options.startRule) {
         if (!(options.startRule in peg$startRuleFunctions)) {
           throw new Error(`Can't start parsing from rule "` + options.startRule + '".');
@@ -2190,11 +2032,18 @@ var require_fexpr_string_parser = __commonJS({
         location2 = location2 !== void 0 ? location2 : peg$computeLocation(peg$savedPos, peg$currPos);
         throw peg$buildSimpleError(message, location2);
       }
+      function peg$getUnicode(pos = peg$currPos) {
+        const cp = input.codePointAt(pos);
+        if (cp === void 0) {
+          return "";
+        }
+        return String.fromCodePoint(cp);
+      }
       function peg$literalExpectation(text2, ignoreCase) {
         return { type: "literal", text: text2, ignoreCase };
       }
-      function peg$classExpectation(parts, inverted, ignoreCase) {
-        return { type: "class", parts, inverted, ignoreCase };
+      function peg$classExpectation(parts, inverted, ignoreCase, unicode) {
+        return { type: "class", parts, inverted, ignoreCase, unicode };
       }
       function peg$anyExpectation() {
         return { type: "any" };
@@ -2206,8 +2055,8 @@ var require_fexpr_string_parser = __commonJS({
         return { type: "other", description };
       }
       function peg$computePosDetails(pos) {
-        var details = peg$posDetailsCache[pos];
-        var p;
+        let details = peg$posDetailsCache[pos];
+        let p;
         if (details) {
           return details;
         } else {
@@ -2237,9 +2086,9 @@ var require_fexpr_string_parser = __commonJS({
         }
       }
       function peg$computeLocation(startPos, endPos, offset2) {
-        var startPosDetails = peg$computePosDetails(startPos);
-        var endPosDetails = peg$computePosDetails(endPos);
-        var res = {
+        const startPosDetails = peg$computePosDetails(startPos);
+        const endPosDetails = peg$computePosDetails(endPos);
+        const res = {
           source: peg$source,
           start: {
             offset: startPos,
@@ -2275,31 +2124,13 @@ var require_fexpr_string_parser = __commonJS({
         return new peg$SyntaxError(peg$SyntaxError.buildMessage(expected2, found), expected2, found, location2);
       }
       function peg$parsestringFilter() {
-        var s0, s1, s2, s3, s4, s5, s6, s7, s8;
+        let s0, s1, s2, s3, s4, s5, s6, s7, s8;
         s0 = peg$currPos;
         s1 = peg$parse_();
         s2 = peg$parsesfUnary();
         if (s2 !== peg$FAILED) {
           s3 = [];
-          s4 = peg$currPos;
-          s5 = peg$parse_();
-          s6 = peg$parseconjunction();
-          if (s6 !== peg$FAILED) {
-            s7 = peg$parse_();
-            s8 = peg$parsesfUnary();
-            if (s8 !== peg$FAILED) {
-              s5 = [s5, s6, s7, s8];
-              s4 = s5;
-            } else {
-              peg$currPos = s4;
-              s4 = peg$FAILED;
-            }
-          } else {
-            peg$currPos = s4;
-            s4 = peg$FAILED;
-          }
-          while (s4 !== peg$FAILED) {
-            s3.push(s4);
+          for (; ; ) {
             s4 = peg$currPos;
             s5 = peg$parse_();
             s6 = peg$parseconjunction();
@@ -2317,6 +2148,10 @@ var require_fexpr_string_parser = __commonJS({
               peg$currPos = s4;
               s4 = peg$FAILED;
             }
+            if (s4 === peg$FAILED) {
+              break;
+            }
+            s3.push(s4);
           }
           peg$savedPos = s0;
           s0 = peg$f0(s2, s3);
@@ -2327,7 +2162,7 @@ var require_fexpr_string_parser = __commonJS({
         return s0;
       }
       function peg$parsesfUnary() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         if (input.charCodeAt(peg$currPos) === 45) {
           s1 = peg$c0;
@@ -2364,7 +2199,7 @@ var require_fexpr_string_parser = __commonJS({
         return s0;
       }
       function peg$parseclause() {
-        var s0, s1, s2, s3, s4, s5;
+        let s0, s1, s2, s3, s4, s5;
         s0 = peg$currPos;
         if (input.charCodeAt(peg$currPos) === 40) {
           s1 = peg$c1;
@@ -2416,100 +2251,60 @@ var require_fexpr_string_parser = __commonJS({
         return s0;
       }
       function peg$parsematchStr() {
-        var s0, s1, s2, s3, s4, s5;
+        let s0, s1, s2, s3, s4, s5;
         peg$silentFails++;
         s0 = peg$currPos;
         s1 = peg$currPos;
         s2 = [];
-        s3 = peg$currPos;
-        if (input.charCodeAt(peg$currPos) === 92) {
-          s4 = peg$c3;
-          peg$currPos++;
-        } else {
-          s4 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e4);
-          }
-        }
-        if (s4 !== peg$FAILED) {
-          if (input.length > peg$currPos) {
-            s5 = input.charAt(peg$currPos);
+        for (; ; ) {
+          s3 = peg$currPos;
+          if (input.charCodeAt(peg$currPos) === 92) {
+            s4 = peg$c3;
             peg$currPos++;
           } else {
-            s5 = peg$FAILED;
+            s4 = peg$FAILED;
             if (peg$silentFails === 0) {
-              peg$fail(peg$e5);
+              peg$fail(peg$e4);
             }
           }
-          if (s5 !== peg$FAILED) {
-            s4 = [s4, s5];
-            s3 = s4;
-          } else {
-            peg$currPos = s3;
-            s3 = peg$FAILED;
-          }
-        } else {
-          peg$currPos = s3;
-          s3 = peg$FAILED;
-        }
-        if (s3 === peg$FAILED) {
-          s3 = input.charAt(peg$currPos);
-          if (peg$r0.test(s3)) {
-            peg$currPos++;
-          } else {
-            s3 = peg$FAILED;
-            if (peg$silentFails === 0) {
-              peg$fail(peg$e6);
-            }
-          }
-        }
-        if (s3 !== peg$FAILED) {
-          while (s3 !== peg$FAILED) {
-            s2.push(s3);
-            s3 = peg$currPos;
-            if (input.charCodeAt(peg$currPos) === 92) {
-              s4 = peg$c3;
+          if (s4 !== peg$FAILED) {
+            if (input.length > peg$currPos) {
+              s5 = input.charAt(peg$currPos);
               peg$currPos++;
             } else {
-              s4 = peg$FAILED;
+              s5 = peg$FAILED;
               if (peg$silentFails === 0) {
-                peg$fail(peg$e4);
+                peg$fail(peg$e5);
               }
             }
-            if (s4 !== peg$FAILED) {
-              if (input.length > peg$currPos) {
-                s5 = input.charAt(peg$currPos);
-                peg$currPos++;
-              } else {
-                s5 = peg$FAILED;
-                if (peg$silentFails === 0) {
-                  peg$fail(peg$e5);
-                }
-              }
-              if (s5 !== peg$FAILED) {
-                s4 = [s4, s5];
-                s3 = s4;
-              } else {
-                peg$currPos = s3;
-                s3 = peg$FAILED;
-              }
+            if (s5 !== peg$FAILED) {
+              s4 = [s4, s5];
+              s3 = s4;
             } else {
               peg$currPos = s3;
               s3 = peg$FAILED;
             }
-            if (s3 === peg$FAILED) {
-              s3 = input.charAt(peg$currPos);
-              if (peg$r0.test(s3)) {
-                peg$currPos++;
-              } else {
-                s3 = peg$FAILED;
-                if (peg$silentFails === 0) {
-                  peg$fail(peg$e6);
-                }
+          } else {
+            peg$currPos = s3;
+            s3 = peg$FAILED;
+          }
+          if (s3 === peg$FAILED) {
+            s3 = input.charAt(peg$currPos);
+            if (s3 !== "" && !(peg$charCode = s3.charCodeAt(0), peg$charCode === 10 || peg$charCode === 44 || peg$charCode === 59 || peg$charCode === 40 || peg$charCode === 41 || peg$charCode === 124)) {
+              peg$currPos++;
+            } else {
+              s3 = peg$FAILED;
+              if (peg$silentFails === 0) {
+                peg$fail(peg$e6);
               }
             }
           }
-        } else {
+          if (s3 === peg$FAILED) {
+            break;
+          }
+          s2.push(s3);
+        }
+        if (s2.length < 1) {
           s2 = peg$FAILED;
         }
         if (s2 !== peg$FAILED) {
@@ -2532,7 +2327,7 @@ var require_fexpr_string_parser = __commonJS({
         return s0;
       }
       function peg$parseconjunction() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         if (input.charCodeAt(peg$currPos) === 44) {
           s1 = peg$c4;
@@ -2585,38 +2380,35 @@ var require_fexpr_string_parser = __commonJS({
         return s0;
       }
       function peg$parse_() {
-        var s0, s1;
+        let s0, s1;
         peg$silentFails++;
         s0 = [];
-        s1 = input.charAt(peg$currPos);
-        if (peg$r1.test(s1)) {
-          peg$currPos++;
-        } else {
-          s1 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e11);
-          }
-        }
-        while (s1 !== peg$FAILED) {
-          s0.push(s1);
+        for (; ; ) {
           s1 = input.charAt(peg$currPos);
-          if (peg$r1.test(s1)) {
+          if (peg$charCode = s1.charCodeAt(0), peg$charCode === 32 || peg$charCode === 9) {
             peg$currPos++;
           } else {
             s1 = peg$FAILED;
             if (peg$silentFails === 0) {
-              peg$fail(peg$e11);
+              peg$fail(peg$e10);
             }
           }
+          if (s1 === peg$FAILED) {
+            break;
+          }
+          s0.push(s1);
         }
         peg$silentFails--;
-        s1 = peg$FAILED;
-        if (peg$silentFails === 0) {
-          peg$fail(peg$e10);
-        }
         return s0;
       }
       peg$result = peg$startRuleFunction();
+      const peg$success = peg$result !== peg$FAILED && peg$currPos === input.length;
+      function peg$throw() {
+        if (peg$result !== peg$FAILED && peg$currPos < input.length) {
+          peg$fail(peg$endExpectation());
+        }
+        throw peg$buildStructuredError(peg$maxFailExpected, peg$maxFailPos < input.length ? peg$getUnicode(peg$maxFailPos) : null, peg$maxFailPos < input.length ? peg$computeLocation(peg$maxFailPos, peg$maxFailPos + 1) : peg$computeLocation(peg$maxFailPos, peg$maxFailPos));
+      }
       if (options.peg$library) {
         return (
           /** @type {any} */
@@ -2625,17 +2417,16 @@ var require_fexpr_string_parser = __commonJS({
             peg$currPos,
             peg$FAILED,
             peg$maxFailExpected,
-            peg$maxFailPos
+            peg$maxFailPos,
+            peg$success,
+            peg$throw: peg$success ? void 0 : peg$throw
           }
         );
       }
-      if (peg$result !== peg$FAILED && peg$currPos === input.length) {
+      if (peg$success) {
         return peg$result;
       } else {
-        if (peg$result !== peg$FAILED && peg$currPos < input.length) {
-          peg$fail(peg$endExpectation());
-        }
-        throw peg$buildStructuredError(peg$maxFailExpected, peg$maxFailPos < input.length ? input.charAt(peg$maxFailPos) : null, peg$maxFailPos < input.length ? peg$computeLocation(peg$maxFailPos, peg$maxFailPos + 1) : peg$computeLocation(peg$maxFailPos, peg$maxFailPos));
+        peg$throw();
       }
     }
     module.exports = {
@@ -2724,377 +2515,348 @@ var require_ftemporal_parser = __commonJS({
   "node_modules/@malloydata/malloy-filter/dist/lib/ftemporal_parser.js"(exports, module) {
     "use strict";
     var { temporalNot, joinTemporal, timeLiteral, mkUnits } = require_clause_utils();
-    function peg$subclass(child, parent) {
-      function C() {
-        this.constructor = child;
+    var peg$SyntaxError = class extends SyntaxError {
+      constructor(message, expected, found, location) {
+        super(message);
+        this.expected = expected;
+        this.found = found;
+        this.location = location;
+        this.name = "SyntaxError";
       }
-      C.prototype = parent.prototype;
-      child.prototype = new C();
-    }
-    function peg$SyntaxError(message, expected, found, location) {
-      var self = Error.call(this, message);
-      if (Object.setPrototypeOf) {
-        Object.setPrototypeOf(self, peg$SyntaxError.prototype);
-      }
-      self.expected = expected;
-      self.found = found;
-      self.location = location;
-      self.name = "SyntaxError";
-      return self;
-    }
-    peg$subclass(peg$SyntaxError, Error);
-    function peg$padEnd(str, targetLength, padString) {
-      padString = padString || " ";
-      if (str.length > targetLength) {
+      format(sources) {
+        let str = "Error: " + this.message;
+        if (this.location) {
+          let src = null;
+          const st = sources.find((s2) => s2.source === this.location.source);
+          if (st) {
+            src = st.text.split(/\r\n|\n|\r/g);
+          }
+          const s = this.location.start;
+          const offset_s = this.location.source && typeof this.location.source.offset === "function" ? this.location.source.offset(s) : s;
+          const loc = this.location.source + ":" + offset_s.line + ":" + offset_s.column;
+          if (src) {
+            const e = this.location.end;
+            const filler = "".padEnd(offset_s.line.toString().length, " ");
+            const line = src[s.line - 1];
+            const last = s.line === e.line ? e.column : line.length + 1;
+            const hatLen = last - s.column || 1;
+            str += "\n --> " + loc + "\n" + filler + " |\n" + offset_s.line + " | " + line + "\n" + filler + " | " + "".padEnd(s.column - 1, " ") + "".padEnd(hatLen, "^");
+          } else {
+            str += "\n at " + loc;
+          }
+        }
         return str;
       }
-      targetLength -= str.length;
-      padString += padString.repeat(targetLength);
-      return str + padString.slice(0, targetLength);
-    }
-    peg$SyntaxError.prototype.format = function(sources) {
-      var str = "Error: " + this.message;
-      if (this.location) {
-        var src = null;
-        var k;
-        for (k = 0; k < sources.length; k++) {
-          if (sources[k].source === this.location.source) {
-            src = sources[k].text.split(/\r\n|\n|\r/g);
-            break;
+      static buildMessage(expected, found) {
+        function hex(ch) {
+          return ch.codePointAt(0).toString(16).toUpperCase();
+        }
+        const nonPrintable = Object.prototype.hasOwnProperty.call(RegExp.prototype, "unicode") ? new RegExp("[\\p{C}\\p{Mn}\\p{Mc}]", "gu") : null;
+        function unicodeEscape(s) {
+          if (nonPrintable) {
+            return s.replace(nonPrintable, (ch) => "\\u{" + hex(ch) + "}");
           }
+          return s;
         }
-        var s = this.location.start;
-        var offset_s = this.location.source && typeof this.location.source.offset === "function" ? this.location.source.offset(s) : s;
-        var loc = this.location.source + ":" + offset_s.line + ":" + offset_s.column;
-        if (src) {
-          var e = this.location.end;
-          var filler = peg$padEnd("", offset_s.line.toString().length, " ");
-          var line = src[s.line - 1];
-          var last = s.line === e.line ? e.column : line.length + 1;
-          var hatLen = last - s.column || 1;
-          str += "\n --> " + loc + "\n" + filler + " |\n" + offset_s.line + " | " + line + "\n" + filler + " | " + peg$padEnd("", s.column - 1, " ") + peg$padEnd("", hatLen, "^");
-        } else {
-          str += "\n at " + loc;
+        function escape(s, special) {
+          return unicodeEscape(s.replace(special, "\\$&").replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, (ch) => "\\x0" + hex(ch)).replace(/[\x10-\x1F\x7F-\x9F]/g, (ch) => "\\x" + hex(ch)));
         }
-      }
-      return str;
-    };
-    peg$SyntaxError.buildMessage = function(expected, found) {
-      var DESCRIBE_EXPECTATION_FNS = {
-        literal: function(expectation) {
-          return '"' + literalEscape(expectation.text) + '"';
-        },
-        class: function(expectation) {
-          var escapedParts = expectation.parts.map(function(part) {
-            return Array.isArray(part) ? classEscape(part[0]) + "-" + classEscape(part[1]) : classEscape(part);
-          });
-          return "[" + (expectation.inverted ? "^" : "") + escapedParts.join("") + "]";
-        },
-        any: function() {
-          return "any character";
-        },
-        end: function() {
-          return "end of input";
-        },
-        other: function(expectation) {
-          return expectation.description;
+        function literalEscape(s) {
+          return escape(s, /[\\"]/g);
         }
-      };
-      function hex(ch) {
-        return ch.charCodeAt(0).toString(16).toUpperCase();
-      }
-      function literalEscape(s) {
-        return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, function(ch) {
-          return "\\x0" + hex(ch);
-        }).replace(/[\x10-\x1F\x7F-\x9F]/g, function(ch) {
-          return "\\x" + hex(ch);
-        });
-      }
-      function classEscape(s) {
-        return s.replace(/\\/g, "\\\\").replace(/\]/g, "\\]").replace(/\^/g, "\\^").replace(/-/g, "\\-").replace(/\0/g, "\\0").replace(/\t/g, "\\t").replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/[\x00-\x0F]/g, function(ch) {
-          return "\\x0" + hex(ch);
-        }).replace(/[\x10-\x1F\x7F-\x9F]/g, function(ch) {
-          return "\\x" + hex(ch);
-        });
-      }
-      function describeExpectation(expectation) {
-        return DESCRIBE_EXPECTATION_FNS[expectation.type](expectation);
-      }
-      function describeExpected(expected2) {
-        var descriptions = expected2.map(describeExpectation);
-        var i, j;
-        descriptions.sort();
-        if (descriptions.length > 0) {
-          for (i = 1, j = 1; i < descriptions.length; i++) {
-            if (descriptions[i - 1] !== descriptions[i]) {
-              descriptions[j] = descriptions[i];
-              j++;
+        function classEscape(s) {
+          return escape(s, /[\\\]^-]/g);
+        }
+        const DESCRIBE_EXPECTATION_FNS = {
+          literal(expectation) {
+            return '"' + literalEscape(expectation.text) + '"';
+          },
+          class(expectation) {
+            const escapedParts = expectation.parts.map((part) => Array.isArray(part) ? classEscape(part[0]) + "-" + classEscape(part[1]) : classEscape(part));
+            return "[" + (expectation.inverted ? "^" : "") + escapedParts.join("") + "]" + (expectation.unicode ? "u" : "");
+          },
+          any() {
+            return "any character";
+          },
+          end() {
+            return "end of input";
+          },
+          other(expectation) {
+            return expectation.description;
+          }
+        };
+        function describeExpectation(expectation) {
+          return DESCRIBE_EXPECTATION_FNS[expectation.type](expectation);
+        }
+        function describeExpected(expected2) {
+          const descriptions = expected2.map(describeExpectation);
+          descriptions.sort();
+          if (descriptions.length > 0) {
+            let j = 1;
+            for (let i = 1; i < descriptions.length; i++) {
+              if (descriptions[i - 1] !== descriptions[i]) {
+                descriptions[j] = descriptions[i];
+                j++;
+              }
             }
+            descriptions.length = j;
           }
-          descriptions.length = j;
+          switch (descriptions.length) {
+            case 1:
+              return descriptions[0];
+            case 2:
+              return descriptions[0] + " or " + descriptions[1];
+            default:
+              return descriptions.slice(0, -1).join(", ") + ", or " + descriptions[descriptions.length - 1];
+          }
         }
-        switch (descriptions.length) {
-          case 1:
-            return descriptions[0];
-          case 2:
-            return descriptions[0] + " or " + descriptions[1];
-          default:
-            return descriptions.slice(0, -1).join(", ") + ", or " + descriptions[descriptions.length - 1];
+        function describeFound(found2) {
+          return found2 ? '"' + literalEscape(found2) + '"' : "end of input";
         }
+        return "Expected " + describeExpected(expected) + " but " + describeFound(found) + " found.";
       }
-      function describeFound(found2) {
-        return found2 ? '"' + literalEscape(found2) + '"' : "end of input";
-      }
-      return "Expected " + describeExpected(expected) + " but " + describeFound(found) + " found.";
     };
     function peg$parse(input, options) {
       options = options !== void 0 ? options : {};
-      var peg$FAILED = {};
-      var peg$source = options.grammarSource;
-      var peg$startRuleFunctions = { temporalFilter: peg$parsetemporalFilter };
-      var peg$startRuleFunction = peg$parsetemporalFilter;
-      var peg$c0 = "(";
-      var peg$c1 = ")";
-      var peg$c2 = "second";
-      var peg$c3 = "minute";
-      var peg$c4 = "hour";
-      var peg$c5 = "day";
-      var peg$c6 = "week";
-      var peg$c7 = "month";
-      var peg$c8 = "quarter";
-      var peg$c9 = "year";
-      var peg$c10 = "s";
-      var peg$c11 = "-";
-      var peg$c12 = ":";
-      var peg$c13 = "not";
-      var peg$c14 = "null";
-      var peg$c15 = "none";
-      var peg$c16 = "to";
-      var peg$c17 = "now";
-      var peg$c18 = "last";
-      var peg$c19 = "this";
-      var peg$c20 = "next";
-      var peg$c21 = "ago";
-      var peg$c22 = "from";
-      var peg$c23 = "before";
-      var peg$c24 = "after";
-      var peg$c25 = "through";
-      var peg$c26 = "starting";
-      var peg$c27 = "for";
-      var peg$c28 = "today";
-      var peg$c29 = "yesterday";
-      var peg$c30 = "tomorrow";
-      var peg$c31 = "and";
-      var peg$c32 = "or";
-      var peg$c33 = "monday";
-      var peg$c34 = "tuesday";
-      var peg$c35 = "wednesday";
-      var peg$c36 = "thursday";
-      var peg$c37 = "friday";
-      var peg$c38 = "saturday";
-      var peg$c39 = "sunday";
-      var peg$r0 = /^[0-9]/;
-      var peg$r1 = /^[ Tt]/;
-      var peg$r2 = /^[.,]/;
-      var peg$r3 = /^[Ww]/;
-      var peg$r4 = /^[Kk]/;
-      var peg$r5 = /^[Qq]/;
-      var peg$r6 = /^[1234]/;
-      var peg$r7 = /^[a-zA-Z]/;
-      var peg$r8 = /^[ \t]/;
-      var peg$e0 = peg$literalExpectation("(", false);
-      var peg$e1 = peg$literalExpectation(")", false);
-      var peg$e2 = peg$classExpectation([["0", "9"]], false, false);
-      var peg$e3 = peg$literalExpectation("second", true);
-      var peg$e4 = peg$literalExpectation("minute", true);
-      var peg$e5 = peg$literalExpectation("hour", true);
-      var peg$e6 = peg$literalExpectation("day", true);
-      var peg$e7 = peg$literalExpectation("week", true);
-      var peg$e8 = peg$literalExpectation("month", true);
-      var peg$e9 = peg$literalExpectation("quarter", true);
-      var peg$e10 = peg$literalExpectation("year", true);
-      var peg$e11 = peg$literalExpectation("s", true);
-      var peg$e12 = peg$literalExpectation("-", false);
-      var peg$e13 = peg$classExpectation([" ", "T", "t"], false, false);
-      var peg$e14 = peg$literalExpectation(":", false);
-      var peg$e15 = peg$classExpectation([".", ","], false, false);
-      var peg$e16 = peg$classExpectation(["W", "w"], false, false);
-      var peg$e17 = peg$classExpectation(["K", "k"], false, false);
-      var peg$e18 = peg$classExpectation(["Q", "q"], false, false);
-      var peg$e19 = peg$classExpectation(["1", "2", "3", "4"], false, false);
-      var peg$e20 = peg$literalExpectation("not", true);
-      var peg$e21 = peg$literalExpectation("null", true);
-      var peg$e22 = peg$literalExpectation("none", true);
-      var peg$e23 = peg$literalExpectation("to", true);
-      var peg$e24 = peg$literalExpectation("now", true);
-      var peg$e25 = peg$literalExpectation("last", true);
-      var peg$e26 = peg$literalExpectation("this", true);
-      var peg$e27 = peg$literalExpectation("next", true);
-      var peg$e28 = peg$literalExpectation("ago", true);
-      var peg$e29 = peg$literalExpectation("from", true);
-      var peg$e30 = peg$literalExpectation("before", true);
-      var peg$e31 = peg$literalExpectation("after", true);
-      var peg$e32 = peg$literalExpectation("through", true);
-      var peg$e33 = peg$literalExpectation("starting", true);
-      var peg$e34 = peg$literalExpectation("for", true);
-      var peg$e35 = peg$literalExpectation("today", true);
-      var peg$e36 = peg$literalExpectation("yesterday", true);
-      var peg$e37 = peg$literalExpectation("tomorrow", true);
-      var peg$e38 = peg$literalExpectation("and", true);
-      var peg$e39 = peg$literalExpectation("or", true);
-      var peg$e40 = peg$literalExpectation("monday", true);
-      var peg$e41 = peg$literalExpectation("tuesday", true);
-      var peg$e42 = peg$literalExpectation("wednesday", true);
-      var peg$e43 = peg$literalExpectation("thursday", true);
-      var peg$e44 = peg$literalExpectation("friday", true);
-      var peg$e45 = peg$literalExpectation("saturday", true);
-      var peg$e46 = peg$literalExpectation("sunday", true);
-      var peg$e47 = peg$classExpectation([["a", "z"], ["A", "Z"]], false, false);
-      var peg$e48 = peg$otherExpectation("optional whitespace");
-      var peg$e49 = peg$classExpectation([" ", "	"], false, false);
-      var peg$e50 = peg$otherExpectation("whitespace");
-      var peg$f0 = function(head, tail) {
+      const peg$FAILED = {};
+      const peg$source = options.grammarSource;
+      const peg$startRuleFunctions = {
+        temporalFilter: peg$parsetemporalFilter
+      };
+      let peg$startRuleFunction = peg$parsetemporalFilter;
+      const peg$c0 = "(";
+      const peg$c1 = ")";
+      const peg$c2 = "second";
+      const peg$c3 = "minute";
+      const peg$c4 = "hour";
+      const peg$c5 = "day";
+      const peg$c6 = "week";
+      const peg$c7 = "month";
+      const peg$c8 = "quarter";
+      const peg$c9 = "year";
+      const peg$c10 = "s";
+      const peg$c11 = "-";
+      const peg$c12 = ":";
+      const peg$c13 = "not";
+      const peg$c14 = "null";
+      const peg$c15 = "none";
+      const peg$c16 = "to";
+      const peg$c17 = "now";
+      const peg$c18 = "last";
+      const peg$c19 = "this";
+      const peg$c20 = "next";
+      const peg$c21 = "ago";
+      const peg$c22 = "from";
+      const peg$c23 = "before";
+      const peg$c24 = "after";
+      const peg$c25 = "through";
+      const peg$c26 = "starting";
+      const peg$c27 = "for";
+      const peg$c28 = "today";
+      const peg$c29 = "yesterday";
+      const peg$c30 = "tomorrow";
+      const peg$c31 = "and";
+      const peg$c32 = "or";
+      const peg$c33 = "monday";
+      const peg$c34 = "tuesday";
+      const peg$c35 = "wednesday";
+      const peg$c36 = "thursday";
+      const peg$c37 = "friday";
+      const peg$c38 = "saturday";
+      const peg$c39 = "sunday";
+      const peg$e0 = peg$literalExpectation("(", false);
+      const peg$e1 = peg$literalExpectation(")", false);
+      const peg$e2 = peg$classExpectation([["0", "9"]], false, false, false);
+      const peg$e3 = peg$literalExpectation("second", true);
+      const peg$e4 = peg$literalExpectation("minute", true);
+      const peg$e5 = peg$literalExpectation("hour", true);
+      const peg$e6 = peg$literalExpectation("day", true);
+      const peg$e7 = peg$literalExpectation("week", true);
+      const peg$e8 = peg$literalExpectation("month", true);
+      const peg$e9 = peg$literalExpectation("quarter", true);
+      const peg$e10 = peg$literalExpectation("year", true);
+      const peg$e11 = peg$literalExpectation("s", true);
+      const peg$e12 = peg$literalExpectation("-", false);
+      const peg$e13 = peg$classExpectation([" ", "T", "t"], false, false, false);
+      const peg$e14 = peg$literalExpectation(":", false);
+      const peg$e15 = peg$classExpectation([".", ","], false, false, false);
+      const peg$e16 = peg$classExpectation(["W", "w"], false, false, false);
+      const peg$e17 = peg$classExpectation(["K", "k"], false, false, false);
+      const peg$e18 = peg$classExpectation(["Q", "q"], false, false, false);
+      const peg$e19 = peg$classExpectation(["1", "2", "3", "4"], false, false, false);
+      const peg$e20 = peg$literalExpectation("not", true);
+      const peg$e21 = peg$literalExpectation("null", true);
+      const peg$e22 = peg$literalExpectation("none", true);
+      const peg$e23 = peg$literalExpectation("to", true);
+      const peg$e24 = peg$literalExpectation("now", true);
+      const peg$e25 = peg$literalExpectation("last", true);
+      const peg$e26 = peg$literalExpectation("this", true);
+      const peg$e27 = peg$literalExpectation("next", true);
+      const peg$e28 = peg$literalExpectation("ago", true);
+      const peg$e29 = peg$literalExpectation("from", true);
+      const peg$e30 = peg$literalExpectation("before", true);
+      const peg$e31 = peg$literalExpectation("after", true);
+      const peg$e32 = peg$literalExpectation("through", true);
+      const peg$e33 = peg$literalExpectation("starting", true);
+      const peg$e34 = peg$literalExpectation("for", true);
+      const peg$e35 = peg$literalExpectation("today", true);
+      const peg$e36 = peg$literalExpectation("yesterday", true);
+      const peg$e37 = peg$literalExpectation("tomorrow", true);
+      const peg$e38 = peg$literalExpectation("and", true);
+      const peg$e39 = peg$literalExpectation("or", true);
+      const peg$e40 = peg$literalExpectation("monday", true);
+      const peg$e41 = peg$literalExpectation("tuesday", true);
+      const peg$e42 = peg$literalExpectation("wednesday", true);
+      const peg$e43 = peg$literalExpectation("thursday", true);
+      const peg$e44 = peg$literalExpectation("friday", true);
+      const peg$e45 = peg$literalExpectation("saturday", true);
+      const peg$e46 = peg$literalExpectation("sunday", true);
+      const peg$e47 = peg$classExpectation([["a", "z"], ["A", "Z"]], false, false, false);
+      const peg$e48 = peg$classExpectation([" ", "	"], false, false, false);
+      const peg$e49 = peg$otherExpectation("whitespace");
+      function peg$f0(head, tail) {
         return tail.reduce((left, [, cop, , right]) => joinTemporal(left, cop, right), head);
-      };
-      var peg$f1 = function(clause) {
+      }
+      function peg$f1(clause) {
         return temporalNot(clause, true);
-      };
-      var peg$f2 = function(clause) {
+      }
+      function peg$f2(clause) {
         return clause;
-      };
-      var peg$f3 = function() {
+      }
+      function peg$f3() {
         return { operator: "null" };
-      };
-      var peg$f4 = function() {
+      }
+      function peg$f4() {
         return { operator: "none" };
-      };
-      var peg$f5 = function(expr) {
+      }
+      function peg$f5(expr) {
         return { operator: "()", expr };
-      };
-      var peg$f6 = function(m) {
+      }
+      function peg$f6(m) {
         return { operator: "before", before: m };
-      };
-      var peg$f7 = function(m) {
+      }
+      function peg$f7(m) {
         return { operator: "before", before: m, not: true };
-      };
-      var peg$f8 = function(m) {
+      }
+      function peg$f8(m) {
         return { operator: "after", after: m };
-      };
-      var peg$f9 = function(m) {
+      }
+      function peg$f9(m) {
         return { operator: "after", after: m, not: true };
-      };
-      var peg$f10 = function(ln, d) {
+      }
+      function peg$f10(ln, d) {
         return { operator: ln, ...d };
-      };
-      var peg$f11 = function(m, m2) {
+      }
+      function peg$f11(m, m2) {
         return { operator: "to", fromMoment: m, toMoment: m2 };
-      };
-      var peg$f12 = function(m, d) {
+      }
+      function peg$f12(m, d) {
         return { ...d, operator: "for", begin: m };
-      };
-      var peg$f13 = function(m) {
+      }
+      function peg$f13(m) {
         return { operator: "in", in: m };
-      };
-      var peg$f14 = function(d) {
+      }
+      function peg$f14(d) {
         return { operator: "in_last", ...d };
-      };
-      var peg$f15 = function() {
+      }
+      function peg$f15() {
         return "last";
-      };
-      var peg$f16 = function() {
+      }
+      function peg$f16() {
         return "next";
-      };
-      var peg$f17 = function(n, u) {
+      }
+      function peg$f17(n, u) {
         return { units: u, n };
-      };
-      var peg$f18 = function(n) {
+      }
+      function peg$f18(n) {
         return n;
-      };
-      var peg$f19 = function(u) {
+      }
+      function peg$f19(u) {
         return mkUnits(u);
-      };
-      var peg$f20 = function() {
+      }
+      function peg$f20() {
         return { moment: "now" };
-      };
-      var peg$f21 = function() {
+      }
+      function peg$f21() {
         return { moment: "today" };
-      };
-      var peg$f22 = function() {
+      }
+      function peg$f22() {
         return { moment: "yesterday" };
-      };
-      var peg$f23 = function() {
+      }
+      function peg$f23() {
         return { moment: "tomorrow" };
-      };
-      var peg$f24 = function(d) {
+      }
+      function peg$f24(d) {
         return { moment: "ago", ...d };
-      };
-      var peg$f25 = function(d) {
+      }
+      function peg$f25(d) {
         return { moment: "from_now", ...d };
-      };
-      var peg$f26 = function(dn) {
+      }
+      function peg$f26(dn) {
         return { moment: dn.toLowerCase(), which: "next" };
-      };
-      var peg$f27 = function(dn) {
+      }
+      function peg$f27(dn) {
         return { moment: dn.toLowerCase(), which: "last" };
-      };
-      var peg$f28 = function(lnt, u) {
+      }
+      function peg$f28(lnt, u) {
         return { moment: lnt, units: u };
-      };
-      var peg$f29 = function(dn) {
+      }
+      function peg$f29(dn) {
         return { moment: dn.toLowerCase(), which: "last" };
-      };
-      var peg$f30 = function(tl) {
+      }
+      function peg$f30(tl) {
         return tl;
-      };
-      var peg$f31 = function() {
+      }
+      function peg$f31() {
         return "this";
-      };
-      var peg$f32 = function() {
+      }
+      function peg$f32() {
         return "next";
-      };
-      var peg$f33 = function() {
+      }
+      function peg$f33() {
         return "last";
-      };
-      var peg$f34 = function(l) {
+      }
+      function peg$f34(l) {
         return timeLiteral(l);
-      };
-      var peg$f35 = function(l) {
+      }
+      function peg$f35(l) {
         return timeLiteral(l, "week");
-      };
-      var peg$f36 = function(l) {
+      }
+      function peg$f36(l) {
         return timeLiteral(l, "quarter");
-      };
-      var peg$f37 = function(l) {
+      }
+      function peg$f37(l) {
         return timeLiteral(l, "minute");
-      };
-      var peg$f38 = function(l) {
+      }
+      function peg$f38(l) {
         return timeLiteral(l, "hour");
-      };
-      var peg$f39 = function(l) {
+      }
+      function peg$f39(l) {
         return timeLiteral(l, "day");
-      };
-      var peg$f40 = function(l) {
+      }
+      function peg$f40(l) {
         return timeLiteral(l, "month");
-      };
-      var peg$f41 = function(l) {
+      }
+      function peg$f41(l) {
         return timeLiteral(l, "year");
-      };
-      var peg$f42 = function(w) {
+      }
+      function peg$f42(w) {
         return w;
-      };
-      var peg$f43 = function() {
+      }
+      function peg$f43() {
         return "or";
-      };
-      var peg$f44 = function() {
+      }
+      function peg$f44() {
         return "and";
-      };
-      var peg$currPos = options.peg$currPos | 0;
-      var peg$savedPos = peg$currPos;
-      var peg$posDetailsCache = [{ line: 1, column: 1 }];
-      var peg$maxFailPos = peg$currPos;
-      var peg$maxFailExpected = options.peg$maxFailExpected || [];
-      var peg$silentFails = options.peg$silentFails | 0;
-      var peg$result;
+      }
+      let peg$currPos = options.peg$currPos | 0;
+      let peg$savedPos = peg$currPos;
+      const peg$posDetailsCache = [{ line: 1, column: 1 }];
+      let peg$maxFailPos = peg$currPos;
+      let peg$maxFailExpected = options.peg$maxFailExpected || [];
+      let peg$silentFails = options.peg$silentFails | 0;
+      let peg$result;
+      let peg$charCode;
       if (options.startRule) {
         if (!(options.startRule in peg$startRuleFunctions)) {
           throw new Error(`Can't start parsing from rule "` + options.startRule + '".');
@@ -3125,11 +2887,18 @@ var require_ftemporal_parser = __commonJS({
         location2 = location2 !== void 0 ? location2 : peg$computeLocation(peg$savedPos, peg$currPos);
         throw peg$buildSimpleError(message, location2);
       }
+      function peg$getUnicode(pos = peg$currPos) {
+        const cp = input.codePointAt(pos);
+        if (cp === void 0) {
+          return "";
+        }
+        return String.fromCodePoint(cp);
+      }
       function peg$literalExpectation(text2, ignoreCase) {
         return { type: "literal", text: text2, ignoreCase };
       }
-      function peg$classExpectation(parts, inverted, ignoreCase) {
-        return { type: "class", parts, inverted, ignoreCase };
+      function peg$classExpectation(parts, inverted, ignoreCase, unicode) {
+        return { type: "class", parts, inverted, ignoreCase, unicode };
       }
       function peg$anyExpectation() {
         return { type: "any" };
@@ -3141,8 +2910,8 @@ var require_ftemporal_parser = __commonJS({
         return { type: "other", description };
       }
       function peg$computePosDetails(pos) {
-        var details = peg$posDetailsCache[pos];
-        var p;
+        let details = peg$posDetailsCache[pos];
+        let p;
         if (details) {
           return details;
         } else {
@@ -3172,9 +2941,9 @@ var require_ftemporal_parser = __commonJS({
         }
       }
       function peg$computeLocation(startPos, endPos, offset2) {
-        var startPosDetails = peg$computePosDetails(startPos);
-        var endPosDetails = peg$computePosDetails(endPos);
-        var res = {
+        const startPosDetails = peg$computePosDetails(startPos);
+        const endPosDetails = peg$computePosDetails(endPos);
+        const res = {
           source: peg$source,
           start: {
             offset: startPos,
@@ -3210,30 +2979,12 @@ var require_ftemporal_parser = __commonJS({
         return new peg$SyntaxError(peg$SyntaxError.buildMessage(expected2, found), expected2, found, location2);
       }
       function peg$parsetemporalFilter() {
-        var s0, s1, s2, s3, s4, s5, s6, s7;
+        let s0, s1, s2, s3, s4, s5, s6, s7;
         s0 = peg$currPos;
         s1 = peg$parsetemporalUnary();
         if (s1 !== peg$FAILED) {
           s2 = [];
-          s3 = peg$currPos;
-          s4 = peg$parse_();
-          s5 = peg$parseconjunction();
-          if (s5 !== peg$FAILED) {
-            s6 = peg$parse_();
-            s7 = peg$parsetemporalUnary();
-            if (s7 !== peg$FAILED) {
-              s4 = [s4, s5, s6, s7];
-              s3 = s4;
-            } else {
-              peg$currPos = s3;
-              s3 = peg$FAILED;
-            }
-          } else {
-            peg$currPos = s3;
-            s3 = peg$FAILED;
-          }
-          while (s3 !== peg$FAILED) {
-            s2.push(s3);
+          for (; ; ) {
             s3 = peg$currPos;
             s4 = peg$parse_();
             s5 = peg$parseconjunction();
@@ -3251,6 +3002,10 @@ var require_ftemporal_parser = __commonJS({
               peg$currPos = s3;
               s3 = peg$FAILED;
             }
+            if (s3 === peg$FAILED) {
+              break;
+            }
+            s2.push(s3);
           }
           peg$savedPos = s0;
           s0 = peg$f0(s1, s2);
@@ -3261,7 +3016,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parsetemporalUnary() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = peg$parseNOT();
         if (s1 !== peg$FAILED) {
@@ -3295,7 +3050,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseclause() {
-        var s0, s1, s2, s3, s4, s5;
+        let s0, s1, s2, s3, s4, s5;
         s0 = peg$currPos;
         s1 = peg$parseNULL();
         if (s1 !== peg$FAILED) {
@@ -3559,7 +3314,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parselastOrNext() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         s1 = peg$parseLAST();
         if (s1 !== peg$FAILED) {
@@ -3579,7 +3334,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseduration() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = peg$parseinteger();
         if (s1 !== peg$FAILED) {
@@ -3604,33 +3359,26 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseinteger() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = peg$currPos;
         s2 = [];
-        s3 = input.charAt(peg$currPos);
-        if (peg$r0.test(s3)) {
-          peg$currPos++;
-        } else {
-          s3 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e2);
-          }
-        }
-        if (s3 !== peg$FAILED) {
-          while (s3 !== peg$FAILED) {
-            s2.push(s3);
-            s3 = input.charAt(peg$currPos);
-            if (peg$r0.test(s3)) {
-              peg$currPos++;
-            } else {
-              s3 = peg$FAILED;
-              if (peg$silentFails === 0) {
-                peg$fail(peg$e2);
-              }
+        for (; ; ) {
+          s3 = input.charAt(peg$currPos);
+          if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
+            peg$currPos++;
+          } else {
+            s3 = peg$FAILED;
+            if (peg$silentFails === 0) {
+              peg$fail(peg$e2);
             }
           }
-        } else {
+          if (s3 === peg$FAILED) {
+            break;
+          }
+          s2.push(s3);
+        }
+        if (s2.length < 1) {
           s2 = peg$FAILED;
         }
         if (s2 !== peg$FAILED) {
@@ -3646,7 +3394,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseunit() {
-        var s0, s1, s2, s3, s4;
+        let s0, s1, s2, s3, s4;
         s0 = peg$currPos;
         s1 = peg$currPos;
         s2 = input.substr(peg$currPos, 6);
@@ -3777,7 +3525,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parsemoment() {
-        var s0, s1, s2, s3, s4, s5;
+        let s0, s1, s2, s3, s4, s5;
         s0 = peg$currPos;
         s1 = peg$parseNOW();
         if (s1 !== peg$FAILED) {
@@ -3960,7 +3708,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parselastNextThis() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         s1 = peg$parseTHIS();
         if (s1 !== peg$FAILED) {
@@ -3989,12 +3737,12 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parsetimeLiteral() {
-        var s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25;
+        let s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15, s16, s17, s18, s19, s20, s21, s22, s23, s24, s25;
         s0 = peg$currPos;
         s1 = peg$currPos;
         s2 = peg$currPos;
         s3 = input.charAt(peg$currPos);
-        if (peg$r0.test(s3)) {
+        if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
           peg$currPos++;
         } else {
           s3 = peg$FAILED;
@@ -4004,7 +3752,7 @@ var require_ftemporal_parser = __commonJS({
         }
         if (s3 !== peg$FAILED) {
           s4 = input.charAt(peg$currPos);
-          if (peg$r0.test(s4)) {
+          if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
             peg$currPos++;
           } else {
             s4 = peg$FAILED;
@@ -4014,7 +3762,7 @@ var require_ftemporal_parser = __commonJS({
           }
           if (s4 !== peg$FAILED) {
             s5 = input.charAt(peg$currPos);
-            if (peg$r0.test(s5)) {
+            if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
               peg$currPos++;
             } else {
               s5 = peg$FAILED;
@@ -4024,7 +3772,7 @@ var require_ftemporal_parser = __commonJS({
             }
             if (s5 !== peg$FAILED) {
               s6 = input.charAt(peg$currPos);
-              if (peg$r0.test(s6)) {
+              if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                 peg$currPos++;
               } else {
                 s6 = peg$FAILED;
@@ -4044,7 +3792,7 @@ var require_ftemporal_parser = __commonJS({
                 }
                 if (s7 !== peg$FAILED) {
                   s8 = input.charAt(peg$currPos);
-                  if (peg$r0.test(s8)) {
+                  if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                     peg$currPos++;
                   } else {
                     s8 = peg$FAILED;
@@ -4054,7 +3802,7 @@ var require_ftemporal_parser = __commonJS({
                   }
                   if (s8 !== peg$FAILED) {
                     s9 = input.charAt(peg$currPos);
-                    if (peg$r0.test(s9)) {
+                    if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                       peg$currPos++;
                     } else {
                       s9 = peg$FAILED;
@@ -4074,7 +3822,7 @@ var require_ftemporal_parser = __commonJS({
                       }
                       if (s10 !== peg$FAILED) {
                         s11 = input.charAt(peg$currPos);
-                        if (peg$r0.test(s11)) {
+                        if (peg$charCode = s11.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                           peg$currPos++;
                         } else {
                           s11 = peg$FAILED;
@@ -4084,7 +3832,7 @@ var require_ftemporal_parser = __commonJS({
                         }
                         if (s11 !== peg$FAILED) {
                           s12 = input.charAt(peg$currPos);
-                          if (peg$r0.test(s12)) {
+                          if (peg$charCode = s12.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                             peg$currPos++;
                           } else {
                             s12 = peg$FAILED;
@@ -4094,7 +3842,7 @@ var require_ftemporal_parser = __commonJS({
                           }
                           if (s12 !== peg$FAILED) {
                             s13 = input.charAt(peg$currPos);
-                            if (peg$r1.test(s13)) {
+                            if (peg$charCode = s13.charCodeAt(0), peg$charCode === 32 || peg$charCode === 84 || peg$charCode === 116) {
                               peg$currPos++;
                             } else {
                               s13 = peg$FAILED;
@@ -4104,7 +3852,7 @@ var require_ftemporal_parser = __commonJS({
                             }
                             if (s13 !== peg$FAILED) {
                               s14 = input.charAt(peg$currPos);
-                              if (peg$r0.test(s14)) {
+                              if (peg$charCode = s14.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                 peg$currPos++;
                               } else {
                                 s14 = peg$FAILED;
@@ -4114,7 +3862,7 @@ var require_ftemporal_parser = __commonJS({
                               }
                               if (s14 !== peg$FAILED) {
                                 s15 = input.charAt(peg$currPos);
-                                if (peg$r0.test(s15)) {
+                                if (peg$charCode = s15.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                   peg$currPos++;
                                 } else {
                                   s15 = peg$FAILED;
@@ -4134,7 +3882,7 @@ var require_ftemporal_parser = __commonJS({
                                   }
                                   if (s16 !== peg$FAILED) {
                                     s17 = input.charAt(peg$currPos);
-                                    if (peg$r0.test(s17)) {
+                                    if (peg$charCode = s17.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                       peg$currPos++;
                                     } else {
                                       s17 = peg$FAILED;
@@ -4144,7 +3892,7 @@ var require_ftemporal_parser = __commonJS({
                                     }
                                     if (s17 !== peg$FAILED) {
                                       s18 = input.charAt(peg$currPos);
-                                      if (peg$r0.test(s18)) {
+                                      if (peg$charCode = s18.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                         peg$currPos++;
                                       } else {
                                         s18 = peg$FAILED;
@@ -4164,7 +3912,7 @@ var require_ftemporal_parser = __commonJS({
                                         }
                                         if (s19 !== peg$FAILED) {
                                           s20 = input.charAt(peg$currPos);
-                                          if (peg$r0.test(s20)) {
+                                          if (peg$charCode = s20.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                             peg$currPos++;
                                           } else {
                                             s20 = peg$FAILED;
@@ -4174,7 +3922,7 @@ var require_ftemporal_parser = __commonJS({
                                           }
                                           if (s20 !== peg$FAILED) {
                                             s21 = input.charAt(peg$currPos);
-                                            if (peg$r0.test(s21)) {
+                                            if (peg$charCode = s21.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                               peg$currPos++;
                                             } else {
                                               s21 = peg$FAILED;
@@ -4185,7 +3933,7 @@ var require_ftemporal_parser = __commonJS({
                                             if (s21 !== peg$FAILED) {
                                               s22 = peg$currPos;
                                               s23 = input.charAt(peg$currPos);
-                                              if (peg$r2.test(s23)) {
+                                              if (peg$charCode = s23.charCodeAt(0), peg$charCode === 46 || peg$charCode === 44) {
                                                 peg$currPos++;
                                               } else {
                                                 s23 = peg$FAILED;
@@ -4195,19 +3943,9 @@ var require_ftemporal_parser = __commonJS({
                                               }
                                               if (s23 !== peg$FAILED) {
                                                 s24 = [];
-                                                s25 = input.charAt(peg$currPos);
-                                                if (peg$r0.test(s25)) {
-                                                  peg$currPos++;
-                                                } else {
-                                                  s25 = peg$FAILED;
-                                                  if (peg$silentFails === 0) {
-                                                    peg$fail(peg$e2);
-                                                  }
-                                                }
-                                                while (s25 !== peg$FAILED) {
-                                                  s24.push(s25);
+                                                for (; ; ) {
                                                   s25 = input.charAt(peg$currPos);
-                                                  if (peg$r0.test(s25)) {
+                                                  if (peg$charCode = s25.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                                     peg$currPos++;
                                                   } else {
                                                     s25 = peg$FAILED;
@@ -4215,6 +3953,10 @@ var require_ftemporal_parser = __commonJS({
                                                       peg$fail(peg$e2);
                                                     }
                                                   }
+                                                  if (s25 === peg$FAILED) {
+                                                    break;
+                                                  }
+                                                  s24.push(s25);
                                                 }
                                                 s23 = [s23, s24];
                                                 s22 = s23;
@@ -4318,7 +4060,7 @@ var require_ftemporal_parser = __commonJS({
           s1 = peg$currPos;
           s2 = peg$currPos;
           s3 = input.charAt(peg$currPos);
-          if (peg$r0.test(s3)) {
+          if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
             peg$currPos++;
           } else {
             s3 = peg$FAILED;
@@ -4328,7 +4070,7 @@ var require_ftemporal_parser = __commonJS({
           }
           if (s3 !== peg$FAILED) {
             s4 = input.charAt(peg$currPos);
-            if (peg$r0.test(s4)) {
+            if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
               peg$currPos++;
             } else {
               s4 = peg$FAILED;
@@ -4338,7 +4080,7 @@ var require_ftemporal_parser = __commonJS({
             }
             if (s4 !== peg$FAILED) {
               s5 = input.charAt(peg$currPos);
-              if (peg$r0.test(s5)) {
+              if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                 peg$currPos++;
               } else {
                 s5 = peg$FAILED;
@@ -4348,7 +4090,7 @@ var require_ftemporal_parser = __commonJS({
               }
               if (s5 !== peg$FAILED) {
                 s6 = input.charAt(peg$currPos);
-                if (peg$r0.test(s6)) {
+                if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                   peg$currPos++;
                 } else {
                   s6 = peg$FAILED;
@@ -4368,7 +4110,7 @@ var require_ftemporal_parser = __commonJS({
                   }
                   if (s7 !== peg$FAILED) {
                     s8 = input.charAt(peg$currPos);
-                    if (peg$r0.test(s8)) {
+                    if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                       peg$currPos++;
                     } else {
                       s8 = peg$FAILED;
@@ -4378,7 +4120,7 @@ var require_ftemporal_parser = __commonJS({
                     }
                     if (s8 !== peg$FAILED) {
                       s9 = input.charAt(peg$currPos);
-                      if (peg$r0.test(s9)) {
+                      if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                         peg$currPos++;
                       } else {
                         s9 = peg$FAILED;
@@ -4398,7 +4140,7 @@ var require_ftemporal_parser = __commonJS({
                         }
                         if (s10 !== peg$FAILED) {
                           s11 = input.charAt(peg$currPos);
-                          if (peg$r0.test(s11)) {
+                          if (peg$charCode = s11.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                             peg$currPos++;
                           } else {
                             s11 = peg$FAILED;
@@ -4408,7 +4150,7 @@ var require_ftemporal_parser = __commonJS({
                           }
                           if (s11 !== peg$FAILED) {
                             s12 = input.charAt(peg$currPos);
-                            if (peg$r0.test(s12)) {
+                            if (peg$charCode = s12.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                               peg$currPos++;
                             } else {
                               s12 = peg$FAILED;
@@ -4428,7 +4170,7 @@ var require_ftemporal_parser = __commonJS({
                               }
                               if (s13 !== peg$FAILED) {
                                 s14 = input.charAt(peg$currPos);
-                                if (peg$r3.test(s14)) {
+                                if (peg$charCode = s14.charCodeAt(0), peg$charCode === 87 || peg$charCode === 119) {
                                   peg$currPos++;
                                 } else {
                                   s14 = peg$FAILED;
@@ -4438,7 +4180,7 @@ var require_ftemporal_parser = __commonJS({
                                 }
                                 if (s14 !== peg$FAILED) {
                                   s15 = input.charAt(peg$currPos);
-                                  if (peg$r4.test(s15)) {
+                                  if (peg$charCode = s15.charCodeAt(0), peg$charCode === 75 || peg$charCode === 107) {
                                     peg$currPos++;
                                   } else {
                                     s15 = peg$FAILED;
@@ -4516,7 +4258,7 @@ var require_ftemporal_parser = __commonJS({
             s1 = peg$currPos;
             s2 = peg$currPos;
             s3 = input.charAt(peg$currPos);
-            if (peg$r0.test(s3)) {
+            if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
               peg$currPos++;
             } else {
               s3 = peg$FAILED;
@@ -4526,7 +4268,7 @@ var require_ftemporal_parser = __commonJS({
             }
             if (s3 !== peg$FAILED) {
               s4 = input.charAt(peg$currPos);
-              if (peg$r0.test(s4)) {
+              if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                 peg$currPos++;
               } else {
                 s4 = peg$FAILED;
@@ -4536,7 +4278,7 @@ var require_ftemporal_parser = __commonJS({
               }
               if (s4 !== peg$FAILED) {
                 s5 = input.charAt(peg$currPos);
-                if (peg$r0.test(s5)) {
+                if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                   peg$currPos++;
                 } else {
                   s5 = peg$FAILED;
@@ -4546,7 +4288,7 @@ var require_ftemporal_parser = __commonJS({
                 }
                 if (s5 !== peg$FAILED) {
                   s6 = input.charAt(peg$currPos);
-                  if (peg$r0.test(s6)) {
+                  if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                     peg$currPos++;
                   } else {
                     s6 = peg$FAILED;
@@ -4566,7 +4308,7 @@ var require_ftemporal_parser = __commonJS({
                     }
                     if (s7 !== peg$FAILED) {
                       s8 = input.charAt(peg$currPos);
-                      if (peg$r5.test(s8)) {
+                      if (peg$charCode = s8.charCodeAt(0), peg$charCode === 81 || peg$charCode === 113) {
                         peg$currPos++;
                       } else {
                         s8 = peg$FAILED;
@@ -4576,7 +4318,7 @@ var require_ftemporal_parser = __commonJS({
                       }
                       if (s8 !== peg$FAILED) {
                         s9 = input.charAt(peg$currPos);
-                        if (peg$r6.test(s9)) {
+                        if (peg$charCode = s9.charCodeAt(0), peg$charCode === 49 || peg$charCode === 50 || peg$charCode === 51 || peg$charCode === 52) {
                           peg$currPos++;
                         } else {
                           s9 = peg$FAILED;
@@ -4630,7 +4372,7 @@ var require_ftemporal_parser = __commonJS({
               s1 = peg$currPos;
               s2 = peg$currPos;
               s3 = input.charAt(peg$currPos);
-              if (peg$r0.test(s3)) {
+              if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                 peg$currPos++;
               } else {
                 s3 = peg$FAILED;
@@ -4640,7 +4382,7 @@ var require_ftemporal_parser = __commonJS({
               }
               if (s3 !== peg$FAILED) {
                 s4 = input.charAt(peg$currPos);
-                if (peg$r0.test(s4)) {
+                if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                   peg$currPos++;
                 } else {
                   s4 = peg$FAILED;
@@ -4650,7 +4392,7 @@ var require_ftemporal_parser = __commonJS({
                 }
                 if (s4 !== peg$FAILED) {
                   s5 = input.charAt(peg$currPos);
-                  if (peg$r0.test(s5)) {
+                  if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                     peg$currPos++;
                   } else {
                     s5 = peg$FAILED;
@@ -4660,7 +4402,7 @@ var require_ftemporal_parser = __commonJS({
                   }
                   if (s5 !== peg$FAILED) {
                     s6 = input.charAt(peg$currPos);
-                    if (peg$r0.test(s6)) {
+                    if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                       peg$currPos++;
                     } else {
                       s6 = peg$FAILED;
@@ -4680,7 +4422,7 @@ var require_ftemporal_parser = __commonJS({
                       }
                       if (s7 !== peg$FAILED) {
                         s8 = input.charAt(peg$currPos);
-                        if (peg$r0.test(s8)) {
+                        if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                           peg$currPos++;
                         } else {
                           s8 = peg$FAILED;
@@ -4690,7 +4432,7 @@ var require_ftemporal_parser = __commonJS({
                         }
                         if (s8 !== peg$FAILED) {
                           s9 = input.charAt(peg$currPos);
-                          if (peg$r0.test(s9)) {
+                          if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                             peg$currPos++;
                           } else {
                             s9 = peg$FAILED;
@@ -4710,7 +4452,7 @@ var require_ftemporal_parser = __commonJS({
                             }
                             if (s10 !== peg$FAILED) {
                               s11 = input.charAt(peg$currPos);
-                              if (peg$r0.test(s11)) {
+                              if (peg$charCode = s11.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                 peg$currPos++;
                               } else {
                                 s11 = peg$FAILED;
@@ -4720,7 +4462,7 @@ var require_ftemporal_parser = __commonJS({
                               }
                               if (s11 !== peg$FAILED) {
                                 s12 = input.charAt(peg$currPos);
-                                if (peg$r0.test(s12)) {
+                                if (peg$charCode = s12.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                   peg$currPos++;
                                 } else {
                                   s12 = peg$FAILED;
@@ -4730,7 +4472,7 @@ var require_ftemporal_parser = __commonJS({
                                 }
                                 if (s12 !== peg$FAILED) {
                                   s13 = input.charAt(peg$currPos);
-                                  if (peg$r1.test(s13)) {
+                                  if (peg$charCode = s13.charCodeAt(0), peg$charCode === 32 || peg$charCode === 84 || peg$charCode === 116) {
                                     peg$currPos++;
                                   } else {
                                     s13 = peg$FAILED;
@@ -4740,7 +4482,7 @@ var require_ftemporal_parser = __commonJS({
                                   }
                                   if (s13 !== peg$FAILED) {
                                     s14 = input.charAt(peg$currPos);
-                                    if (peg$r0.test(s14)) {
+                                    if (peg$charCode = s14.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                       peg$currPos++;
                                     } else {
                                       s14 = peg$FAILED;
@@ -4750,7 +4492,7 @@ var require_ftemporal_parser = __commonJS({
                                     }
                                     if (s14 !== peg$FAILED) {
                                       s15 = input.charAt(peg$currPos);
-                                      if (peg$r0.test(s15)) {
+                                      if (peg$charCode = s15.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                         peg$currPos++;
                                       } else {
                                         s15 = peg$FAILED;
@@ -4770,7 +4512,7 @@ var require_ftemporal_parser = __commonJS({
                                         }
                                         if (s16 !== peg$FAILED) {
                                           s17 = input.charAt(peg$currPos);
-                                          if (peg$r0.test(s17)) {
+                                          if (peg$charCode = s17.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                             peg$currPos++;
                                           } else {
                                             s17 = peg$FAILED;
@@ -4780,7 +4522,7 @@ var require_ftemporal_parser = __commonJS({
                                           }
                                           if (s17 !== peg$FAILED) {
                                             s18 = input.charAt(peg$currPos);
-                                            if (peg$r0.test(s18)) {
+                                            if (peg$charCode = s18.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                               peg$currPos++;
                                             } else {
                                               s18 = peg$FAILED;
@@ -4870,7 +4612,7 @@ var require_ftemporal_parser = __commonJS({
                 s1 = peg$currPos;
                 s2 = peg$currPos;
                 s3 = input.charAt(peg$currPos);
-                if (peg$r0.test(s3)) {
+                if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                   peg$currPos++;
                 } else {
                   s3 = peg$FAILED;
@@ -4880,7 +4622,7 @@ var require_ftemporal_parser = __commonJS({
                 }
                 if (s3 !== peg$FAILED) {
                   s4 = input.charAt(peg$currPos);
-                  if (peg$r0.test(s4)) {
+                  if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                     peg$currPos++;
                   } else {
                     s4 = peg$FAILED;
@@ -4890,7 +4632,7 @@ var require_ftemporal_parser = __commonJS({
                   }
                   if (s4 !== peg$FAILED) {
                     s5 = input.charAt(peg$currPos);
-                    if (peg$r0.test(s5)) {
+                    if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                       peg$currPos++;
                     } else {
                       s5 = peg$FAILED;
@@ -4900,7 +4642,7 @@ var require_ftemporal_parser = __commonJS({
                     }
                     if (s5 !== peg$FAILED) {
                       s6 = input.charAt(peg$currPos);
-                      if (peg$r0.test(s6)) {
+                      if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                         peg$currPos++;
                       } else {
                         s6 = peg$FAILED;
@@ -4920,7 +4662,7 @@ var require_ftemporal_parser = __commonJS({
                         }
                         if (s7 !== peg$FAILED) {
                           s8 = input.charAt(peg$currPos);
-                          if (peg$r0.test(s8)) {
+                          if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                             peg$currPos++;
                           } else {
                             s8 = peg$FAILED;
@@ -4930,7 +4672,7 @@ var require_ftemporal_parser = __commonJS({
                           }
                           if (s8 !== peg$FAILED) {
                             s9 = input.charAt(peg$currPos);
-                            if (peg$r0.test(s9)) {
+                            if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                               peg$currPos++;
                             } else {
                               s9 = peg$FAILED;
@@ -4950,7 +4692,7 @@ var require_ftemporal_parser = __commonJS({
                               }
                               if (s10 !== peg$FAILED) {
                                 s11 = input.charAt(peg$currPos);
-                                if (peg$r0.test(s11)) {
+                                if (peg$charCode = s11.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                   peg$currPos++;
                                 } else {
                                   s11 = peg$FAILED;
@@ -4960,7 +4702,7 @@ var require_ftemporal_parser = __commonJS({
                                 }
                                 if (s11 !== peg$FAILED) {
                                   s12 = input.charAt(peg$currPos);
-                                  if (peg$r0.test(s12)) {
+                                  if (peg$charCode = s12.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                     peg$currPos++;
                                   } else {
                                     s12 = peg$FAILED;
@@ -4970,7 +4712,7 @@ var require_ftemporal_parser = __commonJS({
                                   }
                                   if (s12 !== peg$FAILED) {
                                     s13 = input.charAt(peg$currPos);
-                                    if (peg$r1.test(s13)) {
+                                    if (peg$charCode = s13.charCodeAt(0), peg$charCode === 32 || peg$charCode === 84 || peg$charCode === 116) {
                                       peg$currPos++;
                                     } else {
                                       s13 = peg$FAILED;
@@ -4980,7 +4722,7 @@ var require_ftemporal_parser = __commonJS({
                                     }
                                     if (s13 !== peg$FAILED) {
                                       s14 = input.charAt(peg$currPos);
-                                      if (peg$r0.test(s14)) {
+                                      if (peg$charCode = s14.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                         peg$currPos++;
                                       } else {
                                         s14 = peg$FAILED;
@@ -4990,7 +4732,7 @@ var require_ftemporal_parser = __commonJS({
                                       }
                                       if (s14 !== peg$FAILED) {
                                         s15 = input.charAt(peg$currPos);
-                                        if (peg$r0.test(s15)) {
+                                        if (peg$charCode = s15.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                           peg$currPos++;
                                         } else {
                                           s15 = peg$FAILED;
@@ -5068,7 +4810,7 @@ var require_ftemporal_parser = __commonJS({
                   s1 = peg$currPos;
                   s2 = peg$currPos;
                   s3 = input.charAt(peg$currPos);
-                  if (peg$r0.test(s3)) {
+                  if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                     peg$currPos++;
                   } else {
                     s3 = peg$FAILED;
@@ -5078,7 +4820,7 @@ var require_ftemporal_parser = __commonJS({
                   }
                   if (s3 !== peg$FAILED) {
                     s4 = input.charAt(peg$currPos);
-                    if (peg$r0.test(s4)) {
+                    if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                       peg$currPos++;
                     } else {
                       s4 = peg$FAILED;
@@ -5088,7 +4830,7 @@ var require_ftemporal_parser = __commonJS({
                     }
                     if (s4 !== peg$FAILED) {
                       s5 = input.charAt(peg$currPos);
-                      if (peg$r0.test(s5)) {
+                      if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                         peg$currPos++;
                       } else {
                         s5 = peg$FAILED;
@@ -5098,7 +4840,7 @@ var require_ftemporal_parser = __commonJS({
                       }
                       if (s5 !== peg$FAILED) {
                         s6 = input.charAt(peg$currPos);
-                        if (peg$r0.test(s6)) {
+                        if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                           peg$currPos++;
                         } else {
                           s6 = peg$FAILED;
@@ -5118,7 +4860,7 @@ var require_ftemporal_parser = __commonJS({
                           }
                           if (s7 !== peg$FAILED) {
                             s8 = input.charAt(peg$currPos);
-                            if (peg$r0.test(s8)) {
+                            if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                               peg$currPos++;
                             } else {
                               s8 = peg$FAILED;
@@ -5128,7 +4870,7 @@ var require_ftemporal_parser = __commonJS({
                             }
                             if (s8 !== peg$FAILED) {
                               s9 = input.charAt(peg$currPos);
-                              if (peg$r0.test(s9)) {
+                              if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                 peg$currPos++;
                               } else {
                                 s9 = peg$FAILED;
@@ -5148,7 +4890,7 @@ var require_ftemporal_parser = __commonJS({
                                 }
                                 if (s10 !== peg$FAILED) {
                                   s11 = input.charAt(peg$currPos);
-                                  if (peg$r0.test(s11)) {
+                                  if (peg$charCode = s11.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                     peg$currPos++;
                                   } else {
                                     s11 = peg$FAILED;
@@ -5158,7 +4900,7 @@ var require_ftemporal_parser = __commonJS({
                                   }
                                   if (s11 !== peg$FAILED) {
                                     s12 = input.charAt(peg$currPos);
-                                    if (peg$r0.test(s12)) {
+                                    if (peg$charCode = s12.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                       peg$currPos++;
                                     } else {
                                       s12 = peg$FAILED;
@@ -5224,7 +4966,7 @@ var require_ftemporal_parser = __commonJS({
                     s1 = peg$currPos;
                     s2 = peg$currPos;
                     s3 = input.charAt(peg$currPos);
-                    if (peg$r0.test(s3)) {
+                    if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                       peg$currPos++;
                     } else {
                       s3 = peg$FAILED;
@@ -5234,7 +4976,7 @@ var require_ftemporal_parser = __commonJS({
                     }
                     if (s3 !== peg$FAILED) {
                       s4 = input.charAt(peg$currPos);
-                      if (peg$r0.test(s4)) {
+                      if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                         peg$currPos++;
                       } else {
                         s4 = peg$FAILED;
@@ -5244,7 +4986,7 @@ var require_ftemporal_parser = __commonJS({
                       }
                       if (s4 !== peg$FAILED) {
                         s5 = input.charAt(peg$currPos);
-                        if (peg$r0.test(s5)) {
+                        if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                           peg$currPos++;
                         } else {
                           s5 = peg$FAILED;
@@ -5254,7 +4996,7 @@ var require_ftemporal_parser = __commonJS({
                         }
                         if (s5 !== peg$FAILED) {
                           s6 = input.charAt(peg$currPos);
-                          if (peg$r0.test(s6)) {
+                          if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                             peg$currPos++;
                           } else {
                             s6 = peg$FAILED;
@@ -5274,7 +5016,7 @@ var require_ftemporal_parser = __commonJS({
                             }
                             if (s7 !== peg$FAILED) {
                               s8 = input.charAt(peg$currPos);
-                              if (peg$r0.test(s8)) {
+                              if (peg$charCode = s8.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                 peg$currPos++;
                               } else {
                                 s8 = peg$FAILED;
@@ -5284,7 +5026,7 @@ var require_ftemporal_parser = __commonJS({
                               }
                               if (s8 !== peg$FAILED) {
                                 s9 = input.charAt(peg$currPos);
-                                if (peg$r0.test(s9)) {
+                                if (peg$charCode = s9.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                                   peg$currPos++;
                                 } else {
                                   s9 = peg$FAILED;
@@ -5338,7 +5080,7 @@ var require_ftemporal_parser = __commonJS({
                       s1 = peg$currPos;
                       s2 = peg$currPos;
                       s3 = input.charAt(peg$currPos);
-                      if (peg$r0.test(s3)) {
+                      if (peg$charCode = s3.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                         peg$currPos++;
                       } else {
                         s3 = peg$FAILED;
@@ -5348,7 +5090,7 @@ var require_ftemporal_parser = __commonJS({
                       }
                       if (s3 !== peg$FAILED) {
                         s4 = input.charAt(peg$currPos);
-                        if (peg$r0.test(s4)) {
+                        if (peg$charCode = s4.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                           peg$currPos++;
                         } else {
                           s4 = peg$FAILED;
@@ -5358,7 +5100,7 @@ var require_ftemporal_parser = __commonJS({
                         }
                         if (s4 !== peg$FAILED) {
                           s5 = input.charAt(peg$currPos);
-                          if (peg$r0.test(s5)) {
+                          if (peg$charCode = s5.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                             peg$currPos++;
                           } else {
                             s5 = peg$FAILED;
@@ -5368,7 +5110,7 @@ var require_ftemporal_parser = __commonJS({
                           }
                           if (s5 !== peg$FAILED) {
                             s6 = input.charAt(peg$currPos);
-                            if (peg$r0.test(s6)) {
+                            if (peg$charCode = s6.charCodeAt(0), peg$charCode >= 48 && peg$charCode <= 57) {
                               peg$currPos++;
                             } else {
                               s6 = peg$FAILED;
@@ -5415,7 +5157,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseweekday() {
-        var s0, s1, s2;
+        let s0, s1, s2;
         s0 = peg$currPos;
         s1 = peg$currPos;
         s2 = peg$parseMONDAY();
@@ -5450,7 +5192,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseconjunction() {
-        var s0, s1;
+        let s0, s1;
         s0 = peg$currPos;
         s1 = peg$parseOR();
         if (s1 !== peg$FAILED) {
@@ -5470,7 +5212,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseNOT() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c13) {
@@ -5506,7 +5248,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseNULL() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c14) {
@@ -5542,7 +5284,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseNONE() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c15) {
@@ -5578,7 +5320,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTO() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 2);
         if (s1.toLowerCase() === peg$c16) {
@@ -5614,7 +5356,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseNOW() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c17) {
@@ -5650,7 +5392,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseLAST() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c18) {
@@ -5686,7 +5428,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTHIS() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c19) {
@@ -5722,7 +5464,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseNEXT() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c20) {
@@ -5758,7 +5500,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseAGO() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c21) {
@@ -5794,7 +5536,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseFROM() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 4);
         if (s1.toLowerCase() === peg$c22) {
@@ -5830,7 +5572,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseBEFORE() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 6);
         if (s1.toLowerCase() === peg$c23) {
@@ -5866,7 +5608,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseAFTER() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 5);
         if (s1.toLowerCase() === peg$c24) {
@@ -5902,7 +5644,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTHROUGH() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 7);
         if (s1.toLowerCase() === peg$c25) {
@@ -5938,7 +5680,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseSTARTING() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 8);
         if (s1.toLowerCase() === peg$c26) {
@@ -5974,7 +5716,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseFOR() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c27) {
@@ -6010,7 +5752,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTODAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 5);
         if (s1.toLowerCase() === peg$c28) {
@@ -6046,7 +5788,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseYESTERDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 9);
         if (s1.toLowerCase() === peg$c29) {
@@ -6082,7 +5824,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTOMORROW() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 8);
         if (s1.toLowerCase() === peg$c30) {
@@ -6118,7 +5860,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseAND() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 3);
         if (s1.toLowerCase() === peg$c31) {
@@ -6154,7 +5896,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseOR() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 2);
         if (s1.toLowerCase() === peg$c32) {
@@ -6190,7 +5932,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseMONDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 6);
         if (s1.toLowerCase() === peg$c33) {
@@ -6226,7 +5968,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTUESDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 7);
         if (s1.toLowerCase() === peg$c34) {
@@ -6262,7 +6004,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseWEDNESDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 9);
         if (s1.toLowerCase() === peg$c35) {
@@ -6298,7 +6040,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseTHURSDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 8);
         if (s1.toLowerCase() === peg$c36) {
@@ -6334,7 +6076,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseFRIDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 6);
         if (s1.toLowerCase() === peg$c37) {
@@ -6370,7 +6112,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseSATURDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 8);
         if (s1.toLowerCase() === peg$c38) {
@@ -6406,7 +6148,7 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseSUNDAY() {
-        var s0, s1, s2, s3;
+        let s0, s1, s2, s3;
         s0 = peg$currPos;
         s1 = input.substr(peg$currPos, 6);
         if (s1.toLowerCase() === peg$c39) {
@@ -6442,9 +6184,9 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parseidChar() {
-        var s0;
+        let s0;
         s0 = input.charAt(peg$currPos);
-        if (peg$r7.test(s0)) {
+        if (peg$charCode = s0.charCodeAt(0), peg$charCode >= 97 && peg$charCode <= 122 || peg$charCode >= 65 && peg$charCode <= 90) {
           peg$currPos++;
         } else {
           s0 = peg$FAILED;
@@ -6455,76 +6197,66 @@ var require_ftemporal_parser = __commonJS({
         return s0;
       }
       function peg$parse_() {
-        var s0, s1;
+        let s0, s1;
         peg$silentFails++;
         s0 = [];
-        s1 = input.charAt(peg$currPos);
-        if (peg$r8.test(s1)) {
-          peg$currPos++;
-        } else {
-          s1 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e49);
-          }
-        }
-        while (s1 !== peg$FAILED) {
-          s0.push(s1);
+        for (; ; ) {
           s1 = input.charAt(peg$currPos);
-          if (peg$r8.test(s1)) {
+          if (peg$charCode = s1.charCodeAt(0), peg$charCode === 32 || peg$charCode === 9) {
             peg$currPos++;
           } else {
             s1 = peg$FAILED;
             if (peg$silentFails === 0) {
-              peg$fail(peg$e49);
+              peg$fail(peg$e48);
             }
           }
+          if (s1 === peg$FAILED) {
+            break;
+          }
+          s0.push(s1);
         }
         peg$silentFails--;
-        s1 = peg$FAILED;
-        if (peg$silentFails === 0) {
-          peg$fail(peg$e48);
-        }
         return s0;
       }
       function peg$parse__() {
-        var s0, s1;
+        let s0, s1;
         peg$silentFails++;
         s0 = [];
-        s1 = input.charAt(peg$currPos);
-        if (peg$r8.test(s1)) {
-          peg$currPos++;
-        } else {
-          s1 = peg$FAILED;
-          if (peg$silentFails === 0) {
-            peg$fail(peg$e49);
-          }
-        }
-        if (s1 !== peg$FAILED) {
-          while (s1 !== peg$FAILED) {
-            s0.push(s1);
-            s1 = input.charAt(peg$currPos);
-            if (peg$r8.test(s1)) {
-              peg$currPos++;
-            } else {
-              s1 = peg$FAILED;
-              if (peg$silentFails === 0) {
-                peg$fail(peg$e49);
-              }
+        for (; ; ) {
+          s1 = input.charAt(peg$currPos);
+          if (peg$charCode = s1.charCodeAt(0), peg$charCode === 32 || peg$charCode === 9) {
+            peg$currPos++;
+          } else {
+            s1 = peg$FAILED;
+            if (peg$silentFails === 0) {
+              peg$fail(peg$e48);
             }
           }
-        } else {
+          if (s1 === peg$FAILED) {
+            break;
+          }
+          s0.push(s1);
+        }
+        if (s0.length < 1) {
           s0 = peg$FAILED;
         }
         peg$silentFails--;
         if (s0 === peg$FAILED) {
           s1 = peg$FAILED;
           if (peg$silentFails === 0) {
-            peg$fail(peg$e50);
+            peg$fail(peg$e49);
           }
         }
         return s0;
       }
       peg$result = peg$startRuleFunction();
+      const peg$success = peg$result !== peg$FAILED && peg$currPos === input.length;
+      function peg$throw() {
+        if (peg$result !== peg$FAILED && peg$currPos < input.length) {
+          peg$fail(peg$endExpectation());
+        }
+        throw peg$buildStructuredError(peg$maxFailExpected, peg$maxFailPos < input.length ? peg$getUnicode(peg$maxFailPos) : null, peg$maxFailPos < input.length ? peg$computeLocation(peg$maxFailPos, peg$maxFailPos + 1) : peg$computeLocation(peg$maxFailPos, peg$maxFailPos));
+      }
       if (options.peg$library) {
         return (
           /** @type {any} */
@@ -6533,17 +6265,16 @@ var require_ftemporal_parser = __commonJS({
             peg$currPos,
             peg$FAILED,
             peg$maxFailExpected,
-            peg$maxFailPos
+            peg$maxFailPos,
+            peg$success,
+            peg$throw: peg$success ? void 0 : peg$throw
           }
         );
       }
-      if (peg$result !== peg$FAILED && peg$currPos === input.length) {
+      if (peg$success) {
         return peg$result;
       } else {
-        if (peg$result !== peg$FAILED && peg$currPos < input.length) {
-          peg$fail(peg$endExpectation());
-        }
-        throw peg$buildStructuredError(peg$maxFailExpected, peg$maxFailPos < input.length ? input.charAt(peg$maxFailPos) : null, peg$maxFailPos < input.length ? peg$computeLocation(peg$maxFailPos, peg$maxFailPos + 1) : peg$computeLocation(peg$maxFailPos, peg$maxFailPos));
+        peg$throw();
       }
     }
     module.exports = {

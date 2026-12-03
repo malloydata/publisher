@@ -117,6 +117,8 @@ describe("a versioned package's sub-resources", () => {
       for (const entry of entries) {
          expect(Object.keys(entry).sort()).toEqual([
             "archiveStatus",
+            // What confirms a bind: the slim entry keeps it.
+            "boundManifestDigest",
             "boundManifestUri",
             "latestVersion",
             "loaded",

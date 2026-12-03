@@ -89,6 +89,7 @@ import { classifyBuildError } from "./build_failure_class";
 import {
    type BigQueryBuildUnread,
    bigqueryUnreadMayRead,
+   type Collation,
 } from "../domain/collation";
 import { splitSourceID } from "../domain/table_plans";
 
@@ -1185,19 +1186,33 @@ function bigqueryReadOf(
    connection: MalloyConnection,
    source: PersistSource,
    sql: string,
-): () => Promise<boolean | "unread"> {
-   return async () => {
+): (
+   columns: string[],
+) => Promise<boolean | "unread" | ReadonlyMap<string, Collation>> {
+   return async (columns) => {
       let mayRead = false;
       const binary = await read({
          connection,
          source,
          sql,
+         columns,
          onUnread: (unread) => {
             mayRead = bigqueryUnreadMayRead(unread);
             logBigQueryBuildUnread(source, unread);
          },
       });
-      return !binary && mayRead ? "unread" : binary;
+      if (typeof binary === "boolean") {
+         return !binary && mayRead ? "unread" : binary;
+      }
+      // Column by column: a column it left out is unread when a rebuild may
+      // read it, else settled unknown.
+      const judged = new Map<string, Collation>();
+      for (const c of columns) {
+         const b = binary.get(c);
+         if (b !== undefined) judged.set(c, b ? "binary" : "unknown");
+         else if (!mayRead) judged.set(c, "unknown");
+      }
+      return judged;
    };
 }
 

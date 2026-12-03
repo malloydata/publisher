@@ -68,6 +68,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "café",
             "tableId": "906722090c9ae623e7254ab13cf1d687ac6d844df492f8397cdae8f437d09bbe"
           }
         ],
@@ -153,6 +154,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "注文",
             "tableId": "f82b7a7c65d7a942ab50f90ce47c7d11515bc1234214e9c8e799d4dfe78ac652"
           }
         ],
@@ -237,6 +239,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "via_sql",
             "tableId": "2405df3b7488da9e3e7d9cdeedb73b54628640971bb8f1bb5af19c95e29c6ede"
           }
         ],

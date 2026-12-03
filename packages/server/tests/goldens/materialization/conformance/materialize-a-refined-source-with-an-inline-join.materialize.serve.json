@@ -64,6 +64,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "enriched",
             "tableId": "58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909"
           }
         ],
@@ -142,11 +143,13 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_cross_connection",
             "detail": "The query uses the join `c` of `enriched` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "CROSS_CONNECTION",
+            "sourceName": "enriched",
             "tableId": "58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909"
           }
         ],
@@ -222,6 +225,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "enriched",
             "tableId": "58628af49b4e48235c69d52e03ffa558cec96f5ed8cc67b5c1622215e2bf6909"
           }
         ],

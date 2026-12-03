@@ -5,8 +5,11 @@
  * The BigQuery dialect's collation reads: a project's collated datasets
  * (read region-qualified from `INFORMATION_SCHEMA`), the types of the tables
  * a query reads, and a dataset's tables with their collated columns and
- * `STRUCT` fields, each through the CatalogIO. A column's collation is read
- * from the catalog, never from a query, so BigQuery is read query-wide.
+ * `STRUCT` fields, each through the CatalogIO; and, for author SQL, a dry
+ * run's result schema, column by column, held to a per-connection canary
+ * and to the catalog of every table the dry run references
+ * (`resultCollations`). A source whose tables are known is read
+ * query-wide from the catalog.
  *
  * The reads are kept in a map the caller holds per loaded model's runtime
  * and bind (`admission_lookup.ts`, `source_capability.ts`), for as long as
@@ -15,10 +18,13 @@
 
 import { quoteIdentifier } from "../../../quoting";
 import {
+   BINARY_COLLATION,
    type BigQueryBuildUnread,
    bigqueryCollatedSql,
+   bigqueryResultIdentity,
+   type DryRunGap,
 } from "../../domain/collation";
-import type { CatalogIO } from "./catalog_io";
+import type { CatalogIO, DryRunStatistics } from "./catalog_io";
 
 /**
  * `run`'s answer, read once per `parts` in `byKey` (the reads of one runtime
@@ -116,7 +122,7 @@ async function bigqueryTableTypes(
 }
 
 /** What one dataset's read sees of a table: its type and collated paths. */
-interface DatasetTable {
+export interface DatasetTable {
    readonly type: string;
    readonly collated: ReadonlyMap<string, string>;
 }
@@ -253,26 +259,120 @@ function accessRefusal(err: unknown): "refused" | "likely" | undefined {
  */
 export const TABLE_TYPES = new Set(["BASE TABLE", "CLONE", "SNAPSHOT"]);
 
-/** A string that can be a BigQuery project ID (a domain-scoped one too). */
-const PROJECT_ID = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+/** A table a dry run lists as referenced: its project, dataset and name. */
+export interface ReferencedTable {
+   readonly project: string;
+   readonly dataset: string;
+   readonly table: string;
+}
 
 /**
- * The projects SQL text may read a table of: the first segment of every
- * name of three or more dotted segments that can be a project ID. Over-reads
- * on purpose (a dotted literal, a struct path whose alias looks like a
- * project): each one is then checked too, and one that cannot be read
- * answers live.
+ * What a BigQuery dry run of a query says of its result: the result schema,
+ * each output column with its collation as the engine resolved it (views
+ * resolved, `%{}` embeds inlined, `COLLATE` applied, collation propagated),
+ * and the base tables it references. The list names a view's base tables
+ * rather than the view, and leaves out an authorized view and its base
+ * tables when the caller cannot read them, so it may be partial: the result
+ * schema's collation is what covers such a view.
  */
-export function sqlProjects(sql: string): string[] {
-   const unquoted = sql.split("`").join("");
-   const out = new Set<string>();
-   for (const [token] of unquoted.matchAll(/[A-Za-z0-9_:.$*-]+/g)) {
-      const segments = bqPathSegments(token);
-      if (segments.length >= 3 && PROJECT_ID.test(segments[0])) {
-         out.add(segments[0]);
-      }
+export interface DryRunResult {
+   readonly schema: unknown;
+   readonly tables: readonly ReferencedTable[];
+}
+
+/**
+ * Fewest referenced tables a dry run lists that may not be all of them:
+ * BigQuery documents the list of a query that references more than 50 as
+ * incomplete.
+ */
+export const MAX_REFERENCED_TABLES = 50;
+
+/**
+ * What a dry run's query statistics say of its result ({@link DryRunResult}),
+ * or why they cannot say all of it ({@link DryRunGap}): no query statistics;
+ * a statement other than a `SELECT` (a script, which setup SQL makes of
+ * every statement, carries neither); no referenced table; at least
+ * {@link MAX_REFERENCED_TABLES} of them; a referenced routine, whose body
+ * may read a table the list does not name; or a table that names no
+ * project, dataset or name.
+ */
+export function dryRunResult(
+   query: DryRunStatistics | undefined,
+): DryRunResult | DryRunGap {
+   if (query === null || typeof query !== "object") return "no_statistics";
+   if (query.statementType !== undefined && query.statementType !== "SELECT") {
+      return "not_select";
    }
-   return [...out];
+   const listed = query.referencedTables;
+   if (!Array.isArray(listed) || listed.length === 0) {
+      return "no_referenced_tables";
+   }
+   if (listed.length >= MAX_REFERENCED_TABLES) return "too_many_tables";
+   const routines = query.referencedRoutines;
+   if (
+      routines !== undefined &&
+      (!Array.isArray(routines) || routines.length > 0)
+   ) {
+      return "routines";
+   }
+   const tables: ReferencedTable[] = [];
+   for (const t of listed) {
+      const { project, dataset, table } = t ?? {};
+      if (
+         typeof project !== "string" ||
+         project === "" ||
+         typeof dataset !== "string" ||
+         dataset === "" ||
+         typeof table !== "string" ||
+         table === ""
+      ) {
+         return "table_without_name";
+      }
+      tables.push({ project, dataset, table });
+   }
+   return { schema: query.schema, tables };
+}
+
+/**
+ * The canary each connection's dry runs are held to before an absent
+ * collation proves anything: a collated literal and a plain one. BigQuery
+ * documents no promise that a dry run's result schema carries `collation`;
+ * this proves it does on the connection, at each bind and build.
+ */
+export const DRY_RUN_CANARY_SQL =
+   "SELECT COLLATE('a', 'und:ci') AS c, 'a' AS b";
+
+/**
+ * Whether a dry run of {@link DRY_RUN_CANARY_SQL} reported the collated
+ * literal under `und:ci` and the plain one under none.
+ */
+export function canaryPassed(query: DryRunStatistics | undefined): boolean {
+   if (query === null || typeof query !== "object") return false;
+   return (
+      bigqueryResultIdentity(query.schema, ["c"]) === "bigquery:und:ci" &&
+      bigqueryResultIdentity(query.schema, ["b"]) === BINARY_COLLATION
+   );
+}
+
+/** The key a column path is kept under: its segments, NUL-joined. */
+export function columnKey(path: readonly string[]): string {
+   return path.join("\u0000");
+}
+
+/**
+ * How each column of a query's result compares, from a dry run: by
+ * {@link columnKey}, its collation identity (`binary`, or
+ * `bigquery:<name>`); a path absent is unknown, and `gap` says why when one
+ * is. A column reads `binary` only when the canary passed, the result
+ * schema names no collation for it ({@link bigqueryResultIdentity}, its
+ * members' for a record), and every table the dry run references is a base
+ * table whose own dataset catalog lists it holding no collated column at
+ * all. One the result schema names a collation for reads that collation
+ * whatever else holds.
+ */
+export interface ResultCollations {
+   readonly identities: ReadonlyMap<string, string>;
+   readonly gap?: DryRunGap;
 }
 
 /** A BigQuery table path placed: the projects it may be in, its dataset, its name. */
@@ -481,6 +581,121 @@ export class BigQueryCatalog {
       return out;
    }
 
+   /**
+    * Whether the connection's dry runs report collation
+    * ({@link canaryPassed}), dry-run once per reads the caller keeps; or why
+    * not: the I/O runs no dry run, the connection prepends setup SQL, the
+    * canary's dry run fails, or it reports the wrong collations.
+    */
+   async dryRunVerified(): Promise<true | DryRunGap> {
+      const io = this.io;
+      if (io.dryRun === undefined || io.hasSetupSQL === undefined) {
+         return "no_dry_run";
+      }
+      const dryRun = io.dryRun.bind(io);
+      try {
+         if (io.hasSetupSQL()) return "setup_sql";
+         const canary = await bigqueryProbeOnce(
+            this.reads,
+            [this.connectionName, "dry_run_canary"],
+            () => dryRun(DRY_RUN_CANARY_SQL),
+         );
+         return canaryPassed(canary) ? true : "canary_failed";
+      } catch {
+         return "dry_run_failed";
+      }
+   }
+
+   /**
+    * What a dry run of `sql` on the connection says of its result
+    * ({@link dryRunResult}), run once per `sql` in the reads the caller
+    * keeps, after the canary ({@link dryRunVerified}); or why it cannot say.
+    * A dry run reads no rows and bills no bytes, and needs the
+    * `bigquery.jobs.create` a query already needs.
+    */
+   async dryRunOf(sql: string): Promise<DryRunResult | DryRunGap> {
+      const verified = await this.dryRunVerified();
+      if (verified !== true) return verified;
+      const io = this.io;
+      if (io.dryRun === undefined) return "no_dry_run";
+      const dryRun = io.dryRun.bind(io);
+      try {
+         return dryRunResult(
+            await bigqueryProbeOnce(
+               this.reads,
+               [this.connectionName, "dry_run", sql],
+               () => dryRun(sql),
+            ),
+         );
+      } catch {
+         return "dry_run_failed";
+      }
+   }
+
+   /**
+    * Whether every table in `tables` is a base table (`TABLE_TYPES`) its own
+    * dataset's catalog lists holding no collated column or `STRUCT` field,
+    * each dataset read once in its own `INFORMATION_SCHEMA` (which a
+    * dataset's READER may read); else why not: a wildcard table, or one the
+    * catalog lists as another type (an external table, a materialized
+    * view), is `referenced_table_unsupported`, which a rebuild reads the
+    * same; a read that fails, or does not list the table, is unread.
+    */
+   async referencedTablesClean(
+      tables: readonly ReferencedTable[],
+   ): Promise<
+      | true
+      | "referenced_table_unread"
+      | "referenced_table_unsupported"
+      | "referenced_table_collated"
+   > {
+      for (const t of tables) {
+         if (t.table.includes("*")) return "referenced_table_unsupported";
+         let listed: ReadonlyMap<string, DatasetTable>;
+         try {
+            listed = await this.datasetTables(`${t.project}.${t.dataset}`);
+         } catch {
+            return "referenced_table_unread";
+         }
+         const table = listed.get(t.table);
+         if (table === undefined) return "referenced_table_unread";
+         if (!TABLE_TYPES.has(table.type)) {
+            return "referenced_table_unsupported";
+         }
+         if (table.collated.size > 0) return "referenced_table_collated";
+      }
+      return true;
+   }
+
+   /**
+    * How each of `paths`, output columns of `sql`, compares
+    * ({@link ResultCollations}), from one dry run of `sql` and the catalog of
+    * each table it references.
+    */
+   async resultCollations(
+      sql: string,
+      paths: readonly (readonly string[])[],
+   ): Promise<ResultCollations> {
+      const result = await this.dryRunOf(sql);
+      if (typeof result === "string") {
+         return { identities: new Map(), gap: result };
+      }
+      const clean = await this.referencedTablesClean(result.tables);
+      const identities = new Map<string, string>();
+      let missing = false;
+      for (const path of paths) {
+         const identity = bigqueryResultIdentity(result.schema, path);
+         if (identity === undefined) {
+            missing = true;
+         } else if (identity !== BINARY_COLLATION || clean === true) {
+            identities.set(columnKey(path), identity);
+         }
+      }
+      const gap =
+         clean !== true ? clean : missing ? "column_missing" : undefined;
+      return { identities, ...(gap !== undefined ? { gap } : {}) };
+   }
+
    /** Dataset `dataset`'s tables, read once per loaded model. */
    datasetTables(dataset: string): Promise<ReadonlyMap<string, DatasetTable>> {
       return bigqueryProbeOnce(
@@ -492,7 +707,8 @@ export class BigQueryCatalog {
 }
 
 /**
- * The BigQuery dialect's reader: read query-wide from the catalog
- * ({@link BigQueryCatalog}); it has no per-column or per-table read.
+ * The BigQuery dialect's reader: read from the catalog
+ * ({@link BigQueryCatalog}), query-wide for a source whose tables are
+ * known, and per column from a dry run for author SQL.
  */
 export const BIGQUERY_COLLATION = Object.freeze({ scope: "dataset" as const });

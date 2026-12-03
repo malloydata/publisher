@@ -7,7 +7,8 @@ import { describe, expect, it } from "bun:test";
 import * as net from "net";
 import {
    AccessDeniedError,
-   AgentNotFoundError,
+   SkillSetNotFoundError,
+   WorkflowNotFoundError,
    BadRequestError,
    ConnectionAuthError,
    ConnectionError,
@@ -54,10 +55,11 @@ describe("internalErrorToHttpError", () => {
       });
    });
 
-   it("maps SkillNotFoundError and AgentNotFoundError to 404", () => {
+   it("maps SkillNotFoundError, WorkflowNotFoundError and SkillSetNotFoundError to 404", () => {
       for (const error of [
          new SkillNotFoundError("no skill"),
-         new AgentNotFoundError("no agent"),
+         new WorkflowNotFoundError("no workflow"),
+         new SkillSetNotFoundError("no skill set"),
       ]) {
          const { status, json } = internalErrorToHttpError(error);
          expect(status).toBe(404);
@@ -352,6 +354,19 @@ describe("connection failure vs a rejected query", () => {
          message: 'No connection named "bq_demo" found in config',
          reason: "CONNECTION_NOT_FOUND",
       });
+   });
+
+   it("keeps the environment's connection names out of a query caller's 424", () => {
+      const error = new UnconfiguredConnectionError("bq_demo", {
+         known: ["warehouse", "finance_pg"],
+      });
+      // The author reads the list at the model line.
+      expect(error.message).toContain('"warehouse", "finance_pg"');
+      const { status, json } = internalErrorToHttpError(error);
+      expect(status).toBe(424);
+      expect(json.message).toBe(
+         'No connection named "bq_demo" found in config',
+      );
    });
 
    it("keeps a plain ConnectionError's 502 free of a reason", () => {
@@ -713,6 +728,32 @@ describe("isCredentialRejection", () => {
       const bigquery = new Error("invalid_grant");
       bigquery.name = "BigQueryAuthenticationError";
       expect(isCredentialRejection(bigquery)).toBe(true);
+   });
+
+   it("recognizes a refused Microsoft Entra sign-in from SQL Server", () => {
+      // As mssql produces it against a Fabric endpoint with a wrong client
+      // secret: no code on the ConnectionError, and tedious's AggregateError
+      // on originalError holding EFEDAUTH and the identity platform's error.
+      const entra = Object.assign(
+         new Error("Security token could not be authenticated or authorized."),
+         { name: "ConnectionError" },
+      );
+      Object.defineProperty(entra, "originalError", {
+         enumerable: true,
+         value: new AggregateError([
+            Object.assign(
+               new Error(
+                  "Security token could not be authenticated or authorized.",
+               ),
+               { code: "EFEDAUTH" },
+            ),
+            Object.assign(new Error("AADSTS7000215: Invalid client secret"), {
+               name: "AuthenticationRequiredError",
+            }),
+         ]),
+      });
+      expect(isCredentialRejection(entra)).toBe(true);
+      expect(isConnectionFailure(entra)).toBe(false);
    });
 
    it("follows the cause chain that schema listing wraps it in", () => {

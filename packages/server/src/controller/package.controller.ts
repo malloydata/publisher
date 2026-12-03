@@ -350,15 +350,7 @@ export class PackageController {
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
          );
       }
-      return (
-         pkg.getBuildPlan() ?? {
-            graphs: [],
-            sources: {},
-            refusedSources: {},
-            omittedSources: [],
-            omittedFiles: [],
-         }
-      );
+      return pkg.getServedBuildPlan();
    }
 
    /**
@@ -596,7 +588,8 @@ export class PackageController {
                   // verdicts, views checked, and the plan they come from.
                   const mz = pkg.materialization();
                   const serveVerdicts = await mz.previewServeVerdicts();
-                  const buildPlan = pkg.getBuildPlan();
+                  const buildPlan =
+                     pkg.getBuildPlan() && pkg.getServedBuildPlan();
                   // Each item as a publish would leave it, over the same
                   // verdicts: the staged copy binds nothing, so none reads
                   // as built or served from a table.
@@ -787,11 +780,13 @@ export class PackageController {
       let recordsRemoved = false;
       const result = await environment.deletePackage(packageName, {
          removeRecords: async () => {
-            await this.environmentStore.deletePackageFromDatabase(
-               environmentName,
-               packageName,
-            );
+            const deleted =
+               await this.environmentStore.deletePackageFromDatabase(
+                  environmentName,
+                  packageName,
+               );
             recordsRemoved = true;
+            return deleted;
          },
       });
       if (!recordsRemoved) {

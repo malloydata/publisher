@@ -53,7 +53,10 @@ import {
    type StorageTable,
 } from "./materialization/serve/query_path";
 import type { BuildManifest } from "./materialization/domain/types";
-import type { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import {
+   liveEntryPointGates,
+   type RollupVariantServe,
+} from "./materialization/serve/rollup_variants";
 import type { PersistedViewServe } from "./materialization/serve/view_variants";
 import {
    type Answer,
@@ -107,6 +110,18 @@ const STALE_DECLINE = {
    rollup: "rollup_stale",
    view: "view_stale",
    query: "query_stale",
+} as const satisfies Record<LegKind, LegDecline["code"]>;
+
+/**
+ * Each leg's decline for an answer that reads a table withdrawn while an
+ * upstream it was built from could not be read: whether it changed is not
+ * known, so it is not called stale.
+ */
+const UPSTREAM_UNREAD_DECLINE = {
+   served: "served_copy_upstream_unread",
+   rollup: "rollup_upstream_unread",
+   view: "view_upstream_unread",
+   query: "query_upstream_unread",
 } as const satisfies Record<LegKind, LegDecline["code"]>;
 
 /**
@@ -168,17 +183,23 @@ export function variantsOf(
          const answer = await leg.attempt(facts, pinned);
          // A table a failed reload found built from a changed upstream
          // (Snapshot.withdrawn) is not read: the query answers as live does.
+         // One withdrawn because that upstream could not be read is not
+         // known to have changed: `upstream_unread`.
          const withdrawn = pinned.snapshot.withdrawn;
-         if (
-            withdrawn &&
-            (answer.tablesRead ?? []).some((b) =>
-               withdrawn.has(b.virtualHandle),
-            )
-         ) {
-            throw new LegDecline(
-               STALE_DECLINE[leg.kind],
-               "a table this answer reads was built from an upstream table that changed since its build",
-            );
+         const read = (answer.tablesRead ?? []).filter((b) =>
+            withdrawn?.has(b.virtualHandle),
+         );
+         if (read.length > 0) {
+            const unread = pinned.snapshot.withdrawnUnread;
+            throw read.every((b) => unread?.has(b.virtualHandle))
+               ? new LegDecline(
+                    UPSTREAM_UNREAD_DECLINE[leg.kind],
+                    "a table this answer reads was built from an upstream table that could not be read, so whether it changed since its build is not known",
+                 )
+               : new LegDecline(
+                    STALE_DECLINE[leg.kind],
+                    "a table this answer reads was built from an upstream table that changed since its build",
+                 );
          }
          const outcome = await admission.admit(leg.kind, answer, false);
          // Fail closed: an answer admission did not use is never served,
@@ -371,8 +392,18 @@ export async function queryPathFor(
          ...planned,
          bound: pinned.snapshot.entries,
       };
+      // Past an entry point with a gate, no rollup names its grain: a gate's
+      // fields are grain dimensions, and the report never names what a gate
+      // reads. A gated base's rollups carry none already.
+      const entryGated =
+         struct !== undefined &&
+         liveEntryPointGates(struct, modelDef) !== undefined;
       const variantRollups = host.rollupVariants.hasRollups()
-         ? host.rollupVariants.rollups()
+         ? host.rollupVariants
+              .rollups()
+              .map(({ grain, ...r }) =>
+                 entryGated || grain === undefined ? r : { ...r, grain },
+              )
          : [];
       // The persisted view or named query the query calls, if any: its table
       // is the first candidate (R1), whatever the router decided about it.
@@ -421,6 +452,9 @@ export async function queryPathFor(
          freshDatabase: pinned.hasEntries
             ? new Set(Object.keys(pinned.compilerManifest.entries))
             : undefined,
+         ...(pinned.snapshot.withdrawnUnread
+            ? { withdrawnUnread: pinned.snapshot.withdrawnUnread }
+            : {}),
          // The `storage=` tables, the `#(materialize)` tables the served copy
          // reads and the rollup tables, so a table on the chain is named
          // whichever candidate answered.

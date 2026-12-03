@@ -182,16 +182,6 @@ async function makeEnv(): Promise<Environment> {
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      ensurePackageRecord: async (packageName, description) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            description,
-            manifestPath: "",
-         });
-         return true;
-      },
    });
    env.setStorageBindingResolver(async () => ({}));
    return env;
@@ -304,7 +294,7 @@ function verdictOf(pkg: Package, name: string) {
 
 function servedCopyWarnings(pkg: Package) {
    return (
-      (pkg.getPackageMetadata().warnings ?? []) as {
+      (pkg.getPackageMetadata().warnings ?? []) as readonly {
          model?: string;
          subject?: string;
          code?: string;

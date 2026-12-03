@@ -87,8 +87,6 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    "service/query_serving.ts -> service/materialization/serve/view_variants":
       "2n",
    "service/query_serving.ts -> service/materialization/text/source_map": "2n",
-   "service/skills/package_skills.ts -> service/materialization/run/cron_evaluator":
-      "2n",
    // H6: plan/, serve/, domain/ and text/ read no setting; the shell reads
    // the switches once and passes them down (2q, the domain model's switches).
    "service/materialization/plan/addressing.ts -> config": "2q",
@@ -121,6 +119,8 @@ export const MATERIALIZATION_TEST_SEAMS = {
       "pins a target's address so a spec can collide two",
    "service/materialization/run/column_contract_capture.ts#fakeContractReadsForTests":
       "replaces the contract capture's catalog reads",
+   "service/materialization/run/stored_table_read.ts#settleAbandonedReadsForTests":
+      "waits out and clears the still-closing marks between specs",
    "service/materialization/serve/join_rollup.ts#allowGivenTermJoinsForTests":
       "lets the join branch over a given term run in specs",
    "service/materialization/serve/source_capability.ts#setCapabilityWaitMsForTests":

@@ -17,6 +17,7 @@ import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { isUsableTableName as quotingIsUsableTableName } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
@@ -40,6 +41,12 @@ export interface FetchedManifest {
    tableNameManifest: FreshnessManifest;
    /** `storage=` entries by sourceEntityId, kept whole for serve bindings. */
    storageEntries: Record<string, ManifestEntry>;
+   /**
+    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
+    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
+    * entries that were not fetched from a manifest.
+    */
+   digest?: string;
 }
 
 /**
@@ -105,13 +112,18 @@ function parseBucketUri(
    return { bucket: rest.slice(0, slash), key: rest.slice(slash + 1) };
 }
 
-/** Read the raw bytes of a manifest URI (gs://, s3://, file://, or local path). */
-async function readManifestBytes(uri: string): Promise<string> {
+/**
+ * Read the raw bytes of a manifest URI (gs://, s3://, file://, or local
+ * path), as the object stores them: what the digest covers. GCS's
+ * `download()` decompresses an object stored with `Content-Encoding: gzip`,
+ * so for one the digest covers the decompressed bytes.
+ */
+async function readManifestBytes(uri: string): Promise<Uint8Array> {
    if (uri.startsWith("gs://")) {
       const { bucket, key } = parseBucketUri(uri, "gs://");
       gcsClient ??= new Storage();
       const [contents] = await gcsClient.bucket(bucket).file(key).download();
-      return contents.toString("utf8");
+      return contents;
    }
    if (uri.startsWith("s3://")) {
       const { bucket, key } = parseBucketUri(uri, "s3://");
@@ -122,15 +134,15 @@ async function readManifestBytes(uri: string): Promise<string> {
       if (!res.Body) {
          throw new Error(`Empty S3 response for manifest URI: ${uri}`);
       }
-      return res.Body.transformToString();
+      return res.Body.transformToByteArray();
    }
    if (uri.startsWith("file://")) {
-      return fs.readFile(fileURLToPath(uri), "utf8");
+      return fs.readFile(fileURLToPath(uri));
    }
    // Bare local path. The URI is operator config, not end-user input, and only
    // physicalTableName strings are extracted from the file, so CodeQL's
    // js/path-injection alert here is a false positive.
-   return fs.readFile(uri, "utf8");
+   return fs.readFile(uri);
 }
 
 /**
@@ -143,9 +155,9 @@ async function readManifestBytes(uri: string): Promise<string> {
 export async function fetchManifestEntries(
    uri: string,
 ): Promise<FetchedManifest> {
-   let raw: string;
+   let bytes: Uint8Array;
    try {
-      raw = await readManifestBytes(uri);
+      bytes = await readManifestBytes(uri);
    } catch (err) {
       if (isManifestNotFound(err)) {
          throw new ManifestUnusableError(
@@ -164,6 +176,23 @@ export async function fetchManifestEntries(
       throw err;
    }
 
+   // Decoded strictly: bytes that are not UTF-8 would decode to other text
+   // (U+FFFD), so the manifest bound would not be the bytes the digest
+   // covers. A leading byte-order mark is dropped from the text, and stays
+   // in the digest.
+   let raw: string;
+   try {
+      raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+         bytes,
+      );
+   } catch (err) {
+      throw new ManifestUnusableError(
+         "invalid",
+         `The build manifest at ${uri} is not UTF-8 text`,
+         { cause: err },
+      );
+   }
+   if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
    let parsed: unknown;
    try {
       parsed = JSON.parse(raw);
@@ -190,7 +219,10 @@ export async function fetchManifestEntries(
       );
    }
 
-   return splitManifestEntries(entries ?? {}, uri);
+   return {
+      ...splitManifestEntries(entries ?? {}, uri),
+      digest: createHash("sha256").update(bytes).digest("hex"),
+   };
 }
 
 /**

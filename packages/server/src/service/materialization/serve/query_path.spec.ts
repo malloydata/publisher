@@ -24,16 +24,24 @@ import {
 import { sourceChain } from "../text/source_map";
 
 /**
- * The report with every `origin` set aside: the cases below pin what each
- * table's kind, outcome and reason are; `origin` has cases of its own
- * ("names each table's origin").
+ * The report with every `origin`, and each candidate's name, set aside: the
+ * cases below pin what each table's kind, outcome and reason are; `origin`
+ * and the name have cases of their own ("names each table's origin", "names
+ * each candidate's source").
  */
 function buildQueryPath(
    ...args: Parameters<typeof buildQueryPathWithOrigins>
 ): ReturnType<typeof buildQueryPathWithOrigins> {
    return JSON.parse(
-      JSON.stringify(buildQueryPathWithOrigins(...args), (k, v) =>
-         k === "origin" ? undefined : v,
+      JSON.stringify(
+         buildQueryPathWithOrigins(...args),
+         function (this: object, k: string, v: unknown) {
+            if (k === "origin") return undefined;
+            const candidate = "outcome" in this;
+            return candidate && (k === "sourceName" || k === "grain")
+               ? undefined
+               : v;
+         },
       ),
    );
 }
@@ -128,6 +136,7 @@ describe("buildQueryPath", () => {
             outcome: "skipped",
             reason: "MISSING_FIELD",
             detail: "no cast reads column `n` as declared",
+            declineCode: "served_copy_column_left_out",
          },
       ]);
    });
@@ -249,6 +258,7 @@ describe("buildQueryPath", () => {
             kind: "query",
             outcome: "skipped",
             reason: "MISSING_FIELD",
+            declineCode: "view_missing_field",
          },
       ]);
    });
@@ -375,29 +385,74 @@ describe("buildQueryPath", () => {
       const row = (
          reason: NonNullable<Candidate["reason"]>,
          code?: string,
+         declineCode?: string,
       ): Candidate => ({
          tableId: "id_daily",
          kind: "materialized",
          outcome: "skipped",
          reason,
          ...(code ? { code } : {}),
+         ...(declineCode ? { declineCode } : {}),
       });
       for (const withShape of [false, true]) {
          expect(skipFor("served_copy_time_zone", withShape)).toEqual(
-            row("TIME_ZONE"),
+            row("TIME_ZONE", undefined, "served_copy_time_zone"),
          );
          expect(skipFor("served_copy_cross_connection", withShape)).toEqual(
-            row("CROSS_CONNECTION"),
+            row("CROSS_CONNECTION", undefined, "served_copy_cross_connection"),
          );
          expect(skipFor("served_copy_not_served", withShape)).toEqual(
-            row("NOT_SERVED", "served_copy"),
+            row("NOT_SERVED", "served_copy", "served_copy_not_served"),
          );
          expect(skipFor("served_copy_opt_out", withShape)).toEqual(
-            row("OPTED_OUT"),
+            row("OPTED_OUT", undefined, "served_copy_opt_out"),
          );
          // A query that does not compile against the table: a field it lacks.
          expect(skipFor(undefined, withShape)).toEqual(row("MISSING_FIELD"));
       }
+   });
+
+   it("names a served-copy comparison decline's leg code and comparison, beside the code it reports", () => {
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")], {
+               id_daily: "daily_built",
+               id_orders: "orders_built",
+            }),
+            considered: [
+               {
+                  kind: "served",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "served_copy_filter_comparison",
+                  callerDetail:
+                     "the query filters on `region`, which a stored table does not compare as its source does: how its source compares the string could not be read",
+                  tableIds: ["id_daily"],
+                  comparison: {
+                     field: "region",
+                     compare: "unread",
+                     why: "strings_unread",
+                  },
+               },
+            ],
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            detail:
+               "the query filters on `region`, which a stored table does not compare as its source does: how its source compares the string could not be read",
+            declineCode: "served_copy_filter_comparison",
+            comparison: {
+               field: "region",
+               compare: "unread",
+               why: "strings_unread",
+            },
+         },
+      ]);
    });
 
    it("maps every leg's decline code to one public reason, warning code and caller detail", () => {
@@ -558,6 +613,133 @@ describe("buildQueryPath", () => {
          tableId: "id_orders",
          tier: "database",
       });
+   });
+
+   it("names each candidate's source, and a rollup's grain, unless the caller cannot list the source", () => {
+      const byRegion = planned("orders_by_region", "rollup");
+      const byDay = planned("orders_by_day", "rollup");
+      const orders = planned("orders");
+      const report = (isVisibleSource?: (name: string) => boolean) =>
+         buildQueryPathWithOrigins(
+            input({
+               catalog: catalog([byRegion, byDay, orders], {
+                  id_orders_by_region: "r_t",
+                  id_orders_by_day: "d_t",
+                  id_orders: "o_t",
+               }),
+               rollups: [
+                  {
+                     rollupSourceName: "orders_by_region",
+                     baseSourceName: "orders",
+                     baseSourceID: "orders@file:///m.malloy",
+                     grain: ["region"],
+                     variant: true,
+                  },
+                  {
+                     rollupSourceName: "orders_by_day",
+                     baseSourceName: "orders",
+                     baseSourceID: "orders@file:///m.malloy",
+                     grain: ["region", "order_day"],
+                     variant: true,
+                  },
+               ],
+               considered: [
+                  {
+                     kind: "rollup",
+                     outcome: "skipped",
+                     reason: "does_not_answer",
+                     code: "rollup_missing_field",
+                     members: {
+                        orders_by_region: { code: "rollup_missing_field" },
+                        orders_by_day: { code: "rollup_grain_too_coarse" },
+                     },
+                  },
+               ],
+               // The source's own database table answered.
+               databaseRead: new Set(["id_orders"]),
+               ...(isVisibleSource ? { isVisibleSource } : {}),
+            }),
+         ).considered;
+      const seen = report();
+      expect(seen).toContainEqual(
+         expect.objectContaining({
+            tableId: "id_orders_by_region",
+            sourceName: "orders",
+            grain: ["region"],
+            reason: "MISSING_FIELD",
+         }),
+      );
+      expect(seen).toContainEqual(
+         expect.objectContaining({
+            tableId: "id_orders_by_day",
+            sourceName: "orders",
+            grain: ["region", "order_day"],
+            reason: "GRAIN_TOO_COARSE",
+         }),
+      );
+      // A materialized source's table: its source, and no grain.
+      const own = seen.find((c) => c.tableId === "id_orders");
+      expect(own?.outcome).toBe("used");
+      expect(own?.sourceName).toBe("orders");
+      expect(own?.grain).toBeUndefined();
+      // A source hidden from the caller is never named.
+      for (const c of report((name) => name !== "orders")) {
+         expect(c.sourceName).toBeUndefined();
+         expect(c.grain).toBeUndefined();
+      }
+
+      // A row-level gate's skip never names what the gate reads: no grain.
+      const gated = buildQueryPathWithOrigins(
+         input({
+            catalog: catalog([byRegion], { id_orders_by_region: "r_t" }),
+            rollups: [
+               {
+                  rollupSourceName: "orders_by_region",
+                  baseSourceName: "orders",
+                  baseSourceID: "orders@file:///m.malloy",
+                  grain: ["region"],
+                  variant: true,
+               },
+            ],
+            considered: [
+               { kind: "rollup", outcome: "skipped", reason: "row_level_gate" },
+            ],
+         }),
+      ).considered[0];
+      expect(gated).toMatchObject({
+         reason: "ROW_LEVEL_GATE",
+         sourceName: "orders",
+      });
+      expect(gated?.grain).toBeUndefined();
+      // Nor when a serve verdict says every entry point gates it.
+      const verdictGated = buildQueryPathWithOrigins(
+         input({
+            catalog: {
+               ...catalog([byRegion]),
+               liveVerdicts: new Map([
+                  [
+                     "database:id_orders_by_region",
+                     { reason: "row_level_gate", sourceName: "orders" },
+                  ],
+               ]),
+            },
+            rollups: [
+               {
+                  rollupSourceName: "orders_by_region",
+                  baseSourceName: "orders",
+                  baseSourceID: "orders@file:///m.malloy",
+                  grain: ["region"],
+                  variant: true,
+               },
+            ],
+         }),
+      ).considered[0];
+      expect(verdictGated).toMatchObject({
+         reason: "NOT_SERVED",
+         code: "row_level_gate",
+         sourceName: "orders",
+      });
+      expect(verdictGated?.grain).toBeUndefined();
    });
 
    it("maps a rollup coverage refusal to COUNT_SEMANTICS, or MISSING_FIELD past the rollup's fields", () => {

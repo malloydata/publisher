@@ -167,16 +167,10 @@ describe.serial("compile errors on a curated package", () => {
          "no viable alternative at input 'SELECT'",
       ],
       [
-         "`~` against a date literal, which Malloy throws on",
-         "run: orders -> { where: d ~ @2025 aggregate: n is total }",
-         "translator-error",
-         "mysterious error in range computation",
-      ],
-      [
-         "`~` against a number, which Malloy throws a type mismatch on",
+         "`~` between a date and a number, a type mismatch",
          "run: orders -> { where: d ~ 2025 aggregate: n is total }",
-         "translator-error",
-         "Incompatible types for match('~') operator",
+         "match-operator-type-mismatch",
+         "'~' cannot compare date to number",
       ],
    ];
 
@@ -252,10 +246,11 @@ describe.serial("compile errors on a curated package", () => {
       }
    }, 120_000);
 
-   it("returns the compiler's message for `~` against a date literal on /compile at every scope", async () => {
-      // Malloy throws a plain Error here, not a MalloyError. /compile read it
-      // as a server fault (500) at every scope; it is the caller's text.
-      const query = "run: orders -> { where: d ~ @2025 aggregate: n is total }";
+   it("returns the compiler's message for a `~` type mismatch on /compile at every scope", async () => {
+      // Through Malloy 0.0.438 `d ~ @2025` threw a plain Error, which /compile
+      // read as a server fault (500) at every scope. 0.0.439 compiles it as a
+      // range test; `d ~ 2025` is the caller's own mistake at every scope.
+      const query = "run: orders -> { where: d ~ 2025 aggregate: n is total }";
       const file = `${fs.readFileSync(path.join(fixture(OPEN), "index.malloy"), "utf8")}\n${query}\n`;
       for (const [scope, source] of [
          ["append", query],
@@ -282,15 +277,10 @@ describe.serial("compile errors on a curated package", () => {
          const errors = (body.problems ?? []).filter(
             (p) => p.severity === "error",
          );
-         expect(errors.map((p) => p.code)).toEqual(["translator-error"]);
-         expect(errors[0].message).toBe(
-            "Malloy could not compile this query: mysterious error in range " +
-               "computation. This comes from comparing a date or timestamp to " +
-               "a date literal such as @2025 with `~`, which Malloy cannot " +
-               "compile. Use `=` to match the whole year, month or day " +
-               "(`order_date = @2025`), or an explicit range " +
-               "(`order_date ? @2025-01-01 to @2026-01-01`).",
-         );
+         expect(errors.map((p) => p.code)).toEqual([
+            "match-operator-type-mismatch",
+         ]);
+         expect(errors[0].message).toBe("'~' cannot compare date to number");
       }
    }, 60_000);
 

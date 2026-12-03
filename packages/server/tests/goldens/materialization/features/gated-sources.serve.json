@@ -78,6 +78,7 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "by_column",
             "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60"
           }
         ],
@@ -115,7 +116,7 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60",
-          "tableSql": "sha256:347897d5a836f94e",
+          "tableSql": "sha256:b9ec0e3f2ed72808",
           "tier": "database"
         },
         "warnings": []
@@ -179,6 +180,7 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "by_lock",
             "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20"
           }
         ],
@@ -298,6 +300,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "gated_mat",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -336,7 +339,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "sha256:fe47ef03e70aa0e5",
+          "tableSql": "sha256:8a926b785329d68a",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -401,6 +404,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "locked_mat",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],

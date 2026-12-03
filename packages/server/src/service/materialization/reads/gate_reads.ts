@@ -377,8 +377,28 @@ class GateReadWalk {
     */
    comparesOnlyColumns = true;
    readonly entryPaths: string[][] = [];
+   /** Of {@link entryPaths}, those that read a byte-exact column (GateReads.byteExactEntryPaths). */
+   readonly byteExactEntryPaths: string[][] = [];
    entryPathsComplete = true;
    private steps = 0;
+
+   /**
+    * Record `path`, read from the entry point, as a compared path; `own` is
+    * the same path from `source`, the source it names a field of. One that
+    * reads a column no collation compares ({@link byteExactKey}) is recorded
+    * as such too: a stored query-shaped source's boolean stage output is a
+    * column of its table, not a value computed from strings at read.
+    */
+   recordEntryPath(
+      path: readonly string[],
+      source: unknown,
+      own: readonly string[] = path,
+   ): void {
+      this.entryPaths.push([...path]);
+      if (this.byteExactKey(source, own)) {
+         this.byteExactEntryPaths.push([...path]);
+      }
+   }
 
    constructor(
       private readonly modelDef: unknown,
@@ -700,9 +720,10 @@ class GateReadWalk {
 
    /**
     * Whether the answer reads `source`'s own table: its `sourceID` is
-    * stored, or it extends a stored query-shaped source and carries that
-    * source's query unchanged (`p_plain extend { where: … }`), whose stage
-    * outputs are then that table's columns as well.
+    * stored, or it extends a stored query-shaped source, directly or through
+    * other extensions, and so carries that source's query unchanged
+    * (`p_plain extend { where: … }`), whose stage outputs are then that
+    * table's columns as well.
     */
    private isStored(source: unknown): boolean {
       const s = source as { sourceID?: unknown; query?: unknown } | undefined;
@@ -711,9 +732,17 @@ class GateReadWalk {
       }
       if (s?.query === undefined) return false;
       const query = JSON.stringify(s.query);
-      return (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
-         this.stored.has(id),
-      );
+      if (
+         (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
+            this.stored.has(id),
+         )
+      ) {
+         return true;
+      }
+      // An extension of a stored query-shaped source, however many extends
+      // deep, carries its query: the only way to know it when this compile
+      // holds no definition of that source by name (an import of an import).
+      return this.upstreamOf(s) !== undefined;
    }
 
    private tooDeep(): boolean {
@@ -871,7 +900,7 @@ class GateReadWalk {
          for (const p of reads) {
             // The columns a computed field reads are what its comparison
             // compares: a probe reads their collation by these paths.
-            if (entry) this.entryPaths.push([...joins, ...p]);
+            if (entry) this.recordEntryPath([...joins, ...p], source, p);
             else this.entryPathsComplete = false;
             this.resolve(source, p, along, joins, entry);
          }
@@ -1142,7 +1171,7 @@ class GateReadWalk {
          if (!this.equalityOrNotString(e, source)) this.equalityOnly = false;
          if (!this.leavesNotString(e, source)) this.noColumnsOnly();
          for (const p of fieldPathsIn(e)) {
-            if (depth === 0) this.entryPaths.push(p);
+            if (depth === 0) this.recordEntryPath(p, source);
             else this.entryPathsComplete = false;
             at(p);
          }
@@ -1450,7 +1479,7 @@ class GateReadWalk {
          ) {
             continue;
          }
-         this.entryPaths.push(p);
+         this.recordEntryPath(p, ctx.entry);
          this.resolve(ctx.entry, p, [], [], true);
       }
    }
@@ -1791,7 +1820,7 @@ export function gateReads(
       walk.comparesNoString = false;
    }
    for (const p of read.paths) {
-      walk.entryPaths.push(p);
+      walk.recordEntryPath(p, struct);
       walk.resolve(struct, p, [], [], true);
    }
    walk.scope(struct, 0, (p) => walk.resolve(struct, p, [], [], true), true);
@@ -1821,6 +1850,7 @@ export function gateReads(
       equalityOnly: walk.equalityOnly,
       entryPaths: walk.entryPaths,
       entryPathsComplete: walk.entryPathsComplete,
+      byteExactEntryPaths: walk.byteExactEntryPaths,
       comparesNoString: walk.comparesNoString && !walk.unresolved,
    };
 }
@@ -2066,6 +2096,7 @@ export async function queryFilterReadsOfQuery(
          equalityOnly: walk.equalityOnly,
          entryPaths: walk.entryPaths,
          entryPathsComplete: walk.entryPathsComplete,
+         byteExactEntryPaths: walk.byteExactEntryPaths,
          comparesNoString: walk.comparesNoString && !walk.unresolved,
          comparesOnlyColumns: walk.comparesOnlyColumns && !walk.unresolved,
       };

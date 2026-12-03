@@ -47,14 +47,39 @@ import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
+import {
+   ConnectionSetupCrashedError,
+   DUCKDB_DRAIN_OVERDUE_MESSAGE,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+} from "../errors";
 import { logger } from "../logger";
-import { hardCloseIfAwaitingHandle } from "./duckdb_hard_close";
+import { fatalErrorType } from "./duckdb_fatal";
+import {
+   bindDuckDBHandle,
+   dbDuckDBBindingFieldsMatch,
+   deadInstanceClosed,
+   type DuckDBActiveInstance,
+   hardCloseIfAwaitingHandle,
+   hasActiveDBs,
+   instanceOfHandle,
+   isDeadDuckDBInstance,
+   isInvalidatedDuckDBConnection,
+   isKeptDownDuckDBInstance,
+   isSetupKilledDuckDBInstance,
+   onDuckDBInstanceDead,
+   releaseDeadInstanceIfIdle,
+   duckDBCallsInFlight,
+   whenDuckDBCallsDrain,
+} from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
+   duckDBInstanceId,
    isInstanceLocked,
    markInstanceLocked,
    openTimeLockdownOptions,
    preloadExcel,
+   recordInstancePin,
    relativeReadEntries,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
@@ -85,12 +110,10 @@ interface DuckDBConnectionInternals {
    connectionSetupRan?: boolean;
 }
 
-type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
-
 /** The open instance holding one file, and the settings it was opened with. */
 interface OpenFile {
    instanceKey: string;
-   activeDB: ActiveDB;
+   activeDB: DuckDBActiveInstance;
    /** The isolation scope of the connections on it ({@link scopeKeyOf}). */
    scope: string;
 }
@@ -110,14 +133,23 @@ export interface DuckDBIsolationScope {
    root: string;
    /** The connection's kind: its configured type, or `sandbox`, `session`. */
    kind: string;
+   /**
+    * Whether the generation building the connection still serves. A retired
+    * generation that is draining never changes the held-down list: its
+    * refused lookups and its drain escalation list nothing, and its fresh
+    * opens clear nothing. Only a death still lists, whoever's it is.
+    */
+   current?: () => boolean;
 }
 
 /** The scope a construction inside {@link withDuckDBIsolationScope} takes. */
 const constructionScope = new AsyncLocalStorage<DuckDBIsolationScope>();
 /** Each connection's scope key, taken when it first opens. */
 const connectionScopes = new WeakMap<object, string>();
+/** Each connection's {@link DuckDBIsolationScope.current}, when its scope sets one. */
+const connectionCurrent = new WeakMap<object, () => boolean>();
 /** The scope key each instance was opened for. */
-const instanceScopes = new WeakMap<ActiveDB, string>();
+const instanceScopes = new WeakMap<DuckDBActiveInstance, string>();
 /** The scope key of a connection built outside any scope. */
 const UNSCOPED = "unscoped";
 let privateInstances = 0;
@@ -135,6 +167,31 @@ export function withDuckDBIsolationScope<T>(
 }
 
 const openFiles = new Map<string, OpenFile>();
+/** Each file instance's own entry, kept past a last close mid-call that drops it from `openFiles`, so its death still holds the file. */
+const fileOf = new WeakMap<DuckDBActiveInstance, [string, OpenFile]>();
+/** The instance each connection's last open registered or joined, as read when its init settled. */
+const registeredOn = new WeakMap<object, DuckDBActiveInstance>();
+/** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
+const deadFiles = new Map<string, OpenFile>();
+/** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
+const instanceShareKeys = new WeakMap<DuckDBActiveInstance, string>();
+/** No-file share keys whose instance was abandoned past the cap, each with the scope it holds down: refused at open, as an abandoned file is, until the process restarts. */
+const downShareKeys = new Map<string, string>();
+/** The connections no lookup reopens for now, by scope key, each with why and (for a drain) the instance that holds it: the record `/status` lists from (the live scopes among them) and strict liveness reads through that list. A fresh open of the scope clears it; a restart clears a refused key. */
+const heldDownScopes = new Map<
+   string,
+   { source: HeldDownSource; dead?: DuckDBActiveInstance }
+>();
+/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
+const setupCrashes = new Map<string, "INTERNAL" | "FATAL">();
+/** Dead instances whose lost connection is already logged. */
+const lostLogged = new WeakSet<DuckDBActiveInstance>();
+/** Dead instances a lookup has already waited a full window for without a drain. */
+const overdue = new WeakSet<DuckDBActiveInstance>();
+/** The overdue dead instance each wrapper was refused for good on, so its close can free the wrapper again. */
+const overdueRefusals = new WeakMap<object, DuckDBActiveInstance>();
+/** Overdue dead instances that have since closed: the refusals above no longer hold. */
+const closedAfterOverdue = new WeakSet<DuckDBActiveInstance>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
@@ -148,9 +205,15 @@ const pendingOpens = new Map<string, Promise<void>>();
  * on the same instance must replace what an earlier one attached (see
  * {@link recordedAttachments}).
  */
-const attachmentsOn = new WeakMap<ActiveDB, Map<string, AttachmentRecord>>();
+const attachmentsOn = new WeakMap<
+   DuckDBActiveInstance,
+   Map<string, AttachmentRecord>
+>();
 /** The attach run in progress per instance and connection. */
-const attachRuns = new WeakMap<ActiveDB, Map<string, Promise<unknown>>>();
+const attachRuns = new WeakMap<
+   DuckDBActiveInstance,
+   Map<string, Promise<unknown>>
+>();
 /**
  * Per connection ({@link attachmentOwner}), how many open instances hold a
  * record of attachments it made. An instance's entries are dropped when it
@@ -211,6 +274,47 @@ export class DuckDBInstanceSettingsChangedError extends Error {
    }
 }
 
+/** Whether `connection` was refused while its file's dead instance drained: sticky until the wrapper is closed. */
+function refusedWhileDraining(connection: DuckDBConnection): boolean {
+   return (
+      (connection as unknown as DuckDBConnectionInternals).setupError instanceof
+      DuckDBInstanceReplacingError
+   );
+}
+
+/** The refusal of a connection held down for good, once its open settles; a lookup throws it as-is, since the attach path would wrap or swallow it. */
+export async function heldDownRefusal(
+   connection: DuckDBConnection,
+): Promise<DuckDBInstanceUnrecoverableError | undefined> {
+   const internals = connection as unknown as DuckDBConnectionInternals;
+   await internals.connecting?.catch(() => undefined);
+   return internals.setupError instanceof DuckDBInstanceUnrecoverableError
+      ? internals.setupError
+      : undefined;
+}
+
+/** Whether a cached wrapper must be replaced: its instance died, it was refused as draining, or it was held down for a drain that has since ended. An abandoned file's wrapper stays, refused. */
+export function mustEvictDuckDBConnection(
+   connection: DuckDBConnection,
+): boolean {
+   const overdueOn = overdueRefusals.get(connection);
+   return (
+      isInvalidatedDuckDBConnection(connection) ||
+      refusedWhileDraining(connection) ||
+      (overdueOn !== undefined && closedAfterOverdue.has(overdueOn))
+   );
+}
+
+/** Whether `databasePath` names a MotherDuck catalog, which DuckDB attaches at open with no ATTACH statement to show it. */
+export function isMotherDuckDatabasePath(
+   databasePath: string | undefined,
+): boolean {
+   return (
+      databasePath !== undefined &&
+      (databasePath.startsWith("md:") || databasePath.startsWith("motherduck:"))
+   );
+}
+
 /**
  * The file a DuckDB connection opens, in one canonical spelling per file, or
  * undefined when it opens no file (in-memory, MotherDuck). Symlinks are
@@ -224,8 +328,7 @@ export function canonicalDuckDBFile(
    if (
       !databasePath ||
       databasePath === ":memory:" ||
-      databasePath.startsWith("md:") ||
-      databasePath.startsWith("motherduck:")
+      isMotherDuckDatabasePath(databasePath)
    ) {
       return undefined;
    }
@@ -292,6 +395,46 @@ export function installDuckDBInstanceSharing(): void {
       return;
    }
 
+   // A dead instance leaves the share key and open-files map at once; its file waits for it to close.
+   onDuckDBInstanceDead((dead) => {
+      const held = fileOf.get(dead);
+      if (held) {
+         const [file, last] = held;
+         const current = openFiles.get(file);
+         const open = current?.activeDB === dead ? current : last;
+         // A fresh instance that opened the file after a last close mid-call keeps it, so the file is not refused; if this one is then abandoned the file is open twice natively, and it is listed below because only a restart frees it.
+         if (!current || current === open) deadFiles.set(file, open);
+         // A setup crash is its connection's configuration fault, answered by its latch; a lookup that meets the refused file after an edit lists it then.
+         const setupKill = isSetupKilledDuckDBInstance(dead);
+         void deadInstanceClosed(dead).then((outcome) => {
+            // The file stays refused for good, so it is listed now rather than when a lookup next hits it.
+            if (outcome === "abandoned") {
+               if (!setupKill) holdDown(dead, open.scope, "file_instance");
+            } else {
+               if (deadFiles.get(file) === open) deadFiles.delete(file);
+               // A hold-down for a drain that outlasted both windows ends with the drain: the file is free, unless another instance's hold now stands on its scope.
+               if (overdue.has(dead)) {
+                  closedAfterOverdue.add(dead);
+                  if (heldDownScopes.get(open.scope)?.dead === dead) {
+                     heldDownScopes.delete(open.scope);
+                  }
+               }
+            }
+         });
+      } else if (isKeptDownDuckDBInstance(dead)) {
+         // Synchronous, before any lookup can open a replacement under the same key.
+         const key = instanceShareKeys.get(dead);
+         if (key !== undefined) {
+            const scope = instanceScopes.get(dead) ?? UNSCOPED;
+            downShareKeys.set(key, scope);
+            if (!isSetupKilledDuckDBInstance(dead)) {
+               holdDown(dead, scope, "abandoned_cap");
+            }
+         }
+      }
+      dropAliases(dead);
+   });
+
    // DuckDB starts one thread per core per instance, and a process holds many
    // instances: cap each pool unless the connection sets its own `threads`
    // (config.ts, getDuckDBThreads). The shareable-mode `:memory:` primary
@@ -321,6 +464,10 @@ export function installDuckDBInstanceSharing(): void {
       this: DuckDBConnectionInternals,
    ): Promise<void> {
       return init.call(this).then(async () => {
+         // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
+         const registered = DuckDBConnection.activeDBs[this.shareKey];
+         if (registered) registeredOn.set(this, registered);
+         else registeredOn.delete(this);
          const restricted =
             this.normalized.lockConfiguration === true ||
             (this.normalized.securityPolicy ?? "none") !== "none";
@@ -450,13 +597,34 @@ export function installDuckDBInstanceSharing(): void {
          // No file (in-memory, MotherDuck): db-duckdb still shares one
          // instance between connections with the same share key, so a joining
          // connection needs the same pin as a file's.
-         const cached = DuckDBConnection.activeDBs[this.shareKey];
-         if (!cached) return init.call(this);
-         if (!scopeMatches(cached, scope)) {
-            openPrivately(this);
-            return init.call(this);
+         const heldBy = downShareKeys.get(this.shareKey);
+         if (heldBy !== undefined) {
+            // Set synchronously, so the lookup that built this wrapper already sees it.
+            this.setupError = new DuckDBInstanceUnrecoverableError();
+            listIfCurrent(this, heldBy, "abandoned_cap");
+            return Promise.resolve();
          }
-         return pinnedWhile(cached, () => init.call(this)).then(() => {});
+         let cached: DuckDBActiveInstance | undefined =
+            DuckDBConnection.activeDBs[this.shareKey];
+         if (cached && !scopeMatches(cached, scope)) {
+            openPrivately(this);
+            cached = undefined;
+         }
+         return (
+            cached
+               ? pinnedWhile(cached, () => init.call(this), this)
+               : init.call(this)
+         ).then(() => {
+            const activeDB = cached ?? registeredOn.get(this);
+            bindHandle(this, activeDB);
+            if (
+               activeDB &&
+               !this.setupError &&
+               !instanceShareKeys.has(activeDB)
+            ) {
+               instanceShareKeys.set(activeDB, this.shareKey);
+            }
+         });
       }
 
       const pending = pendingOpens.get(file);
@@ -467,6 +635,40 @@ export function installDuckDBInstanceSharing(): void {
             () => proto.init.call(this),
             () => proto.init.call(this),
          );
+      }
+
+      const draining = deadFiles.get(file);
+      if (draining && draining.scope !== scope) {
+         // Held for its own scope until it closes, as an open instance is: refused, never waited on or escalated by another scope.
+         this.setupError = new DuckDBFileScopeConflictError(file);
+         return Promise.resolve();
+      }
+      if (draining) {
+         const dead = draining.activeDB;
+         // Read before waiting, so lookups sharing one window cannot escalate each other.
+         const wasOverdue = overdue.has(dead);
+         return closeOutcomeWithin(dead, lockedReopenWaitMs).then((outcome) => {
+            if (outcome === "closed") {
+               if (deadFiles.get(file) === draining) deadFiles.delete(file);
+               return proto.init.call(this);
+            }
+            if (outcome === "abandoned") {
+               this.setupError = new DuckDBInstanceUnrecoverableError();
+               listIfCurrent(this, draining.scope, "file_instance");
+            } else if (wasOverdue) {
+               // A call that ignores the interrupt holds it: listed for the strict probe, and ended by the drain's close, which frees this wrapper.
+               if (isCurrentConnection(this)) {
+                  holdDown(dead, draining.scope, "drain_overdue");
+                  overdueRefusals.set(this, dead);
+               }
+               this.setupError = new DuckDBInstanceUnrecoverableError(
+                  DUCKDB_DRAIN_OVERDUE_MESSAGE,
+               );
+            } else {
+               overdue.add(dead);
+               this.setupError = new DuckDBInstanceReplacingError();
+            }
+         });
       }
 
       const instanceKey = instanceKeyOf(normalized);
@@ -513,13 +715,16 @@ export function installDuckDBInstanceSharing(): void {
       }
       const opened = (
          open
-            ? pinnedWhile(open.activeDB, () => init.call(this))
+            ? pinnedWhile(open.activeDB, () => init.call(this), this)
             : init.call(this).then(() => true)
       ).then((live) => {
          if (!live) return;
-         const activeDB = DuckDBConnection.activeDBs[this.shareKey];
+         const activeDB = open?.activeDB ?? registeredOn.get(this);
+         bindHandle(this, activeDB);
          if (activeDB && !this.setupError) {
-            openFiles.set(file, { instanceKey, activeDB, scope });
+            const entry = { instanceKey, activeDB, scope };
+            openFiles.set(file, entry);
+            fileOf.set(activeDB, [file, entry]);
          }
       });
       if (!open) {
@@ -566,35 +771,102 @@ export function installDuckDBInstanceSharing(): void {
    };
 
    proto.detachInstance = function (this: DuckDBConnectionInternals): void {
+      const handle = this.connection;
+      // A repeat close has nothing to detach; db-duckdb's detach would run against whatever the share key holds now.
+      if (!handle) return;
+      const bound = instanceOfHandle(handle);
+      if (bound && isDeadDuckDBInstance(bound)) {
+         // db-duckdb's detach reads the share key, which may hold a fresh instance; the death module closes this one.
+         bound.connections = bound.connections.filter((c) => c !== handle);
+         return;
+      }
       const activeDB = DuckDBConnection.activeDBs[this.shareKey];
+      // db-duckdb closes the instance with its last detach, whichever wrapper that is, under a call still running on this one; each wrapper with a call in flight holds the instance until its call settles, so a failing call can still ask the instance whether it died.
+      const unpin =
+         activeDB?.connections.includes(handle as never) &&
+         duckDBCallsInFlight(this) > 0
+            ? pinInstance(activeDB, this)
+            : undefined;
       detachInstance.call(this);
+      if (unpin) {
+         whenDuckDBCallsDrain(this, unpin);
+         return;
+      }
       if (!activeDB || activeDB.connections.length > 0) return;
       dropAliases(activeDB);
    };
 }
 
+let bindingWarned = false;
+
+/** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */
+function bindHandle(
+   connection: DuckDBConnectionInternals,
+   activeDB: DuckDBActiveInstance | undefined,
+): void {
+   const wrapper = connection as unknown as DuckDBConnection;
+   const handle = connection.connection;
+   if (!handle) return;
+   if (!dbDuckDBBindingFieldsMatch(wrapper)) {
+      // `shareKey` is an instance field, so only a connection shows it missing.
+      if (!bindingWarned) {
+         bindingWarned = true;
+         logger.warn(
+            "DuckDB death detection is off (a fatal error is not noticed): @malloydata/db-duckdb's activeDBs or shareKey changed shape",
+         );
+      }
+      return;
+   }
+   if (activeDB?.connections.includes(handle as never)) {
+      bindDuckDBHandle(
+         wrapper,
+         handle,
+         activeDB,
+         isMotherDuckDatabasePath(connection.normalized.databasePath),
+      );
+   }
+}
+
 /**
- * Run `connect`, a connection's `init()` joining `shared`, while a placeholder
- * in `shared`'s connection list holds the instance open. Malloy adds the
- * joining connection to that list only after `instance.connect()` resolves,
- * so without the placeholder the last other connection detaching meanwhile
- * closes the instance under the pending connect: DuckDB frees the database
- * the connect is using, and the process segfaults. Resolves whether the
- * instance is still open afterwards; when the connect failed and nothing else
- * holds it, it is released, as the last detach would have.
+ * Hold `shared` open with a placeholder in its connection list, for `owner`.
+ * Malloy adds a joining connection to that list only after
+ * `instance.connect()` resolves, so without one the last other connection
+ * detaching meanwhile closes the instance under the pending connect: DuckDB
+ * frees the database the connect is using, and the process segfaults. The
+ * same holds for a call still running on the last wrapper to detach. Returns
+ * the release: whether the instance is still open afterwards; when nothing
+ * else holds it, it is released, as the last detach would have.
  */
-function pinnedWhile(
-   shared: ActiveDB,
-   connect: () => Promise<void>,
-): Promise<boolean> {
-   const pin = {} as ActiveDB["connections"][number];
+function pinInstance(
+   shared: DuckDBActiveInstance,
+   owner: object,
+): () => boolean {
+   const pin = {} as DuckDBActiveInstance["connections"][number];
+   // A session pool's lost-catalog check counts its own joining member's pin
+   // as its own (duckDBInstanceHasHoldersOutside).
+   recordInstancePin(pin, owner);
    shared.connections.push(pin);
-   const unpin = (): boolean => {
+   return (): boolean => {
       shared.connections = shared.connections.filter((c) => c !== pin);
       if (shared.connections.length > 0) return true;
-      releaseInstance(shared);
+      // A dead instance is closed by the death module, which waits for its handles.
+      if (isDeadDuckDBInstance(shared)) releaseDeadInstanceIfIdle(shared);
+      else releaseInstance(shared);
       return false;
    };
+}
+
+/**
+ * Run `connect`, a connection's `init()` joining `shared`, while a placeholder
+ * ({@link pinInstance}) holds the instance open. Resolves whether the
+ * instance is still open afterwards.
+ */
+function pinnedWhile(
+   shared: DuckDBActiveInstance,
+   connect: () => Promise<void>,
+   owner: object,
+): Promise<boolean> {
+   const unpin = pinInstance(shared, owner);
    return connect().then(unpin, (error: unknown) => {
       unpin();
       throw error;
@@ -622,6 +894,7 @@ function scopeKeyOf(connection: DuckDBConnectionInternals): string {
               scope.kind,
            ]);
    connectionScopes.set(connection, key);
+   if (scope?.current) connectionCurrent.set(connection, scope.current);
    if (scope !== undefined) {
       const digest = createHash("sha256").update(key).digest("hex");
       connection.shareKey = `${connection.shareKey}:scope:${digest}`;
@@ -634,7 +907,7 @@ function scopeKeyOf(connection: DuckDBConnectionInternals): string {
  * for the same scope. One whose open has not yet recorded its scope was found
  * under the joining connection's own share key, which names the scope.
  */
-function scopeMatches(activeDB: ActiveDB, scope: string): boolean {
+function scopeMatches(activeDB: DuckDBActiveInstance, scope: string): boolean {
    const recorded = instanceScopes.get(activeDB);
    return recorded === undefined || recorded === scope;
 }
@@ -645,9 +918,10 @@ function recordScope(
    scope: string,
 ): void {
    const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
-   if (activeDB && !connection.setupError && !instanceScopes.has(activeDB)) {
-      instanceScopes.set(activeDB, scope);
-   }
+   if (!activeDB || connection.setupError) return;
+   // A fresh open under another key or file brings the connection back, whatever an old key still refuses; a retired generation's does not.
+   if (isCurrentConnection(connection)) heldDownScopes.delete(scope);
+   if (!instanceScopes.has(activeDB)) instanceScopes.set(activeDB, scope);
 }
 
 /**
@@ -673,11 +947,137 @@ function attachmentOwner(connection: unknown, connectionName: string): string {
       : scope;
 }
 
+/** Put `scope` back on the held-down list for a lookup refused at its down key, unless the lookup is a retired generation's. */
+function listIfCurrent(
+   connection: object,
+   scope: string,
+   source: HeldDownSource,
+): void {
+   if (isCurrentConnection(connection)) heldDownScopes.set(scope, { source });
+}
+
+/** Whether `connection` belongs to a generation that still serves ({@link DuckDBIsolationScope.current}); one built outside a generation always does. */
+function isCurrentConnection(connection: object): boolean {
+   return connectionCurrent.get(connection)?.() !== false;
+}
+
+/** Why a connection is held down. */
+type HeldDownSource = "abandoned_cap" | "file_instance" | "drain_overdue";
+
+/** A connection held down, as its isolation scope names it: until the server restarts, or sooner for a drain that ends or a fresh open that an edit brings. */
+export interface HeldDownConnection {
+   owner: DuckDBIsolationScope["owner"] | typeof UNSCOPED;
+   root: string;
+   connection: string;
+   kind: string;
+}
+
+/** The scope a scope key names. */
+function describeScope(scope: string): HeldDownConnection {
+   if (scope === UNSCOPED) {
+      return { owner: UNSCOPED, root: "", connection: "", kind: "" };
+   }
+   const [owner, root, connection, kind] = JSON.parse(scope) as [
+      HeldDownConnection["owner"],
+      string,
+      string,
+      string,
+   ];
+   return { owner, root, connection, kind };
+}
+
+/** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
+export function heldDownConnections(): HeldDownConnection[] {
+   return [...heldDownScopes.keys()].map(describeScope);
+}
+
+/** Test seam: forget every listed connection (the refused keys and files stay refused). */
+export function resetHeldDownConnectionsForTests(): void {
+   heldDownScopes.clear();
+   setupCrashes.clear();
+}
+
+/** List the connection `dead` took down, and log it once per dead instance: the scope names it, where a bare count cannot. A drain's hold ends with the drain, so it never replaces one only a restart or an edit ends. */
+function holdDown(
+   dead: DuckDBActiveInstance,
+   scope: string,
+   source: HeldDownSource,
+): void {
+   const held = heldDownScopes.get(scope);
+   if (source !== "drain_overdue" || !held || held.source === "drain_overdue") {
+      heldDownScopes.set(
+         scope,
+         source === "drain_overdue" ? { source, dead } : { source },
+      );
+   }
+   if (lostLogged.has(dead)) return;
+   lostLogged.add(dead);
+   logger.error(
+      source === "drain_overdue"
+         ? "A DuckDB connection is refused until the instance draining on its file closes"
+         : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or share key frees it, a refused one stays refused",
+      {
+         code: "duckdb_connection_unrecoverable",
+         source,
+         ...describeScope(scope),
+         instance: duckDBInstanceId(undefined, dead.instance),
+      },
+   );
+}
+
+/** The key a connection's setup crash is latched under: its environment or package, its name, and a digest of its whole config, so an edit of it, and only of it, changes the key. */
+export function setupCrashKey(
+   scope: Pick<HeldDownConnection, "owner" | "root" | "connection">,
+   configDigest: string,
+): string {
+   return JSON.stringify([
+      scope.owner,
+      scope.root,
+      scope.connection,
+      configDigest,
+   ]);
+}
+
+/** Log that `scope`'s own setup crashed its database engine, with the error type only: a message can quote a value. */
+export function logSetupCrash(
+   scope: HeldDownConnection,
+   fatalType: "INTERNAL" | "FATAL",
+): void {
+   logger.error(
+      scope.owner === "package"
+         ? "A package's DuckDB sandbox setup crashed its database engine; its lookups fail until the package is loaded again"
+         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+      { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
+   );
+}
+
+/** Latch the crash `killer` caused: no lookup runs the connection's setup again until its config changes. Logs once per key. */
+export function latchSetupCrash(
+   key: string,
+   scope: HeldDownConnection,
+   killer: Error,
+): void {
+   if (setupCrashes.has(key)) return;
+   const fatalType = fatalErrorType(killer);
+   setupCrashes.set(key, fatalType);
+   logSetupCrash(scope, fatalType);
+}
+
+/** The refusal for a connection whose setup crash is latched under `key`, if it is. */
+export function setupCrashOf(
+   key: string,
+): ConnectionSetupCrashedError | undefined {
+   const fatalType = setupCrashes.get(key);
+   return fatalType === undefined
+      ? undefined
+      : new ConnectionSetupCrashedError(fatalType);
+}
+
 /**
  * Forget an instance the last sharer closed: drop every alias to it, or a
  * later connection would reuse a closed instance.
  */
-function dropAliases(activeDB: ActiveDB): void {
+function dropAliases(activeDB: DuckDBActiveInstance): void {
    for (const [key, value] of Object.entries(DuckDBConnection.activeDBs)) {
       if (value === activeDB) delete DuckDBConnection.activeDBs[key];
    }
@@ -692,7 +1092,7 @@ function dropAliases(activeDB: ActiveDB): void {
 }
 
 /** Close an instance nothing holds any more, and forget it. */
-function releaseInstance(activeDB: ActiveDB): void {
+function releaseInstance(activeDB: DuckDBActiveInstance): void {
    try {
       activeDB.instance.closeSync();
    } catch {
@@ -725,8 +1125,6 @@ export function dbDuckDBInternalsMatch(): boolean {
    const proto = DuckDBConnection.prototype as unknown as Partial<
       Record<keyof DuckDBConnectionInternals, unknown>
    >;
-   const activeDBs = (DuckDBConnection as unknown as { activeDBs?: unknown })
-      .activeDBs;
    return (
       typeof proto.init === "function" &&
       typeof proto.close === "function" &&
@@ -734,13 +1132,12 @@ export function dbDuckDBInternalsMatch(): boolean {
       typeof proto.buildInstanceOptions === "function" &&
       typeof proto.setupOnce === "function" &&
       typeof proto.applyFinalBaseline === "function" &&
-      typeof activeDBs === "object" &&
-      activeDBs !== null
+      hasActiveDBs()
    );
 }
 
 /** The shared instance a connection is on, if it holds one. */
-function activeDBOf(connection: unknown): ActiveDB | undefined {
+function activeDBOf(connection: unknown): DuckDBActiveInstance | undefined {
    const shareKey = (connection as Partial<DuckDBConnectionInternals>).shareKey;
    return shareKey ? DuckDBConnection.activeDBs[shareKey] : undefined;
 }
@@ -875,6 +1272,11 @@ export function openDuckDBFilesForTesting(): string[] {
    return [...openFiles.keys()];
 }
 
+/** Test seam: the files whose dead instance has not closed yet. */
+export function deadDuckDBFilesForTesting(): string[] {
+   return [...deadFiles.keys()];
+}
+
 /** Test seam: shorten how long a close waits for an open; undefined resets. */
 export function setDuckDBCloseWaitMsForTesting(ms: number | undefined): void {
    closeWaitMs = ms ?? CLOSE_WAIT_MS;
@@ -898,6 +1300,15 @@ async function releasedWithin(open: OpenFile, ms: number): Promise<boolean> {
       });
    }
    return true;
+}
+
+/** How `dead` ended within `ms`: closed, abandoned, or still draining. */
+async function closeOutcomeWithin(
+   dead: DuckDBActiveInstance,
+   ms: number,
+): Promise<"closed" | "abandoned" | "pending"> {
+   const closed = deadInstanceClosed(dead);
+   return (await settlesWithin(closed, ms)) ? closed : "pending";
 }
 
 /** Whether `promise` settles, either way, within `ms`. */

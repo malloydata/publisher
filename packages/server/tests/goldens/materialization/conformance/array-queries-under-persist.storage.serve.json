@@ -63,7 +63,8 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
-            "tableId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031"
+            "sourceName": "cart_totals",
+            "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271"
           }
         ],
         "notConsidered": [
@@ -91,7 +92,7 @@
           "measuredOn": "table",
           "mode": "local",
           "origin": "persist",
-          "tableId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031",
+          "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271",
           "tableSql": "sha256:f2803d5c3cbb35e8",
           "tier": "storage",
           "via": "served_copy"
@@ -151,6 +152,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "cart_rows",
             "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4"
           }
         ],
@@ -161,7 +163,7 @@
             "origin": "persist",
             "relationship": "sibling",
             "sourceName": "cart_totals",
-            "tableId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031"
+            "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271"
           }
         ],
         "query": {
@@ -180,7 +182,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4",
-          "tableSql": "sha256:ec80b44ee18e55aa",
+          "tableSql": "sha256:2e3b47b31cc39f69",
           "tier": "storage",
           "via": "served_copy"
         },

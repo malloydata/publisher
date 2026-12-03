@@ -19,7 +19,7 @@ import {
    AccessDeniedError,
    BadRequestError,
    CompileRefusedError,
-   DatabaseBusyError,
+   isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
    PackageManifestError,
@@ -77,12 +77,14 @@ import {
 } from "./materialization";
 
 import { Package } from "./package";
+import type { components } from "../api";
 import {
    carriesArtifactTag,
    isReportEligiblePath,
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
+import { explainUnresolvedTables } from "./unresolved_table_problem";
 import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
    undescribableParameterDefaults,
@@ -243,6 +245,8 @@ interface CompileContext extends CompileRequest {
       PackageMaterialization["getBuildManifestEntries"]
    >;
    runtime: Runtime;
+   /** The text the compile reads at `url`, or undefined when it cannot. */
+   readText: (url: string) => Promise<string | undefined>;
    /** Append-scope text that may be a document, gated cell by cell. */
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
@@ -574,6 +578,14 @@ async function openCompileContext(
       hasExactGateModel,
       boundManifestEntries,
       runtime,
+      readText: async (url: string) => {
+         try {
+            const raw = await interceptingReader.readURL(new URL(url));
+            return typeof raw === "string" ? raw : raw.contents;
+         } catch {
+            return undefined;
+         }
+      },
       documentCandidate,
       runEarlyGate,
       tagProblems,
@@ -758,7 +770,7 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  error instanceof ServiceUnavailableError
+                  isLoadRefusal(error)
                      ? error.message
                      : "the package did not compile with this file in it",
                ),
@@ -931,7 +943,12 @@ async function loadAppendBase(
       const appendBase = runtime.loadModel(pathToFileURL(modelPath));
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
-   } catch (error) {
+   } catch (thrown) {
+      const error = await explainUnresolvedTables(
+         thrown,
+         (name) => runtime.connections.lookupConnection(name),
+         ctx.readText,
+      );
       // The detail stays server-side: returning the absolute `modelPath`
       // would answer "does this file exist and is it readable" for any path
       // a caller names. `warn`, not `error`: a caller typo reaches here, and
@@ -1227,7 +1244,13 @@ async function compileVirtualFile(
       };
    } catch (thrown) {
       // The translator's plain Error is a compile problem, not a server fault.
-      const error = translatorMalloyError(thrown) ?? thrown;
+      const error =
+         translatorMalloyError(thrown) ??
+         (await explainUnresolvedTables(
+            thrown,
+            (name) => runtime.connections.lookupConnection(name),
+            ctx.readText,
+         ));
       if (error instanceof MalloyError) {
          return {
             problems: tagProblems([
@@ -1365,7 +1388,20 @@ async function compilePackageDryRun(
    })) {
       collect([problem], (problem as { model?: string }).model);
    }
-   const materializationSummary = dryRunSummary(ctx, outcome);
+   // A stored table of a source the dry run plans whose strings compare
+   // unknown, as the served package's bind holds it: the package warning,
+   // and a fact on the source's summary row.
+   const unknownStrings = storedStringsUnknown(ctx, outcome);
+   for (const warning of unknownStrings) {
+      collect(
+         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
+         warning.model,
+      );
+   }
+   const materializationSummary = withStringsUnknownFacts(
+      dryRunSummary(ctx, outcome),
+      unknownStrings,
+   );
    if (source !== undefined && outcome.replacementMatchedExisting === false) {
       collect(
          [
@@ -1402,6 +1438,69 @@ function dryRunSummary(
    return ctx.pkg
       .materialization()
       .materializationSummary({ plan, persistedViews, refusedRollups });
+}
+
+type ApiPackageWarning = components["schemas"]["PackageWarning"];
+
+/**
+ * The served package's `stored-strings-compare-unknown` warnings for the
+ * sources the dry run's plan names (by name and model): what a build of the
+ * edited package is bound against until it rebuilds those tables.
+ */
+function storedStringsUnknown(
+   ctx: CompileContext,
+   outcome: Awaited<ReturnType<typeof loadPackageInWorker>>,
+): ApiPackageWarning[] {
+   const workerPlan = outcome.buildPlan;
+   if (!workerPlan?.ok) return [];
+   const planned = new Set(
+      Object.values(workerPlan.packagePlan.plan?.sources ?? {}).map(
+         (s) => `${s.modelPath ?? ""}\u0000${s.name}`,
+      ),
+   );
+   return ctx.pkg
+      .materialization()
+      .storedStringsCompareUnknownWarnings()
+      .filter((w) =>
+         planned.has(`${w.model ?? ""}\u0000${w.sourceName ?? ""}`),
+      );
+}
+
+/**
+ * `summary` with a `stringsCompare` fact on the row of each stored table a
+ * `stored-strings-compare-unknown` warning names: `unknown`, and why.
+ */
+export function withStringsUnknownFacts(
+   summary: MaterializationSummary | undefined,
+   unknown: readonly ApiPackageWarning[],
+): MaterializationSummary | undefined {
+   if (!summary || unknown.length === 0) return summary;
+   const why = new Map(
+      unknown.map((w) => [w.sourceEntityId ?? "", w.reason ?? ""]),
+   );
+   return {
+      ...summary,
+      items: summary.items.map((item) => {
+         const reason =
+            item.sourceEntityId !== undefined
+               ? why.get(item.sourceEntityId)
+               : undefined;
+         return reason === undefined
+            ? item
+            : {
+                 ...item,
+                 facts: [
+                    ...(item.facts ?? []),
+                    {
+                       fact: "stringsCompare",
+                       value: `unknown (${reason})`,
+                       basis: "exact",
+                       method: "catalog",
+                    },
+                 ],
+              };
+      }),
+   };
 }
 
 /**
@@ -1474,13 +1573,13 @@ async function loadPackageInWorker(ctx: CompileContext) {
    } catch (error) {
       // Same split as Package.loadViaWorker: compile errors and an
       // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A busy database
-      // keeps its own 503 kind, which names the connection.
+      // infrastructure failure reads as a worker outage. A refusal (a busy
+      // database, a DuckDB instance being replaced) keeps its own 503 kind.
       if (
          error instanceof MalloyError ||
          error instanceof ModelCompilationError ||
          error instanceof PackageManifestError ||
-         error instanceof DatabaseBusyError
+         isLoadRefusal(error)
       ) {
          throw error;
       }

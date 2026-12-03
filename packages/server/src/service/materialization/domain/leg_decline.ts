@@ -15,6 +15,7 @@
  */
 
 import type { components } from "../../../api";
+import type { ComparisonDecline } from "./admission";
 
 /** A candidate's own account of why it did not answer (see the router's `Variant.explain`). */
 export interface VariantSkipExplanation {
@@ -32,6 +33,11 @@ export interface VariantSkipExplanation {
     * some of the tables the leg read rather than all of them.
     */
    tableIds?: readonly string[];
+   /**
+    * A comparison decline's account: the field of the queried source, how it
+    * compares, and why ({@link ComparisonDecline}), when its probe said.
+    */
+   comparison?: ComparisonDecline;
 }
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -64,8 +70,9 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `served_copy_count_semantics`: the query aggregates at the grain of a
  *   join the copy answers from stored columns (an inlined join_one), which
  *   only live's join computes. `served_copy_joined_annotations`: the query
- *   returns a field of such a join that the author annotated, whose notes
- *   its record cannot carry, so the table lacks the field as live returns it.
+ *   returns a field of such a join that the author annotated without its
+ *   notes (a view the copy compiled before its record was given them), so
+ *   the table lacks the field as live returns it.
  * - `served_copy_column_left_out`: the query reads a stored column the
  *   re-root leaves out of its table's type, since no cast reads what the
  *   table holds as the source declares it.
@@ -123,6 +130,15 @@ const DECLINES = {
    served_copy_time_zone: { reason: "TIME_ZONE" },
    served_copy_cross_connection: { reason: "CROSS_CONNECTION" },
    served_copy_stale: { reason: "STALE" },
+   // A table withdrawn because an upstream it was built from could not be
+   // read: not known to be stale, so the serve verdict's own reason.
+   served_copy_upstream_unread: {
+      reason: "NOT_SERVED",
+      code: "upstream_unread",
+   },
+   rollup_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
+   view_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
+   query_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
    // The same words as the serve verdict for a table the served copy does
    // not re-root; the `served-copy-not-served` warning says why.
    served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },
@@ -193,6 +209,8 @@ export class LegDecline extends Error {
    readonly members?: ReadonlyMap<string, LegDecline>;
    /** See {@link VariantSkipExplanation.tableIds}. */
    readonly tableIds?: readonly string[];
+   /** See {@link VariantSkipExplanation.comparison}. */
+   readonly comparison?: ComparisonDecline;
 
    constructor(
       readonly code: LegDeclineCode,
@@ -204,6 +222,7 @@ export class LegDecline extends Error {
          message?: string;
          members?: ReadonlyMap<string, LegDecline>;
          tableIds?: readonly string[];
+         comparison?: ComparisonDecline;
       } = {},
    ) {
       super(options.message ?? callerDetail ?? code);
@@ -213,6 +232,7 @@ export class LegDecline extends Error {
       if (options.tableIds && options.tableIds.length > 0) {
          this.tableIds = options.tableIds;
       }
+      if (options.comparison) this.comparison = options.comparison;
       const decline: { reason: SkipReason; code?: string } = DECLINES[code];
       this.reason = decline.reason;
       this.candidateCode = decline.code;
@@ -260,6 +280,7 @@ export function withMemberDeclines(
       shapeCheck: summary.shapeCheck,
       message: summary.message,
       members,
+      ...(summary.comparison ? { comparison: summary.comparison } : {}),
    });
 }
 
@@ -270,6 +291,7 @@ export function explanationOfDecline(
    const one = (d: LegDecline) => ({
       code: d.code,
       ...(d.callerDetail ? { callerDetail: d.callerDetail } : {}),
+      ...(d.comparison ? { comparison: d.comparison } : {}),
    });
    return {
       ...one(decline),

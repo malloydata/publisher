@@ -58,6 +58,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "monthly",
             "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
@@ -78,7 +79,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "sha256:ab8a9af915c6a7c6",
+          "tableSql": "sha256:173266bfca53c7a3",
           "tier": "database",
           "via": "served_copy"
         },
@@ -139,6 +140,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "monthly",
             "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
@@ -160,7 +162,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "sha256:37cad4f4b08a29aa",
+          "tableSql": "sha256:77c71171658f08fe",
           "tier": "database",
           "via": "served_copy"
         },
@@ -224,6 +226,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "monthly",
             "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],
@@ -246,7 +249,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc",
-          "tableSql": "sha256:336531fc357c9177",
+          "tableSql": "sha256:877241fdb4f51895",
           "tier": "database",
           "via": "served_copy"
         },
@@ -301,6 +304,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "monthly",
             "tableId": "513e827245f13473e04bf62e6047e330cedd1e27f39aa4cb3b1c245a62de04dc"
           }
         ],

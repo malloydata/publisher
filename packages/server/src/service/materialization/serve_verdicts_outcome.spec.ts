@@ -27,7 +27,11 @@ source: base is raw -> { select: * }
 source: refined is base extend { measure: total is amount.sum() }
 `;
 
-async function outcome(sourceID: string, gateDeclined: ReadonlySet<string>) {
+async function outcome(
+   sourceID: string,
+   gateDeclined: ReadonlySet<string>,
+   problems: { reason: "cross_connection_join"; sourceName: string }[] = [],
+) {
    const modelDef = await mz.compile(MODEL, { root: ROOT });
    const entities: Record<string, string> = {
       [id("base")]: "entity-base",
@@ -43,7 +47,7 @@ async function outcome(sourceID: string, gateDeclined: ReadonlySet<string>) {
             rerooted: new Set([id("base")]),
             throughBase: new Set([id("refined")]),
             gateDeclined,
-            problems: [],
+            problems,
          },
       ],
       (s) => entities[s],
@@ -78,6 +82,23 @@ describe("servedCopyOutcomeOf", () => {
       expect(await outcome(id("refined"), new Set([id("refined")]))).toEqual({
          serves: false,
          notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
+      });
+   });
+
+   it("names `inherited_gate` beside a reason the model's whole copy gives", async () => {
+      // A join left out across connections elsewhere in the model is the
+      // whole copy's reason; the gate still declines every query here.
+      const whole = [
+         { reason: "cross_connection_join" as const, sourceName: "other" },
+      ];
+      expect(await outcome(id("base"), new Set([id("base")]), whole)).toEqual({
+         serves: false,
+         notServedIn: [
+            {
+               model: "m.malloy",
+               reasons: ["cross_connection_join", "inherited_gate"],
+            },
+         ],
       });
    });
 });

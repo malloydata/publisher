@@ -9,9 +9,12 @@
  * installed, listed or swapped in for the package already served.
  */
 
-import { MAX_CONCURRENT_DRY_RUNS } from "../../../src/constants";
+import {
+   MAX_CONCURRENT_DRY_RUNS,
+   PUBLISHER_DATA_DIR,
+} from "../../../src/constants";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -180,29 +183,55 @@ source: orders_public is orders extend { measure: n is count() }
    }, 60_000);
 
    /**
-    * Every file under the server root (publisher.db aside, whose pages a
-    * checkpoint may rewrite) with its content hash, and every row of every
-    * table publisher.db holds: what a write by the dry run would change.
+    * Every file a dry run could write, with its content hash, and every row
+    * of every table publisher.db holds: what a write by the dry run would
+    * change. A dry run stages, loads and discards the tree inside its
+    * environment's folder under `publisher_data/`, and reads the location it
+    * is given, so those two trees are walked rather than the whole server
+    * root: in tests the server root is `packages/server` itself, where other
+    * suites, in this process and in others running at the same time, add and
+    * remove files of their own.
     */
    const snapshot = async () => {
       const { environmentStore } = await bootMainServer();
-      const root = environmentStore.serverRootPath;
+      const storage = path.join(
+         environmentStore.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         ENV_NAME,
+      );
       const files: Record<string, string> = {};
-      const walk = (dir: string) => {
-         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const walk = (root: string, label: string, dir = root) => {
+         // A folder the server retires in the background can vanish
+         // mid-walk; its absence is read by the next snapshot.
+         let entries: fs.Dirent[];
+         try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw err;
+         }
+         for (const entry of entries) {
             const full = path.join(dir, entry.name);
-            const rel = path.relative(root, full);
-            if (rel.startsWith("publisher.db")) continue;
-            if (entry.isDirectory()) walk(full);
-            else if (entry.isSymbolicLink()) files[rel] = fs.readlinkSync(full);
-            else if (entry.isFile()) {
-               files[rel] = createHash("sha256")
-                  .update(fs.readFileSync(full))
-                  .digest("hex");
+            const rel = path.join(label, path.relative(root, full));
+            if (entry.isDirectory()) walk(root, label, full);
+            else {
+               try {
+                  if (entry.isSymbolicLink())
+                     files[rel] = fs.readlinkSync(full);
+                  else if (entry.isFile()) {
+                     files[rel] = createHash("sha256")
+                        .update(fs.readFileSync(full))
+                        .digest("hex");
+                  }
+               } catch (err) {
+                  if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+                     throw err;
+               }
             }
          }
       };
-      walk(root);
+      walk(storage, "storage");
+      walk(tempDir, "locations");
       const db = environmentStore.storageManager.getDuckDbConnection();
       const tables = await db.all<{ name: string }>(
          "SELECT schema_name || '.' || table_name AS name FROM duckdb_tables() ORDER BY 1",
@@ -217,6 +246,34 @@ source: orders_public is orders extend { measure: n is count() }
       return { files, rows };
    };
    /**
+    * Every path under the whole server root, file, folder or link, whose
+    * relative path names `name`: the "nowhere else" check the scoped
+    * snapshot cannot make. Other suites add and remove files there too, so
+    * the caller compares only paths that name its own package.
+    */
+   const entriesNaming = async (name: string) => {
+      const { environmentStore } = await bootMainServer();
+      const root = environmentStore.serverRootPath;
+      const found = new Set<string>();
+      const walk = (dir: string) => {
+         let entries: fs.Dirent[];
+         try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw err;
+         }
+         for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            const rel = path.relative(root, full);
+            if (rel.includes(name)) found.add(rel);
+            if (entry.isDirectory()) walk(full);
+         }
+      };
+      walk(root);
+      return found;
+   };
+   /**
     * A snapshot once nothing else is writing: an earlier publish indexes its
     * catalog in the background, so wait for two equal reads in a row.
     */
@@ -228,12 +285,15 @@ source: orders_public is orders extend { measure: n is count() }
          if (JSON.stringify(next) === JSON.stringify(last)) return next;
          last = next;
       }
-      throw new Error("the server root never stopped changing");
+      throw new Error("the environment's storage never stopped changing");
    };
 
    it("summarizes each materialized item as the publish would leave it, writing nothing", async () => {
       const MZ_ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
-      const location = writePackage("summary", {
+      // Unique, so the walk of the whole server root matches no path another
+      // suite owns (several write a summary.malloy under publisher_data).
+      const name = `dry-run-summary-${randomUUID().slice(0, 8)}`;
+      const location = writePackage(name, {
          "model.malloy": `##! experimental { persistence composite_sources }
 source: raw is ${MZ_ROWS}
 
@@ -250,14 +310,19 @@ source: totals is raw extend {
 `,
       });
       const before = await settledSnapshot();
-      const { status, json } = await post("summary", location, true);
+      const namedBefore = await entriesNaming(name);
+      const { status, json } = await post(name, location, true);
       // Time for any write the dry run left in the background to land.
       await Bun.sleep(1_000);
       const after = await snapshot();
+      const namedAfter = await entriesNaming(name);
       expect(status).toBe(200);
-      // Nothing written: no file under the server root, no publisher.db row.
+      // Nothing written: no file in the environment's storage or the
+      // location, no publisher.db row, and nothing naming the package
+      // anywhere else under the server root.
       expect(after).toEqual(before);
-      expect(await listed()).not.toContain("summary");
+      expect([...namedAfter].filter((p) => !namedBefore.has(p))).toEqual([]);
+      expect(await listed()).not.toContain(name);
 
       type Item = {
          name: string;

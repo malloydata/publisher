@@ -116,6 +116,8 @@ source: ev is duckdb.table('ev') extend {
   measure: hi is amt.max()
   ${annotate("region")}
   measure: rn is count()
+  measure: hi_twice is hi * 2
+  measure: rn_twice is rn * 2
   ${annotate("g")}
   measure: lo_d is min(d)
   ${annotate("flag")}
@@ -186,6 +188,37 @@ source: ev is duckdb.table('ev') extend {
             malloy: "run: ev -> { where: r2 = 'east'; aggregate: gm }",
          });
          expect(run.served).toEqual([{ gm: 10 }]);
+      });
+
+      it("a declared measure over a kept partial is served; one over a drifted partial declines as that measure does", async () => {
+         const kept = await fixture.run({
+            name: "derived over the undrifted partial",
+            malloy:
+               "run: ev -> { group_by: region; aggregate: rn_twice; order_by: region }",
+         });
+         expect(rowDifference(kept.live, kept.served)).toBeUndefined();
+         expect(kept.servedBy?.kind).toBe("rollup");
+         const drifted = await fixture.run({
+            name: "derived over the drifted partial",
+            malloy:
+               "run: ev -> { group_by: region; aggregate: hi_twice; order_by: region }",
+         });
+         expect(rowDifference(drifted.live, drifted.served)).toBeUndefined();
+         expect(drifted.servedBy?.kind).toBe("live");
+         fixture.setBindings(fixture.bindings);
+         const skipOf = async (malloy: string) =>
+            (await fixture.runAsIs(malloy)).path?.considered.find(
+               (c) => c.kind === "rollup" && c.reason === "MISSING_FIELD",
+            )?.detail;
+         const own = await skipOf(
+            "run: ev -> { group_by: region; aggregate: hi; order_by: region }",
+         );
+         expect(own).toBeDefined();
+         expect(
+            await skipOf(
+               "run: ev -> { group_by: region; aggregate: hi_twice; order_by: region }",
+            ),
+         ).toBe(own);
       });
 
       it("a measure of a rollup whose other partial drifted: still served from the rollup, equal to live", async () => {

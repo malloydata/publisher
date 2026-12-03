@@ -11,6 +11,7 @@ import {
    PromoteRule,
    Version,
    VersionArchiveStatus,
+   VersionRestoreStatus,
 } from "../DatabaseInterface";
 import {
    DuckDBConnection,
@@ -375,15 +376,17 @@ export class VersionRepository {
     * transaction, so a publish of a further version, which does not take the
     * package lock a package delete holds, commits either before it (and its
     * version goes too) or after it (and is refused with a 404: the package has
-    * no row). A crash leaves all of it or none.
+    * no row). A crash leaves all of it or none. Returns the version ids it
+    * deleted: what the transaction saw, a version that committed just before
+    * it included.
     */
-   async deletePackage(id: string): Promise<void> {
-      await this.db.transaction(async (tx) => {
+   async deletePackage(id: string): Promise<string[]> {
+      return this.db.transaction(async (tx) => {
          const pkg = await tx.get<{ environment_id: string; name: string }>(
             "SELECT environment_id, name FROM packages WHERE id = ?",
             [id],
          );
-         if (!pkg) return;
+         if (!pkg) return [];
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
          const key = [pkg.environment_id, pkg.name];
          await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, key);
@@ -391,8 +394,12 @@ export class VersionRepository {
             `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
             key,
          );
-         await tx.run(`DELETE FROM versions ${byPackage}`, key);
+         const deleted = await tx.all<{ version_id: string }>(
+            `DELETE FROM versions ${byPackage} RETURNING version_id`,
+            key,
+         );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         return deleted.map((r) => r.version_id);
       });
    }
 
@@ -417,6 +424,25 @@ export class VersionRepository {
       );
       if (!row) throw versionNotFound(packageName, versionId);
       return mapRow(row);
+   }
+
+   async setRestoreStatus(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      status: VersionRestoreStatus | null,
+   ): Promise<void> {
+      await this.db.run(
+         `UPDATE versions SET restore_status = ?, updated_at = ? WHERE ${KEY} AND restore_status IS DISTINCT FROM ?`,
+         [
+            status,
+            new Date().toISOString(),
+            environmentId,
+            packageName,
+            versionId,
+            status,
+         ],
+      );
    }
 
    async markHostOwned(
@@ -512,6 +538,7 @@ function mapRow(row: Row): Version {
       hostOwned:
          row.host_owned === true ||
          (row.host_owned == null && row.manifest_path != null),
+      restoreStatus: text(row.restore_status) as VersionRestoreStatus | null,
       archiveStatus: row.archive_status as VersionArchiveStatus,
       archivedAt: date(row.archived_at),
       promotedAt: date(row.promoted_at),

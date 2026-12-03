@@ -97,7 +97,9 @@ if the browser is missing a library. GitHub's image does not have them all, so i
 package can come from its own file rather than from `build.yml`.** Know which job:
 
 - `skills-npm.yml`'s `check_pack` runs on PRs and on pushes to `main` that touch `skills/**`,
-  `packages/skills/**`, or the workflow file. It only builds and tests the package; skills carries
+  `packages/skills/**`, `packages/server/src/service/skills/skill_files.ts`,
+  `packages/server/src/compare_text.ts` (both loaded by path by the skills build), or the
+  workflow file. It only builds and tests the package; skills carries
   no PR-time version check any more (see *Skills and create-malloy-package version at release
   time* below).
 - `create-malloy-package-npm.yml` is genuinely dispatch-only: `workflow_dispatch` is its only
@@ -129,9 +131,8 @@ gate, it compares `main` with the anchor release in `anchor.json`. It holds no s
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-Two workflows hold real warehouse credentials, and both should be treated as such when edited:
-`connection-integration-tests.yml` (the full connection matrix) and `k6-tests.yml`, which passes
-`BQ_PRESTO_TRINO_KEY` and runs on pushes as well as on demand.
+One workflow holds real warehouse credentials, and should be treated as such when edited:
+`connection-integration-tests.yml` (the full connection matrix).
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
@@ -159,6 +160,20 @@ PR's changes, so a PR that edits `merge-queue-dco.yml`, or adds any job named `D
 gate for itself. Review of workflow edits is then what guards sign-off, so an edit under
 `.github/workflows/` should need a maintainer's approval (a CODEOWNERS entry with code-owner review
 required).
+
+### Pinned driver resolutions
+
+Some root `resolutions` in `package.json` hold a database driver below what its Malloy connector's
+range admits, because a newer release broke a connection the integration jobs make. Each has a
+reason and a condition that retires it:
+
+- **`mysql2` at `3.25.0`.** `@malloydata/db-mysql` declares `^3.24.6`, and `3.26.0` (2026-11-30)
+  makes retrieving the server's RSA public key without TLS opt-in (`allowPublicKeyRetrieval`, off
+  by default). A MySQL 8 user on `caching_sha2_password` over a plain connection then cannot sign
+  in, which fails `MySQL conformance` in `connection-integration-tests.yml`. Neither
+  `@malloydata/db-mysql` nor Publisher's MySQL connection config passes `allowPublicKeyRetrieval`
+  or `ssl` through today. Retire the pin when one of them does (Malloy's connector forwarding the
+  option, or Publisher exposing it on a MySQL connection), and move to the newest release then.
 
 ### Credible's donated runners
 

@@ -851,3 +851,72 @@ ${scope.gate ? `#(access_filter) ${scope.gate}\n` : ""}source: s is ${TABLE} ext
       expect(reads.comparesNoString).toBe(false);
    });
 });
+
+describe("gateReads: byte-exact entry paths", () => {
+   // `raw is accounts -> { group_by: acct, region, is_deleted is amount > 0 }`
+   // and `raw extend { where: not is_deleted and region = 'x' }`.
+   const raw = {
+      type: "query_result",
+      sourceID: "raw@m",
+      query: {
+         structRef: ACCOUNTS,
+         pipeline: [
+            {
+               type: "reduce",
+               queryFields: [
+                  { type: "fieldref", path: ["acct"] },
+                  {
+                     name: "is_deleted",
+                     type: "boolean",
+                     e: termOn("amount").e,
+                  },
+               ],
+            },
+         ],
+      },
+      fields: [
+         { name: "acct", type: "number" },
+         { name: "region", type: "string" },
+         { name: "is_deleted", type: "boolean" },
+      ],
+   };
+   const scoped = {
+      ...raw,
+      sourceID: "deals@m",
+      filterList: [
+         { e: { node: "not", e: { node: "field", path: ["is_deleted"] } } },
+         {
+            e: {
+               node: "=",
+               kids: {
+                  left: { node: "field", path: ["region"] },
+                  right: { node: "stringLiteral", literal: "x" },
+               },
+            },
+         },
+      ],
+   };
+   const model = { contents: { raw, scoped } };
+
+   it("lists a stored source's non-string stage output, not its string", () => {
+      const reads = gateReads(scoped, [], model, new Set(["raw@m"]));
+      expect(reads.entryPaths).toEqual([["is_deleted"], ["region"]]);
+      expect(reads.byteExactEntryPaths).toEqual([["is_deleted"]]);
+   });
+
+   it("lists none when no answer reads the source's table: its stage runs at read", () => {
+      expect(
+         gateReads(scoped, [], model, new Set()).byteExactEntryPaths,
+      ).toEqual([]);
+   });
+
+   it("lists the stage output a gate reads", () => {
+      const reads = gateReads(
+         raw,
+         ["is_deleted = $GONE"],
+         model,
+         new Set(["raw@m"]),
+      );
+      expect(reads.byteExactEntryPaths).toEqual([["is_deleted"]]);
+   });
+});

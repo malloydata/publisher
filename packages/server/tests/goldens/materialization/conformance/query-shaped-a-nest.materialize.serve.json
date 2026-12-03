@@ -58,6 +58,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "nested",
             "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c"
           }
         ],
@@ -138,6 +139,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "nested",
             "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c"
           }
         ],
@@ -158,7 +160,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "2dd1093d430137e8a6481be81760193ed55b86915c232e4d9ed5f68efd17443c",
-          "tableSql": "sha256:1d9b6ecfceef34b3",
+          "tableSql": "sha256:727090e6dc3bb4a8",
           "tier": "storage",
           "via": "served_copy"
         },

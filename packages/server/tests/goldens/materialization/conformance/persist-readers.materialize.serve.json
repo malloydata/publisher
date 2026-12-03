@@ -55,10 +55,12 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_opt_out",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "OPTED_OUT",
+            "sourceName": "summary",
             "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e"
           }
         ],
@@ -125,10 +127,12 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_opt_out",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "OPTED_OUT",
+            "sourceName": "summary",
             "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e"
           }
         ],
@@ -198,6 +202,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "summary",
             "tableId": "1f62ee077661338e4aa69c6e0c67fa4a23d17f33d7806206cd5caf829b2ff57e"
           }
         ],

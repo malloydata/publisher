@@ -37,7 +37,7 @@ import {
    type TargetContainer,
    targetContainerKey,
 } from "./domain/target_containers";
-import type { Connection, MalloyConfig } from "@malloydata/malloy";
+import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import { callerVisibleText } from "../../package_relative_text";
@@ -73,6 +73,12 @@ import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
+import type {
+   IndexedDimension,
+   IndexUpstreamsEntry,
+   IndexUpstreamsUnknown,
+} from "./domain/index_upstreams";
+import { indexReaches, renderIndexes } from "./plan/index_upstreams";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
@@ -89,6 +95,9 @@ import type {
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** A plan that plans nothing, as the build-plan route answers for none. */
+const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
 
 import type { BoundTables } from "./host";
 import {
@@ -206,6 +215,10 @@ export class PackageMaterialization {
 
    /** The binding over its life: bind, commit, lapse, retries, holds. */
    private readonly binding: BindingLifecycle;
+   /** Each indexed dimension's reach (`recordIndexUpstreams`); unset before. */
+   private indexEntries: IndexUpstreamsEntry[] | undefined;
+   /** Each wire plan with its `indexes`, rendered once. */
+   private indexedPlans = new WeakMap<BuildPlan, BuildPlan>();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
       this.plan = new PlanLifecycle(owner, () => this.binding.publish());
@@ -247,6 +260,87 @@ export class PackageMaterialization {
    /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
    isBuildPlanUnavailable(): boolean {
       return this.plan.failed;
+   }
+
+   /**
+    * Record each fingerprinted `#(index)` dimension's reach against the plan
+    * now in force (`plan/index_upstreams.ts`), by sourceID, so a re-derived
+    * plan renders its own addresses. Returns the cause of each entry the
+    * plan in force lists as `null`. Never throws: a reach that cannot be
+    * computed is unknown.
+    */
+   recordIndexUpstreams(
+      dimensions: readonly IndexedDimension[],
+   ): IndexUpstreamsUnknown[] {
+      const models = this.owner.models();
+      try {
+         this.indexEntries = indexReaches(dimensions, {
+            modelDefOf: (modelPath) => models.get(modelPath)?.getModelDef(),
+            plan: this.plan.buildPlan,
+            compilerKeys: this.plan.compilerKeys,
+            connectionDigests: this.plan.connectionDigests,
+            declaredSource: (sourceID) => this.declaredSource(sourceID),
+         });
+      } catch {
+         this.indexEntries = dimensions.map(
+            ({ recorded: _, ...dimension }) => ({
+               dimension,
+               reach: { unknown: "threw" },
+            }),
+         );
+      }
+      this.indexedPlans = new WeakMap();
+      return this.renderIndexes(this.plan.buildPlan ?? EMPTY_PLAN).unknown;
+   }
+
+   /**
+    * `plan` with its `indexes` rendered against the plan in force; `plan`
+    * as it is when no load recorded them (a dry run), which a host reads as
+    * every index unknown.
+    */
+   withIndexUpstreams(plan: BuildPlan): BuildPlan {
+      if (!this.indexEntries) return plan;
+      let rendered = this.indexedPlans.get(plan);
+      if (!rendered) {
+         rendered = { ...plan, indexes: this.renderIndexes(plan).indexes };
+         this.indexedPlans.set(plan, rendered);
+      }
+      return rendered;
+   }
+
+   /**
+    * A sourceID's declaration in the model file its URL names, by its name
+    * there; undefined when no model of the package declares it.
+    */
+   private declaredSource(
+      sourceID: string,
+   ): { struct: object; modelDef: ModelDef } | undefined {
+      const at = splitSourceID(sourceID);
+      if (!at) return undefined;
+      let modelPath: string;
+      try {
+         modelPath = path
+            .relative(
+               path.resolve(this.owner.packagePath()),
+               fileURLToPath(at.url),
+            )
+            .split(path.sep)
+            .join("/");
+      } catch {
+         return undefined;
+      }
+      const modelDef = this.owner.models().get(modelPath)?.getModelDef();
+      const struct = modelDef?.contents[at.name];
+      return modelDef && struct && typeof struct === "object"
+         ? { struct, modelDef }
+         : undefined;
+   }
+
+   private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {
+      return renderIndexes(this.indexEntries ?? [], plan, {
+         resolvedConnections: new Set(Object.keys(this.plan.connectionDigests)),
+         rollupBases: this.plan.rollupBases,
+      });
    }
 
    /** See {@link PlanLifecycle.load}. */
@@ -347,6 +441,16 @@ export class PackageMaterialization {
       return this.binding.bindingState();
    }
 
+   /** See {@link BindingLifecycle.holdBindingState}. */
+   holdBindingState(state: ReturnType<BindingLifecycle["bindingState"]>): void {
+      this.binding.holdBindingState(state);
+   }
+
+   /** See {@link BindingLifecycle.releaseBindingState}. */
+   releaseBindingState(): void {
+      this.binding.releaseBindingState();
+   }
+
    /** See {@link BindingLifecycle.getBuildManifestEntries}. */
    getBuildManifestEntries(): BuildManifest["entries"] | undefined {
       return this.binding.getBuildManifestEntries();
@@ -443,8 +547,8 @@ export class PackageMaterialization {
     * the entry count (a bind may carry no database entries); called after both
     * tiers apply.
     */
-   markManifestBound(uri: string): void {
-      this.binding.markManifestBound(uri);
+   markManifestBound(uri: string, digest?: string): void {
+      this.binding.markManifestBound(uri, digest);
       this.clearFailuresOfBoundTables();
    }
 
@@ -533,6 +637,16 @@ export class PackageMaterialization {
    /** See {@link BindingLifecycle.bind}. */
    bind(update: BindUpdate): void {
       this.binding.bind(update);
+   }
+
+   /** See {@link BindingLifecycle.recordManifestBound}. */
+   recordManifestBound(key: string): void {
+      this.binding.recordManifestBound(key);
+   }
+
+   /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
+   manifestRebindUnchanged(key: string): boolean {
+      return this.binding.manifestRebindUnchanged(key);
    }
 
    /** See {@link BindingLifecycle.hasUnreadDatabaseTables}. */
@@ -637,13 +751,21 @@ export class PackageMaterialization {
       for (const model of this.owner.models().values()) {
          model.setServeDestinationConfig(this.serveDestinationConfig);
       }
+      // A replaced provider drops each compiled copy: compiled again now.
+      void this.binding.recompileServedCopies();
    }
 
-   /** Drop every model's compiled serving legs, when its destinations are replaced. */
+   /**
+    * Drop every model's compiled serving legs, when its destinations are
+    * replaced, and compile each served copy again at once, as a bind's
+    * commit does: until it lands, verdicts read what the dropped copy
+    * judged, never a copy that has not.
+    */
    invalidateCompiledLegs(): void {
       for (const model of this.owner.models().values()) {
          model.invalidateCompiledLegs();
       }
+      void this.binding.recompileServedCopies();
    }
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
@@ -932,6 +1054,7 @@ export class PackageMaterialization {
          ...this.storedColumnTypeWarnings(),
          ...this.nativeSchemaWarnings(),
          ...this.databaseTableUnreadWarnings(),
+         ...this.storedStringsCompareUnknownWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
@@ -1134,6 +1257,11 @@ export class PackageMaterialization {
          this.owner.models(),
          this.binding.typeFindings(),
       );
+   }
+
+   /** See {@link BindingLifecycle.storedStringsCompareUnknownWarnings}. */
+   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
+      return this.binding.storedStringsCompareUnknownWarnings();
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

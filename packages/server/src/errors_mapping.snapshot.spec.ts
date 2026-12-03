@@ -8,11 +8,13 @@ import * as path from "path";
 import * as errors from "./errors";
 import {
    AccessDeniedError,
-   AgentNotFoundError,
+   WorkflowNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
    VersionRegistryUnboundError,
    BuildPlanUnavailableError,
+   SkillSetsUnavailableError,
+   SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
@@ -22,6 +24,7 @@ import {
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
    ConnectionNotFoundError,
@@ -34,6 +37,10 @@ import {
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    SimulationActiveError,
@@ -48,6 +55,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -168,6 +176,13 @@ const CASES: Array<[string, () => unknown]> = [
       () => new BuildPlanUnavailableError("build plan could not be derived"),
    ],
    [
+      "SkillSetsUnavailableError",
+      () =>
+         new SkillSetsUnavailableError(
+            "Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
+         ),
+   ],
+   [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
    ],
@@ -280,7 +295,49 @@ const CASES: Array<[string, () => unknown]> = [
       () => new DashboardNotFoundError("Report not found"),
    ],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
-   ["AgentNotFoundError", () => new AgentNotFoundError("Agent not found")],
+   [
+      "WorkflowNotFoundError",
+      () => new WorkflowNotFoundError("Workflow not found"),
+   ],
+   [
+      "WorkflowNotFoundError for a workflow the package refuses",
+      () =>
+         new WorkflowNotFoundError(
+            "Workflow 'w' is not served: a reason. Fix: correct it.",
+            "WORKFLOW_NOT_SERVED",
+         ),
+   ],
+   [
+      "WorkflowNotFoundError for a workflow the package does not declare",
+      () =>
+         new WorkflowNotFoundError(
+            "No workflow named 'w' is declared in package 'pkg'.",
+            "WORKFLOW_NOT_DECLARED",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a file the set does not hold",
+      () =>
+         new SkillSetNotFoundError(
+            "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'.",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a set the package refuses",
+      () =>
+         new SkillSetNotFoundError(
+            "Skill set 's' is not served: a reason. Fix: correct it.",
+            "SKILL_SET_NOT_SERVED",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a set the package does not declare",
+      () =>
+         new SkillSetNotFoundError(
+            "No skill set named 's' is declared in package 'pkg'.",
+            "SKILL_SET_NOT_DECLARED",
+         ),
+   ],
    ["ConflictError", () => new ConflictError("already exists")],
    [
       "ConnectionNotFoundError",
@@ -310,6 +367,11 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
+   [
+      "DuckDBInstanceUnrecoverableError",
+      () => new DuckDBInstanceUnrecoverableError(),
+   ],
+   ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
    ["ResultShapeError", () => new ResultShapeError()],
    [
@@ -434,6 +496,17 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
+         ),
+   ],
+   [
+      "ConnectionSetupCrashedError",
+      () => new ConnectionSetupCrashedError("INTERNAL"),
+   ],
+   [
+      "DuckDBQueryCrashedError",
+      () =>
+         new DuckDBQueryCrashedError(
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
          ),
    ],
    [
@@ -609,6 +682,11 @@ const CASES: Array<[string, () => unknown]> = [
             "pg",
             "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
          ),
+   ],
+   ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   [
+      "DuckLakeCatalogUnavailableError",
+      () => new DuckLakeCatalogUnavailableError("lake"),
    ],
    [
       "DryRunCapacityError",

@@ -73,6 +73,7 @@ export function createMainApp(options: MainAppOptions): express.Express {
    // static-file serving, which would stat the filesystem first.
    registerHealthEndpoints(app, {
       loadProblems: () => environmentStore.getLoadProblems(),
+      unrecoverable: () => environmentStore.getUnrecoverable(),
    });
    // Mounted before every route; probes and /metrics are exempt inside it.
    app.use(rateLimitMiddleware(options.rateLimitPerMinute ?? 0));

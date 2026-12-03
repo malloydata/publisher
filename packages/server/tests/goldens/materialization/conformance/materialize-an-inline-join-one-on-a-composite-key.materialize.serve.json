@@ -63,6 +63,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
@@ -84,7 +85,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
-          "tableSql": "sha256:22cf4ab43ec7b856",
+          "tableSql": "sha256:58a0241a2d98784c",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -144,6 +145,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
@@ -165,7 +167,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
-          "tableSql": "sha256:e0e3f7c0a3b4606a",
+          "tableSql": "sha256:b72b911f79ad2c88",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -224,6 +226,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
@@ -244,7 +247,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
-          "tableSql": "sha256:0c7cacf5394a2742",
+          "tableSql": "sha256:043ac378af184a01",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -293,11 +296,13 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_count_semantics",
             "detail": "The query aggregates at the grain of a join whose fields this table stores inline (a measure of the joined source, or an aggregate such as j.x.sum() or j.count()), which only the join computes, so it is answered live.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "COUNT_SEMANTICS",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
