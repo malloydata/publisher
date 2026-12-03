@@ -150,23 +150,27 @@ It takes a query slot (503 when none is free).
   | Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |
   | MySQL | `multipleStatements: false` | prepared-statement metadata |
   | Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |
-  | SQL Server | `sp_describe_first_result_set` | `sp_describe_first_result_set` |
-  | BigQuery | one query job | `dryRun` |
-  | Trino | prepared statement | `DESCRIBE OUTPUT` |
+  | SQL Server | Publisher's T-SQL statement check (one statement, a SELECT), before anything is sent | `sp_describe_first_result_set`, which executes nothing |
+  | BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |
+  | Trino | `PREPARE` | `DESCRIBE OUTPUT` |
   | Databricks | one statement per request | `DESCRIBE QUERY` |
-  | DuckDB | Publisher's lockdown parse | Publisher's lockdown parse |
+  | DuckDB | Publisher's lockdown parse, then `prepare()`, which refuses more than one statement | the prepared statement's result types, read without executing it |
 
   On every dialect the route accepts exactly one SELECT statement, and the database itself
   enforces the single statement and describes the query without executing it: Postgres by
   extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false`
   and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's
-  describe-only mode; SQL Server by `sp_describe_first_result_set`; BigQuery by one query job,
-  described by `dryRun`; Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
-  statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse. It runs in a
+  describe-only mode; SQL Server by Publisher's T-SQL statement check (exactly one statement, a SELECT) before anything is sent, then `sp_describe_first_result_set`, which executes nothing; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
+  statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a
   read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped
   in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the
   database has verified as single is allowed. A managed connection's catalog
   scope applies as well.
+- **Collations.** Postgres's Parse/Describe gives types, not collations. A column that projects a
+  table column reads its collation through the RowDescription's table OID and attribute number, from
+  `pg_attribute.attcollation`. A computed text column's collation cannot be read without executing,
+  so it reads as `unknown`, takes `extract-collation-unacknowledged`'s "could not determine" form,
+  and the author declares `compare="exact"`.
 - **Files.** A DuckDB file read is first held to the connection's file lockdown (its allowed prefixes, and a
   managed connection's scope): a disallowed path answers 400 before any glob runs, so only an
   allowed path can report that it matches no file. A package-relative file read has no package root
@@ -694,7 +698,12 @@ item is owed by the PR or step named.
     with the `EXTRACT_EXPIRED` detail above and no "age cannot be read" case; `freshness.max` from
     the declaration only; the `extract` details on the 409 body; `EXTRACT_*` on MCP as the 409 it
     is, not an internal error.
-- **phase 2 (#2195).** `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
+- **phase 2 (#2195).** Postgres collations read without a temp view (the spike's `CREATE TEMP
+  VIEW`): a projected table column's from the RowDescription's table OID and attribute number into
+  `pg_attribute.attcollation`, and a computed text column's as `unknown`, so it takes the "could not
+  determine" form until the author declares `compare="exact"`; the per-dialect statement and
+  describe mechanisms above (BigQuery's `statementType` check, SQL Server's statement check before
+  `sp_describe_first_result_set`, DuckDB's `prepare()`). `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
   edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan's
   `exactCompare` for `bytewise`, the `extract-numeric-unconstrained` note that varies with its
   cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;

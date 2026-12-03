@@ -1386,7 +1386,7 @@ describe("the extracts contract", () => {
       expect(d).not.toContain("pending #2218's shape");
       // SQL, files and relay: one wording, in both specs and the docs.
       const sqlRule =
-         "On every dialect the route accepts exactly one SELECT statement, and the database itself enforces the single statement and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`; BigQuery by one query job, described by `dryRun`; Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse. It runs in a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as single is allowed.";
+         "On every dialect the route accepts exactly one SELECT statement, and the database itself enforces the single statement and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by Publisher's T-SQL statement check (exactly one statement, a SELECT) before anything is sent, then `sp_describe_first_result_set`, which executes nothing; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as single is allowed.";
       const fileRule =
          "a disallowed path answers 400 before any glob runs, so only an allowed path can report that it matches no file. A package-relative file read has no package root on this environment-scoped route, so it is refused";
       const relayRule =
@@ -1439,7 +1439,12 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "| Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |",
          "| Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |",
-         "| DuckDB | Publisher's lockdown parse | Publisher's lockdown parse |",
+         "| DuckDB | Publisher's lockdown parse, then `prepare()`, which refuses more than one statement | the prepared statement's result types, read without executing it |",
+         "| SQL Server | Publisher's T-SQL statement check (one statement, a SELECT), before anything is sent | `sp_describe_first_result_set`, which executes nothing |",
+         "| BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |",
+         "| Trino | `PREPARE` | `DESCRIBE OUTPUT` |",
+         "A column that projects a table column reads its collation through the RowDescription's table OID and attribute number, from `pg_attribute.attcollation`. A computed text column's collation cannot be read without executing, so it reads as `unknown`",
+         "Postgres collations read without a temp view (the spike's `CREATE TEMP VIEW`)",
          "URL files through the proxy only by a per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private addresses refused after DNS resolution and on every redirect",
          'a generic error ("could not read <url>") that never echoes the remote\'s response text',
          "verifying that Malloy's DuckDB dialect reads `HUGEINT` as `bigint`, not a float `number`",

@@ -987,10 +987,9 @@ paths:
         enforces the single statement and describes the query without executing it: Postgres by
         extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with
         `multipleStatements: false` and prepared-statement metadata; Snowflake with
-        `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by
-        `sp_describe_first_result_set`; BigQuery by one query job, described by `dryRun`; Trino by
+        `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by Publisher's T-SQL statement check (exactly one statement, a SELECT) before anything is sent, then `sp_describe_first_result_set`, which executes nothing; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by
         a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and
-        `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse. It runs in a read-only session or
+        `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a read-only session or
         transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and
         never placed in a multi-statement batch; a subquery wrap inside one statement the database
         has verified as single is allowed.
@@ -15735,10 +15734,9 @@ components:
         enforces the single statement and describes the query without executing it: Postgres by
         extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with
         `multipleStatements: false` and prepared-statement metadata; Snowflake with
-        `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by
-        `sp_describe_first_result_set`; BigQuery by one query job, described by `dryRun`; Trino by
+        `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by Publisher's T-SQL statement check (exactly one statement, a SELECT) before anything is sent, then `sp_describe_first_result_set`, which executes nothing; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by
         a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and
-        `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse. It runs in a read-only session or
+        `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a read-only session or
         transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and
         never placed in a multi-statement batch; a subquery wrap inside one statement the database
         has verified as single is allowed.
