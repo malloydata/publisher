@@ -3565,12 +3565,12 @@ paths:
         driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and
         `DESCRIBE QUERY`. It runs in a read-only session or transaction wherever
         the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a
-        subquery wrap inside one statement the database has verified as single is allowed. A DuckDB, DuckLake or MotherDuck connection is refused with a 400 before anything binds, `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds, and the environment's shared DuckDB instance keeps the paths its setup reads allowed and is locked after that setup, so the route cannot turn file access off for one describe. The message is `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read, and otherwise `'<connection>' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 is `extract-origin-unreachable` locally. A local DuckDB or DuckLake origin is unchanged. A proxy reads at most 4 MB of the response and relays only its documented
+        subquery wrap inside one statement the database has verified as single is allowed. A DuckDB, DuckLake or MotherDuck connection is refused with a 400 before anything binds, `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds, and the environment's shared DuckDB instance keeps the paths its setup reads allowed and is locked after that setup, so the route cannot turn file access off for one describe. The message is `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read, and otherwise `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 maps locally to `extract-origin-unsupported`, which is permanent, never to `extract-origin-unreachable`. A local DuckDB or DuckLake origin is unchanged. A proxy reads at most 4 MB of the response and relays only its documented
         fields, dropping any other. It overwrites every relayed finding's and notice's `location` and target form with
         the values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it is a type
         Publisher maps. An unknown finding code, a severity other than `error`, a fix with no edit, an unknown edit kind,
         a `duckdbType` it does not map, or any malformed field makes the whole describe `extract-origin-unreachable`,
-        failing closed. A 404 means the remote predates extracts; that, any other non-2xx, and a timeout are
+        failing closed. A 404 means the remote predates extracts; that, any other non-2xx but the `EXTRACT_DESCRIBE_ORIGIN_REFUSED` 400, and a timeout are
         `extract-origin-unreachable` locally. A describe whose request carries no columns fails closed as `extract-origin-unreachable` too: the proxy admits no column, finding or notice it did not ask about, so it can accept none."
       requestBody:
         required: true
@@ -6031,11 +6031,11 @@ components:
         package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
         package's table. EXTRACT_TARGET_REFUSED (400, also in development) means a package-scoped read of a declared
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
-        out. None of the three is retried. In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
+        out.  In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
         form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
         sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400,
         also in development) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
-        MotherDuck connection, which it never describes."
+        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6166,8 +6166,9 @@ components:
             and binds its tables to every version of the package that plans
             it; an edited query, or an edited definition it reads, has a new
             one. Tables are reused only within one package. Each build writes
-            a new generation of the address, the table
-            `<address>__g<generation>` (`ExtractInstruction`).
+            a new generation of the address: a full one in the table
+            `<address>__g<generation>`, an incremental one in `base.entry`'s
+            table, `<address>__g<k>` (`ExtractInstruction`).
         queryName:
           type: string
           description: >-
@@ -6237,8 +6238,9 @@ components:
         the build instruction of an extract (`BuildInstruction.extract`): the
         generation it chooses for this build. Required on an instruction
         whose `sourceEntityId` is an extract's plan entry, and refused (400)
-        on any other. The instruction's `tableName` must be exactly
-        `<address>__g<generation>`, bare (the table is written in the
+        on any other. The instruction's `tableName` must be
+        `<address>__g<generation>` for a full generation, and `base.entry`'s
+        table (`<address>__g<k>`) for an incremental one, bare (the table is written in the
         destination's `destinationSchema`, as every storage build's is), for
         the plan's `ExtractPlan.address`, and its `destinationName` the storage
         destination over the target connection's catalog; otherwise the
@@ -6246,22 +6248,26 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, writes in its transaction to one per-address object
-        that DuckLake conflicts on, so two builds of one generation number, on
-        any tables, never both commit. Each build tags its commit with its
+        or incremental, updates the address's row of `__publisher_extract_heads`
+        (a table in the destination schema, one row per address: `address`,
+        `generation`) to its new generation inside its transaction, and
+        DuckLake conflicts on that write, so two builds of one generation
+        number, on any tables, never both commit. Garbage collection never
+        drops that table or its rows. Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
         confirmed fails, never retryable (v0 `code`
         `extract-generation-unconfirmed`; v1 `reason`
         `EXTRACT_GENERATION_UNCONFIRMED`): the host moves on to the next
-        generation. A failed extract build changes nothing that
+        generation. In `auto` mode the run reports that failure and moves on:
+        the next build is generation N+1, and it is full. A failed extract build changes nothing that
         serves: the previous generation keeps serving. A standalone run in
         `auto` mode chooses 1 plus the highest generation of the address
-        found in either its manifest store or a listing of the destination
-        schema, whichever is higher, so a generation a crashed run wrote but
-        never recorded is skipped rather than written again; it reads the
-        snapshots of its manifest store as well, since an incremental
-        generation adds no table. An incremental generation (`mode`
+        found in its manifest store, in a listing of the destination schema,
+        or tagged on the address's snapshots in the catalog, whichever is
+        highest, so an unconfirmed generation, or one a crashed run wrote but
+        never recorded, is skipped rather than written again (an incremental
+        generation adds no table, so the tags find it). An incremental generation (`mode`
         `incremental`) is the base generation's table plus one DuckLake
         snapshot holding the delta: its table name is the base's, the table
         of `base.entry`, `<address>__g<k>` where k is the full generation that
@@ -6288,7 +6294,11 @@ components:
         `extract-merge-key-invalid`, v1 `reason`
         `EXTRACT_MERGE_KEY_INVALID`), and the host reseeds with a full
         generation; in `auto` mode Publisher builds a full generation in the
-        same run instead of failing. So the next build after a rollback to an
+        same run instead of failing (a head mismatch or a missing base
+        snapshot included). That reseed takes the same generation number N
+        the incremental never committed; its entry is a full one, with no
+        `base`, and the run logs a line saying the incremental build fell
+        back to a full one, and why. No finding code is reported for it. So the next build after a rollback to an
         older generation is a full reseed. Two builds of one address never
         both commit. The delta
         starts from a high-water mark Publisher derives from the data,
@@ -6299,7 +6309,8 @@ components:
         for where to start. A row whose watermark is NULL is in every delta:
         a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
-        NULL the delta is the whole origin.
+        NULL the delta is the whole origin and the entry carries no
+        `watermark`.
 
 
         Each echoed entry is checked. A `400` (v0 `reason`
@@ -6314,8 +6325,7 @@ components:
         this version, or whose name or destination breaks the same rules. A
         `failures` entry answers what only the catalog can tell: a
         `base.entry` snapshot that does not exist on that table, and a head
-        that is not that snapshot (in `auto` mode, each makes the run build a
-        full generation instead).
+        that is not that snapshot.
       required: [generation]
       properties:
         generation:
@@ -6426,10 +6436,11 @@ components:
         `/status` reports it as an extract's `generation`, any generation on
         that table included: an incremental generation shares its base's
         table. Snapshot expiry spares exactly the snapshots that stored or
-        bound manifests name: it expires an explicit list of the address's
-        other snapshots,
-        never everything older than a cut-off, and never every tagged
-        snapshot. Publisher drops an extract's tables only (a) a failed
+        bound manifests name and the `snapshot` every serving replica's
+        `/status` reports, the same as the drop rule: it expires an explicit
+        list of the address's other snapshots, never everything older than a
+        cut-off; and it does not spare every tagged snapshot, which would free
+        nothing. Publisher drops an extract's tables only (a) a failed
         build's tables it created itself, and (b) in `auto` mode, an auto
         run's tables once their version is archived or deleted and no other
         run and no stored or bound manifest names them; it then expires the
@@ -6439,8 +6450,13 @@ components:
         a host instructed and never bound, is the host's to drop, under the
         rule above. In v1, drop it with `drop-table`, which refuses
         `TABLE_IN_USE` while a run or a loaded copy still names it. In v0,
-        drop it with `drop-storage-materialized-table`, which refuses
-        `TABLE_IN_USE` under the same rule; until a release serves that
+        drop it with `drop-storage-materialized-table`, which checks this
+        package's run records and this server's loaded copies, and refuses
+        `TABLE_IN_USE` while a run of a loaded (not archived or deleted)
+        version names the table or a loaded copy here binds it; the host
+        still checks the other replicas' `/status` itself, and drops before
+        deleting the last run record that names the table (with none, the
+        route answers 404). Until a release serves that
         route, a v0 host applies the rule above itself (no stored manifest
         bound to a loaded version names the generation, and no serving
         replica reports it), then drops it through the admin API's catalog
@@ -6489,12 +6505,17 @@ components:
           type: string
           description: >-
             For an extract declared `refresh="incremental"`: the high-water
-            mark of its watermark column this generation reached.
+            mark of its watermark column this generation reached; absent when
+            the base's mark is NULL, every row's watermark being NULL.
             Informational: the next delta starts from `max(<watermark column>)`
             read at the base snapshot, never from this. A watermark is a date,
             a timestamp, a timestamptz, an integer or a decimal, or a string
             declared `#(column) compare="exact"`; any other type refuses the
-            extract at load (`extract-watermark-unsupported`). Publisher's own
+            extract at load (`extract-watermark-unsupported`), as do a
+            `lookback=` that does not fit the type (a duration on a date,
+            timestamp or timestamptz watermark, a number on an integer or
+            decimal one, none on a string) and a naive timestamp watermark on a
+            dialect whose session zone Publisher cannot pin to UTC. Publisher's own
             rendering: a host echoes it unchanged and never parses it.
         upstreams:
           type: array
@@ -7037,7 +7058,7 @@ components:
         table is older than its freshness.max=", "a refinement of it cannot
         be answered from its stored copy" or "a timezone: query reads a
         stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
-        `view <sourceName> -> <viewName>` or `source <sourceName>`; and
+        `view <sourceName>.<viewName>` or `source <sourceName>`; and
         `<detail>` is, for `EXTRACT_REFUSED`, `<code>: <the finding's
         message>`, for `EXTRACT_EXPIRED`, `its rows are <n>s old;
         freshness.max="<max>"`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
