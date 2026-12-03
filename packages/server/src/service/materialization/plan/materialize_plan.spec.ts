@@ -110,6 +110,47 @@ source: orders is orders_raw extend {
    );
 
    it(
+      "leaves out its own computed dimension named like a column but for case, and keeps a base's",
+      async () => {
+         // DuckDB, a storage= destination and BigQuery cannot hold both
+         // `REGION` and `region`; the served copy computes an own dimension
+         // left out at read, but holds no base's definition to compute.
+         const c = await compiled(`${BASE}
+source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
+
+#(materialize) storage="lake"
+source: own is orders_raw extend {
+  dimension: REGION is region
+  dimension: shout is upper(region)
+  dimension: SHOUT is lower(region)
+}
+
+#(materialize) storage="lake"
+source: inherited is named extend { primary_key: id }
+`);
+         const columnsOf = (name: string) =>
+            generatedPlans(c)
+               .find((p) => p.sourceName === name)
+               ?.columns.map((col) => col.column);
+         expect(columnsOf("own")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "shout",
+         ]);
+         expect(columnsOf("inherited")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "AMOUNT",
+         ]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "chains an extension in another destination than its parent, an incremental one in its parent's destination, and one in another file over its parent's build source",
       async () => {
          const c = await compiled({

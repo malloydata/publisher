@@ -27,7 +27,11 @@
  * author's names and an outside reader sees `order_month`, not a suffixed
  * column. The served copy (the re-root rewriter) drops a stored computed
  * dimension's definition, so the column stands in for it, and carries the
- * dimension's annotations onto the served `type:` declaration. Measures, views
+ * dimension's annotations onto the served `type:` declaration. The one
+ * exception: a computed dimension of the source's own whose name equals a
+ * column's once case is ignored is not stored, since a destination that
+ * ignores case cannot hold both, and the served copy computes it at read
+ * (`materialize_plan.ts`, `withoutCaseFoldedDuplicates`). Measures, views
  * and joins are not stored: the served copy keeps them as written, re-bound
  * over the stored columns.
  *
