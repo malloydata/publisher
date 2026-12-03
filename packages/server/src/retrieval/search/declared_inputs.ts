@@ -98,10 +98,14 @@ export function checkDeclaredInputs(
    const out: DeclaredInputs = { warnings: [] };
    if (unknownGivens.length > 0) {
       const declared = [...givenNamesOf(sources)].sort();
+      // Declared, but only on sources this caller's locks hide.
+      const onlyHidden = declared.length === 0 && givens.size > 0;
       out.refusal = `Invalid givens: no source in this call's scope declares ${unknownGivens.length === 1 ? "the given" : "the givens"} ${quoted(unknownGivens)}. ${
          declared.length > 0
             ? `The givens declared here are ${quoted(declared)}.`
-            : "No source here declares a given."
+            : onlyHidden
+              ? "Every source here that declares a given is hidden from this caller by its #(authorize) lock."
+              : "No source here declares a given."
       } Fix: send only givens a source declares, spelled as declared (each card's source_info.givens lists them).`;
    }
    if (unknownFilters.length > 0) {

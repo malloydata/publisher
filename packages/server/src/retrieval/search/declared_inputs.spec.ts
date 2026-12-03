@@ -93,6 +93,22 @@ describe("checkDeclaredInputs (box 1)", () => {
       );
    });
 
+   it("says the declaring sources are hidden, not missing, when the caller's locks hide them all", () => {
+      const all = [
+         sourceContextKey("shop.malloy", "orders"),
+         sourceContextKey("hr.malloy", "payroll"),
+         sourceContextKey("hr.malloy", "vault"),
+      ];
+      expect(
+         checkDeclaredInputs(
+            { givens: { VAULT_KYE: "low" } },
+            { ...pkgIndex(all), lockedSources: new Set(all) },
+         ).refusal,
+      ).toBe(
+         "Invalid givens: no source in this call's scope declares the given \"VAULT_KYE\". Every source here that declares a given is hidden from this caller by its #(authorize) lock. Fix: send only givens a source declares, spelled as declared (each card's source_info.givens lists them).",
+      );
+   });
+
    it("checks no given when some model could not say which givens it declares", () => {
       expect(
          checkDeclaredInputs(

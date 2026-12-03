@@ -323,7 +323,13 @@ function runListing(
          ...(ctx.packageInfo ? { package_info: ctx.packageInfo } : {}),
          ...skillsFor(ctx),
          ...warningsFor(
-            "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
+            // Every source hidden by this caller's locks is an access
+            // answer, not a curation gap.
+            [...(pkgIndex.lockedSources ?? [])].some((key) =>
+               sourceContext.has(key),
+            )
+               ? "No source in this package admits the givens sent: each one's #(authorize) lock refuses them, or reads a #(secure) given that was not sent. Nothing is wrong with the package; send the givens this caller holds."
+               : "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
          ),
       });
    }
