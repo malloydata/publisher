@@ -550,7 +550,7 @@ jobs:
               exit 1
               ;;
           esac
-          skip=()
+          set --
           if [ "$SKIP_GATES" = "true" ]; then
             permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)"
             if [ "$permission" != "admin" ]; then
@@ -558,10 +558,10 @@ jobs:
               exit 1
             fi
             echo "::warning title=Release::skip_gates: releasing without the gate marks, dispatched by $GITHUB_ACTOR"
-            skip=(--skip-gates --actor "$GITHUB_ACTOR")
+            set -- --skip-gates --actor "$GITHUB_ACTOR"
           fi
           node scripts/release/release-candidate.mjs \
-            --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "${skip[@]}"
+            --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"
 
       - uses: actions/upload-artifact@v4
         if: steps.plan.outputs.action == 'release' || steps.plan.outputs.action == 'resume'
