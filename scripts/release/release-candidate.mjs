@@ -12,13 +12,17 @@
 // A release stages everything in a draft GitHub Release before it tags
 // (RELEASING.md), so the drafts and tags this run finds say where the last run
 // stopped. The release workflow runs one release at a time, so this run is the
-// only one reading or changing them. In order:
+// only one reading or changing them. Only drafts the release App created count;
+// any other draft is left alone. In order:
 //  1. A draft whose tag does not exist is a staging that never reached its
 //     tag. It claimed nothing, so it is deleted.
 //  2. A draft whose tag exists is a release that was tagged but not finished.
-//     Everything it publishes is already built, checked and in the draft, so
-//     it is finished first, from the draft: its plan and notes to --out, its
-//     npm tarballs to --staged.
+//     Everything it publishes was built, checked and staged before the tag, so
+//     it is finished first. The draft is not trusted: anyone with push access
+//     can edit one. The tag's record (record.mjs) gives the commit, the tags
+//     and the image digest, and every tarball taken from the draft has to
+//     match the integrity the record holds. Its plan and notes go to --out (for
+//     the notes and PR comments only), its tarballs to --staged.
 //  3. Otherwise the candidate is the newest commit on main since the newest
 //     release tag that carries every gate mark (statuses.mjs) from the CI
 //     evidence App, and it is planned (next-release.mjs). Its notes count from
@@ -26,13 +30,19 @@
 //     and abandoned are in them.
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
-// `sha`, `primary`, `publisher_version`, `dist_tag`, `docker_tags`, `latest`,
-// and for a resume `digest`, the staged image.
+// `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`, `docker_tags`,
+// `latest`, and for a resume `digest` (the staged image) and `draft_id`.
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  downloadAssets,
+  INTERNAL_FILES,
+  listReleases,
+  RELEASE_BOT,
+} from "./draft.mjs";
 import { lastRelease } from "./git.mjs";
 import { repo, request } from "./github.mjs";
 import {
@@ -42,25 +52,23 @@ import {
   writePlan,
 } from "./next-release.mjs";
 import { LINES } from "./paths.mjs";
+import { checkTarballs, verifyRecord } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
-/** The staged image's digest, as a file in the draft. */
-export const IMAGE_FILE = "image.txt";
-
-/** The files a draft holds for the run that publishes it, and not for users. */
-export const INTERNAL_FILES = ["plan.json", "notes.md", IMAGE_FILE];
-
 /**
  * What the last run left: `resume`, the draft to finish (the one created
  * first, when there are several), and `stale`, the drafts to delete. Only
- * drafts named for a release tag count; `tagExists` says whether a git tag
- * exists.
+ * the release App's drafts named for a release tag count; `tagExists` says
+ * whether a git tag exists.
  */
 export function reconcile(releases, tagExists) {
   const drafts = releases.filter(
-    (r) => r.draft && LINES.some((line) => r.tag.startsWith(line.tagPrefix)),
+    (r) =>
+      r.draft &&
+      r.author === RELEASE_BOT &&
+      LINES.some((line) => r.tag.startsWith(line.tagPrefix)),
   );
   const stale = drafts.filter((r) => !tagExists(r.tag));
   const resumable = drafts
@@ -78,6 +86,15 @@ export async function newestPassing(shas, marksOf, gates = GATES) {
     if (passed(await marksOf(sha), gates)) return sha;
   }
   return null;
+}
+
+/** A plan's shape for destinations(), from a release's tags alone. */
+export function releasesOfTags(tags) {
+  const releases = tags.map((tag) => {
+    const line = LINES.find((l) => tag.startsWith(l.tagPrefix));
+    return { line: line.id, version: tag.slice(line.tagPrefix.length) };
+  });
+  return { releases, primary: releases[0] ?? null };
 }
 
 /** Where a release goes: npm dist-tag, Docker tags, GitHub's latest flag. */
@@ -105,23 +122,6 @@ function option(name) {
 
 const RELEASE_TOKEN = process.env.RELEASE_TOKEN;
 
-/** Every GitHub Release, drafts included. */
-async function listReleases() {
-  const releases = [];
-  for (let page = 1; ; page++) {
-    const batch = await request(
-      "GET",
-      `/repos/${repo()}/releases?per_page=100&page=${page}`,
-      undefined,
-      { token: RELEASE_TOKEN },
-    );
-    for (const r of batch) {
-      releases.push({ id: r.id, tag: r.tag_name, draft: r.draft });
-    }
-    if (batch.length < 100) return releases;
-  }
-}
-
 function output(values) {
   const lines = Object.entries(values).map(([k, v]) => `${k}=${v}`);
   console.log(lines.join("\n"));
@@ -136,7 +136,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const staged = option("staged");
   const head = git("rev-parse", "origin/main");
 
-  const releases = await listReleases();
+  const releases = await listReleases({ token: RELEASE_TOKEN });
   const tags = new Set(git("tag", "--list").split("\n").filter(Boolean));
   const { resume, stale } = reconcile(releases, (tag) => tags.has(tag));
 
@@ -154,33 +154,42 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
   if (resume) {
     console.error(`${resume.tag} was tagged but not finished; finishing it`);
-    const download = (dir, ...patterns) =>
-      execFileSync(
-        "gh",
-        [
-          "release",
-          "download",
-          resume.tag,
-          "--dir",
-          dir,
-          "--clobber",
-          ...patterns.flatMap((p) => ["--pattern", p]),
-        ],
-        {
-          stdio: ["ignore", 2, 2],
-          env: { ...process.env, GH_TOKEN: RELEASE_TOKEN },
-        },
+    const { record, problems } = verifyRecord(resume.tag, head);
+    const files = record
+      ? await downloadAssets(
+          resume.id,
+          (name) =>
+            INTERNAL_FILES.includes(name) ||
+            record.tarballs.some((t) => t.file === name),
+          { token: RELEASE_TOKEN },
+        )
+      : new Map();
+    if (record) problems.push(...checkTarballs(record, files));
+    if (problems.length) {
+      for (const problem of problems) {
+        console.error(`::error title=Release record::${problem}`);
+      }
+      console.error(
+        `${resume.tag} cannot be finished from its draft. If it should not be, run the Release workflow's abandon task with this tag.`,
       );
-    download(out, ...INTERNAL_FILES);
-    download(staged, "*.tgz");
-    const plan = JSON.parse(readFileSync(path.join(out, "plan.json"), "utf8"));
-    const image = path.join(out, IMAGE_FILE);
+      process.exit(1);
+    }
+    mkdirSync(out, { recursive: true });
+    mkdirSync(staged, { recursive: true });
+    for (const [name, bytes] of files) {
+      writeFileSync(
+        path.join(INTERNAL_FILES.includes(name) ? out : staged, name),
+        bytes,
+      );
+    }
     output({
       action: "resume",
-      sha: plan.sha,
-      primary: plan.primary.tag,
-      digest: existsSync(image) ? readFileSync(image, "utf8").trim() : "",
-      ...destinations(plan),
+      sha: record.sha,
+      primary: resume.tag,
+      tags: record.tags.join(","),
+      digest: record.digest,
+      draft_id: resume.id,
+      ...destinations(releasesOfTags(record.tags)),
     });
   } else {
     const finished = new Set(
@@ -223,7 +232,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         action: "release",
         sha: plan.sha,
         primary: plan.primary.tag,
+        tags: plan.releases.map((r) => r.tag).join(","),
         digest: "",
+        draft_id: "",
         ...destinations(plan),
       });
     } else {

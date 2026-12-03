@@ -7,8 +7,10 @@
 #   scripts/release/verify-image.sh <image>@<digest>
 #
 # The identity is docker-image.yml, the reusable workflow that signs (Fulcio
-# puts its job_workflow_ref in the certificate), at any ref; the identity found
-# is printed. Docker Hub does not always serve a just-pushed signature at once
+# puts its job_workflow_ref in the certificate), run from main, the only branch
+# whose runs can push the image; the identity found is printed. The caller
+# names the exact digest it means: a signature proves who built it, not which
+# release it belongs to. Docker Hub does not always serve a just-pushed signature at once
 # (two releases failed with "no signatures found" seconds after the push and
 # passed on a re-run), so that one error is retried with backoff, 6 attempts
 # over about 2.5 minutes. Any other error, an identity or issuer mismatch
@@ -22,7 +24,7 @@ attempts=6
 delay=5
 for attempt in $(seq 1 "$attempts"); do
   if verified=$(cosign verify "$IMAGE" \
-    --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/docker-image\.yml@" \
+    --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/docker-image.yml@refs/heads/main" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     2>"$errfile"); then
     status=0

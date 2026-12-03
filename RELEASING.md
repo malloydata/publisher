@@ -250,10 +250,12 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    version written in, checks the packages (the scaffolder's smoke test among them) and packs them
    into the tarballs npm will get. It builds the multi-arch Docker image, pushes it under a
    `stage-<version>` tag only, and signs and verifies it with cosign. Then it puts the tarballs, the
-   image's digest, the plan and the notes into a draft GitHub Release. Anything that can fail because
+   plan and the notes into a draft GitHub Release. Anything that can fail because
    of the commit fails here.
 5. **It tags the commit** (`v0.19.4`, and `@malloy-publisher/skills@0.2.3` for an independent
-   package that changed). This is the release's point of no return: the tag claims the version.
+   package that changed). This is the release's point of no return: the tag claims the version. Each
+   tag is annotated with the release's record: the commit, each staged tarball's integrity hash and
+   the signed image's digest.
 6. **It publishes only what was staged.** The tarballs go to npm with trusted publishing and
    provenance, the version and floating tags are pointed at the signed image digest, and the draft
    becomes the GitHub Release. It adds `Released in v0.19.4` to the release-status comment on every
@@ -270,7 +272,10 @@ workflows on `main` can use that App, and it can do nothing else.
 staging (step 4) made nothing public; the next run deletes its draft and stages afresh, from the
 newest passing commit. A run that fails after tagging left a draft that holds everything already
 built and checked, and marks the commit `publisher/release` failed. The next release run finishes
-that release from its draft before anything new, and the steps it repeats skip what already
+that release from its draft before anything new. It trusts the draft only as far as the tag's
+record: anyone with push access can edit a draft, so every tarball has to match its recorded hash,
+the image is the recorded digest, and the commit has to be the tag's, on `main`, with its gates
+passed. The steps it repeats skip what already
 exists: a version npm already has with the same contents (by its integrity hash), a tag already on
 the signed digest, a release already published. **Re-run failed jobs** finishes it sooner. Never cut
 a new version to work around a failure.
@@ -278,6 +283,15 @@ a new version to work around a failure.
 **One release runs at a time.** A release run that starts while another is going waits for it, then
 finds what the first one left. The run that plans is the only one reading or changing the drafts and
 tags.
+
+**Provenance names the release run.** npm's provenance for a release's packages names the release
+workflow run that published them, and so the commit that run started on, which is `main`'s head at
+the time; the tag names the commit the packages were built from. Images are signed by
+`docker-image.yml` run from `main`.
+
+**Staging leaves tags on Docker Hub.** A release's image is pushed under `stage-<version>` before it
+is signed, and canaries under one rolling `stage-canary` tag. They are never pulled by anything; only
+a signed digest gets a version, `latest`, `0.N` or `canary` tag.
 
 **Names only move forward.** npm's `latest`, the Docker `latest` and `0.N` tags and GitHub's latest
 release are moved only to a version newer than every other tag, so a run re-run after a newer

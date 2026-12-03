@@ -6,15 +6,20 @@
 // rewritten on every push to main and after every release. A `hold-release`
 // label on it holds the release.
 //
-//   node scripts/release/preview.mjs update --plan <plan.json> --notes <notes.md>
+//   node scripts/release/preview.mjs update --plan <plan.json> --notes <notes.md> --creator <login>
 //   node scripts/release/preview.mjs held      prints held=true or held=false
 //
 // It is an issue rather than a PR because nothing about it merges: a release is
 // a tag on a commit already on main. The workflow's GITHUB_TOKEN writes it.
 
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { lastRelease } from "./git.mjs";
 import { hasToken, repo, request } from "./github.mjs";
+import { LINES } from "./paths.mjs";
+import { newestPassing } from "./release-candidate.mjs";
+import { latestByContext, readStatuses } from "./statuses.mjs";
 
 export const LABEL = "release-preview";
 export const HOLD = "hold-release";
@@ -23,14 +28,29 @@ const TITLE = "Next release";
 // GitHub refuses an issue body over 65,536 characters.
 const LIMIT = 60_000;
 
-/** The issue body for a plan. */
-export function previewBody(plan, notes) {
+/**
+ * The line saying how far the gates have reached: the plan is of main's head,
+ * and a release takes the newest commit that passed them, `gated` (null when
+ * none has since the last release).
+ */
+export function gatedLine(plan, gated) {
+  if (gated === plan.sha) {
+    return "Every change below has passed the release gates.";
+  }
+  if (!gated) {
+    return "No commit since the last release has passed the release gates yet; the changes below wait for a gate run.";
+  }
+  return `The newest commit that has passed the release gates is ${gated.slice(0, 7)}: a release now would ship up to it, and changes merged after it wait for a gate run.`;
+}
+
+/** The issue body for a plan of main's head; `gated` as for gatedLine(). */
+export function previewBody(plan, notes, gated = plan.sha) {
   const sha = plan.sha.slice(0, 7);
   const lead = [
     MARKER,
     `What the next release publishes, as of \`main\` at ${sha}. This issue is rewritten on every push to main.`,
     "",
-    `Each release run tags the newest commit that passed macOS, Windows and the main-thread check. Add the \`${HOLD}\` label to this issue to hold releases; remove the label to let the next run release.`,
+    `Each release run tags the newest commit that passed macOS, Windows and the main-thread check. ${gatedLine(plan, gated)} Add the \`${HOLD}\` label to this issue to hold releases; remove the label to let the next run release.`,
     "",
   ];
   if (!plan.releases.length) {
@@ -98,7 +118,31 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`held=${held}`);
   } else if (command === "update") {
     const plan = JSON.parse(readFileSync(option("plan"), "utf8"));
-    const body = previewBody(plan, readFileSync(option("notes"), "utf8"));
+    const publisher = LINES.find((line) => line.id === "publisher");
+    const newest = lastRelease(publisher, { ref: plan.sha });
+    const shas = newest
+      ? execFileSync(
+          "git",
+          [
+            "rev-list",
+            "--first-parent",
+            "--max-count=200",
+            `${newest.base}..${plan.sha}`,
+          ],
+          { encoding: "utf8" },
+        )
+          .split("\n")
+          .filter(Boolean)
+      : [];
+    const creator = option("creator");
+    const gated = await newestPassing(shas, async (sha) =>
+      latestByContext(await readStatuses(sha), creator),
+    );
+    const body = previewBody(
+      plan,
+      readFileSync(option("notes"), "utf8"),
+      gated,
+    );
     const issue = await findIssue();
     if (issue) {
       await request("PATCH", `/repos/${repo()}/issues/${issue.number}`, {
