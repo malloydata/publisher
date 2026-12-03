@@ -6185,11 +6185,39 @@ components:
         `incremental`) is the base generation's table plus one DuckLake
         snapshot holding the delta: its table name is the base's
         `<address>__g<base.generation>`, it takes the next generation
-        number. Its starting state is the base generation's manifest entry,
-        echoed whole in `base.entry` (its snapshot and watermark), as a host
-        echoes `ledger`; a chained extract's is each upstream generation's
-        entry, echoed whole in `upstreams`, unless that upstream is built in
-        the same run, whose new generation the build reads instead.
+        number. The host passes the base generation's manifest entry in
+        `base.entry`, and a chained extract's upstream generations' entries in
+        `upstreams`, each as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out); an upstream built in the same run is
+        read at its new generation instead. These carry a snapshot and a
+        generation the build must read, which `referenceManifest` (v0) and
+        `upstreamTables` (v1) cannot hold, so they are a second way to pass
+        upstreams, for extracts only.
+
+
+        An incremental build always extends the table's head: DuckLake
+        commits land on a table's current head, so inside the commit's
+        transaction the build checks that the base table's latest snapshot
+        equals `base.entry.extract.snapshot` (for a full base, the snapshot
+        that created the table), and otherwise fails, reported in
+        `failures`; the host then reseeds with a full generation. So the next
+        build after a rollback to an older generation is a full reseed, and
+        of two incremental builds on one base only the first commits. The
+        delta starts from a high-water mark Publisher derives from the data,
+        `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
+        never from the echoed `watermark`, which is informational.
+
+
+        Each echoed entry is checked. A `400` answers: `base.entry` whose
+        `extract.generation` is not `base.generation`, whose `extract.address`
+        or `extract.target` is not this version's plan's, whose table name
+        does not follow the name rule for that generation and its `base`, or
+        whose destination is not the one over the target's catalog; and an
+        `upstreams` entry whose `extract.target` is not one this extract
+        reads, whose `extract.address` is not that upstream's plan address in
+        this version, or whose name or destination breaks the same rules. A
+        `failures` entry answers what only the catalog can tell: a
+        `base.entry` snapshot that does not exist on that table, and a head
+        that is not that snapshot.
       required: [generation]
       properties:
         generation:
@@ -6222,16 +6250,16 @@ components:
             entry:
               $ref: "#/components/schemas/ManifestEntry"
               description: >-
-                The base generation's manifest entry, as the build that wrote
-                it reported it, echoed whole: the build reads the snapshot it
-                extends and the watermark its delta starts from. Its
-                `extract.generation` must equal `generation` (400 otherwise).
+                The base generation's manifest entry, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out): the
+                build reads the snapshot it extends, which must be the table's
+                head. Checked as the instruction's description says.
         upstreams:
           type: array
           description: >-
             For a chained extract: the manifest entry of each upstream
-            generation it reads, echoed whole, which the build reads at that
-            generation (and snapshot). An upstream built in the same run is
+            generation it reads, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out), which the build reads at
+            that generation (and snapshot). Checked as the instruction's
+            description says. An upstream built in the same run is
             read at the generation just written and needs no entry here. The
             build records each in its own entry's `extract.upstreams`.
           items:
@@ -6346,9 +6374,10 @@ components:
           type: string
           description: >-
             For an extract declared `refresh="incremental"`: the high-water
-            mark of its watermark column this generation reached, which the
-            next delta reads from (less `lookback=`). Publisher's own rendering:
-            a host echoes it unchanged and never parses it.
+            mark of its watermark column this generation reached.
+            Informational: the next delta starts from `max(<watermark column>)`
+            read at the base snapshot, never from this. Publisher's own
+            rendering: a host echoes it unchanged and never parses it.
         upstreams:
           type: array
           description: >-

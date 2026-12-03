@@ -305,8 +305,16 @@ table's (the dialect rules, the merge key, a list watermark only on co-extracted
   (`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since
   `<table> AT (…) AS a` does not parse. So each generation stays immutable
   and the bind atomic; binding an older generation rolls back.
-- The delta is the rows at or past the previous generation's `watermark`, less `lookback=`, on every
-  origin; a chained extract's delta is its upstream's change between the snapshots it read.
+- An incremental build always extends the table's head. DuckLake commits land on a table's current
+  head, so inside the commit's transaction the build checks that the base table's latest snapshot
+  equals `base.entry.extract.snapshot` (for a full base, the snapshot that created the table), and
+  otherwise fails in `failures`, after which the host reseeds with a full generation. So the next
+  build after a rollback is a full reseed, and of two incremental builds on one base only the first
+  commits.
+- The delta is the rows at or past a high-water mark Publisher derives from the data,
+  `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, less `lookback=`, on every
+  origin; the echoed `watermark` is informational and never read. A chained extract's delta is its
+  upstream's change between the snapshots it read.
 
 The manifest entry carries `extract.snapshot` (required on an incremental generation, absent on a
 full one), `extract.watermark`, and, for a chained extract, `extract.upstreams` (each upstream's
@@ -315,11 +323,22 @@ the oldest of its upstreams'). `/status` and the path report show `snapshot` bes
 `auto` mode reads its manifest store's snapshots as well as the table listing, since an incremental
 generation adds no table. Write-once holds per generation, as above.
 
-**Starting state.** A build reads where it starts from manifest entries the host echoes whole, as it
-echoes `ledger`: an incremental build's instruction carries the base generation's entry in
-`extract.base.entry` (the snapshot it extends, the watermark its delta starts from), and a chained
-build's carries each upstream generation's entry in `extract.upstreams`, unless that upstream is
-built in the same run, whose new generation it reads instead.
+**Starting state.** A build reads where it starts from manifest entries the host passes back as the
+build that wrote them reported them (v0 the whole entry; v1 the external-manifest form, read-only
+fields left out): an incremental build's instruction carries the base generation's entry in
+`extract.base.entry` (the snapshot it extends), and a chained build's carries each upstream
+generation's entry in `extract.upstreams`, unless that upstream is built in the same run, whose new
+generation it reads instead. They carry a snapshot and a generation, which `referenceManifest` (v0)
+and `upstreamTables` (v1) cannot hold, so they are a second way to pass upstreams, for extracts
+only.
+
+Each is checked. A 400 answers a `base.entry` whose `extract.generation` is not `base.generation`,
+whose `extract.address` or `extract.target` is not this version's plan's, whose table name does not
+follow the name rule for that generation and its `base`, or whose destination is not the one over
+the target's catalog; and an `upstreams` entry whose `extract.target` is not one this extract reads,
+whose `extract.address` is not that upstream's plan address in this version, or whose name or
+destination breaks the same rules. A `failures` entry answers what only the catalog can tell: a
+`base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.
 
 ### Manifest entries
 
@@ -339,7 +358,7 @@ version's included, as it does `ledger`.
 | `extract.generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
 | `extract.snapshot` | with an incremental generation | the DuckLake snapshot holding it ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly when `extract.snapshot` is present | the generation it extends, whose table it shares |
-| `extract.watermark` | | the high-water mark an incremental extract reached: Publisher's own rendering, echoed unchanged and never parsed by a host |
+| `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta derives its own from the data): Publisher's own rendering, echoed unchanged and never parsed by a host |
 | `extract.upstreams` | with a chained extract | each upstream generation read |
 
 The entry carries no freshness values (Publisher enforces only the declaration's
@@ -568,8 +587,8 @@ item is owed by the PR or step named.
   - scanning views and query-shaped sources as targets; `extract-not-query` for a table-shaped
     source; `extract-refined` for model-level refinements and nests that do not hold against the
     copy; chained reads of the package's own extracts; no `extract-query-referenced`;
-  - the DuckDB file rule (a package-relative path, by content hash; a URL, by ETag; refusing a path
-    outside the package), the `publisher` proxy's identity from its remote, and a `.sql()` origin's
+  - the DuckDB file rule (a package-relative path, by content hash; refusing a path outside the
+    package), the `publisher` proxy's identity from its remote, and a `.sql()` origin's
     identity (its SQL text and its connection's), with `extract-raw-sql` no longer refusing `.sql()`
     on an origin in an extract's reads;
   - the origin-state rule: only the four origin-state codes, on an extract with a generation bound
@@ -601,7 +620,12 @@ item is owed by the PR or step named.
   from `extract-table-unqualified`.
 - **phase 3 (extract builds).** DuckLake time travel is verified on the pinned engine (DuckDB
   v1.5.5, ducklake `d8a1881e`). Still owed: reading the starting state from echoed entries
-  (`extract.base.entry`, `extract.upstreams`) and writing `extract.base` on an incremental entry;
+  (`extract.base.entry`, `extract.upstreams`, v1's in the external-manifest form) with their 400
+  checks (generation, address, target, name, destination; an upstream's target and plan address)
+  and their `failures` checks (the snapshot exists on the table); the head-equality check inside the
+  commit's transaction, a failed one reseeding with a full generation; the delta's high-water mark
+  derived as `max(<watermark column>)` at the base snapshot, the echoed `watermark` informational;
+  and writing `extract.base` on an incremental entry;
   incremental extracts from the start: `extract.mode` and
   `extract.base`, snapshot generations bound `AT (VERSION => …)`, the delta on every origin,
   `snapshot`, `watermark` and `upstreams` on the manifest entry, `snapshot` on `/status` and the

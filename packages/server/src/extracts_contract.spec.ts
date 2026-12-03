@@ -1126,6 +1126,47 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("an incremental or chained build's echoed starting state is checked", () => {
+      for (const schemas of [v0, v1]) {
+         const text = flat(schemas.ExtractInstruction.description);
+         for (const phrase of [
+            "(v0 the whole entry; v1 the external-manifest form, read-only fields left out)",
+            "so they are a second way to pass upstreams, for extracts only",
+            "An incremental build always extends the table's head",
+            "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (for a full base, the snapshot that created the table)",
+            "So the next build after a rollback to an older generation is a full reseed, and of two incremental builds on one base only the first commits.",
+            "`max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, never from the echoed `watermark`, which is informational",
+            "A `400` answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
+            "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
+            "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
+         ]) {
+            expect(text).toContain(phrase);
+         }
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain("Informational");
+         expect(JSON.stringify(schemas.ExtractInstruction)).not.toContain(
+            "echoed whole",
+         );
+      }
+      const d = flat(docs);
+      expect(d).toContain(
+         "An incremental build always extends the table's head.",
+      );
+      expect(d).toContain(
+         "the echoed `watermark` is informational and never read",
+      );
+      expect(d).toContain(
+         "with their 400 checks (generation, address, target, name, destination; an upstream's target and plan address)",
+      );
+      expect(d).toContain(
+         "the head-equality check inside the commit's transaction",
+      );
+      expect(d).not.toContain("a URL, by ETag");
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
