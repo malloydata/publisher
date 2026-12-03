@@ -68,10 +68,11 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
-import * as path from "path";
+import { promises as fsp } from "fs";
+import * as nodePath from "path";
 import { pathToFileURL } from "url";
 import { logger } from "../../logger";
-import { readPackageURL } from "../../utils";
+import { listPackageTree, readPackageURL } from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
@@ -144,6 +145,18 @@ export class ExtractDeclarationError extends BadRequestError {
       );
    }
 }
+
+/**
+ * The findings that come from the origin's state, not the author's text:
+ * on an extract with a generation bound, each leaves it serving that
+ * generation, with a package warning (docs/extracts.md, `/status`).
+ */
+const ORIGIN_STATE_CODES: ReadonlySet<string> = new Set([
+   "extract-origin-unreachable",
+   "extract-type-unmapped",
+   "extract-numeric-unconstrained",
+   "extract-collation-unacknowledged",
+]);
 
 /** A refusal of one extract at load: its finding's code, message and, when known, why. */
 interface ExtractRefusal {
@@ -242,11 +255,22 @@ function partsRequired(type: string | undefined): {
             prefixes: ["<project>", "<dataset>"],
          };
       case "snowflake":
+      // SQL Server's `dbo` is never assumed.
+      case "sqlserver":
          return {
             parts: 3,
             part: "database and schema",
             prefixes: ["<database>", "<schema>"],
          };
+      case "trino":
+      case "databricks":
+         return {
+            parts: 3,
+            part: "catalog and schema",
+            prefixes: ["<catalog>", "<schema>"],
+         };
+      case "mysql":
+         return { parts: 2, part: "database", prefixes: ["<database>"] };
       default:
          return { parts: 2, part: "schema", prefixes: ["<schema>"] };
    }
@@ -263,22 +287,36 @@ function unqualifiedRead(
    connection: string,
    path: string | undefined,
    type: string | undefined,
-): string | undefined {
-   // A file names itself only in full: a URL, or an absolute path. A relative
-   // one resolves through the session's working directory and search path,
-   // which an extract's name does not cover.
+   packageRoot: string,
+): ExtractRefusal | { file: string } | undefined {
+   // A file read by URL is named by its URL, which the address hashes with
+   // the query's text; the ETag a build reads is its provenance, never its
+   // name, so a load needs no network request.
    if (path !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
       return undefined;
    }
-   if (path !== undefined && /^(?:\/|[A-Za-z]:[\\/])/.test(path)) {
-      return undefined;
+   const outside = (): ExtractRefusal => ({
+      code: "extract-file-outside-package",
+      message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
+   });
+   // An absolute local path is the server's, never the package's: the same
+   // path can hold other data on another server, or tomorrow.
+   if (path !== undefined && /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)) {
+      return outside();
    }
    if (
       path !== undefined &&
-      (/[/\\*]/.test(path) ||
+      (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
    ) {
-      return `${queryName} reads ${path} on ${connection} without naming its absolute path: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<absolute path or URL of ${path}>')`;
+      // A file inside the package is named by its package-relative path
+      // and its content (packageFilesIdentity).
+      const resolved = nodePath.resolve(packageRoot, path);
+      const relative = nodePath.relative(packageRoot, resolved);
+      if (relative.startsWith("..") || nodePath.isAbsolute(relative)) {
+         return outside();
+      }
+      return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
    const named = path?.split(".") ?? [];
@@ -288,7 +326,52 @@ function unqualifiedRead(
       ...prefixes.slice(0, Math.max(0, parts - Math.max(1, named.length))),
       shown,
    ].join(".");
-   return `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`;
+   return {
+      code: "extract-table-unqualified",
+      message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** `pattern` (a package-relative path, `*`, `?` and `**` allowed) as a regular expression. */
+function globRe(pattern: string): RegExp {
+   let re = "";
+   for (let i = 0; i < pattern.length; i++) {
+      const c = pattern[i];
+      if (c === "*" && pattern[i + 1] === "*") {
+         re += ".*";
+         i++;
+         if (pattern[i + 1] === "/") i++;
+      } else if (c === "*") re += "[^/]*";
+      else if (c === "?") re += "[^/]";
+      else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+   }
+   return new RegExp(`^${re}$`);
+}
+
+/**
+ * The identity of the package files `relative` matches: each file's
+ * package-relative path, size and sha256, sorted. A file of a version is
+ * immutable, so the caller caches it per version.
+ */
+async function packageFilesIdentity(
+   root: string,
+   relative: string,
+): Promise<string> {
+   const pattern = globRe(relative);
+   const files = (await listPackageTree(root))
+      .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
+      .filter((f) => pattern.test(f))
+      .sort();
+   const out: [string, number, string][] = [];
+   for (const file of files) {
+      const bytes = await fsp.readFile(nodePath.join(root, file));
+      out.push([
+         file,
+         bytes.length,
+         createHash("sha256").update(bytes).digest("hex"),
+      ]);
+   }
+   return JSON.stringify(out);
 }
 
 /** A SQL string literal. */
@@ -580,6 +663,8 @@ export class ExtractBoundConnection implements Connection {
          manifestEntries: () => readonly ExtractManifestEntry[];
          /** Report what the describe noticed of a declaration's columns. */
          notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
+         /** Report an origin-state finding a declaration's bound generation outlasts, or none. */
+         outlasted: (d: ExtractDeclaration, finding?: ExtractRefusal) => void;
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -1016,11 +1101,25 @@ export class ExtractBoundConnection implements Connection {
          target: BoundTarget;
          named?: ServedGeneration;
          last?: ServedGeneration;
+         /** An origin-state finding a bound generation outlasts. */
+         outlasted?: ExtractRefusal;
       }[] = [];
       for (const target of targets) {
          const refusal =
             target.unaddressable ?? this.refusals.get(target.address);
-         if (refusal) {
+         // A finding from the origin's state, on an extract with a
+         // generation bound, leaves it serving that generation; any other
+         // refuses whatever is bound.
+         const outlasted =
+            refusal &&
+            !target.unaddressable &&
+            ORIGIN_STATE_CODES.has(refusal.code) &&
+            d &&
+            "table" in generationOf(entries, target, d.name)
+               ? refusal
+               : undefined;
+         if (refusal && !outlasted) {
+            this.args.outlasted(target.declaration, undefined);
             states.set(target.address, { state: "refused", refusal });
             continue;
          }
@@ -1041,6 +1140,7 @@ export class ExtractBoundConnection implements Connection {
             target,
             named: found,
             last: this.lastServed.get(target.address),
+            ...(outlasted ? { outlasted } : {}),
          });
       }
       if (wanted.length === 0) return states;
@@ -1053,7 +1153,16 @@ export class ExtractBoundConnection implements Connection {
       );
       const holds = (g: ServedGeneration | undefined) =>
          g !== undefined && facts.get(g.table)?.baseTable === true;
-      for (const { target, named, last } of wanted) {
+      for (const { target, named, last, outlasted } of wanted) {
+         if (outlasted && !holds(named)) {
+            // Only the generation the manifest binds outlasts the finding.
+            states.set(target.address, {
+               state: "refused",
+               refusal: outlasted,
+            });
+            continue;
+         }
+         this.args.outlasted(target.declaration, outlasted);
          if (holds(named)) {
             this.lastServed.set(target.address, named!);
             states.set(target.address, { state: "bound", served: named! });
@@ -1423,11 +1532,40 @@ export class ExtractBinder {
     */
    private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
 
+   /** Package files' identities, by their pattern: immutable within a version. */
+   private readonly fileIdentities = new Map<string, Promise<string>>();
+
+   private packageFiles(relative: string): Promise<string> {
+      let found = this.fileIdentities.get(relative);
+      if (!found) {
+         found = packageFilesIdentity(
+            nodePath.resolve(this.pkg.packagePath),
+            relative,
+         );
+         this.fileIdentities.set(relative, found);
+         // A failed read is not kept: the next compile reads again.
+         found.catch(() => this.fileIdentities.delete(relative));
+      }
+      return found;
+   }
+
    /** Each declaration's describe notices, by its file and line. */
    private readonly noticed = new Map<
       string,
       { declaration: ExtractDeclaration; notices: ExtractNotice[] }
    >();
+
+   /** Each declaration's origin-state finding its bound generation outlasts. */
+   private readonly outlastedBy = new Map<
+      string,
+      { declaration: ExtractDeclaration; finding: ExtractRefusal }
+   >();
+
+   private outlast(d: ExtractDeclaration, finding?: ExtractRefusal): void {
+      const key = `${d.modelPath}\u0000${d.at.line}`;
+      if (finding) this.outlastedBy.set(key, { declaration: d, finding });
+      else this.outlastedBy.delete(key);
+   }
 
    private notice(d: ExtractDeclaration, notices: ExtractNotice[]): void {
       const key = `${d.modelPath}\u0000${d.at.line}`;
@@ -1457,6 +1595,15 @@ export class ExtractBinder {
          subject: string;
          message: string;
       }[] = [];
+      for (const [key, { declaration: d, finding }] of this.outlastedBy) {
+         if (!served.has(key)) continue;
+         out.push({
+            code: finding.code,
+            modelPath: d.modelPath,
+            subject: d.queryName,
+            message: `${d.modelPath}:${d.at.line + 1}: [${finding.code}] ${finding.message}: its bound generation keeps serving, and its next build fails until this is fixed`,
+         });
+      }
       for (const [key, { declaration: d, notices }] of this.noticed) {
          if (!served.has(key)) continue;
          for (const n of notices) {
@@ -1671,6 +1818,8 @@ export class ExtractBinder {
       for (const d of declared) {
          const identities: Record<string, string> = {};
          const refusals: ExtractRefusal[] = [];
+         /** The package files its query reads, each by path and content. */
+         const files: string[] = [];
          const configs = new Map<
             string,
             { config?: ApiConnection } | undefined
@@ -1697,7 +1846,7 @@ export class ExtractBinder {
             if (found && "unsupported" in found) {
                refusals.push({
                   code: "extract-origin-unsupported",
-                  message: `${c} is a MotherDuck connection; an extract reads from Postgres or BigQuery`,
+                  message: `${c} is a MotherDuck connection, which an extract cannot read from`,
                   why: found.unsupported,
                });
                break;
@@ -1733,17 +1882,17 @@ export class ExtractBinder {
             }
             for (const read of d.tableReads ?? []) {
                if (read.connection !== c) continue;
-               const unqualified = unqualifiedRead(
+               const verdict = unqualifiedRead(
                   d.queryName,
                   c,
                   read.path,
                   config?.config?.type,
+                  nodePath.resolve(this.pkg.packagePath),
                );
-               if (unqualified) {
-                  refusals.push({
-                     code: "extract-table-unqualified",
-                     message: unqualified,
-                  });
+               if (verdict && "file" in verdict) {
+                  files.push(await this.packageFiles(verdict.file));
+               } else if (verdict) {
+                  refusals.push(verdict);
                }
             }
          }
@@ -1757,6 +1906,7 @@ export class ExtractBinder {
                     packageName: this.pkg.packageName,
                     declaration: d,
                     connectionIdentities: identities,
+                    files,
                  });
          targets.set(d.target.toLowerCase(), {
             declaration: d,
@@ -1803,6 +1953,7 @@ export class ExtractBinder {
          compile: (d) => this.compile(d, s),
          manifestEntries: () => this.manifestEntries(),
          notices: (d, notices) => this.notice(d, notices),
+         outlasted: (d, finding) => this.outlast(d, finding),
       });
       byKey.set(key, bound);
       // Addresses are computable from the model, so naming them leaks
@@ -1861,7 +2012,7 @@ export class ExtractBinder {
             overlay.get(modelPath) ??
             (await readPackageURL(
                this.pkg.packagePath,
-               pathToFileURL(path.join(this.pkg.packagePath, modelPath)),
+               pathToFileURL(nodePath.join(this.pkg.packagePath, modelPath)),
             ));
          for (const e of [...edits].sort((a, b) => b.start - a.start)) {
             text = text.slice(0, e.start) + e.text + text.slice(e.end);

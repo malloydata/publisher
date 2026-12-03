@@ -90,6 +90,7 @@ function writePackage(name: string, files: Record<string, string>): string {
    const dir = path.join(tmp, name);
    fs.mkdirSync(dir, { recursive: true });
    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.writeFileSync(path.join(dir, file), text);
    }
    return dir;
@@ -674,7 +675,7 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
       ).toEqual([{ id: 5 }]);
    });
 
-   it("refuses an extract whose column maps to no DuckDB type: its readers compile on a stand-in and fail EXTRACT_REFUSED, never reading a bound generation", async () => {
+   it("refuses an extract whose column maps to no DuckDB type: its readers compile on a stand-in and fail EXTRACT_REFUSED, until a generation is bound, which then keeps serving with a warning", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
       );
@@ -693,11 +694,10 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       expect(errors).toEqual({});
       expect(schemas.k.fields.map((f) => f.name)).toEqual(["id", "tags"]);
       const t = [...bound.addresses][0];
-      // Even a bound generation is not read: the extract was refused.
       await lakeSQL(
          `CREATE TABLE credible.extracts.${t}__g1 AS SELECT 1 AS id`,
       );
-      manifest.push(entryOf("credible.tagged", t, 1));
+      // With no generation bound, it is refused.
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${t}`),
       );
@@ -714,6 +714,47 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
          modelPath: "r.malloy",
          findingCode: "extract-type-unmapped",
       });
+      // A finding from the origin's state: a bound generation outlasts it,
+      // serving, with a package warning naming the finding.
+      await binder.adopt(await binder.scan());
+      manifest.push(entryOf("credible.tagged", t, 1));
+      expect(
+         (await bound.runSQL(`SELECT id FROM credible.extracts.${t}`)).rows,
+      ).toEqual([{ id: 1 }]);
+      expect(binder.noticeWarnings()).toEqual([
+         {
+            code: "extract-type-unmapped",
+            modelPath: "r.malloy",
+            subject: "tagged_extract",
+            message:
+               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly: its bound generation keeps serving, and its next build fails until this is fixed",
+         },
+      ]);
+   });
+
+   it("refuses whatever is bound for a finding from the author's text", async () => {
+      const binder = binderFor(
+         "texty",
+         writePackage("texty", {
+            "t.malloy": `#(extract) into="credible.texty"
+query: texty_extract is pg.table('src_orders') -> { select: id }
+`,
+         }),
+      );
+      const manifest = manifestOf(binder);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const t = [...bound.addresses][0];
+      await lakeSQL(
+         `CREATE TABLE credible.extracts.${t}__g1 AS SELECT 1 AS id`,
+      );
+      manifest.push(entryOf("credible.texty", t, 1));
+      expect(
+         errorReason(
+            await failureOf(
+               bound.runSQL(`SELECT * FROM credible.extracts.${t}`),
+            ),
+         ),
+      ).toBe("EXTRACT_REFUSED");
    });
 
    it("refuses an extract that reads a table by a bare name: its readers compile, and fail EXTRACT_REFUSED", async () => {
@@ -1148,6 +1189,9 @@ describe("the tables an extract may read, by dialect", () => {
          postgresConnection: { host: "h", databaseName: "d" },
          bigqueryConnection: { defaultProjectId: "p" },
          snowflakeConnection: { account: "a", database: "d" },
+         sqlserverConnection: { server: "s", database: "d" },
+         mysqlConnection: { host: "h", database: "d" },
+         trinoConnection: { server: "s", catalog: "c" },
          duckdbConnection: {},
       };
       // Answers no table: a binding that names its tables in full gets as
@@ -1200,26 +1244,60 @@ query: q_extract is src.table('${path}') -> { select: * }
       );
    });
 
-   it("refuses a relative file path, which resolves through the session's directory", async () => {
-      expect(await errorFor("duckdb", "data/orders.csv")).toContain(
-         "without naming its absolute path",
+   it("refuses a file outside the package: an absolute local path, or one that escapes the root", async () => {
+      for (const path of ["/data/orders.parquet", "../orders.csv", "~/x.csv"]) {
+         expect(await errorFor("duckdb", path)).toContain(
+            `extract-file-outside-package: q_extract reads the file ${path} on src, outside the package: an extract reads a file by a path inside the package or by a URL`,
+         );
+      }
+   });
+
+   it("names the other dialects' missing parts: SQL Server's database and schema, MySQL's database, Trino's catalog and schema", async () => {
+      expect(await errorFor("sqlserver", "dbo.orders")).toContain(
+         "without naming its database and schema",
       );
-      expect(await errorFor("duckdb", "orders.parquet")).toContain(
-         "without naming its absolute path",
+      expect(await errorFor("mysql", "orders")).toContain(
+         "without naming its database",
+      );
+      expect(await errorFor("trino", "s.orders")).toContain(
+         "src.table('<catalog>.s.orders')",
       );
    });
 
-   it("binds a table named in full, or a file by URL or absolute path", async () => {
+   it("names a package file by its path and content: an edit to the file moves the address", async () => {
+      const addressFor = async (rows: string) => {
+         const dir = writePackage(`files_${rows.length}`, {
+            "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+            "data/a.csv": rows,
+            "data/notes.txt": "never matched",
+         });
+         const binder = binderFor("files", dir);
+         return [
+            ...((await binder.lookup("credible")) as ExtractBoundConnection)
+               .addresses,
+         ][0];
+      };
+      const first = await addressFor("id\n1\n");
+      expect(first).toMatch(/^q__x[0-9a-f]{16}$/);
+      expect(await addressFor("id\n1\n")).toBe(first);
+      expect(await addressFor("id\n1\n2\n")).not.toBe(first);
+   });
+
+   it("binds a table named in full, or a file by URL or a path inside the package", async () => {
       for (const [type, path] of [
          ["postgres", "public.orders"],
          ["bigquery", "p.sales.orders"],
          ["snowflake", "D.S.ORDERS"],
          ["duckdb", "s3://bucket/orders.parquet"],
-         ["duckdb", "/data/orders.parquet"],
+         ["duckdb", "data/orders.parquet"],
       ]) {
          const error = await errorFor(type, path);
          expect([type, path, error ?? ""]).not.toEqual(
-            expect.arrayContaining([expect.stringContaining("unqualified")]),
+            expect.arrayContaining([
+               expect.stringMatching(/unqualified|outside-package/),
+            ]),
          );
       }
    });
@@ -1260,7 +1338,7 @@ query: q_extract is md_orders extend { join_one: b is bq.table('p.s.sales') on t
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
       expect(errors.t).toBe(
-         "credible.q: extract-origin-unsupported: md is a MotherDuck connection; an extract reads from Postgres or BigQuery (MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads)",
+         "credible.q: extract-origin-unsupported: md is a MotherDuck connection, which an extract cannot read from (MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads)",
       );
    });
 
