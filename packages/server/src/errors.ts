@@ -193,6 +193,7 @@ export type ErrorReason =
    | "INDEX_SOURCE_UNBUILT"
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
+   // 503 when it failed on a transient database error: retry the same call.
    | "MANIFEST_BIND_FAILED"
    // 400: nothing is at the manifest location a request named; nothing of
    // it was applied, as with MANIFEST_BIND_FAILED.
@@ -1962,6 +1963,11 @@ export class ManifestBindFailedError extends Error {
       cause: unknown,
       readonly applied: boolean,
       readonly problem?: "not_found" | "invalid",
+      /**
+       * It failed on a transient database error (`isTransientDatabaseError`):
+       * 503, since the same manifest may bind in a moment.
+       */
+      readonly transient: boolean = false,
    ) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       super(
@@ -2725,7 +2731,7 @@ export interface ErrorMapping<E> {
    /** The HTTP body also carries the compile problems. */
    problems?: (error: E) => HttpErrorAnswer["json"]["problems"];
    /** Response headers to send with the error (Retry-After on a 503). */
-   headers?: (error: E) => Record<string, string>;
+   headers?: (error: E) => Record<string, string> | undefined;
    mcp: McpAdvice<E>;
    mcpSetup?: McpSetupScope;
 }
@@ -3252,13 +3258,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             ? 400
             : error.problem === "invalid"
               ? 422
-              : 500,
+              : error.transient
+                ? 503
+                : 500,
       reason: (error) =>
          error.problem === "not_found"
             ? "MANIFEST_NOT_FOUND"
             : error.problem === "invalid"
               ? "MANIFEST_INVALID"
               : "MANIFEST_BIND_FAILED",
+      // A transient failure's 503 says when to send it again: the database
+      // retries back off from 2 s, so sooner only meets it still busy.
+      headers: (error) =>
+         error.transient ? { "Retry-After": "5" } : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },
