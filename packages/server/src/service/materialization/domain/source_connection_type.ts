@@ -41,6 +41,12 @@ export function storageBuildReadsConnectionType(type: string): boolean {
 export function unreadableSourceConnectionMessage(
    source: { name: string; connectionName: string },
    type: string | undefined,
+   /**
+    * Set when `type` is the type of the host connection a `publisher` proxy
+    * stands for (`CompiledBuildPlan.proxiedConnections`): the host would
+    * refuse the source too, for the same reason.
+    */
+   { proxied = false }: { proxied?: boolean } = {},
 ): string {
    // A `publisher` connection is a proxy to the host the package is
    // published to, with no credentials here: neither fix below applies on
@@ -55,13 +61,15 @@ export function unreadableSourceConnectionMessage(
          `this server. The source is answered live here.`
       );
    }
-   const what =
-      type === undefined
-         ? `is not one of the environment's connections (the package's own ` +
-           `DuckDB sandbox is not)`
-         : type === "ducklake"
-           ? `is a DuckLake catalog other than the destination's`
-           : `is a '${type}' connection`;
+   const what = proxied
+      ? `is a proxy to a '${type}' connection on the host, so the host ` +
+        `would refuse it too`
+      : type === undefined
+        ? `is not one of the environment's connections (the package's own ` +
+          `DuckDB sandbox is not)`
+        : type === "ducklake"
+          ? `is a DuckLake catalog other than the destination's`
+          : `is a '${type}' connection`;
    return (
       `Source '${source.name}' cannot be materialized into a storage ` +
       `destination: its connection '${source.connectionName}' ${what}, ` +
