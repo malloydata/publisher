@@ -39,7 +39,7 @@ const watchedSteps = new AsyncLocalStorage<WatchedStep>();
 
 /** What a killer's message says in place of DuckDB's text, which can quote a value or a server path. */
 const KILLER_WORDS =
-   "this statement crashed its DuckDB instance and its text is withheld";
+   "this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.";
 
 /** Mark `error` as the statement that killed its instance, and replace its message (and the copy in its stack) with fixed words that keep the `INTERNAL Error:` or `FATAL Error:` prefix every reader keys on. */
 export function markDuckDBKiller(error: Error): void {

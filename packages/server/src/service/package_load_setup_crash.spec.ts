@@ -173,7 +173,7 @@ describe("a package load against a connection whose setup crashes DuckDB", () =>
                environment: "sales",
                package: "orders",
                message: expect.stringContaining(
-                  "INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld",
+                  "INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.",
                ),
             }),
          ]);

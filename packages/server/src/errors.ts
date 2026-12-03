@@ -3043,7 +3043,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
-   // The message is fixed and names the error class only; a retry fails the same way and a restart reruns the same setup.
+   // The message is fixed and names the connection and the error class only; a retry fails the same way and a restart reruns the same setup.
    connection_setup_crashed: {
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",

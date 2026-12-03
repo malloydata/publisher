@@ -114,7 +114,7 @@ in-process:
 
 - The statement that crashed it answers `400` with `reason: CONNECTION_CRASHED_BY_QUERY`. The message names
   DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value; the log line carries the
-  class too. Resending it unchanged crashes the instance again, so do not retry it, here or on another replica. A
+  class too. Resending it unchanged crashes the instance again, so do not retry it, here or on another replica.
   A connection whose own setup crashed it answers `424` instead ([below](#a-connection-publisher-cannot-recover)).
   A raw SQL statement keeps its generalized `500`.
 - Every other statement in flight on that instance is interrupted, so a long query does not hold the
@@ -129,9 +129,8 @@ its locked instance, however Publisher finds it. A load whose own read crashed t
 error, and a reload refused this way keeps serving the models compiled before it. A crash during a schema read (a
 package load, a reload, or `compile_model` at `file` or `package` scope) answers that operation's own load or
 compile error with no `reason`; its message, and the `/status` `loadErrors` entry, name only DuckDB's error class
-(`INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld`) and no longer quote
-DuckDB's text. Each such reload reruns the read, so it can crash the instance again. `compile_model` at `file` scope, which
-compiles on the request thread, reports a refused lookup as a compile diagnostic instead of the `503`.
+(`INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld; do not resend it unchanged.`) and no longer quote
+DuckDB's text. Each such reload reruns the read, so it can crash the instance again.
 
 #### A connection Publisher cannot recover
 

@@ -10,12 +10,17 @@ import * as path from "path";
 import request from "supertest";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
 import { registerHealthEndpoints } from "../health";
+import { kill } from "../test_helpers/duckdb_fatal_fake";
 import { holdDownConnection } from "../test_helpers/held_down_connection";
 import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { storageDestinationRoot } from "./connection_config";
 import { buildEnvironmentMalloyConfig } from "./connection";
+import {
+   deadInstanceClosed,
+   type DuckDBActiveInstance,
+} from "./duckdb_hard_close";
 import {
    heldDownConnections,
    withDuckDBIsolationScope,
@@ -310,6 +315,35 @@ describe("/status unrecoverable", () => {
             duckdbConnection: { setupSQL: "SELECT 1" },
          },
       ]);
+      expect(await expectProbeFollowsList()).toEqual([
+         { environment: "sales", kind: "connection", name: "lake" },
+      ]);
+   });
+
+   it("lists a connection built by the environment's own factory, whose scope kind is its API connection type", async () => {
+      const environment = await environmentOf("sales");
+      const built = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "lake",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: "SELECT 1" },
+            },
+         ],
+         environment.getEnvironmentPath(),
+      );
+      environment.updateConnections(built);
+      const connection = (await built.malloyConfig.connections.lookupConnection(
+         "lake",
+      )) as DuckDBConnection;
+      await connection.runSQL("ATTACH ':memory:' AS x");
+      const dead = (
+         DuckDBConnection.activeDBs as Record<string, DuckDBActiveInstance>
+      )[(connection as unknown as { shareKey: string }).shareKey];
+      await kill(connection);
+      expect(await deadInstanceClosed(dead)).toBe("abandoned");
+
+      expect(heldDownConnections().map(({ kind }) => kind)).toEqual(["duckdb"]);
       expect(await expectProbeFollowsList()).toEqual([
          { environment: "sales", kind: "connection", name: "lake" },
       ]);
