@@ -326,6 +326,11 @@ interface ModelDoc {
    sets: number;
    // A setGivens made since the latest bind: a silent handler's page reports from then on.
    setAfterBind: boolean;
+   // Had its own givens.set handler when the latest bind came, so that bind's givens went to it and nothing was reported back.
+   silentAtBind: boolean;
+   // What the page last told its link, and whether it has told it anything since the latest bind: the host keeps a report from a link that does not take givens yet.
+   told: Json;
+   reported: boolean;
 }
 
 function reference(steps: readonly Step[]): Expectation {
@@ -383,18 +388,30 @@ function reference(steps: readonly Step[]): Expectation {
       if (binds) {
          doc.boundTo = host;
          doc.setAfterBind = false;
+         doc.silentAtBind = doc.silent;
          host.bindGivens = { ...host.held };
+         doc.told = { ...host.held };
+         doc.reported = false;
          const carried = Object.keys(host.held).length > 0;
          if (doc.silent) {
             // The handler takes a carried bind, and nothing is reported back; with none the page's own store is told.
             if (carried) doc.got = { ...host.held };
-            else if (doc.touched) host.held = { ...doc.store };
+            else if (doc.touched) {
+               host.held = { ...doc.store };
+               doc.told = { ...doc.store };
+               doc.reported = true;
+            }
          } else if (doc.registered) {
             doc.store = apply(doc.store, host.held);
             if (carried) doc.touched = true;
             host.held = { ...doc.store };
          } else {
             doc.seed = { ...doc.seed, ...host.held };
+            // No handler to take the bind's givens, so the page tells the host a store that differs from them.
+            if (doc.touched && canon(doc.store) !== canon(doc.told)) {
+               doc.told = { ...doc.store };
+               doc.reported = true;
+            }
          }
          if (time - host.proofAt >= PROOF_WAIT_MS) excuse("ii");
       }
@@ -435,7 +452,13 @@ function reference(steps: readonly Step[]): Expectation {
             break;
          case "page": {
             if (waiting.size > 0) excuse("iv");
-            reloadAtRest = !!doc && isBound() && doc.registered && !dirty;
+            // A silent handler keeps what it is given, so its store is what the host holds only if it reported it.
+            reloadAtRest =
+               !!doc &&
+               isBound() &&
+               doc.registered &&
+               !dirty &&
+               (!doc.silent || doc.reported);
             previousStore = doc ? doc.store : {};
             doc = {
                store: {},
@@ -450,6 +473,9 @@ function reference(steps: readonly Step[]): Expectation {
                released: !step.loading,
                sets: 0,
                setAfterBind: false,
+               silentAtBind: false,
+               told: {},
+               reported: false,
             };
             if (host) {
                host.live = false;
@@ -464,6 +490,10 @@ function reference(steps: readonly Step[]): Expectation {
             if (isBound()) doc!.setAfterBind = true;
             doc!.touched = true;
             doc!.store = apply(doc!.store, step.patch);
+            if (isBound() && canon(doc!.store) !== canon(doc!.told)) {
+               doc!.told = { ...doc!.store };
+               doc!.reported = true;
+            }
             if (isBound() && doc!.registered) host!.held = { ...doc!.store };
             dirty = true;
             break;
@@ -471,8 +501,8 @@ function reference(steps: readonly Step[]): Expectation {
             if (step.via === "silent") {
                doc!.registered = true;
                doc!.silent = true;
-               // Registered late, its handles promote the link's last report, the store it set, to what the host holds.
-               if (isBound() && doc!.touched) host!.held = { ...doc!.store };
+               // Registered late, its handles promote the link's last report, if it made one, to what the host holds.
+               if (isBound() && doc!.reported) host!.held = { ...doc!.store };
                // The handler is handed the whole seed, tombstones too.
                if (Object.keys(doc!.seed).length > 0) doc!.got = doc!.seed;
                doc!.seed = {};
@@ -590,7 +620,7 @@ function reference(steps: readonly Step[]): Expectation {
       touched: doc!.touched,
       silentGot: doc!.silent ? doc!.got : undefined,
       quiet:
-         doc!.silent &&
+         doc!.silentAtBind &&
          !doc!.setAfterBind &&
          Object.keys(host?.bindGivens ?? {}).length > 0,
    };
@@ -1163,6 +1193,38 @@ const SCENARIOS: Scenario[] = [
          s.bound,
       ],
       store: { year: 2024 },
+   },
+   {
+      id: "late-silent-handler-after-a-report",
+      name: "a page whose own givens.set handler registers after it reported its store at the bind does not report it again",
+      steps: [
+         s.mount("sync"),
+         s.send({ region: "EMEA" }),
+         s.page(),
+         s.set({ year: 2024 }),
+         s.bound,
+         s.register("silent"),
+         s.settle,
+      ],
+   },
+   {
+      id: "late-silent-handler-after-no-report",
+      name: "a page whose store equals what its bind carried never reported, so a late own givens.set handler promotes nothing: the host's later send stays held for the next bind",
+      steps: [
+         s.mount("sync"),
+         s.send({ region: "EMEA" }),
+         s.page(),
+         s.set({ region: "EMEA" }),
+         s.bound,
+         s.send({ tier: "gold" }),
+         s.settle,
+         s.register("silent"),
+         s.settle,
+         s.page(),
+         s.load,
+         s.register(),
+         s.bound,
+      ],
    },
    {
       id: "custom-handler-remount-after-set",

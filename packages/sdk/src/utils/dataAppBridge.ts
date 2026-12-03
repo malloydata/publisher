@@ -547,7 +547,12 @@ export function createDataAppBridge(
          }
       });
       if (!isRequest) {
-         results.forEach((r) => r.catch(() => {}));
+         // An event has no reply to carry the error, so it is reported here.
+         results.forEach((r) =>
+            r.catch((err) =>
+               console.error(`Publisher: a handler for '${m.type}' threw`, err),
+            ),
+         );
          return;
       }
       Promise.all(results).then(

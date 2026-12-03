@@ -1,7 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
+import {
+   afterEach,
+   beforeEach,
+   describe,
+   expect,
+   it,
+   jest,
+   spyOn,
+} from "bun:test";
 import {
    type BusHost,
    describeBusFixture,
@@ -520,6 +528,33 @@ describe("a port the host has closed", () => {
       );
       await settle();
       expect(seen).toEqual([{ givens: { a: 1 } }]);
+   });
+});
+
+describe("a handler that throws", () => {
+   it("is reported with console.error when the page sent an event, and the other handlers still run", async () => {
+      const spy = spyOn(console, "error").mockImplementation(() => {});
+      try {
+         const m = mount();
+         const seen: Json[] = [];
+         m.bridge.on("app.x", () => {
+            throw new Error("bad handler");
+         });
+         m.bridge.on("app.x", (p) => seen.push(plain(p)));
+         m.load();
+         m.proof();
+         await settle();
+         m.fromPage("p1", envelope("app.x", { payload: { n: 1 } }));
+         await settle();
+         expect(seen).toEqual([{ n: 1 }]);
+         expect(spy).toHaveBeenCalledTimes(1);
+         expect(String(spy.mock.calls[0][0])).toBe(
+            "Publisher: a handler for 'app.x' threw",
+         );
+         expect((spy.mock.calls[0][1] as Error).message).toBe("bad handler");
+      } finally {
+         spy.mockRestore();
+      }
    });
 });
 

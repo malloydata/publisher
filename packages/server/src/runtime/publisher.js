@@ -694,7 +694,7 @@
    }
    // At the first givens handler, synchronously: the seed goes through the handlers, whose setGivens reports a store that
    // differs from what the host was told (told.givens is not reset: no repeat), and then the host hears the handles. Report
-   // first, so a reload that cuts the link short leaves held as the host's own sends, not a report whose handles never came.
+   // first, so a reload that cuts the link short leaves held as the host's own sends, not the report from before the seed.
    function applySeed() {
       if (Object.keys(seed).length === 0) return;
       var patch = seed;
