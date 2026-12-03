@@ -37,7 +37,8 @@
     "malloy-reports",
     "malloy-review",
     "malloy-run-workflow",
-    "malloy-source-unreachable"
+    "malloy-source-unreachable",
+    "publisher-migrate"
   ],
   "supporting": [],
   "groups": {

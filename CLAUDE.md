@@ -19,9 +19,22 @@ Every server setting is one entry in the settings registry, `packages/server/src
 
 After adding or changing one:
 
-- Run `bun run generate-settings-reference` in `packages/server`. It rewrites the table in `docs/configuration.md` and `publisher.config.json.example`, and `reference.spec.ts` fails while either is stale.
+- Run `bun run generate-settings-reference` in `packages/server`. It rewrites the table in `docs/configuration.md`, `publisher.config.json.example`, and the settings tables of the `publisher-migrate` skill's checks (renamed, retired and environment-only settings). `reference.spec.ts` and `migrate_skill.spec.ts` fail while any is stale. Retiring a setting is a breaking change: see below.
 - Add a flag that takes a value to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`. A drift test fails otherwise.
 - Write a `RELEASE_NOTES.md` section when users will see the change.
 - A test harness or script that starts this tree's server sets the derived names. One that also starts an older build, such as an A/B baseline, keeps the old names, which every release still reads.
 
 The design, and which old name maps to which key, is Appendix C of [docs/publisher-v1.md](docs/publisher-v1.md#appendix-c-the-configuration-registry-and-mapping).
+
+## A breaking change users must migrate
+
+When a change makes users edit their files (settings, `publisher.config.json`, `publisher.json`, models, scripts that call the API), give it a check in the `publisher-migrate` skill (`skills/publisher-migrate/`), so `/publisher-migrate <version>` finds and fixes it in their directory.
+
+- **One file per check:** `skills/publisher-migrate/migrations/<id>.md`, named by topic, not release (`package-versioning`, not `0-18-8`). Copy an existing one: the opening table (`id`, `since`, `kind`, `applies to`), then **Detect** (exactly what to search for, and where), **Fix** (the exact rewrite, before and after; mark a step that needs the user's decision **needs you**), **Verify**, and **More** (links to the docs on GitHub, since an installed skill has no `docs/`).
+- **List it** in the Checks table of `skills/publisher-migrate/SKILL.md`, and name it in the change's row in `skills/publisher-migrate/releases.md`. Every release with a `(BREAKING)` section has a section there, with one row per breaking change; a change no check covers says where it shows instead.
+- **End the change's `(BREAKING)` section in `RELEASE_NOTES.md`** with ``To migrate: run `/publisher-migrate <id>`.``, or ``Not covered by `/publisher-migrate`.`` when nothing in a user's files changes.
+- **Write for the user running it.** Precise and short: what to search for, what to write, what it changes. No PR or issue numbers, no history, no design rationale. A check never calls a running server and reports a setting by name, never by value; keep both rules.
+- **A table built from code is generated, not typed.** Settings tables come from the registry through `generate-settings-reference`. If a new check needs one, add it to `MIGRATION_TABLES` in `packages/server/src/settings/reference.ts`.
+- **After any edit under `skills/`**, regenerate the MCP bundle as `skills/README.md` says.
+
+`packages/server/src/settings/migrate_skill.spec.ts` fails when a breaking release has no section in `releases.md`, when `SKILL.md`, `releases.md` or `RELEASE_NOTES.md` names a check with no file, when an `[Unreleased]` breaking section says neither line, or when a generated table is stale.

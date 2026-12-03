@@ -19,7 +19,24 @@ Both steps handle several sections, which matters because unrelated narratives a
 
 Give the heading a title — `## [Unreleased] — what changed`, with an em dash, a colon or a hyphen. The version is already the release's own title, so the marker is stripped and the title is what appears on the page; a bare `## [Unreleased]` has nothing to put there and fails CI on the PR that writes it.
 
+**Breaking sections say whether `/publisher-migrate` covers them.** Every `(BREAKING)` section ends with one line: ``To migrate: run `/publisher-migrate <id>`.`` when a check in [`skills/publisher-migrate`](skills/publisher-migrate/SKILL.md) migrates it, or ``Not covered by `/publisher-migrate`.`` when none does (nothing in a user's files changes, or no check is written yet). Adding a check is in `CLAUDE.md`. `packages/server/src/settings/migrate_skill.spec.ts` fails an `[Unreleased]` breaking section without one of the two lines, and a line naming a check that does not exist.
+
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
+
+## [Unreleased] — `/publisher-migrate`: check a deployment against every breaking change up to a target release
+
+**[skills] A new skill, `publisher-migrate`, migrates a deployment's configuration and packages to a newer release.** Run `/publisher-migrate <version>` in the directory that holds them. It reads the Publisher version the directory pins (a `package.json`, an `npx` command, an image tag), or asks; lists every breaking change between that version and `<version>`; and offers to migrate what its checks cover, one check at a time, changing nothing until you agree. It never calls a running server, and reports settings by name, never by value.
+
+Its checks, and the breaking changes they migrate:
+
+- `/publisher-migrate setting-names`: 0.15.0's deprecated setting names, renamed to the names derived from each key, with each value carried across the way the old name read it.
+- `/publisher-migrate preaggregate-to-rollup`: `#(preaggregate)` (0.15.0) and `#@ preaggregate` (0.18.7) rewritten as `#(rollup)`, and `namespace=` as `name=`.
+- `/publisher-migrate retired-settings`: the settings removed in 0.18.7 and 0.18.8, with what a deployment that set them to a non-default value must do first.
+- `/publisher-migrate package-versioning`: 0.18.8's semantic `version` in every `publisher.json`, and packages installed under a `<package>___<semver>` name.
+- `/publisher-migrate patch-location-to-publish`: 0.18.8's refusal of a package `PATCH` with a new `location`, rewritten as a publish.
+- `/publisher-migrate settings-to-config-file` (optional): settings held in the environment moved into `publisher.config.json`, secrets left in the environment as `${VAR}` references.
+
+Install it with `npx -y @malloy-publisher/skills@latest install`; Claude Code in a clone of this repository finds it through `.claude/skills/`.
 
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Rewrites the generated settings table in docs/configuration.md, and
- * publisher.config.json.example at the repo root, from the registry
+ * Rewrites the generated settings table in docs/configuration.md,
+ * publisher.config.json.example at the repo root, and the settings tables of
+ * the publisher-migrate skill's migration files, from the registry
  * (src/settings/registry). src/settings/reference.spec.ts fails until this has
  * been run after a registry change.
  */
@@ -12,8 +13,10 @@ import path from "path";
 import { fileURLToPath } from "url";
 import {
    exampleConfigText,
+   MIGRATION_TABLES,
    REFERENCE_END,
    REFERENCE_START,
+   withGeneratedBlock,
    withReferenceTable,
 } from "../src/settings/reference";
 
@@ -46,4 +49,23 @@ if (example !== undefined) {
    const now = exampleConfigText();
    if (was !== now) fs.writeFileSync(example, now);
    console.log(was === now ? `${example} is up to date` : `Updated ${example}`);
+}
+
+// The migration files, on a run that names no file (a test names its own).
+if (process.argv[2] === undefined) {
+   for (const migration of MIGRATION_TABLES) {
+      const file = path.join(repo, migration.file);
+      const was = fs.readFileSync(file, "utf8");
+      if (!was.includes(migration.start) || !was.includes(migration.end)) {
+         throw new Error(`${file} has no generated settings table to rewrite`);
+      }
+      const now = withGeneratedBlock(
+         was,
+         migration.start,
+         migration.end,
+         migration.table(),
+      );
+      if (was !== now) fs.writeFileSync(file, now);
+      console.log(was === now ? `${file} is up to date` : `Updated ${file}`);
+   }
 }

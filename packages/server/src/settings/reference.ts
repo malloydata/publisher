@@ -4,6 +4,7 @@
 import { CONFIGURATION_DOCS_URL } from "../constants";
 import { describeSource } from "./errors";
 import { REGISTRY, type RegisteredSetting, type SettingKey } from "./registry";
+import { RETIRED_SETTINGS } from "./registry/retired";
 import { namesOf, type Settings } from "./settings";
 import { BooleanType, IntegerType, ListType, NumberType } from "./types";
 
@@ -56,16 +57,204 @@ export function settingsReferenceTable(): string {
 
 /** `doc` with its generated settings table replaced by the registry's. */
 export function withReferenceTable(doc: string): string {
-   const start = doc.indexOf(REFERENCE_START);
-   const end = doc.indexOf(REFERENCE_END);
-   if (start < 0 || end < start) return doc;
-   return (
-      doc.slice(0, start + REFERENCE_START.length) +
-      "\n\n" +
-      settingsReferenceTable() +
-      "\n\n" +
-      doc.slice(end)
+   return withGeneratedBlock(
+      doc,
+      REFERENCE_START,
+      REFERENCE_END,
+      settingsReferenceTable(),
    );
+}
+
+/** `doc` with the text between `start` and `end` replaced by `table`. */
+export function withGeneratedBlock(
+   doc: string,
+   start: string,
+   end: string,
+   table: string,
+): string {
+   const from = doc.indexOf(start);
+   const to = doc.indexOf(end);
+   if (from < 0 || to < from) return doc;
+   return (
+      doc.slice(0, from + start.length) +
+      "\n\n" +
+      table +
+      "\n\n" +
+      doc.slice(to)
+   );
+}
+
+/**
+ * The tables the `publisher-migrate` skill's migration files carry, so the
+ * rewrites it offers are the registry's and cannot drift from it:
+ * reference.spec.ts fails until `bun run generate-settings-reference` has
+ * rewritten them after a registry change.
+ */
+export interface MigrationTable {
+   /** The skill file, relative to the repo root. */
+   file: string;
+   start: string;
+   end: string;
+   table: () => string;
+}
+
+const generatedMarker = (name: string): string =>
+   `<!-- settings-migration:${name}:start (generated from packages/server/src/settings/registry; run \`bun run generate-settings-reference\` in packages/server) -->`;
+
+export const MIGRATION_TABLES: readonly MigrationTable[] = [
+   {
+      file: "skills/publisher-migrate/migrations/setting-names.md",
+      start: generatedMarker("renamed"),
+      end: "<!-- settings-migration:renamed:end -->",
+      table: renamedSettingsTable,
+   },
+   {
+      file: "skills/publisher-migrate/migrations/retired-settings.md",
+      start: generatedMarker("retired"),
+      end: "<!-- settings-migration:retired:end -->",
+      table: retiredSettingsTable,
+   },
+   {
+      file: "skills/publisher-migrate/migrations/settings-to-config-file.md",
+      start: generatedMarker("environment-only"),
+      end: "<!-- settings-migration:environment-only:end -->",
+      table: environmentOnlySettingsTable,
+   },
+];
+
+/**
+ * Every setting still read under a deprecated name, with the names to use
+ * instead and how to carry the value across. A deprecated name can read its
+ * value differently from the new one (`aliases.today`), or say the opposite
+ * of the setting (`aliases.negated`), so a rename that copies the value as
+ * written can flip the setting.
+ */
+export function renamedSettingsTable(): string {
+   const rows = REGISTRY.flatMap((entry) => {
+      const names = namesOf(entry);
+      const old = [
+         ...names.env.filter(({ old }) => old).map(({ name }) => code(name)),
+         ...names.flags.filter(({ old }) => old).map(({ name }) => code(name)),
+         ...names.file
+            .filter(({ old }) => old)
+            .map(({ path }) => `${code(path)} (file)`),
+      ];
+      if (old.length === 0) return [];
+      const current = (list: Array<{ name: string; old: boolean }>) =>
+         list
+            .filter(({ old }) => !old)
+            .map(({ name }) => code(name))
+            .join(", ") || "none";
+      const file = names.file.find(({ old }) => !old);
+      return [
+         [
+            code(entry.key),
+            cell(old.join(", ")),
+            cell(current(names.env)),
+            cell(current(names.flags)),
+            cell(file ? code(file.path) : "none"),
+            cell(valueRule(entry)),
+         ].join(" | "),
+      ];
+   });
+   return [
+      "| Setting | Deprecated names | Variable | Flag | File key | Carrying the value across |",
+      "| --- | --- | --- | --- | --- | --- |",
+      ...rows.map((row) => `| ${row} |`),
+   ].join("\n");
+}
+
+/** How a deprecated name's value becomes the setting's, in words. */
+function valueRule(entry: RegisteredSetting): string {
+   const aliases = entry.aliases;
+   const today = aliases.today ?? {};
+   const parts: string[] = [];
+   const on =
+      today.reads === "exactly-true"
+         ? "exactly `true`"
+         : today.reads === "true-or-1"
+           ? "`true` or `1`"
+           : today.reads === "on-off"
+             ? "`on`"
+             : undefined;
+   if (aliases.negated) {
+      const negatedFlag = namesOf(entry).flags.find(
+         ({ name, old }) => !old && name.startsWith("--no-"),
+      );
+      parts.push(
+         `The deprecated names say the opposite of the setting: where the old variable was ${
+            on ?? "set to a true value"
+         }, write \`false\`, and otherwise \`true\`${
+            negatedFlag
+               ? `; the old flag becomes ${code(negatedFlag.name)}`
+               : ""
+         }.`,
+      );
+   } else if (today.reads === "on-off") {
+      parts.push("`on` is `true` and `off` is `false`.");
+   } else if (on !== undefined) {
+      parts.push(
+         `The old variable was on only for ${on}: write \`true\` there and \`false\` for any other value, since it read ${
+            today.reads === "exactly-true" ? "`1` and `yes`" : "`yes` and `on`"
+         } as off.`,
+      );
+   }
+   if (today.file === "truthy") {
+      parts.push(
+         'The old file key read any truthy value as on, the string `"false"` included: write a JSON `true` or `false`.',
+      );
+   }
+   if (today.invalid === "warn") {
+      parts.push(
+         "A value that does not parse fell back to the default with a warning; under the new name it fails startup, so check the value is valid.",
+      );
+   }
+   return parts.length > 0 ? parts.join(" ") : "Copy the value as it is.";
+}
+
+/** Every removed setting, under each name a deployment may still set. */
+export function retiredSettingsTable(): string {
+   const rows = RETIRED_SETTINGS.map((retired) =>
+      [
+         code(retired.key),
+         cell(retired.env.map(code).join(", ")),
+         cell(retired.flags.map(code).join(", ")),
+         code(retired.file),
+         cell(retired.now),
+      ].join(" | "),
+   );
+   return [
+      "| Removed setting | Variables | Flags | File key | What happens now |",
+      "| --- | --- | --- | --- | --- |",
+      ...rows.map((row) => `| ${row} |`),
+   ].join("\n");
+}
+
+/**
+ * The settings `publisher.config.json` cannot carry, or carries only as a
+ * `${VAR}` reference, so a move into the file leaves them where they are.
+ */
+export function environmentOnlySettingsTable(): string {
+   const rows = NAMED.flatMap((entry) => {
+      const names = namesOf(entry);
+      const variable = names.env.find(({ old }) => !old)?.name;
+      if (variable === undefined) return [];
+      const why =
+         entry.kind === "launch"
+            ? "A launch setting: it decides which file is read, so it is a variable or a flag only."
+            : entry.fileForbidden
+              ? "The file must not carry it: a variable only."
+              : entry.secret
+                ? `A secret: in the file only as the whole reference \`"\${${variable}}"\`, with the value left in the environment.`
+                : undefined;
+      if (why === undefined) return [];
+      return [[code(entry.key), code(variable), cell(why)].join(" | ")];
+   });
+   return [
+      "| Setting | Variable | Why it stays |",
+      "| --- | --- | --- |",
+      ...rows.map((row) => `| ${row} |`),
+   ].join("\n");
 }
 
 /**
