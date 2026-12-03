@@ -104,6 +104,7 @@ import {
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
+import { snowflakeNameParts } from "./snowflake_table_path";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -260,16 +261,29 @@ function unqualifiedRead(
    path: string | undefined,
    type: string | undefined,
 ): string | undefined {
+   // A Snowflake table is never a file, and its parts are split by its
+   // identifier rules: `"my.db".orders` names two parts, not three, and a
+   // quoted part may hold a `/`.
+   const snowflake = type === "snowflake";
    // A file names itself only in full: a URL, or an absolute path. A relative
    // one resolves through the session's working directory and search path,
    // which an extract's name does not cover.
-   if (path !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
-      return undefined;
-   }
-   if (path !== undefined && /^(?:\/|[A-Za-z]:[\\/])/.test(path)) {
+   if (
+      !snowflake &&
+      path !== undefined &&
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(path)
+   ) {
       return undefined;
    }
    if (
+      !snowflake &&
+      path !== undefined &&
+      /^(?:\/|[A-Za-z]:[\\/])/.test(path)
+   ) {
+      return undefined;
+   }
+   if (
+      !snowflake &&
       path !== undefined &&
       (/[/\\*]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
@@ -277,7 +291,11 @@ function unqualifiedRead(
       return `${queryName} reads ${path} on ${connection} without naming its absolute path: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<absolute path or URL of ${path}>')`;
    }
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
+   const named =
+      path === undefined
+         ? []
+         : ((snowflake ? snowflakeNameParts(path) : undefined) ??
+           path.split("."));
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [

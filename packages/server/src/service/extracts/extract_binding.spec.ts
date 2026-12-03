@@ -1046,6 +1046,19 @@ query: q_extract is src.table('${path}') -> { select: * }
       );
    });
 
+   it("splits a Snowflake path by its identifier rules: a quoted part may hold a dot or a slash", async () => {
+      // Three dots, two parts: the database is missing.
+      expect(await errorFor("snowflake", '"my.db".orders')).toContain(
+         `without naming its database and schema: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<database>."my.db".orders')`,
+      );
+      for (const path of ['"my.db"."s.x".ORDERS', 'D.S."a/b.parquet"']) {
+         const error = await errorFor("snowflake", path);
+         expect([path, error ?? ""]).not.toEqual(
+            expect.arrayContaining([expect.stringContaining("unqualified")]),
+         );
+      }
+   });
+
    it("refuses a relative file path, which resolves through the session's directory", async () => {
       expect(await errorFor("duckdb", "data/orders.csv")).toContain(
          "without naming its absolute path",

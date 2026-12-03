@@ -9,7 +9,7 @@
  * numeric with no fixed scale, or text whose equality changes once it
  * compares bytes and that `bytewise=` does not acknowledge.
  *
- * Postgres and BigQuery describe; any other origin is refused with
+ * Postgres, BigQuery and Snowflake describe; any other origin is refused with
  * `extract-origin-unsupported`, and an origin that cannot describe the query
  * with `extract-origin-unreachable`, so an extract never falls back to
  * Malloy's own types.
@@ -38,6 +38,10 @@ import {
    describePostgresColumns,
    type PgDescribeSession,
 } from "./postgres_describe";
+import {
+   describeSnowflakeColumns,
+   type SnowflakeDescribeSession,
+} from "./snowflake_describe";
 
 export type {
    ExtractColumn,
@@ -136,6 +140,59 @@ async function withPostgresSession<T>(
    }
 }
 
+/** The part of `@malloydata/db-snowflake`'s executor a describe uses. */
+interface SnowflakeExecutorPart {
+   pool_?: { use<T>(run: (conn: unknown) => Promise<T>): Promise<T> };
+   ensureSessionInitialized?: (
+      conn: unknown,
+      options: undefined,
+      timeoutMs: number,
+   ) => Promise<void>;
+   _execute?: (
+      sql: string,
+      conn: unknown,
+      options: undefined,
+      timeoutMs: number,
+      binds?: readonly string[],
+   ) => Promise<Record<string, unknown>[]>;
+}
+
+/**
+ * One pooled session of `connection`'s own, with Malloy's session settings
+ * (UTC, Sunday weeks, case-sensitive quoted identifiers: the executor sets
+ * them on every session it hands out), every statement on that one session
+ * and each cancelled past the describe's budget.
+ */
+async function withSnowflakeSession<T>(
+   connection: Connection,
+   deadline: DescribeDeadline,
+   run: (session: SnowflakeDescribeSession) => Promise<T>,
+): Promise<T> {
+   const ex = (connection as unknown as { executor?: SnowflakeExecutorPart })
+      .executor;
+   const pool = ex?.pool_;
+   const init = ex?.ensureSessionInitialized;
+   const execute = ex?._execute;
+   if (
+      !ex ||
+      !pool ||
+      typeof init !== "function" ||
+      typeof execute !== "function"
+   ) {
+      throw new Error("the connection holds no Snowflake session pool");
+   }
+   return deadline.bound(
+      "the describe",
+      pool.use(async (conn) => {
+         await init.call(ex, conn, undefined, deadline.ms);
+         return run({
+            query: (sql, binds) =>
+               execute.call(ex, sql, conn, undefined, deadline.ms, binds),
+         });
+      }),
+   );
+}
+
 /**
  * The columns of `query` as its origin `connection` types them, judged for
  * an extract under `options` (see the module comment). Never throws: an
@@ -184,6 +241,13 @@ export async function describeExtractColumns(
             shapes,
             deadline,
          );
+      } else if (dialect === "snowflake") {
+         described = await withSnowflakeSession(
+            connection,
+            deadline,
+            (session) =>
+               describeSnowflakeColumns(session, query.sql, shapes, deadline),
+         );
       } else {
          return {
             columns: [],
@@ -193,7 +257,7 @@ export async function describeExtractColumns(
                   code: "extract-origin-unsupported",
                   severity: "error",
                   location,
-                  message: `${connection.name} is a ${dialect} connection; an extract reads from Postgres or BigQuery`,
+                  message: `${connection.name} is a ${dialect} connection; an extract reads from Postgres, BigQuery or Snowflake`,
                   why: "an extract's columns are described from its origin, which this dialect cannot do yet",
                   fix: [],
                },

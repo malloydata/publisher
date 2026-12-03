@@ -30,15 +30,40 @@ export type TextComparison =
    | { readonly kind: "bytewise" }
    /** Equality unchanged, sort order differs: `collation` orders it at the origin. */
    | { readonly kind: "order"; readonly collation: string }
-   /** Equality changes: `reason` says how (a collation, a type). */
-   | { readonly kind: "equality"; readonly reason: string }
+   /**
+    * Equality changes: `reason` says how (a collation, a type), and `axes`,
+    * when the describe can name them, which of the origin's rules a byte-wise
+    * copy does not keep, for a warning that names what `exact` changes.
+    */
+   | {
+        readonly kind: "equality";
+        readonly reason: string;
+        readonly axes?: readonly TextAxis[];
+     }
    /** Not determined: `reason` says why. */
-   | { readonly kind: "unknown"; readonly reason: string };
+   | { readonly kind: "unknown"; readonly reason: string }
+   /**
+    * Equality changes in a way nothing the extract declares acknowledges
+    * (Snowflake's punctuation-insensitive `-pi`, which no `compare=` value
+    * names): refused whatever `bytewise=` lists.
+    */
+   | { readonly kind: "unsupported"; readonly reason: string };
+
+/** One rule of an origin's text equality that a byte-wise copy does not keep. */
+export type TextAxis = "case" | "accent" | "trailing spaces" | "leading spaces";
 
 /** A cast that maps an unmapped column, as Malloy text after the expression. */
 export interface OriginCast {
-   /** The Malloy cast, `::"text"`. */
+   /**
+    * The Malloy cast, `::"text"`; with {@link template}, the conversion's
+    * name for a message (`st_aswkt`).
+    */
    readonly cast: string;
+   /**
+    * A Malloy expression written in place of a suffix cast, `{}` standing for
+    * the column (`st_aswkt!string({})`): a conversion no cast spells.
+    */
+   readonly template?: string;
    /** Whether the cast changes values (rounds, drops a zone): the author's call. */
    readonly changesValues: boolean;
    readonly note?: string;
@@ -173,10 +198,15 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
 }
 
 /** The Malloy text of `column` with `cast` applied. */
-function castExpression(column: DescribedColumn, cast: string): string {
-   const code = column.code ?? column.name;
+function castExpression(column: DescribedColumn, cast: OriginCast): string {
+   return castText(column.code ?? column.name, cast);
+}
+
+/** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
+function castText(code: string, cast: OriginCast): string {
+   if (cast.template !== undefined) return cast.template.replace("{}", code);
    const simple = /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code);
-   return `${simple ? code : `(${code})`}${cast}`;
+   return `${simple ? code : `(${code})`}${cast.cast}`;
 }
 
 /** The fixed scale a numeric fix casts to when nothing fixes one. */
@@ -217,7 +247,7 @@ function memberFix(
    return castFix(
       query,
       own,
-      `${path}${fix.cast}`,
+      castText(path, fix),
       true,
       `adds the member as its own column, ${own}; it does not remove ${column}, which still refuses the extract until it is taken out of the query${fix.note ? `; ${fix.note}` : ""}`,
    );
@@ -263,7 +293,7 @@ export function judgeExtractColumns(
                       castFix(
                          ctx.query,
                          column.name,
-                         castExpression(column, t.fix.cast),
+                         castExpression(column, t.fix),
                          t.fix.changesValues,
                          t.fix.note,
                       ),
@@ -273,7 +303,7 @@ export function judgeExtractColumns(
                    : [];
             const advice =
                t.fix && !top && !member
-                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.cast}), or leave ${column.name} out of the query${t.fix.note ? `; ${t.fix.note}` : ""}`
+                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.template ?? t.fix.cast}), or leave ${column.name} out of the query${t.fix.note ? `; ${t.fix.note}` : ""}`
                   : "";
             findings.push({
                code: "extract-type-unmapped",
@@ -298,7 +328,10 @@ export function judgeExtractColumns(
                           column.name,
                           castExpression(
                              column,
-                             t.fix?.cast ?? UNCONSTRAINED_NUMERIC_CAST,
+                             t.fix ?? {
+                                cast: UNCONSTRAINED_NUMERIC_CAST,
+                                changesValues: true,
+                             },
                           ),
                           true,
                           t.fix?.note ??
@@ -315,7 +348,22 @@ export function judgeExtractColumns(
                acknowledged: listed,
             });
             const c = t.text;
-            if ((c.kind === "equality" || c.kind === "unknown") && !listed) {
+            if (c.kind === "unsupported") {
+               // No declaration acknowledges it, so there is no edit to
+               // offer: the advice is in the message, and the fix is empty.
+               refused = true;
+               findings.push({
+                  code: "extract-collation-unacknowledged",
+                  severity: "error",
+                  location: at(leaf.path),
+                  message: `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}: no compare= value acknowledges that, so give the column another collation at the origin, or leave it out of the query`,
+                  why: "a filter, a grouping, a join or an access gate over this column can answer differently once extracted, in a way an extract cannot declare",
+                  fix: [],
+               });
+            } else if (
+               (c.kind === "equality" || c.kind === "unknown") &&
+               !listed
+            ) {
                refused = true;
                findings.push({
                   code: "extract-collation-unacknowledged",
@@ -335,7 +383,7 @@ export function judgeExtractColumns(
                              castFix(
                                 ctx.query,
                                 column.name,
-                                castExpression(column, t.textCast.cast),
+                                castExpression(column, t.textCast),
                                 t.textCast.changesValues,
                                 t.textCast.note,
                              ),
@@ -363,4 +411,27 @@ export function judgeExtractColumns(
       });
    }
    return { columns: out, findings, notices };
+}
+
+/**
+ * The text paths of `columns` that a rewritten `storage=` declaration gives
+ * `compare="exact"` (settled 3 and Q-O): every leaf whose equality changes
+ * once extracted, on any axis, and every leaf whose comparison could not be
+ * read. A leaf no declaration acknowledges (`unsupported`, Snowflake's
+ * `-pi`) is left out, so it still refuses. A hand-written extract infers
+ * none of these.
+ */
+export function pathsToInferExact(
+   columns: readonly DescribedColumn[],
+): string[] {
+   const out: string[] = [];
+   for (const column of columns) {
+      for (const leaf of leavesOf(column.type, column.name)) {
+         const c = leaf.type.kind === "scalar" ? leaf.type.text : undefined;
+         if (c?.kind === "equality" || c?.kind === "unknown") {
+            out.push(leaf.path);
+         }
+      }
+   }
+   return out;
 }
