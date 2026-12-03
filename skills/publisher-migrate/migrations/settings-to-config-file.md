@@ -40,6 +40,7 @@ Report file, line and name.
 | `snowflake.applicationName` | `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` | The file must not carry it: a variable only. |
 | `materialize.simulate` | `PUBLISHER_MATERIALIZE_SIMULATE` | The file must not carry it: a variable only. |
 | `authorize.bypassSecret` | `PUBLISHER_AUTHORIZE_BYPASS_SECRET` | A secret: in the file only as the whole reference `"${PUBLISHER_AUTHORIZE_BYPASS_SECRET}"`, with the value left in the environment. |
+| `authorize.bypassSecretPrevious` | `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS` | A secret: in the file only as the whole reference `"${PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS}"`, with the value left in the environment. |
 | `retrieval.embedding.apiKey` | `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` | A secret: in the file only as the whole reference `"${PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY}"`, with the value left in the environment. |
 | `retrieval.llm.apiKey` | `PUBLISHER_RETRIEVAL_LLM_API_KEY` | A secret: in the file only as the whole reference `"${PUBLISHER_RETRIEVAL_LLM_API_KEY}"`, with the value left in the environment. |
 
