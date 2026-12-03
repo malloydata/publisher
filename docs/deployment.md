@@ -130,9 +130,8 @@ error, and a reload refused this way keeps serving the models compiled before it
 package load, a reload, or `compile_model` at `file` or `package` scope) answers that operation's own load or
 compile error with no `reason`; its message, and the `/status` `loadErrors` entry, name only DuckDB's error class
 (`INTERNAL Error: this statement crashed its DuckDB instance and its text is withheld`) and no longer quote
-DuckDB's text. Each such reload reruns the read, so it can crash the instance again. A lookup refused while Malloy
-compiles a model that names `duckdb.table()` or `duckdb.sql()` (a package load, a reload, or `compile_model`)
-surfaces as that compile's own error, not the `503`, as every lookup refusal did before.
+DuckDB's text. Each such reload reruns the read, so it can crash the instance again. `compile_model` at `file` scope, which
+compiles on the request thread, reports a refused lookup as a compile diagnostic instead of the `503`.
 
 #### A connection Publisher cannot recover
 
@@ -155,7 +154,7 @@ costs its connection, never the process:
   a DuckLake attach, a package sandbox's session setup) is not in this list: its configuration is the fault, so a
   restart usually reruns the crash. It answers `424` with `reason: CONNECTION_SETUP_CRASHED` instead, and is latched under
   that connection's own config so no request builds another instance to crash (each would be abandoned). Only an
-  edit of that connection clears it, not an unrelated edit. A restart helps only when the cause was outside the
+  edit of that connection or a restart clears it, not an unrelated edit. A restart helps only when the cause was outside the
   configuration (a file the setup reads, say): restart Publisher once that is fixed. It is never in `/status` `unrecoverable` and never
   fails the strict probe. A file connection whose `ATTACH` crashed also keeps its file refused until a restart, as
   the first item says, and a lookup of the edited connection that meets that file is listed like any refused file.
