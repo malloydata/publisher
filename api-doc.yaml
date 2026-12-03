@@ -6849,7 +6849,8 @@ components:
             declares, which rules out an inline time truncation such as
             `order_time.day`; a measure that cannot be correctly
             re-aggregated to a coarser grain, whether because its aggregate has no
-            exact merge function (`count(distinct)`, `median`, percentiles, `mode`,
+            exact merge function (a distinct count `count(x)` whose `x` is not in
+            the grain, `median`, percentiles, `mode`,
             and `avg` until it is decomposed) or because it carries its own filter,
             an ungrouping (`all`, `exclude`), or a required group-by; a measure
             whose expression cannot be POSITIVELY classified as re-aggregatable,

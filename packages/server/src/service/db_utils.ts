@@ -402,9 +402,12 @@ export async function forwardedTableStats(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ApiTableStats | undefined> {
    const forward = introspectorFor(connection).tableStats;
-   return forward ? forward(connection, schemaName, tablePath) : undefined;
+   return forward
+      ? forward(connection, schemaName, tablePath, signal)
+      : undefined;
 }
 
 /**
