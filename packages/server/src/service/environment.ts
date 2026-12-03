@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
@@ -3380,7 +3381,12 @@ export class Environment {
             location: string,
          ): (stagingPath: string) => Promise<void>;
          /** A package went with its last version: drop what is kept on it. */
-         packageRemoved?(packageName: string): void;
+         packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
+         /** Delete what is derived from the package on the transaction that deletes its row. */
+         purgeWithPackageRow?(
+            packageName: string,
+            tx: TransactionQueries,
+         ): Promise<void>;
       },
    ): VersionService<Package> {
       if (this.versionService && this.boundEnvironmentId === environmentId) {
@@ -3454,7 +3460,11 @@ export class Environment {
             reclaimOwedBy: async (packageName, versionId) => {
                await this.owedReclaimHook?.(packageName, versionId);
             },
-            packageRemoved: (packageName) => {
+            purgeWithPackageRow: hooks.purgeWithPackageRow
+               ? (packageName, tx) =>
+                    hooks.purgeWithPackageRow!(packageName, tx)
+               : undefined,
+            packageRemoved: (packageName, purgeAttempted) => {
                for (const key of this.hostOwnedVersionKeys) {
                   if (key.startsWith(`${packageName}@`)) {
                      this.hostOwnedVersionKeys.delete(key);
@@ -3462,7 +3472,7 @@ export class Environment {
                }
                this.clearPackageLoadFailure(packageName);
                this.transition(packageName, { type: "unregister" });
-               hooks.packageRemoved?.(packageName);
+               hooks.packageRemoved?.(packageName, purgeAttempted);
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),

@@ -337,11 +337,12 @@ export class VersionRepository {
     * `scope: version` (auto-runs), which those versions' reclaim drops and
     * then deletes, and any run of a version still going
     * (RUNNING_VERSION_RUN). False, and nothing deleted, when it has a
-    * version again.
+    * version again. `within` runs on the same transaction, after the deletes.
     */
    async deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
    ): Promise<boolean> {
       return this.db.transaction(async (tx) => {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
@@ -362,6 +363,9 @@ export class VersionRepository {
             "DELETE FROM packages WHERE environment_id = ? AND name = ?",
             [environmentId, packageName],
          );
+         // In the same commit: what the caller keyed by this package
+         // (retrieval's rows) goes with the row, or stays with it.
+         await within?.(tx);
          return true;
       });
    }

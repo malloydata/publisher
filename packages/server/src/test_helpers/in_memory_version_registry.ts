@@ -320,6 +320,7 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       deletePackageIfNoVersions: async (
          environmentId: string,
          packageName: string,
+         _within?: unknown,
       ) => {
          if (versionsOf(environmentId, packageName).length > 0) return false;
          packages.delete(packageKey(environmentId, packageName));

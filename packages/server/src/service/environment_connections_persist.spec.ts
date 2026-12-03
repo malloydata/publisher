@@ -146,6 +146,59 @@ describe("environment connection list persistence", () => {
       expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
    });
 
+   it("a destination prune that fails part-way removes none of the removed destinations' rows", async () => {
+      const lake = (name: string) => ({
+         name,
+         type: "ducklake",
+         ducklakeConnection: {
+            catalog: {
+               postgresConnection: {
+                  host: "catalog.internal",
+                  databaseName: "ducklake",
+                  userName: "publisher",
+                  password: "catalog-secret",
+               },
+            },
+            storage: { bucketUrl: `gs://managed-tier/${name}` },
+         },
+      });
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("a")],
+         storageDestinations: [lake("keep"), lake("drop_a"), lake("drop_b")],
+      } as never);
+      const db = first.storageManager.getDuckDbConnection();
+      const stored = async () =>
+         (
+            await db.all<{ name: string }>(
+               "SELECT name FROM storage_destinations",
+            )
+         )
+            .map((r) => r.name)
+            .sort();
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep"]);
+
+      // The second of the two row deletes fails.
+      const failing = failNthWrite(
+         db,
+         2,
+         /^\s*DELETE FROM storage_destinations\b/i,
+      );
+      await first
+         .updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("a")],
+            storageDestinations: [lake("keep")],
+         } as never)
+         .catch(() => undefined);
+      failing.restore();
+
+      // Neither removed row went: not drop_a alone, which the next boot would
+      // read back as the destination list.
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep"]);
+   });
+
    it("still persists an added and an updated connection across a restart", async () => {
       const first = await openStore();
       await first.addEnvironment({

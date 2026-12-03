@@ -12,6 +12,7 @@ import {
    VersionFilesMissingError,
 } from "../../errors";
 import { logger } from "../../logger";
+import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import { assertSafePackageName } from "../../path_safety";
 import {
    PromoteRule,
@@ -170,8 +171,21 @@ export interface VersionHost<P> {
     * forget what is held about the package itself (its load state, its
     * cached embeddings), however the removal came about: the delete, or the
     * publish it waited for. Called holding the package lock.
+    * `purgeAttempted`: {@link purgeWithPackageRow} ran, so what it owes
+    * (and its failure, if any) is already dealt with.
     */
-   packageRemoved?(packageName: string): void;
+   packageRemoved?(packageName: string, purgeAttempted?: boolean): void;
+   /**
+    * Delete what is derived from a package (retrieval's rows) on the
+    * transaction that deletes the package's row, so both commit or neither
+    * does. A throw rolls the row's delete back, and the delete is repeated
+    * without it: derived data must not keep a package from being deleted.
+    * The host reports its own failure.
+    */
+   purgeWithPackageRow?(
+      packageName: string,
+      tx: TransactionQueries,
+   ): Promise<void>;
 }
 
 export interface PublishOptions<P> {
@@ -1233,17 +1247,33 @@ export class VersionService<P = unknown> {
             this.packagesToRemove.add(packageName);
             return false;
          }
-         if (
-            !(await this.registry.deletePackageIfNoVersions(
+         let purgeAttempted = false;
+         const purge = host.purgeWithPackageRow?.bind(host);
+         const within = purge
+            ? async (tx: TransactionQueries): Promise<void> => {
+                 purgeAttempted = true;
+                 await purge(packageName, tx);
+              }
+            : undefined;
+         let removed: boolean;
+         try {
+            removed = await this.registry.deletePackageIfNoVersions(
                this.environmentId,
                packageName,
-            ))
-         ) {
-            return false;
+               within,
+            );
+         } catch (error) {
+            if (!purgeAttempted) throw error;
+            // The purge threw and rolled the delete back: without it.
+            removed = await this.registry.deletePackageIfNoVersions(
+               this.environmentId,
+               packageName,
+            );
          }
+         if (!removed) return false;
          this.forgetPackage(packageName);
          await store.removePackage(packageName);
-         host.packageRemoved?.(packageName);
+         host.packageRemoved?.(packageName, purgeAttempted);
          return true;
       });
    }

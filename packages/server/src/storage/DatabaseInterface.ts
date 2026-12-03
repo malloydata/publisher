@@ -198,10 +198,13 @@ export interface ResourceRepository {
     * Delete a package left with no versions: its row, its ledger and its runs,
     * apart from its deleted versions' own `scope: version` auto-runs, which
     * their reclaim deletes. False, deleting nothing, when it has a version.
+    * `within` runs on the same transaction, after the deletes, only when the
+    * package was deleted.
     */
    deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
    ): Promise<boolean>;
 
    // Connections

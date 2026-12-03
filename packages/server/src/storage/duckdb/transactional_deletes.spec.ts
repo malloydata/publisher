@@ -173,6 +173,37 @@ describe("deleting a package's row and retrieval's rows for it", () => {
       }
    });
 
+   it("a version removal's package delete takes the purge in its commit: a failure at any write leaves both or neither", async () => {
+      const first = await seedPackage();
+      const probe = failNthWrite(db, Number.MAX_SAFE_INTEGER);
+      expect(
+         await versions.deletePackageIfNoVersions(first.envId, "pkg", (tx) =>
+            purgeOf(tx),
+         ),
+      ).toBe(true);
+      const writes = probe.statements();
+      probe.restore();
+      expect(await count(WAREHOUSE_VALUES)).toBe(0);
+
+      const { id, envId } = await seedPackage();
+      for (let nth = 1; nth <= writes; nth++) {
+         const failing = failNthWrite(db, nth);
+         await expect(
+            versions.deletePackageIfNoVersions(envId, "pkg", (tx) =>
+               purgeOf(tx),
+            ),
+         ).rejects.toThrow(`injected failure at write ${nth}`);
+         failing.restore();
+         expect(await packages.getPackageById(id)).not.toBeNull();
+         expect(await count(WAREHOUSE_VALUES)).toBe(1);
+      }
+      await versions.deletePackageIfNoVersions(envId, "pkg", (tx) =>
+         purgeOf(tx),
+      );
+      expect(await packages.getPackageById(id)).toBeNull();
+      expect(await count(WAREHOUSE_VALUES)).toBe(0);
+   });
+
    it("does not run the purge for a package with no row", async () => {
       let ran = false;
       const deleted = await versions.deletePackage("no-such-id", async () => {

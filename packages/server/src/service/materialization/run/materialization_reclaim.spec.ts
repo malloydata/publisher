@@ -37,6 +37,8 @@ import {
    VersionRef,
 } from "../../identity";
 import { startedStore } from "../../../test_helpers/started_store";
+import { failNthWrite } from "../../../test_helpers/write_failure";
+import { RetrievalService } from "../../../retrieval/service";
 import { testRetrieval } from "../../../test_helpers/test_retrieval";
 import {
    openTempStorage,
@@ -1291,7 +1293,55 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(await statusOf(server, v2.id)).toBe("MANIFEST_FILE_READY");
    });
 
-   it("removing a package with its last version drops its cached embeddings in the store, not only through the controller", async () => {
+   /** A warehouse-value row retrieval keeps for `PKG`, and the hook main_server installs to purge it. */
+   async function retrievalRowsFor(server: Server) {
+      const db = server.store.storageManager.getDuckDbConnection();
+      await db.run(
+         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
+          VALUES (?, ?, 'k', 'a warehouse value', 'a warehouse value', 1, 'index', ?)`,
+         [ENV, PKG, new Date().toISOString()],
+      );
+      const retrieval = new RetrievalService(
+         server.store,
+         server.store.storageManager,
+      );
+      const hookTxs: unknown[] = [];
+      server.store.setPackageDeletedHook((environmentName, packageName, tx) => {
+         hookTxs.push(tx);
+         return retrieval.purge(environmentName, packageName, tx);
+      });
+      const rows = async () =>
+         Number(
+            (
+               await db.get<{ n: number }>(
+                  "SELECT count(*) AS n FROM dimension_values WHERE package_name = ?",
+                  [PKG],
+               )
+            )?.n,
+         );
+      const packageRows = async () =>
+         Number(
+            (
+               await db.get<{ n: number }>(
+                  "SELECT count(*) AS n FROM packages WHERE name = ?",
+                  [PKG],
+               )
+            )?.n,
+         );
+      return { db, rows, packageRows, hookTxs };
+   }
+
+   async function removeLastVersion(server: Server) {
+      const environment = await server.store.getEnvironment(
+         parseEnvironmentName(ENV),
+         false,
+      );
+      // Straight through the version rules, as a publish the delete waited
+      // for removes the package, with no controller in between.
+      return environment.getVersionService()!.deleteVersion(PKG, "1.0.0");
+   }
+
+   it("removing a package with its last version purges its retrieval rows in the transaction that deletes the package row", async () => {
       const server = await openServer();
       await server.sweep;
       await server.store.addEnvironment({
@@ -1299,19 +1349,40 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          connections: [WAREHOUSE],
       } as never);
       await publish(server, "1.0.0", 1);
-      const cleanup = spyOn(server.store, "cleanupPackageEmbeddings");
-      // Straight through the version rules, as a publish the delete waited
-      // for removes the package, with no controller in between.
-      const environment = await server.store.getEnvironment(
-         parseEnvironmentName(ENV),
-         false,
-      );
-      const deleted = await environment
-         .getVersionService()!
-         .deleteVersion(PKG, "1.0.0");
+      const { rows, packageRows, hookTxs } = await retrievalRowsFor(server);
+      expect(await rows()).toBe(1);
+
+      const deleted = await removeLastVersion(server);
+
       expect(deleted.packageRemoved).toBe(true);
-      expect(cleanup).toHaveBeenCalledWith(ENV, PKG);
-      cleanup.mockRestore();
+      // Awaited and on the row's own transaction, not fired afterwards.
+      expect(hookTxs).toHaveLength(1);
+      expect(hookTxs[0]).toBeDefined();
+      expect(await packageRows()).toBe(0);
+      expect(await rows()).toBe(0);
+   });
+
+   it("leaves the retrieval rows, and runs no purge, when the package row's delete fails", async () => {
+      const server = await openServer();
+      await server.sweep;
+      await server.store.addEnvironment({
+         name: ENV,
+         connections: [WAREHOUSE],
+      } as never);
+      await publish(server, "1.0.0", 1);
+      const { db, rows, packageRows, hookTxs } = await retrievalRowsFor(server);
+
+      const failing = failNthWrite(db, 1, /^\s*DELETE FROM packages\b/i);
+      await expect(removeLastVersion(server)).rejects.toThrow(
+         "injected failure",
+      );
+      failing.restore();
+
+      // Neither the package row nor what is keyed by it went, and nothing
+      // purged on its own: the rows are still owned, and a retry removes both.
+      expect(hookTxs).toEqual([]);
+      expect(await packageRows()).toBe(1);
+      expect(await rows()).toBe(1);
    });
 
    it("deleting a version through the controller drops its own tables and frees its id", async () => {

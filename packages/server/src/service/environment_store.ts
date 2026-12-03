@@ -1381,8 +1381,28 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         packageRemoved: (packageName) =>
-            this.cleanupPackageEmbeddings(environmentName, packageName),
+         // The package row and retrieval's rows for it go in one commit.
+         purgeWithPackageRow: async (packageName, tx) => {
+            const hook = this.hooks.packageDeleted;
+            if (!hook) return;
+            try {
+               await hook(environmentName, packageName, tx);
+            } catch (error) {
+               this.reportPurgeFailure(
+                  "package",
+                  { environmentName, packageName },
+                  error,
+               );
+               throw error;
+            }
+         },
+         packageRemoved: (packageName, purgeAttempted) => {
+            // Only when the purge did not ride the row's transaction (it was
+            // never attempted), not after one that failed and was counted.
+            if (!purgeAttempted) {
+               this.cleanupPackageEmbeddings(environmentName, packageName);
+            }
+         },
       });
       if (alreadyBound) return;
       // Before any poll can list this environment's versions: /status reads
