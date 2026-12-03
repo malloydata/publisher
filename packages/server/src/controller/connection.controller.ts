@@ -66,7 +66,11 @@ import {
    type ExtractDescription,
 } from "../service/extracts/describe_extract";
 import { extractDescribeRequestOf } from "../service/extracts/describe_request";
-import { duckdbFileReadIn } from "../service/extracts/duckdb_describe";
+import {
+   refusedDuckdbOrigin,
+   relayedForProxy,
+   shapesReadBy,
+} from "../service/extracts/proxy_route";
 import {
    meterStatement,
    responseBytes,
@@ -1096,20 +1100,20 @@ export class ConnectionController {
          environmentName,
          connectionName,
       );
-      // DuckDB reads a file at bind to learn its columns, so a describe of
-      // SQL that reads one would relay what it holds: refused through a
-      // proxy, before anything binds.
+      // A DuckDB-family origin is refused before anything binds: DuckDB
+      // reads files at bind, and the environment's instance is locked with
+      // its setup's paths allowed (service/extracts/proxy_route.ts).
       if (malloyConnection.dialectName === "duckdb") {
-         const file = await duckdbFileReadIn(request.sql);
-         if (file !== undefined) {
-            throw new BadRequestError(
-               `${file} reads a file: an extract's origin is never a file read through a publisher proxy`,
-            );
-         }
+         throw new BadRequestError(
+            await refusedDuckdbOrigin(connectionName, request.sql),
+         );
       }
-      return describeExtractColumns(
+      const described = await describeExtractColumns(
          malloyConnection,
-         { sql: request.sql, columns: request.columns },
+         {
+            sql: request.sql,
+            columns: shapesReadBy(request.sql, request.columns),
+         },
          {
             ...(request.target !== undefined ? { target: request.target } : {}),
             ...(request.file !== undefined ? { file: request.file } : {}),
@@ -1119,6 +1123,7 @@ export class ConnectionController {
                : {}),
          },
       );
+      return relayedForProxy(described);
    }
 
    /**

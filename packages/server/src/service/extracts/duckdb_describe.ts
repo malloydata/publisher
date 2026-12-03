@@ -30,7 +30,10 @@ import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape
 import { DUCKDB_COLLATE_DEFINITIONS } from "../materialization/domain/collation";
 import { runAsInternalStatement } from "../duckdb_lockdown";
 import { assertSingleSelect, serializeSQL } from "../single_select";
-import type { DescribeDeadline } from "./describe_timeout";
+import {
+   type DescribeDeadline,
+   DescribeTimeoutError,
+} from "./describe_timeout";
 import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
 
 /** A parsed DuckDB type, as `DESCRIBE` spells it. */
@@ -46,6 +49,9 @@ export type DuckdbType =
 
 /** Types Malloy cannot declare on a reader: refused, with a cast to text. */
 const UNDECLARABLE = new Set(["MAP", "UNION", "ENUM", "BLOB", "INTERVAL"]);
+
+/** Largest fixed array size a type may name (DuckDB's own limit). */
+const MAX_ARRAY_SIZE = 100_000;
 
 /** A cursor over a type string. */
 class TypeReader {
@@ -129,9 +135,9 @@ function readType(r: TypeReader): DuckdbType {
       r.expect("(");
       const fields: { name: string; type: DuckdbType }[] = [];
       while (r.peek() !== ")") {
+         if (fields.length > 0) r.expect(",");
          const name = r.name();
          fields.push({ name, type: readType(r) });
-         if (r.peek() === ",") r.expect(",");
       }
       r.expect(")");
       t = { kind: "struct", text: r.s.slice(start, r.pos).trim(), fields };
@@ -150,7 +156,12 @@ function readType(r: TypeReader): DuckdbType {
       r.expect("[");
       r.skipSpace();
       const size = /^\d+/.exec(r.s.slice(r.pos));
-      if (size) r.pos += size[0].length;
+      if (size) {
+         if (Number(size[0]) < 1 || Number(size[0]) > MAX_ARRAY_SIZE) {
+            throw new Error(`an array size out of range in ${r.s}`);
+         }
+         r.pos += size[0].length;
+      }
       r.expect("]");
       t = {
          kind: "list",
@@ -271,6 +282,34 @@ export function collationReason(collation: string): string {
       : `compares under the collation ${collation}`;
 }
 
+/**
+ * `work`, and when it outlasts the describe's budget, an interrupt of what
+ * the DuckDB connection is running, so a describe never keeps working on a
+ * shared connection after its caller, and its query slot, have moved on.
+ */
+export async function interruptOnTimeout<T>(
+   connection: Connection,
+   work: () => Promise<T>,
+): Promise<T> {
+   try {
+      return await work();
+   } catch (err) {
+      if (err instanceof DescribeTimeoutError) {
+         const native = (
+            connection as unknown as {
+               connection?: { interrupt?: () => void } | null;
+            }
+         ).connection;
+         try {
+            native?.interrupt?.();
+         } catch {
+            // Nothing running to interrupt.
+         }
+      }
+      throw err;
+   }
+}
+
 /** Rows of Publisher's own statement on a DuckDB connection, past its lockdown gate. */
 async function rows(
    connection: Connection,
@@ -305,43 +344,71 @@ export async function assertDuckdbOneSelect(
 }
 
 /**
- * The first file `sql` reads, by DuckDB's own parse: a table function
- * (`read_csv`, `read_parquet`, `read_text`, `glob`, …), which reads at bind
- * to learn its columns, or a table named by a file path (`FROM 'x.csv'`);
- * undefined when it reads none, or does not parse (the describe then
- * refuses it).
+ * The first file, or name that is not a catalog entry, `sql` reads, by
+ * DuckDB's own parse: a table function (`read_csv`, `read_parquet`,
+ * `read_text`, `glob`, …), which reads at bind to learn its columns; a table
+ * whose name, any part of it, or its parts joined with dots names a file
+ * (`FROM 'x.csv'`, `FROM x.csv`, `FROM "x"."csv"`); or, when `isCatalogEntry`
+ * is given, any other table that is neither one of the query's own `WITH`
+ * names nor a table or view the catalog lists, which DuckDB would try as a
+ * file. Undefined when it reads none. Throws when the SQL does not parse, or
+ * nests deeper than the walk reads: a query it cannot read whole is refused,
+ * never passed.
  */
 export async function duckdbFileReadIn(
    sql: string,
+   isCatalogEntry?: (parts: readonly string[]) => Promise<boolean>,
 ): Promise<string | undefined> {
    const parsed = await serializeSQL(sql);
+   if (parsed.error || parsed.statements === undefined) {
+      throw new Error(parsed.errorMessage ?? "the SQL does not parse");
+   }
+   const ctes = new Set<string>();
+   const tables: string[][] = [];
    let found: string | undefined;
    const walk = (node: unknown, depth: number): void => {
-      if (found !== undefined || depth > 10_000) return;
+      if (found !== undefined) return;
+      if (depth > 10_000) {
+         throw new Error("the SQL nests deeper than its check reads");
+      }
       if (Array.isArray(node)) {
          for (const n of node) walk(n, depth + 1);
          return;
       }
       if (node === null || typeof node !== "object") return;
       const n = node as Record<string, unknown>;
+      const map = (n.cte_map as { map?: unknown } | undefined)?.map;
+      if (Array.isArray(map)) {
+         for (const entry of map) {
+            const key = (entry as { key?: unknown } | null)?.key;
+            if (typeof key === "string") ctes.add(key.toLowerCase());
+         }
+      }
       if (n.type === "TABLE_FUNCTION") {
          const fn = (n.function as { function_name?: unknown } | undefined)
             ?.function_name;
          found = `the table function ${String(fn)}`;
          return;
       }
-      if (
-         n.type === "BASE_TABLE" &&
-         typeof n.table_name === "string" &&
-         namesFile(n.table_name)
-      ) {
-         found = n.table_name;
-         return;
+      if (n.type === "BASE_TABLE") {
+         const parts = [n.catalog_name, n.schema_name, n.table_name].filter(
+            (x): x is string => typeof x === "string" && x !== "",
+         );
+         if (parts.some(nameIsFile) || nameIsFile(parts.join("."))) {
+            found = parts.join(".");
+            return;
+         }
+         tables.push(parts);
       }
       for (const v of Object.values(n)) walk(v, depth + 1);
    };
    walk(parsed.statements, 0);
-   return found;
+   if (found !== undefined || !isCatalogEntry) return found;
+   for (const parts of tables) {
+      if (parts.length === 1 && ctes.has(parts[0].toLowerCase())) continue;
+      if (!(await isCatalogEntry(parts))) return parts.join(".");
+   }
+   return undefined;
 }
 
 /** A SQL string literal. */
@@ -356,14 +423,30 @@ const FILE_EXTENSION =
 /** A glob's characters. */
 export const GLOB_CHARS = /[*?[\]{}]/;
 
-/** Whether a DuckDB `.table()` path names a file (or a URL) rather than a table. */
-export function namesFile(tablePath: string): boolean {
+/** Whether one name names a file or a URL. */
+function nameIsFile(name: string): boolean {
    return (
-      URL_SCHEME.test(tablePath) ||
-      /[\\/]/.test(tablePath) ||
-      GLOB_CHARS.test(tablePath) ||
-      FILE_EXTENSION.test(tablePath)
+      URL_SCHEME.test(name) ||
+      /[\\/]/.test(name) ||
+      GLOB_CHARS.test(name) ||
+      FILE_EXTENSION.test(name)
    );
+}
+
+/**
+ * Whether a DuckDB `.table()` path names a file (or a URL) rather than a
+ * table: the path as written, any part of it, or its parts joined with dots
+ * unquoted, as DuckDB's replacement scan joins `"x"."csv"` into `x.csv`.
+ */
+export function namesFile(tablePath: string): boolean {
+   if (nameIsFile(tablePath)) return true;
+   const parts = tableParts(tablePath);
+   return parts.some(nameIsFile) || nameIsFile(parts.join("."));
+}
+
+/** The file path a `.table()` path reads, its quoted parts joined unquoted. */
+export function filePathOf(tablePath: string): string {
+   return /["`]/.test(tablePath) ? tableParts(tablePath).join(".") : tablePath;
 }
 
 /** A table path's parts, unquoted: `db.schema.t` → [db, schema, t]. */
@@ -388,11 +471,15 @@ export async function describeDuckdbColumns(
    await assertDuckdbOneSelect(connection.name, sql);
    // DESCRIBE of the checked statement itself, never wrapped: it plans the
    // query and reads no row. As the caller's SQL, under the lockdown gate.
-   const described = await deadline.bound(
-      "the describe",
-      connection
-         .runSQL(`DESCRIBE ${sql}`, { rowLimit: 100_000 })
-         .then((r) => (r as { rows?: Record<string, unknown>[] }).rows ?? []),
+   const described = await interruptOnTimeout(connection, () =>
+      deadline.bound(
+         "the describe",
+         connection
+            .runSQL(`DESCRIBE ${sql}`, { rowLimit: 100_000 })
+            .then(
+               (r) => (r as { rows?: Record<string, unknown>[] }).rows ?? [],
+            ),
+      ),
    );
    const [setting] = await deadline.bound(
       "the collation read",

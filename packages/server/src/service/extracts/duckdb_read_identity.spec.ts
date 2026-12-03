@@ -115,23 +115,28 @@ describe("duckdbReadIdentity", () => {
       });
    });
 
-   it("refuses a URL for now, before anything is fetched", async () => {
+   it("names a URL by the URL alone (refused only through a proxy)", async () => {
       for (const url of [
          "https://example.com/d/rows.parquet",
          "s3://bucket/d/*.parquet",
       ]) {
          expect(await duckdbReadIdentity(url, root)).toEqual({
-            refused: "url",
-            part: "path inside the package",
+            kind: "url",
+            url,
          });
       }
-      expect(
-         duckdbReadFinding(
-            "https://example.com/d/rows.parquet",
-            { refused: "url", part: "path inside the package" },
-            { connectionName: "duckdb", target: { queryName: "q" } },
-         ),
-      ).toMatchObject({ code: "extract-file-outside-package", fix: [] });
+   });
+
+   it("reads a quoted, dotted name as the file its parts join to, as DuckDB does", async () => {
+      expect(await duckdbReadIdentity('"data/a"."parquet"', root)).toEqual({
+         kind: "file",
+         path: "data/a.parquet",
+         files: [{ path: "data/a.parquet", size: 3, sha256: sha("aaa") }],
+      });
+      expect(await duckdbReadIdentity('"x"."csv"', root)).toEqual({
+         refused: "no_file",
+         part: "path inside the package",
+      });
    });
 
    it("requires a table to name its database and schema", async () => {

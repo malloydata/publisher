@@ -10,7 +10,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { SingleConnectionRuntime } from "@malloydata/malloy";
+import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -85,6 +85,38 @@ describe("parseDuckdbType", () => {
          kind: "opaque",
          head: "MAP",
       });
+   });
+
+   it("requires a comma between struct fields, and bounds an array's size", () => {
+      expect(() => parseDuckdbType("STRUCT(a INTEGER b VARCHAR)")).toThrow();
+      expect(() => parseDuckdbType("INTEGER[0]")).toThrow();
+      expect(() => parseDuckdbType("INTEGER[100001]")).toThrow();
+      expect(parseDuckdbType("INTEGER[100000]")).toMatchObject({
+         size: 100000,
+      });
+   });
+
+   it("interrupts a DuckDB describe that outlasts its budget", async () => {
+      let interrupted = false;
+      const stuck = {
+         name: "stuck",
+         dialectName: "duckdb",
+         runSQL: () => new Promise(() => undefined),
+         connection: {
+            interrupt: () => {
+               interrupted = true;
+            },
+         },
+      } as unknown as Connection;
+      const d = await describeExtractColumns(
+         stuck,
+         { sql: "SELECT 1 AS a", columns: [] },
+         { target: { queryName: "q" }, timeoutMs: 200 },
+      );
+      expect(d.findings.map((f) => f.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
+      expect(interrupted).toBe(true);
    });
 
    it("finds a column's COLLATE in its table's definition", () => {
