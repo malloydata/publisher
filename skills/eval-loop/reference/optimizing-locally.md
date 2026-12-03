@@ -97,6 +97,31 @@ Put it in `<set>`, the folder a run works on. Paths resolve from the file.
 `[storage]` out and the conductor asks you whether you want local files or a
 loader command, and writes your answer here.
 
+## Which skills the answerer holds
+
+The answerer holds the skills of one manifest group, so a run measures the
+model as an agent with those skills meets it. By default that is this
+checkout's `publisher-local#analysis`. To measure the skills a host ships
+instead, point `[paths] skills_root` at that host's skills checkout and name
+its manifest:
+
+    [paths]
+    skills_root = "<the host's skills checkout>"
+
+    [answerer]
+    manifest = "analysis-app"     # or another manifest that checkout ships
+
+A host's skills checkout may ship one manifest per surface, for example one
+for its in-app chat (`analysis-app`) and one for what its IDE install adds
+(`modeling-ide`); its own README says which is which. A skill is taken from
+the skills root when it holds one, else from this checkout: so the host's
+own skills come from the skills root, and the malloy-* skills from this
+checkout unless the root carries its own copies. The eval-* skills always
+come from this checkout.
+`--answerer-manifest` on `eval.py run` wins over the file. Each run records
+what the answerer held in its `run.json`: `answererManifest` and
+`answererSkills`.
+
 ## Why two servers, and why both watch
 
 - **The model server** serves only the target. An answerer can reach

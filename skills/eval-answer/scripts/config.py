@@ -80,6 +80,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # when there is no built clone. Pin it: a run records which server answered.
     "paths": {"publisher_dir": "path", "skills_root": "path", "workdir": "path",
               "publisher_version": str},
+    # `manifest`: the manifest (or `name#group`) whose skills the answerer
+    # loads, read from [paths] skills_root's manifests/ (else this checkout's).
+    # Unset, eval-loop's agent_harness.default_manifest picks. The
+    # --answerer-manifest flag wins over it; run.json records the one used.
+    "answerer": {"manifest": str},
     # Where finished runs are shared (eval-loop's run_store.py): a folder, or
     # commands for anything else. Unset, runs stay in the workdir.
     "store": {"path": "path", "push": str, "pull": str, "list": str},

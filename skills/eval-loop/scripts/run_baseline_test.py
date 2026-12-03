@@ -1416,6 +1416,25 @@ class ResolveConfig(unittest.TestCase):
                                       truth_mcp_url="https://h/mcp"))
         self.assertIn("[truth] section of eval.toml", str(e.exception))
 
+    def test_the_answerer_manifest_comes_from_the_file_and_reaches_the_workspace(self):
+        d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n'
+                         '[answerer]\nmanifest = "publisher-local#modeling"\n')
+        a = self.ns(d, out=d / "o")
+        rb.resolve_config(a)
+        self.assertEqual(a.answerer_manifest, "publisher-local#modeling")
+        skills = rb.manifest_skills(a.answerer_manifest, rb.REPO_ROOT)
+        work = rb.build_workspace(skills, rb.skills_roots(), None)
+        try:
+            installed = {p.name for p in (work / ".claude" / "skills").iterdir()}
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        self.assertIn("malloy-modeling", installed)
+        self.assertFalse([n for n in installed if n.startswith("eval-")])
+        # The flag wins over the file.
+        a = self.ns(d, out=d / "o", answerer_manifest="publisher-local#analysis")
+        rb.resolve_config(a)
+        self.assertEqual(a.answerer_manifest, "publisher-local#analysis")
+
     def test_a_hosted_truth_alone_is_accepted(self):
         d = self.set_dir('[model]\nenvironment = "e"\npackage = "p"\n')
         a = self.ns(d, out=d / "o", truth_mcp_url="https://h/mcp")

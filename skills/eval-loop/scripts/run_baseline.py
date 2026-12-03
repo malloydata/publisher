@@ -3924,6 +3924,9 @@ def resolve_config(a: argparse.Namespace) -> config.Config:
             f"--truth-publisher you did not pass comes from the [truth] "
             f"section of eval.toml.")
     a.skills_root = a.skills_root or cfg.get("paths", "skills_root")
+    # The flag wins over the file; with neither, the default is chosen once
+    # the skills roots are known (default_manifest).
+    a.answerer_manifest = getattr(a, "answerer_manifest", None) or cfg.get("answerer", "manifest")
     if a.out is None:
         runs = cfg.workdir() / "runs"
         a.label = a.label or next_run_label(runs / "_", cfg.set_name, a.phase)
