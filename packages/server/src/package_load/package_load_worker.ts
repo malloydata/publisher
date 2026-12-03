@@ -68,6 +68,7 @@ import {
    type JobFiles,
 } from "./job_files";
 import { translatorMalloyError } from "../service/translator_error";
+import { explainUnresolvedTables } from "../service/unresolved_table_problem";
 import { extractCheckedModel } from "../service/model_load_checks";
 import { modelInfoOf } from "../service/model_info";
 import { compileNotebookCells } from "../service/model_notebook_cell";
@@ -1571,7 +1572,14 @@ async function compileOneModel(
          compilationError: serializeError(
             error instanceof ImportOutsidePackageError
                ? importOutsidePackageProblem()
-               : (translatorMalloyError(error) ?? error),
+               : (translatorMalloyError(error) ??
+                    (await explainUnresolvedTables(
+                       error,
+                       (name) =>
+                          malloyConfig.connections.lookupConnection(name),
+                       (url) =>
+                          files.texts.get(url) ?? files.texts.get(urlKey(url)),
+                    ))),
          ),
       };
    }

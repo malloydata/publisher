@@ -2379,6 +2379,25 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
          ).toBeUndefined();
       });
 
+      it("serves a caller's where: of 200 or-terms: an expression's depth is not a struct's", async () => {
+         const terms = Array.from(
+            { length: 200 },
+            (_, i) => `up.word = 'w${i}'`,
+         ).join(" or ");
+         const { decline } = await judge(
+            withStandIn(),
+            `run: jp -> { where: ${terms}; group_by: up.word }`,
+            JOIN_READS,
+            tables({
+               address: "up",
+               collation: null,
+               sourceIDs: (id) => [id("s1p")],
+            }),
+            PERSISTED,
+         );
+         expect(decline).toBeUndefined();
+      });
+
       it("refuses a persisted struct whose build ID cannot be computed, while a database table is bound", async () => {
          expect(
             (

@@ -8,6 +8,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import { isAxiosError } from "axios";
 import { settings } from "../../settings";
 import type {
    ApiConnection,
@@ -94,6 +95,42 @@ function buildPublisherEntry(connection: NamedConnection): CoreConnectionEntry {
       connectionUri: publisher.connectionUri,
       accessToken: publisher.accessToken,
    };
+}
+
+/** What a running `cred dev` does with a new sign-in, and what to do without one. */
+const CRED_RELOGIN =
+   "a running `cred dev` hands this server the new token within a minute, otherwise restart `cred dev`";
+
+/**
+ * The error to raise in place of `error` when opening proxy connection `name`
+ * failed because the remote Publisher answered 401 or 403, or undefined for
+ * any other failure. The remote's answer arrives as an AxiosError whose
+ * message is only "Request failed with status code 401", which names neither
+ * the connection nor the fix. Neither the token nor the connectionUri is
+ * quoted: the URI can embed credentials.
+ */
+export function refusedProxyCredentials(
+   name: string,
+   error: unknown,
+): Error | undefined {
+   const status = isAxiosError(error) ? error.response?.status : undefined;
+   if (status === 401) {
+      return new Error(
+         `Connection "${name}": the remote Publisher refused this connection's access token (HTTP 401). ` +
+            `For a Credible connection, your Credible sign-in has expired. ` +
+            `Fix: run \`cred login\`; ${CRED_RELOGIN}.`,
+         { cause: error },
+      );
+   }
+   if (status === 403) {
+      return new Error(
+         `Connection "${name}": the remote Publisher does not allow this connection's access token to use it (HTTP 403). ` +
+            `For a Credible connection, the account you signed in with has no access to this connection. ` +
+            `Fix: get access to it, or run \`cred login\` as an account that has it; ${CRED_RELOGIN}.`,
+         { cause: error },
+      );
+   }
+   return undefined;
 }
 
 /** Abort introspection requests that hang instead of holding the slot open. */

@@ -3,6 +3,7 @@
 
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { MalloyGivenApi } from "../given";
+import type { RecordedBuildIds } from "../materialization/domain/index_upstreams";
 
 /**
  * The shapes the entities extraction builds internally, one model file at a
@@ -45,6 +46,8 @@ export interface JoinSourceMetadata {
 export interface DimIndexFingerprint {
    sql_fingerprint: string;
    required_filter_dimensions: string[];
+   /** Internal: see `DimIndexFingerprintInputs.recordedBuildIds`. */
+   recorded_build_ids?: RecordedBuildIds;
 }
 
 /** One field of a source, as the extraction reports it. */

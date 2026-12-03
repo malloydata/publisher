@@ -69,6 +69,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "mz_dim",
             "tableId": "d97e22c42cac6734195188c4a825c6947067a776f362f519546a5e1190f1d900"
           }
         ],
@@ -145,6 +146,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "mz_fact",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -224,6 +226,7 @@
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "CROSS_CONNECTION",
+            "sourceName": "mz_fact",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],

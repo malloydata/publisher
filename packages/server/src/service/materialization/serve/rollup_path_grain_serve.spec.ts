@@ -30,6 +30,7 @@ source: subs is duckdb.sql("""select * from (values (10,1,DATE '2026-01-01',100.
   dimension: period_month is period.month
   #(rollup) grain=["account.region", "account.sales_region", "items.sku", "period_month"]
   measure: mrr is amount.sum()
+  view: by_sales_region is { group_by: items.sku, account.sales_region; aggregate: mrr }
 }
 `;
 
@@ -90,6 +91,26 @@ describe("RollupVariantServe over a path grain (#2048)", () => {
       expect(sql).not.toContain("JOIN");
    });
 
+   it("answers an annotated joined field returned as a column from the table, the column inheriting the field's notes", async () => {
+      const answer = await attempt(
+         "run: subs -> { group_by: items.sku, account.sales_region; aggregate: mrr }",
+      );
+      const prepared = await answer.runnable.getPreparedResult({
+         buildManifest: pinnedOf([], { [tableId]: { tableName: TABLE } })
+            .compilerManifest,
+      } as never);
+      expect(prepared.sql).toContain(TABLE);
+      expect(prepared.sql).not.toContain("JOIN");
+      const column = (
+         prepared._rawQuery.structs.at(-1) as unknown as {
+            fields: { name: string; annotations?: unknown }[];
+         }
+      ).fields.find((f) => f.name === "sales_region");
+      expect(JSON.stringify(column?.annotations)).toContain(
+         "#(doc) The sales region.",
+      );
+   });
+
    for (const [label, query, code, detail] of [
       [
          "another field of the join",
@@ -116,10 +137,10 @@ describe("RollupVariantServe over a path grain (#2048)", () => {
          "the query does not group by or fix `items.sku`, a fan-out dimension of the rollup's grain, so its measures would be counted once per value",
       ],
       [
-         "an annotated joined field returned as a column",
-         "run: subs -> { group_by: items.sku, account.sales_region; aggregate: mrr }",
+         "an annotated joined field returned by a view the variant compiled",
+         "run: subs -> by_sales_region",
          "rollup_missing_field",
-         "the query returns `account.sales_region`, whose annotations the rollup's record of stored columns cannot carry; a field under a name of its own (`group_by: r is account.sales_region`), which carries none live either, is served from the rollup",
+         "the query returns `account.sales_region` without the annotations live's column carries, as a view the rollup compiled before its record of stored columns was given them does; `group_by: account.sales_region` written in the query, or in a nest, is served from the rollup with them",
       ],
       [
          "a query that reads nothing through the join_one the grain reads",

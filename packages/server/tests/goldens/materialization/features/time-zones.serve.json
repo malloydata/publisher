@@ -70,9 +70,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -165,10 +170,15 @@
           {
             "declineCode": "rollup_time_zone",
             "detail": "the query sets its own time zone and reads a time the rollup stored in the model's",
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "TIME_ZONE",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -258,10 +268,15 @@
           {
             "declineCode": "rollup_time_zone",
             "detail": "the query sets its own time zone and reads a time the rollup stored in the model's",
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "TIME_ZONE",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -435,10 +450,15 @@
           {
             "declineCode": "rollup_time_zone",
             "detail": "the query's source sets its own time zone, and the rollup was built in its base's",
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "TIME_ZONE",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -525,6 +545,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "mat",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -619,6 +640,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "mat",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -716,6 +738,7 @@
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "TIME_ZONE",
+            "sourceName": "wide",
             "tableId": "a55afd4939ad8e5de2177af551a7b36316f114ae00b27bc8af37a5e89910fb13"
           }
         ],

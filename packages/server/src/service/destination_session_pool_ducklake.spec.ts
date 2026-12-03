@@ -6,14 +6,22 @@
 // members are real sessions of one real instance, so a raw statement on each
 // really runs, and really waits, in native code.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import sinon from "sinon";
 import type { components } from "../api";
+import { logger } from "../logger";
+import { DestinationSessionPool } from "./destination_session_pool";
 import { nativePoolSize } from "./statement_timing";
+import {
+   failLikeDuckDB,
+   handleOf,
+   INTERNAL_ERROR,
+   kill,
+} from "../test_helpers/duckdb_fatal_fake";
 import {
    DESTINATION,
    loseCatalog,
@@ -24,8 +32,13 @@ import { buildEnvironmentMalloyConfig } from "./connection";
 import { isManagedConnection, managedSchemasOf } from "./connection_type";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import { instanceSecretRenewers } from "./cloud_storage_secret";
-import { hardCloseOutcome } from "./duckdb_hard_close";
 import {
+   hardCloseOutcome,
+   isInvalidatedDuckDBConnection,
+   resetDuckDBDeathForTests,
+} from "./duckdb_hard_close";
+import {
+   duckDBInstanceHasHoldersOutside,
    duckDBInstanceId,
    duckDBInstanceOf,
    isInstanceLocked,
@@ -44,12 +57,12 @@ function destinationEnv(
    root: string,
    sessions: number,
    destination: ApiConnection = DESTINATION,
-   onDuckLakeReopened?: (name: string) => void,
+   onDuckDBReopened?: (name: string) => void,
 ): Env {
    return buildEnvironmentMalloyConfig([destination], root, false, {
       origin: "storage-destination",
       sessionsPerDestination: sessions,
-      onDuckLakeReopened,
+      onDuckDBReopened,
    });
 }
 
@@ -83,6 +96,7 @@ describe("a storage destination's session pool", () => {
 
    afterEach(() => {
       sinon.restore();
+      resetDuckDBDeathForTests();
       fs.rmSync(root, { recursive: true, force: true });
    });
 
@@ -213,6 +227,46 @@ describe("a storage destination's session pool", () => {
       }
    });
 
+   it("retires the pool at the death of its instance, before any lookup", async () => {
+      stubDuckLake({});
+      const retire = sinon.spy(DestinationSessionPool.prototype, "retire");
+      const env = destinationEnv(root, 3);
+      try {
+         const pool = await members(env, 3);
+         await kill(pool[1]);
+         // The death alone moved the pool's epoch: no lookup has run since.
+         expect(retire.callCount).toBe(1);
+         expect(
+            (retire.thisValues[0] as DestinationSessionPool<Lake>).primary,
+         ).toBe(pool[0]);
+      } finally {
+         await env.releaseConnections();
+      }
+   });
+
+   it("heals a pool of 3 whose member's statement killed the instance onto one fresh instance", async () => {
+      stubDuckLake({});
+      const env = destinationEnv(root, 3);
+      try {
+         const pool = await members(env, 3);
+         await kill(pool[1]);
+         for (const member of pool) {
+            expect(isInvalidatedDuckDBConnection(member)).toBe(true);
+         }
+         // The lookup that finds it dead answers from a fresh instance.
+         const healed = await lookup(env);
+         expect(pool).not.toContain(healed);
+         expect(isInvalidatedDuckDBConnection(healed)).toBe(false);
+         for (const member of pool) expect(member.closed).toBe(true);
+         const fresh = await members(env, 3);
+         expect(new Set(fresh.map((m) => duckDBInstanceId(m))).size).toBe(1);
+         expect(duckDBInstanceId(fresh[0])).toBe(duckDBInstanceId(healed));
+         expect(duckDBInstanceHasHoldersOutside(fresh[0], fresh)).toBe(false);
+      } finally {
+         await env.releaseConnections();
+      }
+   });
+
    it("closes every member when its generation is released, and the next generation pools anew", async () => {
       stubDuckLake({});
       const first = destinationEnv(root, 3);
@@ -332,6 +386,93 @@ describe("a storage destination's session pool", () => {
             await env.releaseConnections();
          }
       });
+
+      it("a death with no lookup ends the parked join as late, never as a failed join to retry", async () => {
+         const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+         const retire = sinon.spy(DestinationSessionPool.prototype, "retire");
+         const { env, primary, parked, letGo } = await parkedJoin();
+         try {
+            await kill(primary);
+            // The pool joining the parked member is retired by the death itself.
+            expect(retire.callCount).toBe(1);
+            expect(
+               (retire.thisValues[0] as DestinationSessionPool<Lake>).primary,
+            ).toBe(primary);
+            letGo();
+            // No lookup arrives: the death alone retires the pool, so the
+            // join that was parked is late, not a failure to retry.
+            await sleep(100);
+            expect(parked.closed).toBe(true);
+            expect(
+               warn.mock.calls.filter(([message]) =>
+                  String(message).includes("failed to join"),
+               ),
+            ).toEqual([]);
+            const healed = await lookup(env);
+            expect(healed).not.toBe(primary);
+            expect(healed).not.toBe(parked);
+            const fresh = await members(env, 3);
+            expect(fresh).not.toContain(parked);
+            expect(duckDBInstanceHasHoldersOutside(fresh[0], fresh)).toBe(
+               false,
+            );
+         } finally {
+            warn.mockRestore();
+            letGo();
+            await env.releaseConnections();
+         }
+      });
+   });
+
+   it("never joins again after a member's join statement killed the instance", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      const known: { primary?: Lake } = {};
+      let killed = 0;
+      // Each session that set its search path: a join is one more.
+      const sessionsSet = new Set<object>();
+      stubDuckLake({
+         beforeRead: async (sql, connection) => {
+            if (!sql.startsWith("SET search_path")) return;
+            sessionsSet.add(connection);
+            // Only the first member's join, not a primary's own session setup.
+            if (!known.primary || connection === known.primary || killed > 0) {
+               return;
+            }
+            killed++;
+            failLikeDuckDB(handleOf(connection), INTERNAL_ERROR);
+            await rawSQL(connection, "SELECT 2");
+         },
+      });
+      const env = destinationEnv(root, 3, {
+         ...DESTINATION,
+         managed: true,
+      } as ApiConnection);
+      try {
+         const primary = await lookup(env);
+         known.primary = primary;
+         await lookup(env);
+         await sleep(100);
+         expect(killed).toBe(1);
+         expect(isInvalidatedDuckDBConnection(primary)).toBe(true);
+         // The healed instance's pool never fills: a join there could kill it too.
+         const healed = await lookup(env);
+         expect(healed).not.toBe(primary);
+         const settled = sessionsSet.size;
+         for (let i = 0; i < 6; i++) await lookup(env);
+         await sleep(100);
+         expect(sessionsSet.size).toBe(settled);
+         const logged = (error.mock.calls as unknown[][]).filter(
+            ([, meta]) =>
+               (meta as { code?: string } | undefined)?.code ===
+               "destination_session_join_killed_instance",
+         );
+         expect(logged).toHaveLength(1);
+         expect(logged[0][1]).toMatchObject({ fatalType: "INTERNAL" });
+         expect(JSON.stringify(logged)).not.toContain("shared_ptr");
+      } finally {
+         error.mockRestore();
+         await env.releaseConnections();
+      }
    });
 
    it("waits for a draining generation's holder before evicting a pool that lost its catalog", async () => {

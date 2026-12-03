@@ -99,6 +99,7 @@ export const ANNOTATION_FINDING_CODES = [
    "materialization-table-collision",
    // Advisories, which build.
    "materialize-pair-full-refresh",
+   "materialize-inline-column-live",
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "persist-incremental-no-merge-key",
