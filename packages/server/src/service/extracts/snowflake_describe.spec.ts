@@ -65,6 +65,11 @@ function recorded(opts: {
       binds: readonly string[],
    ) => Record<string, unknown>[] | Error;
    fail?: Error;
+   /**
+    * The table's effective `DEFAULT_DDL_COLLATION`, as `SHOW PARAMETERS`
+    * answers it: a value (empty: none), null for no row, or an error.
+    */
+   ddlDefault?: string | null | Error;
 }): SnowflakeDescribeSession & {
    statements: {
       sql: string;
@@ -93,6 +98,24 @@ function recorded(opts: {
             const r = opts.catalog?.(sql, binds ?? []) ?? [];
             if (r instanceof Error) throw r;
             return { rows: r, queryId };
+         }
+         if (/^SHOW PARAMETERS/.test(sql)) {
+            const v = opts.ddlDefault === undefined ? "" : opts.ddlDefault;
+            if (v instanceof Error) throw v;
+            return {
+               rows:
+                  v === null
+                     ? []
+                     : [
+                          {
+                             key: "DEFAULT_DDL_COLLATION",
+                             value: v,
+                             default: "",
+                             level: v === "" ? "" : "SCHEMA",
+                          },
+                       ],
+               queryId,
+            };
          }
          if (opts.fail) throw opts.fail;
          return {
@@ -134,20 +157,10 @@ function callerTextOnlyDescribed(
 }
 
 describe("parseSnowflakeType", () => {
-   it("splits a described type into its name, arguments and collation", () => {
+   it("splits a type into its name and arguments", () => {
       expect(parseSnowflakeType("NUMBER(38,0)")).toEqual({
          base: "NUMBER",
          args: ["38", "0"],
-      });
-      expect(parseSnowflakeType("VARCHAR(16777216) COLLATE 'en-ci'")).toEqual({
-         base: "VARCHAR",
-         args: ["16777216"],
-         collation: "en-ci",
-      });
-      expect(parseSnowflakeType("VARCHAR COLLATE 'utf8'")).toEqual({
-         base: "VARCHAR",
-         args: [],
-         collation: "utf8",
       });
       expect(parseSnowflakeType("DOUBLE PRECISION")).toEqual({
          base: "DOUBLE PRECISION",
@@ -167,8 +180,8 @@ describe("parseSnowflakeType", () => {
       });
    });
 
-   it("does not parse a COLLATE it cannot read, so a collation is never lost", () => {
-      expect(parseSnowflakeType("VARCHAR(10) COLLATE en-ci")).toBeUndefined();
+   it("does not parse anything after a type, or an unclosed argument list", () => {
+      expect(parseSnowflakeType("VARCHAR(10) COLLATE 'en-ci'")).toBeUndefined();
       expect(parseSnowflakeType("NUMBER(38")).toBeUndefined();
    });
 });
@@ -265,14 +278,14 @@ describe("snowflakeOriginType", () => {
       expect(t).toMatchObject({ kind: "scalar", origin, duckdb });
    });
 
-   it("gives text its comparison from the collation its description names", () => {
+   it("gives text the comparison its caller reads", () => {
       expect(
-         snowflakeOriginType("VARCHAR(10) COLLATE 'en-ci'", (c) =>
-            snowflakeCollationComparison(c),
+         snowflakeOriginType("VARCHAR", () =>
+            snowflakeCollationComparison("en-ci"),
          ),
       ).toEqual({
          kind: "scalar",
-         origin: "VARCHAR(10) COLLATE 'en-ci'",
+         origin: "VARCHAR",
          duckdb: "VARCHAR",
          text: {
             kind: "equality",
@@ -280,6 +293,15 @@ describe("snowflakeOriginType", () => {
             axes: ["case"],
          },
       });
+   });
+
+   it("refuses a NUMBER whose precision and scale are not both reported, rather than assume a scale of 0 (review L1)", () => {
+      for (const origin of ["NUMBER", "NUMBER(38)"]) {
+         expect(snowflakeOriginType(origin, bytewise)).toEqual({
+            kind: "unmapped",
+            origin: `${origin}, its precision and scale not reported`,
+         });
+      }
    });
 
    it.each([
@@ -314,7 +336,9 @@ describe("snowflakeRowTypeText", () => {
    it.each([
       [col("a", "fixed", 38, 0), "NUMBER(38,0)"],
       [col("a", "fixed", 12, 2), "NUMBER(12,2)"],
-      [col("a", "fixed"), "NUMBER(38,0)"],
+      [col("a", "fixed"), "NUMBER"],
+      [col("a", "fixed", 38), "NUMBER"],
+      [col("a", "fixed", null, 0), "NUMBER"],
       [col("a", "real", 38, 0), "FLOAT"],
       [col("a", "text", 16777216), "VARCHAR"],
       [col("a", "binary", 8388608), "BINARY"],
@@ -368,13 +392,16 @@ describe("describeSnowflakeColumns", () => {
          sql: `SELECT * FROM (\n${CALLER}\n) LIMIT 0`,
          describeOnly: true,
       });
-      // One catalog read for the table both projections read; no canary,
-      // no DESCRIBE RESULT.
-      expect(session.statements).toHaveLength(2);
+      // One catalog read for the table both projections read, and one read
+      // of its DDL default, for NAME, whose catalog names no collation.
+      expect(session.statements).toHaveLength(3);
       expect(session.statements[1].sql).toContain(
          "FROM ANALYTICS.INFORMATION_SCHEMA.COLUMNS c JOIN ANALYTICS.INFORMATION_SCHEMA.TABLES t",
       );
       expect(session.statements[1].binds).toEqual(["PUBLIC", "CUSTOMERS"]);
+      expect(session.statements[2].sql).toBe(
+         `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE "ANALYTICS"."PUBLIC"."CUSTOMERS"`,
+      );
       callerTextOnlyDescribed(session.statements);
       for (const s of session.statements) {
          expect(s.timeoutMs).toBeGreaterThan(0);
@@ -648,5 +675,102 @@ describe("a locale that is also a specifier's name (review M1)", () => {
          kind: "equality",
          axes: ["accent"],
       });
+   });
+});
+
+describe("a column whose catalog names no collation is judged by its table's DEFAULT_DDL_COLLATION (review M1)", () => {
+   async function judged(ddlDefault: string | null | Error) {
+      const session = recorded({
+         rowType: [col("name", "text", 10), col("city", "text", 10)],
+         catalog: baseTable({ NAME: null, CITY: null }),
+         ddlDefault,
+      });
+      const cols = await describeSnowflakeColumns(
+         session,
+         SQL,
+         new Map([projection("name"), projection("city")]),
+         deadline(),
+      );
+      const shows = session.statements.filter((s) =>
+         s.sql.startsWith("SHOW PARAMETERS"),
+      );
+      // Read once per table, whatever its columns.
+      expect(shows).toHaveLength(1);
+      return cols.map((c) => (c.type.kind === "scalar" ? c.type.text : null));
+   }
+
+   it("is byte-wise when the default is empty", async () => {
+      expect(await judged("")).toEqual([
+         { kind: "bytewise" },
+         { kind: "bytewise" },
+      ]);
+   });
+
+   it("takes the default's collation when one is set: en-ci changes equality", async () => {
+      const [name] = await judged("en-ci");
+      expect(name).toEqual({
+         kind: "equality",
+         reason: "compares under the collation 'en-ci' (case-insensitive)",
+         axes: ["case"],
+      });
+   });
+
+   it("is unknown when the default cannot be read, or is not reported", async () => {
+      const [failed] = await judged(new Error("Insufficient privileges"));
+      expect(failed).toEqual({
+         kind: "unknown",
+         reason:
+            "its catalog names no collation, and its table's DEFAULT_DDL_COLLATION could not be read: Insufficient privileges",
+      });
+      const [absent] = await judged(null);
+      expect(absent).toEqual({
+         kind: "unknown",
+         reason:
+            "its catalog names no collation, and its table's DEFAULT_DDL_COLLATION was not reported",
+      });
+   });
+
+   it("quotes every part of the table it names", async () => {
+      const session = recorded({
+         rowType: [col("name", "text", 10)],
+         catalog: baseTable({ name: null }),
+      });
+      await describeSnowflakeColumns(
+         session,
+         SQL,
+         new Map([
+            [
+               "name",
+               {
+                  name: "name",
+                  projection: {
+                     kind: "table",
+                     tablePath: 'analytics.public."My ""T"""',
+                     column: "name",
+                  },
+               } as ExtractColumnShape,
+            ],
+         ]),
+         deadline(),
+      );
+      expect(session.statements.at(-1)?.sql).toBe(
+         `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE "ANALYTICS"."PUBLIC"."My ""T"""`,
+      );
+   });
+
+   it("is not read when the catalog names the column's collation", async () => {
+      const session = recorded({
+         rowType: [col("email", "text", 10)],
+         catalog: baseTable({ EMAIL: "en-ci" }),
+      });
+      await describeSnowflakeColumns(
+         session,
+         SQL,
+         new Map([projection("email")]),
+         deadline(),
+      );
+      expect(
+         session.statements.some((s) => s.sql.startsWith("SHOW PARAMETERS")),
+      ).toBe(false);
    });
 });

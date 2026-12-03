@@ -61,7 +61,7 @@ import { parseSnowflakeType } from "./snowflake_describe";
 /** One output column of a Snowflake extract, as its describe chose to store it. */
 export interface SnowflakeReadColumn {
    readonly name: string;
-   /** The origin's type, as `DESCRIBE RESULT` wrote it (`TIMESTAMP_NTZ(9)`). */
+   /** The origin's type, as the describe wrote it (`DescribedExtractColumn.originType`: `TIMESTAMP_NTZ(9)`). */
    readonly originType: string;
    /** The DuckDB type the extract stores it as (`DescribedExtractColumn.duckdbType`). */
    readonly duckdbType: string;

@@ -17,6 +17,11 @@
  * account shares. It sends describe-only statements, which run nothing, and
  * `INFORMATION_SCHEMA` reads only: it creates no object, not even a
  * temporary view (no `.sql()` source, whose schema read would make one).
+ *
+ * One block more, gated apart (`SNOWFLAKE_TEST_CREATE_TABLES=1`, with
+ * `SNOWFLAKE_TEST_DATABASE` and `_SCHEMA`), creates one table under
+ * `DEFAULT_DDL_COLLATION = 'en-ci'`, and drops it, to prove a column that
+ * took that default is never read as byte-wise.
  */
 
 import { SingleConnectionRuntime } from "@malloydata/malloy";
@@ -124,6 +129,11 @@ function recordedSnowflake(rowType: RowTypeColumn[], describeFails?: Error) {
                      table_type: "BASE TABLE",
                   })),
                );
+            } else if (/^SHOW PARAMETERS/.test(sql)) {
+               // The table's DEFAULT_DDL_COLLATION: none.
+               options.complete(undefined, stmt, [
+                  { key: "DEFAULT_DDL_COLLATION", value: "", level: "" },
+               ]);
             } else if (options.describeOnly && describeFails) {
                options.complete(describeFails, stmt, []);
             } else {
@@ -186,9 +196,13 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       const body = sql.replace(/[\s;]+$/, "");
       expect(statements[0].sql).toBe(`SELECT * FROM (\n${body}\n) LIMIT 0`);
       expect(statements[0].describeOnly).toBe(true);
-      // Then only Publisher's own catalog read.
-      expect(statements).toHaveLength(2);
+      // Then only Publisher's own catalog reads: the table's collations, and
+      // its DDL default for the columns that name none.
+      expect(statements).toHaveLength(3);
       expect(statements[1].sql).toContain("INFORMATION_SCHEMA");
+      expect(statements[2].sql).toBe(
+         `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE "ANALYTICS"."PUBLIC"."CUSTOMERS"`,
+      );
       // Every statement is one statement only, whatever the session says,
       // and only a describe-only one carries the caller's text.
       for (const s of statements) {
@@ -377,6 +391,64 @@ describe.skipIf(!LIVE)(
          const d = await describeLive("totals");
          expect(typesOf(d).total).toBe("DECIMAL(38,2)");
          expect(typesOf(d).n).toBe("BIGINT");
+      }, 120_000);
+   },
+);
+
+const DDL =
+   LIVE &&
+   !!process.env.SNOWFLAKE_TEST_DATABASE &&
+   !!process.env.SNOWFLAKE_TEST_SCHEMA &&
+   process.env.SNOWFLAKE_TEST_CREATE_TABLES === "1";
+
+describe.skipIf(!DDL)(
+   "a column that takes DEFAULT_DDL_COLLATION on live Snowflake (SNOWFLAKE_TEST_CREATE_TABLES=1: creates and drops one table)",
+   () => {
+      const database = process.env.SNOWFLAKE_TEST_DATABASE ?? "";
+      const schema = process.env.SNOWFLAKE_TEST_SCHEMA ?? "";
+      const table = `EXTRACT_DDL_COLLATION_${Date.now()}`;
+      const fqn = `"${database}"."${schema}"."${table}"`;
+      const sf = DDL
+         ? buildSnowflakeConnection("sf", {
+              account: process.env.SNOWFLAKE_TEST_ACCOUNT,
+              username: process.env.SNOWFLAKE_TEST_USER,
+              password: process.env.SNOWFLAKE_TEST_PASSWORD,
+              warehouse: process.env.SNOWFLAKE_TEST_WAREHOUSE,
+              database,
+              schema,
+           })
+         : undefined;
+
+      beforeAll(async () => {
+         await sf!.runSQL(
+            `CREATE TABLE ${fqn} (NAME VARCHAR) DEFAULT_DDL_COLLATION = 'en-ci'`,
+         );
+      });
+
+      afterAll(async () => {
+         await sf?.runSQL(`DROP TABLE IF EXISTS ${fqn}`).catch(() => undefined);
+         await sf?.close();
+      });
+
+      it("never reads the column as byte-wise: equality under en-ci, or unknown", async () => {
+         const runtime = new SingleConnectionRuntime({
+            connection: sf,
+         } as never);
+         const prepared = await runtime
+            .loadModel(
+               `source: t is sf.table('${fqn}')\nquery: q is t -> { select: NAME }\n`,
+            )
+            .loadQueryByName("q")
+            .getPreparedQuery();
+         const d = await describeExtractColumns(sf!, extractQueryOf(prepared), {
+            target: { queryName: "q" },
+            timeoutMs: 60_000,
+         });
+         const text = d.columns[0]?.strings[0]?.comparison;
+         expect(["equality", "unknown"]).toContain(text?.kind);
+         expect(d.findings.map((f) => f.code)).toEqual([
+            "extract-collation-unacknowledged",
+         ]);
       }, 120_000);
    },
 );

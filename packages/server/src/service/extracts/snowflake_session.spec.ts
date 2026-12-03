@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { describe, expect, it } from "bun:test";
 import { PublisherSnowflakeConnection } from "../snowflake_connection";
 import { DescribeDeadline, DescribeTimeoutError } from "./describe_timeout";
+import { describeSnowflakeColumns } from "./snowflake_describe";
 import {
    executeOne,
    snowflakeExecutorOf,
@@ -296,10 +297,10 @@ describe("executeOne's describe-only row type and its cancel backstop", () => {
 });
 
 describe("generic-pool's use, which the describe relies on to destroy a session (review L-C)", () => {
-   /** The generic-pool @malloydata/db-snowflake builds its pool with. */
-   const genericPool = createRequire(
-      require.resolve("@malloydata/db-snowflake"),
-   )("generic-pool") as {
+   /** generic-pool, as snowflake-sdk resolves it. */
+   const genericPool = createRequire(require.resolve("snowflake-sdk"))(
+      "generic-pool",
+   ) as {
       createPool<T>(
          factory: { create(): Promise<T>; destroy(r: T): Promise<void> },
          options: object,
@@ -342,5 +343,54 @@ describe("generic-pool's use, which the describe relies on to destroy a session 
       expect(rejected.destroyed[0]).toBe(1);
       const resolved = await fateOf(async () => "ok");
       expect(resolved.created).toEqual([1]);
+   });
+});
+
+describe("a describe whose statement's cancel is never confirmed (review L2)", () => {
+   it("answers a timeout at the deadline and destroys the session then, with the statement still in flight", async () => {
+      let cancels = 0;
+      let inFlight = 0;
+      const silent = {
+         execute() {
+            // Never completes, and its cancel is never confirmed.
+            inFlight++;
+            return { cancel: () => void cancels++ };
+         },
+      };
+      const fate: { what: string; at: number }[] = [];
+      const connection = {
+         executor: {
+            pool_: {
+               use: async <T>(fn: (c: unknown) => Promise<T>) => {
+                  try {
+                     const r = await fn(silent);
+                     fate.push({ what: "released", at: Date.now() });
+                     return r;
+                  } catch (err) {
+                     fate.push({ what: "destroyed", at: Date.now() });
+                     throw err;
+                  }
+               },
+            },
+            ensureSessionInitialized: async () => undefined,
+         },
+      };
+      const deadline = new DescribeDeadline(30);
+      const started = Date.now();
+      await expect(
+         withSnowflakeSession(connection as never, deadline, (session) =>
+            describeSnowflakeColumns(
+               session,
+               "SELECT 1 AS a",
+               new Map(),
+               deadline,
+            ),
+         ),
+      ).rejects.toBeInstanceOf(DescribeTimeoutError);
+      await new Promise((r) => setTimeout(r, 5));
+      expect(inFlight).toBe(1);
+      expect(fate.map((f) => f.what)).toEqual(["destroyed"]);
+      // At the deadline, not after the cancel's grace period.
+      expect(fate[0].at - started).toBeLessThan(500);
    });
 });

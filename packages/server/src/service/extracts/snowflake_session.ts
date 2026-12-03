@@ -23,8 +23,8 @@
  *  - **Its own time.** Each is cancelled at what remains of the describe's
  *    deadline, and none is issued once it has passed.
  *
- * A session the describe gave up on is destroyed, never released to the
- * pool: it may still be running a statement.
+ * A session the describe gave up on is destroyed at its deadline, never
+ * released to the pool: it may still be running a statement.
  *
  * Reaches into the executor (`pool_`, `ensureSessionInitialized`), which
  * `@malloydata/db-snowflake` does not export; `snowflake_session.spec.ts`
@@ -178,8 +178,11 @@ export function executeOne(
 /**
  * `run` on one pooled session of `connection`'s own, within `deadline`.
  * The session's setup runs within it too. When the deadline passes, the
- * describe answers {@link DescribeTimeoutError} at once, and the session is
- * destroyed once what it was running settles.
+ * describe answers {@link DescribeTimeoutError} at once, and the work given
+ * to `pool.use` rejects at the same moment, so the pool destroys the
+ * session then, while its statement may still be in flight: a session the
+ * describe gave up on is never handed out again. The statement's own cancel
+ * (and its backstop) end the statement; the session does not wait on them.
  */
 export async function withSnowflakeSession<T>(
    connection: Connection,
@@ -189,32 +192,34 @@ export async function withSnowflakeSession<T>(
    const { executor, pool, init } = snowflakeExecutorOf(connection);
    return deadline.bound(
       "the describe",
-      pool.use(async (conn) => {
-         await deadline.bound(
-            "the session's setup",
-            init.call(
-               executor,
-               conn,
-               undefined,
-               deadline.left("the session's setup"),
-            ),
-         );
-         const result = await run({
-            query: (sql, binds, timeoutMs, describeOnly) =>
-               executeOne(
-                  conn as SdkConnection,
-                  sql,
-                  binds,
-                  timeoutMs,
-                  describeOnly,
-               ),
-         });
-         // A describe that outlasted its deadline throws, so the pool
-         // destroys the session rather than handing it out again.
-         if (deadline.remaining() <= 0) {
-            throw new DescribeTimeoutError("the describe", deadline.ms);
-         }
-         return result;
-      }),
+      pool.use((conn) => deadline.bound("the describe", onSession(conn))),
    );
+
+   async function onSession(conn: unknown): Promise<T> {
+      await deadline.bound(
+         "the session's setup",
+         init.call(
+            executor,
+            conn,
+            undefined,
+            deadline.left("the session's setup"),
+         ),
+      );
+      const result = await run({
+         query: (sql, binds, timeoutMs, describeOnly) =>
+            executeOne(
+               conn as SdkConnection,
+               sql,
+               binds,
+               timeoutMs,
+               describeOnly,
+            ),
+      });
+      // A describe that finished only past its deadline throws too, so
+      // the pool destroys the session rather than handing it out again.
+      if (deadline.remaining() <= 0) {
+         throw new DescribeTimeoutError("the describe", deadline.ms);
+      }
+      return result;
+   }
 }

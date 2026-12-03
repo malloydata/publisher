@@ -18,7 +18,10 @@
  *    run instead.
  *  - **Collation** comes only from statements Publisher writes itself: a
  *    plain projection of a base table's column is read from
- *    `INFORMATION_SCHEMA.COLUMNS.COLLATION_NAME`. Any other text column is
+ *    `INFORMATION_SCHEMA.COLUMNS.COLLATION_NAME`, and, where that is NULL,
+ *    from the table's effective `DEFAULT_DDL_COLLATION` (`SHOW PARAMETERS
+ *    … IN TABLE`), which a column may have taken at its creation; one that
+ *    cannot be read is unknown. Any other text column is
  *    unknown, with the reason, so it is declared `compare="exact"` (or the
  *    rewrite infers it).
  *
@@ -93,22 +96,20 @@ export interface SnowflakeDescribeSession {
    ): Promise<SnowflakeStatementResult>;
 }
 
-/** A type as Snowflake writes it (`NUMBER(12,2)`, `VARCHAR(10) COLLATE 'en-ci'`), split. */
+/** A type as {@link snowflakeRowTypeText} writes it (`NUMBER(12,2)`, `TIMESTAMP_NTZ(9)`), split. */
 export interface SnowflakeTypeText {
    /** The type's name, upper-cased: `NUMBER`, `TIMESTAMP_NTZ`, `VARCHAR`. */
    readonly base: string;
    /** Its parenthesized arguments, split at the top level: `["12", "2"]`. */
    readonly args: readonly string[];
-   /** The collation it names (`COLLATE 'en-ci'`), when it names one. */
-   readonly collation?: string;
 }
 
-/** `text` split into its name, arguments and collation; undefined when it does not parse. */
+/** `text` split into its name and arguments; undefined when it does not parse. */
 export function parseSnowflakeType(
    text: string,
 ): SnowflakeTypeText | undefined {
    const m =
-      /^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*)*?)\s*(\(|$|\s+COLLATE\b)/i.exec(
+      /^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*)*?)\s*(\(|$)/i.exec(
          text,
       );
    if (!m) return undefined;
@@ -137,14 +138,7 @@ export function parseSnowflakeType(
       args.push(rest.slice(start, end).trim());
       rest = rest.slice(end + 1).trim();
    }
-   if (rest === "") return { base, args };
-   const c = /^COLLATE\s+'((?:[^']|'')*)'\s*$/i.exec(rest);
-   if (!c) {
-      // Anything else after the type (`NOT NULL`, a comment) is not a
-      // collation; a `COLLATE` this cannot read is not lost silently.
-      return /COLLATE/i.test(rest) ? undefined : { base, args };
-   }
-   return { base, args, collation: c[1].replace(/''/g, "'") };
+   return rest === "" ? { base, args } : undefined;
 }
 
 /** Snowflake's collation specifiers, each with the equality rule it changes. */
@@ -254,7 +248,7 @@ export function snowflakeCollationComparison(
 /** Snowflake's widest NUMBER, and DuckDB's widest DECIMAL. */
 const MAX_PRECISION = 38;
 
-/** The text types: Snowflake writes every one as `VARCHAR(n)` in a description. */
+/** The text types. */
 const TEXT = new Set([
    "VARCHAR",
    "TEXT",
@@ -336,20 +330,27 @@ const TIMESTAMPS: Readonly<Record<string, string>> = {
 
 /**
  * The described type `text` as an {@link OriginType}, a text column's
- * comparison from `strings` (given the collation the description names,
- * when it names one).
+ * comparison from `strings`.
  */
 export function snowflakeOriginType(
    text: string,
-   strings: (collation: string | undefined) => TextComparison,
+   strings: () => TextComparison,
 ): OriginType {
    const origin = text.trim();
    const t = parseSnowflakeType(origin);
    if (!t) return { kind: "unmapped", origin, fix: VARCHAR_CAST };
    const base = t.base;
    if (base === "NUMBER" || base === "DECIMAL" || base === "NUMERIC") {
-      const p = t.args[0] === undefined ? MAX_PRECISION : Number(t.args[0]);
-      const s = t.args[1] === undefined ? 0 : Number(t.args[1]);
+      // A row type that does not report both is not guessed at: a default
+      // scale of 0 would store a fraction rounded.
+      if (t.args.length !== 2) {
+         return {
+            kind: "unmapped",
+            origin: `${origin}, its precision and scale not reported`,
+         };
+      }
+      const p = Number(t.args[0]);
+      const s = Number(t.args[1]);
       if (
          Number.isInteger(p) &&
          Number.isInteger(s) &&
@@ -383,7 +384,7 @@ export function snowflakeOriginType(
          kind: "scalar",
          origin,
          duckdb: "VARCHAR",
-         text: strings(t.collation),
+         text: strings(),
       };
    }
    const ts = TIMESTAMPS[base];
@@ -428,6 +429,11 @@ export function snowflakeDescribeSql(sql: string): string {
    return `SELECT * FROM (\n${bodyOf(sql)}\n) LIMIT 0`;
 }
 
+/** Whether a row-type column reports `value` as a whole number. */
+function isDigits(value: number | null | undefined): value is number {
+   return typeof value === "number" && Number.isInteger(value);
+}
+
 /** A row-type column's digits, or `fallback` when it reports none. */
 function digits(value: number | null | undefined, fallback: number): number {
    return typeof value === "number" && Number.isInteger(value)
@@ -445,7 +451,10 @@ export function snowflakeRowTypeText(c: SnowflakeResultColumn): string {
    const t = c.type.toLowerCase();
    switch (t) {
       case "fixed":
-         return `NUMBER(${digits(c.precision, 38)},${digits(c.scale, 0)})`;
+         // Both, or neither: snowflakeOriginType refuses a bare NUMBER.
+         return isDigits(c.precision) && isDigits(c.scale)
+            ? `NUMBER(${c.precision},${c.scale})`
+            : "NUMBER";
       case "real":
          return "FLOAT";
       case "text":
@@ -478,10 +487,70 @@ function run(
    );
 }
 
-/** One base table's column collations, by column name; or why they are unknown. */
+/**
+ * One base table's column collations, by column name (null: its catalog
+ * names none), and how a column whose catalog names none compares; or why
+ * they are unknown.
+ */
 type TableCollations =
-   | { readonly columns: ReadonlyMap<string, string | null> }
+   | {
+        readonly columns: ReadonlyMap<string, string | null>;
+        /** How a column with no catalog collation compares, read once when one is needed. */
+        readonly unnamed: () => Promise<TextComparison>;
+     }
    | { readonly unknown: string };
+
+/** A Snowflake identifier, always double-quoted, as the catalog stores the name. */
+function quotedName(literal: string): string {
+   return `"${literal.replace(/"/g, '""')}"`;
+}
+
+/**
+ * How a column of the table `fqn` whose `COLLATION_NAME` is NULL compares:
+ * it may still have taken a collation from `DEFAULT_DDL_COLLATION`, set on
+ * the account, the database, the schema or the table, so the table's
+ * effective value is read (`SHOW PARAMETERS … IN TABLE`, Publisher's own
+ * statement, its names quoted). Empty: byte-wise. Set: that collation.
+ * Unreadable: unknown, never byte-wise.
+ */
+async function unnamedComparison(
+   session: SnowflakeDescribeSession,
+   deadline: DescribeDeadline,
+   fqn: string,
+   tablePath: string,
+): Promise<TextComparison> {
+   let rows: Record<string, unknown>[];
+   try {
+      rows = (
+         await run(
+            session,
+            deadline,
+            `DEFAULT_DDL_COLLATION of ${tablePath}`,
+            `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE ${fqn}`,
+         )
+      ).rows;
+   } catch (err) {
+      if (err instanceof DescribeTimeoutError) throw err;
+      return {
+         kind: "unknown",
+         reason: `its catalog names no collation, and its table's DEFAULT_DDL_COLLATION could not be read: ${err instanceof Error ? err.message : String(err)}`,
+      };
+   }
+   const row = rows.find(
+      (r) =>
+         String(field(r, "key") ?? "").toUpperCase() ===
+         "DEFAULT_DDL_COLLATION",
+   );
+   const value = row ? field(row, "value") : undefined;
+   if (value === undefined || value === null) {
+      return {
+         kind: "unknown",
+         reason:
+            "its catalog names no collation, and its table's DEFAULT_DDL_COLLATION was not reported",
+      };
+   }
+   return snowflakeCollationComparison(String(value));
+}
 
 /**
  * The collation of each column of the table `tablePath` names, from its
@@ -530,10 +599,18 @@ async function tableCollations(
       const c = field(r, "collation");
       columns.set(
          String(field(r, "column")),
-         c === null || c === undefined ? null : String(c),
+         c === null || c === undefined || String(c) === "" ? null : String(c),
       );
    }
-   return { columns };
+   const fqn = [named.database, named.schema, named.table]
+      .map((part) => quotedName(part.literal))
+      .join(".");
+   let unnamed: Promise<TextComparison> | undefined;
+   return {
+      columns,
+      unnamed: () =>
+         (unnamed ??= unnamedComparison(session, deadline, fqn, tablePath)),
+   };
 }
 
 /** Why a text column that is not a plain projection is unknown. */
@@ -548,7 +625,8 @@ export const SNOWFLAKE_COMPUTED_TEXT_UNKNOWN =
  * a {@link DescribeTimeoutError} when the describe outlasts `deadline`.
  *
  * A text column that is a plain projection of a table column is judged by
- * that column's `INFORMATION_SCHEMA` collation; any other is unknown.
+ * that column's `INFORMATION_SCHEMA` collation, or, when that names none,
+ * by its table's effective `DEFAULT_DDL_COLLATION`; any other is unknown.
  */
 export async function describeSnowflakeColumns(
    session: SnowflakeDescribeSession,
@@ -586,6 +664,10 @@ export async function describeSnowflakeColumns(
             tables.set(projection.tablePath, read);
          }
          const found = await read;
+         const named =
+            "unknown" in found
+               ? undefined
+               : found.columns.get(projection.column);
          const text: TextComparison =
             "unknown" in found
                ? { kind: "unknown", reason: found.unknown }
@@ -594,9 +676,9 @@ export async function describeSnowflakeColumns(
                       kind: "unknown",
                       reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,
                    }
-                 : snowflakeCollationComparison(
-                      found.columns.get(projection.column),
-                   );
+                 : named === null || named === undefined
+                   ? await found.unnamed()
+                   : snowflakeCollationComparison(named);
          type = { ...type, text };
       }
       out.push({
