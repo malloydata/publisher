@@ -19,7 +19,7 @@
       "snowflake"
    ],
    "homepage": "https://docs.malloydata.dev/documentation/user_guides/publishing/mcp_agents",
-   "version": "0.18.10",
+   "version": "0.0.0-dev",
    "main": "dist/server.mjs",
    "bin": {
       "malloy-publisher": "dist/server.mjs"
@@ -27,7 +27,8 @@
    "files": [
       "dist",
       "publisher.config.example.duckdb.json",
-      "publisher.config.example.bigquery.json"
+      "publisher.config.example.bigquery.json",
+      "CHANGELOG.md"
    ],
    "engines": {
       "node": ">=24"

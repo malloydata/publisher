@@ -7,6 +7,10 @@ See @AGENTS.md for how to run Publisher, connect an agent to the MCP endpoint, a
 
 Publisher is a microservice: it runs locally with your own permissions, or inside your cloud behind the gateway that authenticates your users. It does not authenticate anyone, so its access controls hold only behind that gateway. See [docs/security-posture.md](docs/security-posture.md#operating-model-a-microservice-behind-your-gateway).
 
+## How a PR releases
+
+A PR's title sets how it releases. Write a conventional title (`fix(server): …`, `feat(sdk): …`), and add `!` (`feat!: …`) only for a change [RELEASING.md](RELEASING.md#what-counts-as-breaking) calls breaking. Features and fixes both ship as a patch; a `!` change ships as a minor. A changeset's level is `patch`, even for a feature, unless the title has `!`; then it is `minor` and its note is the migration step. `npx changeset` offers `minor` for a feature: do not take it, and the `Release` check refuses it. See RELEASING.md, [Titles, levels and changesets](RELEASING.md#titles-levels-and-changesets).
+
 ## Adding or changing a setting
 
 Every server setting is one entry in the settings registry, `packages/server/src/settings/registry/`. That covers each environment variable, command-line flag and `publisher.config.json` key. Read a setting with `settings.get("<key>")`. Never read `process.env`, `process.argv` or the config file for one: ESLint fails a `process.env` read anywhere in `packages/server/src` outside `src/settings`, the specs and the test helpers.
@@ -21,7 +25,7 @@ After adding or changing one:
 
 - Run `bun run generate-settings-reference` in `packages/server`. It rewrites the table in `docs/configuration.md`, `publisher.config.json.example`, and the settings tables of the `publisher-migrate` skill's checks (renamed, retired and environment-only settings). It also rebuilds the MCP skills bundle when a skill file changed. `reference.spec.ts` and `migrate_skill.spec.ts` fail while any is stale. Retiring a setting is a breaking change: see below.
 - Add a flag that takes a value to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`. A drift test fails otherwise.
-- Write a `RELEASE_NOTES.md` section when users will see the change.
+- Add a changeset (`.changeset/`) when users will see the change and it needs more than the PR title says; [RELEASING.md](RELEASING.md) says how.
 - A test harness or script that starts this tree's server sets the derived names. One that also starts an older build, such as an A/B baseline, keeps the old names, which every release still reads.
 
 The design, and which old name maps to which key, is Appendix C of [docs/publisher-v1.md](docs/publisher-v1.md#appendix-c-the-configuration-registry-and-mapping).

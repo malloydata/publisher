@@ -20,6 +20,7 @@ import {
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
    UpstreamContractUnreadError,
+   UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -466,6 +467,21 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new UpstreamContractUnreadError(
             "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamConnectionUnprovenError",
+      () =>
+         new UpstreamConnectionUnprovenError(
+            "daily",
+            [
+               {
+                  name: "orders",
+                  detail:
+                     "'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it",
+               },
+            ],
             ["abc123"],
          ),
    ],
