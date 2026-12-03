@@ -324,7 +324,7 @@ interface ModelDoc {
    released: boolean;
    helloAt?: number;
    sets: number;
-   // A setGivens made after the bind: a silent handler's page reports from then on.
+   // A setGivens made since the latest bind: a silent handler's page reports from then on.
    setAfterBind: boolean;
 }
 
@@ -377,11 +377,12 @@ function reference(steps: readonly Step[]): Expectation {
             doc.touched = true;
             if (isBound()) host.held = { ...doc.store };
          } else {
-            doc.seed = apply(doc.seed, patch);
+            doc.seed = { ...doc.seed, ...patch };
          }
       }
       if (binds) {
          doc.boundTo = host;
+         doc.setAfterBind = false;
          host.bindGivens = { ...host.held };
          const carried = Object.keys(host.held).length > 0;
          if (doc.silent) {
@@ -393,7 +394,7 @@ function reference(steps: readonly Step[]): Expectation {
             if (carried) doc.touched = true;
             host.held = { ...doc.store };
          } else {
-            doc.seed = apply(doc.seed, host.held);
+            doc.seed = { ...doc.seed, ...host.held };
          }
          if (time - host.proofAt >= PROOF_WAIT_MS) excuse("ii");
       }
@@ -468,14 +469,19 @@ function reference(steps: readonly Step[]): Expectation {
             break;
          case "register":
             if (step.via === "silent") {
-               if (isBound())
-                  throw new Error("a silent handler registers before the bind");
                doc!.registered = true;
                doc!.silent = true;
+               // Registered late, its handles promote the link's last report, the store it set, to what the host holds.
+               if (isBound() && doc!.touched) host!.held = { ...doc!.store };
+               // The handler is handed the whole seed, tombstones too.
+               if (Object.keys(doc!.seed).length > 0) doc!.got = doc!.seed;
+               doc!.seed = {};
             } else if (!doc!.registered) {
                doc!.registered = true;
-               if (Object.keys(doc!.seed).length > 0) doc!.touched = true;
-               doc!.store = apply(doc!.store, doc!.seed);
+               // Only a seed that changes the store sets it: a tombstone on a key it lacks does nothing.
+               const seeded = apply(doc!.store, doc!.seed);
+               if (canon(seeded) !== canon(doc!.store)) doc!.touched = true;
+               doc!.store = seeded;
                doc!.seed = {};
                if (isBound()) {
                   host!.held = { ...doc!.store };
@@ -1122,6 +1128,57 @@ const SCENARIOS: Scenario[] = [
          s.bound,
          s.set({ year: 2024 }),
          s.settle,
+      ],
+      store: { year: 2024 },
+   },
+   {
+      id: "seed-tombstone",
+      name: "a null the host sends while the page has no givens handler removes the page's own key when it registers",
+      steps: [
+         s.mount(),
+         s.page(),
+         s.set({ a: 1 }),
+         s.bound,
+         s.send({ a: null }),
+         s.settle,
+         s.register(),
+         s.settle,
+      ],
+      store: {},
+   },
+   {
+      id: "custom-handler-replaces-held",
+      name: "a page with its own givens.set handler that also calls setGivens replaces held with its store: the host's sends are not in the next bind",
+      steps: [
+         s.mount("sync"),
+         s.send({ region: "EMEA" }),
+         s.page(),
+         s.set({ year: 2024 }),
+         s.bound,
+         s.register("silent"),
+         s.settle,
+         s.page(),
+         s.load,
+         s.set({ year: 2024 }),
+         s.bound,
+      ],
+      store: { year: 2024 },
+   },
+   {
+      id: "custom-handler-remount-after-set",
+      name: "a page whose own givens.set handler set the store after a bind does not tell a remounted host that store when the new bind carries givens",
+      hosts: [BRIDGE],
+      steps: [
+         s.mount("sync"),
+         s.page(),
+         s.register("silent"),
+         s.bound,
+         s.set({ year: 2024 }),
+         s.settle,
+         s.destroy,
+         s.mount("sync", { again: true }),
+         s.send({ region: "EMEA" }),
+         s.bound,
       ],
       store: { year: 2024 },
    },

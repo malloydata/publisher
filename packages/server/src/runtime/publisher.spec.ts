@@ -1673,19 +1673,81 @@ describe("the seed", () => {
       expect(reports(differs)).toEqual([{ givens: { a: 1, b: 2 } }]);
    });
 
-   it("tells the host the handles at once, ahead of the givens it reports", async () => {
+   it("reports the store it changes first, then tells the host the handles, both at once", async () => {
       const page = boot();
       await page.bind(page.hello(), { givens: { a: 1 } });
       page.Publisher.setGivens({ b: 2 });
       page.posted.length = 0;
       page.Publisher.onGivensChange(() => {});
       expect(page.posted.map((p) => p.msg.type)).toEqual([
-         "handles.changed",
          "givens.changed",
+         "handles.changed",
       ]);
-      expect(page.posted[0].msg.payload).toEqual({ handles: ["givens.set"] });
+      expect(page.posted[1].msg.payload).toEqual({ handles: ["givens.set"] });
       await flush();
       expect(page.posted).toHaveLength(2);
+   });
+
+   it("applies once: a second handler registered later does not apply it again over what the page has set since", async () => {
+      const page = boot();
+      await page.bind(page.hello(), { givens: { region: "EMEA" } });
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ region: "EMEA" });
+      page.Publisher.setGivens({ region: "west" });
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ region: "west" });
+      expect(reports(page)).toEqual([{ givens: { region: "west" } }]);
+   });
+
+   it("keeps a host's null as a tombstone, so it removes a key the page set itself when the seed applies", async () => {
+      const page = boot();
+      await page.bind(page.hello(), {});
+      page.Publisher.setGivens({ a: 1, keep: 1 });
+      await page.toPage(
+         envelope("givens.set", { payload: { givens: { a: null } } }),
+      );
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ keep: 1 });
+   });
+
+   it("reports a throwing onGivensChange listener with console.error, and still calls the rest", () => {
+      const page = boot();
+      const spy = spyOn(page.win.console, "error").mockImplementation(() => {});
+      try {
+         const seen: Json[] = [];
+         page.Publisher.onGivensChange(() => {
+            throw new Error("bad listener");
+         });
+         page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
+         page.Publisher.setGivens({ a: 1 });
+         expect(seen).toEqual([{ a: 1 }]);
+         expect(spy).toHaveBeenCalledTimes(1);
+         expect(String(spy.mock.calls[0][0])).toContain(
+            "Publisher.onGivensChange",
+         );
+         expect((spy.mock.calls[0][1] as Error).message).toBe("bad listener");
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("reports a throwing handler of an event with console.error, where a request would answer handler_error", async () => {
+      const page = await boundPage();
+      const spy = spyOn(page.win.console, "error").mockImplementation(() => {});
+      try {
+         page.Publisher.on("app.x", () => {
+            throw new Error("bad handler");
+         });
+         await page.toPage(envelope("app.x", {}));
+         await flush();
+         expect(spy).toHaveBeenCalledTimes(1);
+         expect((spy.mock.calls[0][1] as Error).message).toBe("bad handler");
+         await page.toPage(envelope("app.x", { id: "r1" }));
+         expect(spy).toHaveBeenCalledTimes(1);
+         expect(page.posted.at(-1)!.msg.error.code).toBe("handler_error");
+      } finally {
+         spy.mockRestore();
+      }
    });
 
    it("goes to a page's own handler without the page reporting the store, which its handler reports through setGivens", async () => {
@@ -3270,6 +3332,52 @@ describe("the page runtime wired to each host, through the fake channel", () => 
                { givens: { region: "EMEA" } },
             ]);
             expect(heard).toEqual([]);
+            host.destroy();
+         });
+
+         it("a page with its own givens.set handler that also calls setGivens replaces held with its store: the host's sends are not in the next bind", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
+            const host = mountHost(hostPage, link, { getToken: () => "tok" });
+            const reports: unknown[] = [];
+            const handles: unknown[] = [];
+            host.on("givens.changed", (p) => reports.push(plain(p)));
+            host.on("handles.changed", (p) => handles.push(plain(p)));
+            host
+               .send("givens.set", { givens: { region: "EMEA" } })
+               .catch(() => {});
+
+            const first = pageIn(link, host.src);
+            first.Publisher.setGivens({ year: 2024 }); // a startup default
+            await settleTasks();
+            host.load();
+            await settleTasks();
+            // bound with no handler: the bind's givens wait in the seed, and the page's store is its report, which the host keeps apart
+            expect(plain(first.Publisher.givens)).toEqual({ year: 2024 });
+            expect(reports).toEqual([{ givens: { year: 2024 } }]);
+
+            const got: unknown[] = [];
+            first.Publisher.on("givens.set", (p: unknown) => {
+               got.push(plain(p));
+            });
+            await settleTasks();
+            expect(got).toEqual([{ givens: { region: "EMEA" } }]);
+            expect(plain(first.Publisher.givens)).toEqual({ year: 2024 });
+            expect(reports).toEqual([{ givens: { year: 2024 } }]); // none at registration
+            expect(handles).toEqual([{ handles: ["givens.set"] }]);
+
+            // the reload: the bind carries the store the page reported, and the host's region is gone
+            const second = pageIn(link, host.src);
+            const bound: unknown[] = [];
+            second.Publisher.on("givens.set", (p: unknown) => {
+               bound.push(plain(p));
+            });
+            second.Publisher.setGivens({ year: 2024 });
+            await settleTasks();
+            host.load();
+            await settleTasks();
+            expect(bound).toEqual([{ givens: { year: 2024 } }]);
+            expect(plain(second.Publisher.givens)).toEqual({ year: 2024 });
             host.destroy();
          });
       });

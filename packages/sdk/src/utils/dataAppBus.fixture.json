@@ -1453,7 +1453,7 @@
          ]
       },
       {
-         "name": "the givens a bind delivered, the page's own report among them, go with the next document's bind",
+         "name": "a report from a link that takes givens is held, and goes with the next document's bind even when the first bind was still waiting for its token",
          "getToken": "deferred",
          "steps": [
             { "load": true },
@@ -1508,7 +1508,7 @@
          ]
       },
       {
-         "name": "once a document has been given the held givens, its reports replace them, and a key it removed is not held for the next document",
+         "name": "once a link takes givens, its reports replace what is held, and a key it removed is not held for the next document",
          "steps": [
             { "load": true },
             { "proof": { "handles": ["givens.set"] } },
@@ -1543,6 +1543,54 @@
                      "id": "proof-p2",
                      "reply": true,
                      "payload": { "kind": "bind", "givens": { "a": 1 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a handles change after a link takes givens does not promote its report again: the host's sends after that report stay held",
+         "steps": [
+            { "load": true },
+            { "proof": { "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "b": 2 } }
+               },
+               "as": "s1"
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set", "app.x"] }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "handles": ["givens.set", "app.x"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "kind": "bind", "givens": { "a": 1, "b": 2 } }
                   }
                ]
             }
@@ -1914,7 +1962,7 @@
          ]
       },
       {
-         "name": "the bind goes only on the link's port: one whose getToken settles after a newer proof replaced the link is dropped, and does not use up the new link's givens",
+         "name": "the bind goes only on the link's port: one whose getToken settles after a newer proof replaced the link is dropped",
          "getToken": "deferred",
          "steps": [
             { "load": true },

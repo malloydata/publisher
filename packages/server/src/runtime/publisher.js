@@ -74,7 +74,8 @@
 // Host → page: givens.set and app.*. The host puts what it holds in every bind { givens }. Until the page has a givens
 // handler (onGivensChange or on("givens.set")) the bind's givens and each givens.set, which is still answered
 // "unhandled", wait in a seed, merged in arrival order and kept across a link replacement; the first handler applies the
-// seed at once, after telling the host its handles, and the host hears the store only if that differs from what it was told.
+// seed at once, through the handlers and then telling the host its handles, and the host hears the store only if that
+// differs from what it was told.
 // The host's held givens are its givens.set sends merged, replaced whole by a givens.changed from a page that handles
 // givens.set (what a page reported before it did becomes held then); the page never reports a store it did not set.
 // An unknown event is ignored; an unknown request gets error "unhandled".
@@ -465,8 +466,14 @@
          }
       });
       if (!isRequest) {
+         // An event has no reply to carry the error, so it is reported here.
          results.forEach(function (r) {
-            r.catch(function () {});
+            r.catch(function (err) {
+               console.error(
+                  "Publisher: a handler for '" + m.type + "' threw",
+                  err,
+               );
+            });
          });
          return;
       }
@@ -630,8 +637,9 @@
       givensListeners.slice().forEach(function (fn) {
          try {
             fn(cloneGivens(givensStore));
-         } catch (_e) {
-            /* one listener must not stop the rest */
+         } catch (err) {
+            // Reported, not rethrown: one listener must not stop the rest.
+            console.error("Publisher.onGivensChange: a listener threw", err);
          }
       });
       tellGivens();
@@ -684,15 +692,15 @@
       if (hasGivensHandler()) deliverGivens(patch);
       else seedGivens(patch);
    }
-   // At the first givens handler, synchronously: the host hears the handles before any report, the seed goes through the
-   // handlers, and the host hears the store if it differs from what it was told (told.givens is not reset: no repeat).
+   // At the first givens handler, synchronously: the seed goes through the handlers, whose setGivens reports a store that
+   // differs from what the host was told (told.givens is not reset: no repeat), and then the host hears the handles. Report
+   // first, so a reload that cuts the link short leaves held as the host's own sends, not a report whose handles never came.
    function applySeed() {
       if (Object.keys(seed).length === 0) return;
       var patch = seed;
       seed = {};
-      tellHandles();
       deliverGivens(patch);
-      if (!ownGivensHandler()) tellGivens();
+      tellHandles();
    }
 
    // --- Bind, and the bearer token over the bus --------------------------
