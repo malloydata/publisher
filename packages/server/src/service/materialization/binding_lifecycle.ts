@@ -1051,6 +1051,27 @@ export class BindingLifecycle implements BoundTables {
       };
    }
 
+   /**
+    * The tables queries are served from now, by content address: what a
+    * manifest bind whose read of one fails transiently keeps serving
+    * (`refuseTransientlyUnread`).
+    */
+   servedTableIds(): ReadonlySet<string> {
+      return new Set(
+         this.servedSnapshot().bindings.map((b) => b.virtualHandle),
+      );
+   }
+
+   /**
+    * The key of the manifest the last manifest bind bound
+    * ({@link recordManifestBound}), while it is still bound.
+    */
+   boundManifestKey(): string | undefined {
+      return this.manifestBindingStatus === "bound"
+         ? this.lastManifestBind?.key
+         : undefined;
+   }
+
    /** Record that `uri`'s manifest is bound (see the facade's `markManifestBound`). */
    markManifestBound(uri: string, digest?: string): void {
       this.boundManifestUri = uri;
