@@ -34,7 +34,7 @@ A refusal stops startup with `PUBLISHER_INIT_FAILED` and the code in its message
 | Code | Means | What to do |
 |---|---|---|
 | `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. |
-| `PUBLISHER_STORE_MIGRATION_CHANGED` | A migration the store applied was edited or renamed afterwards, so its current form never ran here. It names each, with the recorded and current checksums. | Run the release that migrated the store, or restore a backup. The fix for the edit is a new migration and the edited one put back. `--initialize-storage` rebuilds the store from the config and discards what was created through the API. |
+| `PUBLISHER_STORE_MIGRATION_CHANGED` | A migration the store applied was edited or renamed afterwards, so its current form never ran here. It names each, with the recorded and current checksums in full. | Run the release that migrated the store, or restore a backup. The fix for the edit is a new migration and the edited one put back. If the change was deliberate and the store matches, [repair the checksum](#repairing-a-checksum). `--initialize-storage` rebuilds the store from the config and discards what was created through the API. |
 | `PUBLISHER_STORE_SCHEMA_MISMATCH` | The store differs from the schema the migrations declare, and no migration explains it: changed by hand, by an unreleased build, or by an older release's `--init` that kept the ledger. | Restore a backup of `publisher.db`, or start with `--initialize-storage`, which rebuilds the store from the config and discards what was created through the API. |
 
 ## The ledger
@@ -63,6 +63,44 @@ that has shipped is never edited: revert the edit, and put the fix in migration 
 Editing a migration that has not shipped (still on a branch, or on `main` with no release since) refuses only the
 stores a build from that branch migrated: a developer's local `publisher.db`. Delete it, or start once with
 `--initialize-storage`.
+
+### Repairing a checksum
+
+There is no repair command: a checksum is fixed by hand, in the ledger, and only when the change behind it was
+deliberate and the store is known to match this release. Typical cases: a `schema_migrations` row edited by hand,
+or a developer's store migrated by a copy of a migration that changed before it shipped. An edit to a migration
+that has shipped is not one of them: revert it instead (above).
+
+`PUBLISHER_STORE_MIGRATION_CHANGED` names each migration with the checksum the store recorded and this release's,
+in full:
+
+```
+PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied 0002_environments_packages_connections with checksum
+hand-edited, and this release's copy has 5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa. ...
+```
+
+1. **Back up the store**: copy `publisher.db`, and `publisher.db.wal` if there is one, next to it.
+2. **Set the row to this release's checksum** with the DuckDB CLI, which the Publisher image ships at
+   `/usr/local/bin/duckdb` (pinned to the server's DuckDB version). The version is the migration's number:
+
+   ```bash
+   duckdb <root>/publisher.db "UPDATE schema_migrations SET checksum = '<this release's checksum>' WHERE version = 2"
+   ```
+
+   If the refusal says the migration was renamed (`0005_old, which this release names 0005_new`), set `name` the
+   same way. A server that refused the store stays up, not ready, and has closed `publisher.db`, so this works
+   while it runs; on a server that is serving, DuckDB refuses with a lock error, so stop it first.
+3. **Restart the server.** The next boot checks every checksum again, and still runs the shape check: a store
+   whose tables differ is refused with `PUBLISHER_STORE_SCHEMA_MISMATCH`, which this does not repair.
+
+Where the store lives decides how to reach it:
+
+| Where Publisher runs | Run step 2 with | Then |
+|---|---|---|
+| Locally | `duckdb <root>/publisher.db "UPDATE …"` (`<root>` is `--root`, the current directory by default) | start it again |
+| Docker | `docker exec <container> duckdb /publisher/publisher.db "UPDATE …"` (`/publisher` is the image's root) | `docker restart <container>` |
+| Kubernetes, pod running | `kubectl exec <pod> -- duckdb /publisher/publisher.db "UPDATE …"` | delete the pod: a refused server fails readiness but not liveness, so nothing restarts it |
+| Kubernetes, pod not running or cannot be exec'd | scale the workload to 0 (the volume is mounted by one pod at a time), start a pod from the same image with the volume at `/publisher`, run step 2 there, delete it | scale back up |
 
 ## The history before the ledger: 0001 to 0019
 

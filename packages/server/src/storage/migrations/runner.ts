@@ -66,6 +66,7 @@ export class StoreMigrationChangedError extends Error {
          `PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied ${changed.join("; ")}. ` +
             `A migration that had been applied was changed afterwards, so its new form would never run on this store. ` +
             `Run the release that migrated the store, or restore a backup of publisher.db; a fix belongs in a new migration. ` +
+            `If the change was deliberate and the store is known to match, see docs/migrations.md#repairing-a-checksum. ` +
             `--initialize-storage rebuilds the store from the config and discards what was created through the API. publisher.db was not changed.`,
       );
       this.name = "StoreMigrationChangedError";
@@ -150,7 +151,7 @@ export async function migrate(
          );
       } else if (row.checksum !== expected) {
          changed.push(
-            `${recordedLabel} with checksum ${row.checksum.slice(0, 12)}, and this release's copy has ${expected.slice(0, 12)}`,
+            `${recordedLabel} with checksum ${row.checksum}, and this release's copy has ${expected}`,
          );
       }
    }
