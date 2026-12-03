@@ -69,40 +69,67 @@ export class GitPackageSource implements PackageSource {
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
       const repoUrl = `https://github.com/${owner}/${repoName}`;
-      const reporter = new CloneProgressReporter(
-         cloneProgressLabel(`${owner}/${repoName}`, progressContext),
-      );
-
-      await new Promise<void>((resolve, reject) => {
-         this.git({
-            progress: (event) => reporter.onProgress(event),
-         }).clone(repoUrl, absoluteDirPath, cloneOptions, (err) => {
-            reporter.done();
-            if (err) {
-               err.message = stripGitProgressNoise(err.message);
-               if (err.stack) {
-                  // V8 captures the message into the stack at construction,
-                  // so the spew survives there unless stripped too.
-                  err.stack = stripGitProgressNoise(err.stack);
+      const clone = (options: typeof cloneOptions) => {
+         const reporter = new CloneProgressReporter(
+            cloneProgressLabel(`${owner}/${repoName}`, progressContext),
+         );
+         return new Promise<void>((resolve, reject) => {
+            this.git({
+               progress: (event) => reporter.onProgress(event),
+            }).clone(repoUrl, absoluteDirPath, options, (err) => {
+               reporter.done();
+               if (err) {
+                  err.message = stripGitProgressNoise(err.message);
+                  if (err.stack) {
+                     // V8 captures the message into the stack at construction,
+                     // so the spew survives there unless stripped too.
+                     err.stack = stripGitProgressNoise(err.stack);
+                  }
+                  reject(err);
+                  return;
                }
-               if (
-                  ref !== undefined &&
-                  /Remote branch .* not found/.test(err.message)
-               ) {
-                  // git clones a branch or a tag by name, never a commit.
-                  err.message = `"${ref}" in ${githubUrl} is not a branch or a tag of ${owner}/${repoName}; a /tree/ location must name one (a commit SHA is not supported). ${err.message}`;
-               }
-               const errorData = extractErrorDataFromError(err);
-               logger.error(
-                  `Failed to clone GitHub repository "${repoUrl}"`,
-                  errorData,
-               );
-               reject(err);
-               return;
-            }
-            resolve();
+               resolve();
+            });
          });
-      });
+      };
+
+      try {
+         await clone(cloneOptions);
+      } catch (err) {
+         // git clones a branch or a tag by name, never a commit. A location
+         // naming a ref the repository does not have (a commit, a deleted
+         // branch, `tree/main` on a repository whose default is `master`)
+         // loaded from the default branch before refs were honored, and still
+         // does, with a warning.
+         const notFound =
+            ref !== undefined &&
+            err instanceof Error &&
+            /Remote branch .* not found/.test(err.message);
+         if (!notFound) {
+            logger.error(
+               `Failed to clone GitHub repository "${repoUrl}"`,
+               extractErrorDataFromError(err),
+            );
+            throw err;
+         }
+         logger.warn(
+            `"${ref}" in ${githubUrl} is not a branch or a tag of ${owner}/${repoName}; serving its default branch instead`,
+         );
+         await fs.promises.rm(absoluteDirPath, {
+            recursive: true,
+            force: true,
+         });
+         await fs.promises.mkdir(absoluteDirPath, { recursive: true });
+         try {
+            await clone(GIT_CLONE_OPTIONS);
+         } catch (fallbackErr) {
+            logger.error(
+               `Failed to clone GitHub repository "${repoUrl}"`,
+               extractErrorDataFromError(fallbackErr),
+            );
+            throw fallbackErr;
+         }
+      }
 
       if (!cleanPackagePath) {
          logger.info(

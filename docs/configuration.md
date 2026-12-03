@@ -80,8 +80,9 @@ symlink is mounted, a folder of versions is published.
 A `location` can also be a `https://github.com/...`, `gs://`, or `s3://` URL, which Publisher
 downloads. A GitHub location of the form `https://github.com/<owner>/<repo>/tree/<ref>/<path>` is
 cloned at that branch or tag (one path segment, so a ref with a `/` in its name cannot be named this
-way); one without `/tree/<ref>` is cloned at the repository's default branch. Only local directories
-are eligible for `--watch-env`.
+way); one without `/tree/<ref>` is cloned at the repository's default branch. A `<ref>` that is not
+a branch or a tag of the repository (a commit SHA, a deleted branch) is cloned at the default branch,
+with a warning in the log. Only local directories are eligible for `--watch-env`.
 
 To add a BigQuery-backed sample (`bigquery-hackernews`) alongside the bundled examples, copy
 [`packages/server/publisher.config.example.bigquery.json`](../packages/server/publisher.config.example.bigquery.json)
