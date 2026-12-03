@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The publisher-migrate skill (skills/publisher-migrate) against what it describes:
+ * The malloy-migrate skill (skills/malloy-migrate) against what it describes:
  * its settings tables against the registry, each check's `since` against the
- * breaking sections of RELEASE_NOTES.md, and every check it names against a
+ * archive's breaking sections (or its `covers` against a pending breaking
+ * changeset), and every check it names against a
  * file under migrations/. Each check is one file there.
  */
 import { describe, expect, it } from "bun:test";
@@ -22,7 +23,7 @@ import {
 import { namesOf } from "./settings";
 
 const REPO = path.resolve(import.meta.dir, "../../../..");
-const SKILL_DIR = path.join(REPO, "skills/publisher-migrate");
+const SKILL_DIR = path.join(REPO, "skills/malloy-migrate");
 const MIGRATIONS_DIR = path.join(SKILL_DIR, "migrations");
 
 /** A file as the generator writes it: a Windows checkout has CRLF line endings. */
@@ -30,7 +31,8 @@ const read = (file: string) =>
    fs.readFileSync(file, "utf8").replaceAll("\r\n", "\n");
 
 /**
- * A breaking section's heading, in every spelling RELEASE_NOTES.md has used:
+ * A breaking section's heading, in every spelling the archive
+ * (changelog/RELEASE_NOTES.md) uses:
  * `— (BREAKING) …`, `— (BREAKING for generated clients) …`, `— … (BREAKING)`
  * at the end, `— breaking:`, `— BREAKING:`, `— Breaking:`. The capture is the
  * version or `Unreleased`; the rest of the heading is its title.
@@ -38,15 +40,39 @@ const read = (file: string) =>
 const BREAKING_HEADING =
    /^## \[([^\]]+)\] — (?:\(breaking[^)]*\).*|breaking:.*|.*\(breaking\))$/gim;
 
-/** The versions (or `Unreleased`) of RELEASE_NOTES.md's breaking sections, one per section. */
+/** The versions (or `Unreleased`) of the archive's breaking sections, one per section. */
 function breakingHeadings(notes: string): string[] {
    return [...notes.matchAll(BREAKING_HEADING)].map((match) => match[1]!);
 }
 
-/** The versions a check's `since` row names, and `unreleased` when it says so. */
+/** The versions a check's `since` row names. */
 function sinceVersions(check: string): string[] {
    const row = /^\| since \| (.*) \|$/m.exec(check)?.[1] ?? "";
-   return [...row.matchAll(/\d+\.\d+\.\d+|unreleased/g)].map((m) => m[0]);
+   return [...row.matchAll(/\d+\.\d+\.\d+/g)].map((m) => m[0]);
+}
+
+/** The changeset title a check's `covers` row names, if it has one. */
+function coversTitle(check: string): string | undefined {
+   return /^\| covers \| (.*) \|$/m.exec(check)?.[1]?.trim();
+}
+
+/**
+ * The titles of the pending breaking changesets: a `.changeset/*.md` whose
+ * frontmatter gives a package `minor`, which the `Release` check allows only
+ * for a `!` change. The title is the first line after the frontmatter.
+ */
+function breakingChangesetTitles(dir: string): Set<string> {
+   const titles = new Set<string>();
+   if (!fs.existsSync(dir)) return titles;
+   for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith(".md") || file === "README.md") continue;
+      const text = read(path.join(dir, file));
+      const match = /^---\n([\s\S]*?)\n---\n+([^\n]+)/.exec(text);
+      if (match && /:\s*minor\s*$/m.test(match[1]!)) {
+         titles.add(match[2]!.trim());
+      }
+   }
+   return titles;
 }
 
 /** A generated table's row for one key. */
@@ -67,7 +93,7 @@ function checkFiles(): string[] {
       .sort();
 }
 
-describe("the publisher-migrate skill", () => {
+describe("the malloy-migrate skill", () => {
    for (const migration of MIGRATION_TABLES) {
       it(`${migration.file} carries the registry's table (run \`bun run generate-settings-reference\` after a registry change)`, () => {
          const text = read(path.join(REPO, migration.file));
@@ -107,25 +133,33 @@ describe("the publisher-migrate skill", () => {
       ]);
    });
 
-   it("gives every check a since that names a breaking release of RELEASE_NOTES.md", () => {
-      const breaking = new Set(
-         breakingHeadings(read(path.join(REPO, "RELEASE_NOTES.md"))),
-      );
-      // A positive control, so the reading cannot pass by matching nothing.
-      expect(
-         sinceVersions(
-            "| since | 0.15.0 for `#(x)`; 0.18.7 for `#@ x`, then unreleased |",
+   it("ties every check to a breaking release in the archive, or to a pending breaking changeset", () => {
+      const archived = new Set(
+         breakingHeadings(
+            read(path.join(REPO, "changelog", "RELEASE_NOTES.md")),
          ),
-      ).toEqual(["0.15.0", "0.18.7", "unreleased"]);
+      );
+      const pending = breakingChangesetTitles(path.join(REPO, ".changeset"));
+      // Positive controls, so neither reading can pass by matching nothing.
+      expect(
+         sinceVersions("| since | 0.15.0 for `#(x)`; 0.18.7 for `#@ x` |"),
+      ).toEqual(["0.15.0", "0.18.7"]);
+      expect(coversTitle("| covers | A setting is removed |")).toBe(
+         "A setting is removed",
+      );
       const wrong: string[] = [];
       for (const id of checkFiles()) {
-         const versions = sinceVersions(
-            read(path.join(MIGRATIONS_DIR, `${id}.md`)),
-         );
-         if (versions.length === 0) wrong.push(`${id}: no since`);
+         const text = read(path.join(MIGRATIONS_DIR, `${id}.md`));
+         const versions = sinceVersions(text);
+         const covers = coversTitle(text);
+         if (versions.length === 0 && covers === undefined) {
+            wrong.push(`${id}: neither since nor covers`);
+         }
          for (const version of versions) {
-            const heading = version === "unreleased" ? "Unreleased" : version;
-            if (!breaking.has(heading)) wrong.push(`${id}: ${version}`);
+            if (!archived.has(version)) wrong.push(`${id}: since ${version}`);
+         }
+         if (covers !== undefined && !pending.has(covers)) {
+            wrong.push(`${id}: covers "${covers}", no minor changeset has it`);
          }
       }
       expect(wrong).toEqual([]);
@@ -143,13 +177,13 @@ describe("the publisher-migrate skill", () => {
       expect(named.filter((id) => !checks.has(id))).toEqual([]);
    });
 
-   it("lists every check in SKILL.md, and opens each with its id and since", () => {
+   it("lists every check in SKILL.md, and opens each with its id and its since or covers", () => {
       const skill = read(path.join(SKILL_DIR, "SKILL.md"));
       for (const id of checkFiles()) {
          expect(skill).toContain(`[\`${id}\`](migrations/${id}.md)`);
          const text = read(path.join(MIGRATIONS_DIR, `${id}.md`));
          expect(text).toContain(`| id | \`${id}\` |`);
-         expect(text).toMatch(/^\| since \| (\d+\.\d+\.\d+|unreleased)/m);
+         expect(text).toMatch(/^\| (since \| \d+\.\d+\.\d+|covers \| \S)/m);
          for (const section of ["## Detect", "## Fix", "## Verify"]) {
             expect(text).toContain(section);
          }

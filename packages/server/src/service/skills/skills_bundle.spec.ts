@@ -44,6 +44,23 @@ describe("skills_bundle.json (generated dual-channel asset)", () => {
       );
    });
 
+   it("leaves out the manifest's not_served skills, which npm and the scaffolder still ship", () => {
+      const manifest = JSON.parse(
+         fs.readFileSync(
+            path.join(sourceDir, "..", "manifests", "publisher-local.json"),
+            "utf8",
+         ),
+      ) as { auto_discovered?: string[]; not_served?: string[] };
+      const notServed = manifest.not_served ?? [];
+      expect(notServed.length).toBeGreaterThan(0);
+      // Each still ships: it is in the list npm and the scaffolder copy.
+      expect(
+         notServed.filter((n) => !(manifest.auto_discovered ?? []).includes(n)),
+      ).toEqual([]);
+      const served = new Set(skills.map((skill) => skill.name));
+      expect(notServed.filter((n) => served.has(n))).toEqual([]);
+   });
+
    it("is not empty", () => {
       expect(skills.length).toBeGreaterThan(0);
    });

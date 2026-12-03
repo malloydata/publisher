@@ -60,4 +60,4 @@ On a target of 0.18.7 or later, run its `--check` against the changed configurat
 
 ## More
 
-[Release notes](https://github.com/malloydata/publisher/blob/main/RELEASE_NOTES.md): the 0.18.7 and 0.18.8 checklists.
+[Release notes](https://github.com/malloydata/publisher/blob/main/changelog/RELEASE_NOTES.md): the 0.18.7 and 0.18.8 checklists.

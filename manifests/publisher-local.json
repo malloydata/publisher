@@ -38,9 +38,12 @@
     "malloy-review",
     "malloy-run-workflow",
     "malloy-source-unreachable",
-    "publisher-migrate"
+    "malloy-migrate"
   ],
   "supporting": [],
+  "not_served": [
+    "malloy-migrate"
+  ],
   "groups": {
     "analysis": [
       "malloy-getting-started",

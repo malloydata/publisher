@@ -68,6 +68,9 @@ Open it into `main` with a `!` title and a `minor` changeset whose note is the m
 next release is a minor, with the break first in its notes. Split out anything in the PR that
 is not breaking (a fix, an additive field), so it is not read as part of the break.
 
+When the migration step has users edit their files, also give it a `malloy-migrate` check whose
+`covers` is the changeset's title; `CLAUDE.md` (*A breaking change users must migrate*) says how.
+
 ## Ship now, or hold
 
 - **What ships next:** read the "Next release" issue, or run

@@ -997,10 +997,6 @@
     {
       "name": "malloy-source-unreachable",
       "description": "Work out why a source is missing from get_context, or why a query against it was refused with a 404 or a 403, and what to do next. Use when a source you expect is absent from discovery, when execute_query answers \"No queryable source\", when a query that used to work stops working, or when deciding whether a package's curation is hiding something you need."
-    },
-    {
-      "name": "publisher-migrate",
-      "description": "Use to upgrade a Malloy Publisher deployment or its packages to a newer release. Finds the version this directory runs (or asks), lists what is breaking between it and the target, and offers to migrate what it can - setting names, retired settings, package versions, skill sets, `#(rollup)` - one change at a time, after the user says yes."
     }
   ]
 }

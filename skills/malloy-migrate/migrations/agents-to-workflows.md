@@ -19,7 +19,7 @@ From 0.18.9 a package declares `skillSets` and `workflows` in its `publisher.jso
 For each package in scope:
 
 1. **A root `skills/` folder** holding `<skill>/SKILL.md`, with no `skillSets` entry whose `path` is `skills` or a folder under it (`skills/<x>`). A set at `.` or at any folder above `skills/` does not count.
-2. **A skill named like a bundled skill:** a folder under that `skills/` (or under the `default` set's path) whose name is exactly the name of a skill the target release bundles. Every `malloy-*` and `eval-*` name is reserved for bundled skills, and `publisher-migrate` is one too, from the release after 0.18.10.
+2. **A skill named like a bundled skill:** a folder under that `skills/` (or under the `default` set's path) whose name is exactly the name of a skill the target release bundles. Every `malloy-*` and `eval-*` name is reserved for bundled skills, whether or not the target release bundles one under it yet.
 3. **`agents`** in `publisher.json`, and the `agents/` folder it uses: each agent's task files, its standing `instructions`, its own `skills/<x>/` folders, and its `schedules`, `budget` and `model`.
 4. **Two task files with one name** under different agents (`a/weekly.md`, `b/weekly.md`): both would become the workflow `weekly`.
 

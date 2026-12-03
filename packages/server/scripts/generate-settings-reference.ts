@@ -4,7 +4,7 @@
 /**
  * Rewrites the generated settings table in docs/configuration.md,
  * publisher.config.json.example at the repo root, and the settings tables of
- * the publisher-migrate skill's migration files, from the registry
+ * the malloy-migrate skill's migration files, from the registry
  * (src/settings/registry). src/settings/reference.spec.ts (the doc and the
  * example) and src/settings/migrate_skill.spec.ts (the skill's tables) fail
  * until this has been run after a registry change. A skill file it rewrites is

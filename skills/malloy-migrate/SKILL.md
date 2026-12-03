@@ -1,5 +1,5 @@
 ---
-name: publisher-migrate
+name: malloy-migrate
 description: Use to upgrade a Malloy Publisher deployment or its packages to a newer release. Finds the version this directory runs (or asks), lists what is breaking between it and the target, and offers to migrate what it can - setting names, retired settings, package versions, skill sets, `#(rollup)` - one change at a time, after the user says yes.
 ---
 <!--
@@ -13,9 +13,9 @@ Checks the files in scope against every breaking change between the version they
 
 | Invocation | Does |
 | --- | --- |
-| `/publisher-migrate 0.18.10` | Migrates up to and including 0.18.10. |
-| `/publisher-migrate` | Asks for the target, then the same. |
-| `/publisher-migrate package-versioning` | Runs that one check, whatever the versions. |
+| `/malloy-migrate 0.18.10` | Migrates up to and including 0.18.10. |
+| `/malloy-migrate` | Asks for the target, then the same. |
+| `/malloy-migrate package-versioning` | Runs that one check, whatever the versions. |
 
 An argument that is a version (`0.18.10`, `v0.18.10`) is the target; one that names a file under `migrations/` is a check.
 
@@ -52,14 +52,12 @@ Compare versions as semver, ignoring pre-release and build suffixes.
 
 ## Step 2: what is breaking
 
-Read the [release notes](https://github.com/malloydata/publisher/blob/main/RELEASE_NOTES.md) (`RELEASE_NOTES.md` at the repository root; fetch it from GitHub when there is no clone). Take every section whose version is above the current version and at or below the target, newest last. Every section headed `## [Unreleased]` counts as the release after the newest numbered one.
+The breaking changes of a release live in one of two places:
 
-Of those, the breaking changes are:
+- **Releases before the move to tag releases** (the archive's newest section is the last of them): the archive, [`changelog/RELEASE_NOTES.md`](https://github.com/malloydata/publisher/blob/main/changelog/RELEASE_NOTES.md) (in a clone, at that path; otherwise fetch it from GitHub). Its sections are headed `## [<version>] — <title>`. A section is breaking when its heading marks it, in any of the spellings the file uses: `(BREAKING)` or `(BREAKING for …)` after the dash or at the end of the heading, or `breaking:` / `BREAKING:` after the dash. A release's "upgrading from …: the checklist" section summarizes the others; use it to check you missed none. Also count a change a section's text marks breaking without its heading saying so, such as `[cli, breaking for scripts]`.
+- **Later releases:** each release's page, `https://github.com/malloydata/publisher/releases/tag/v<version>`. Its breaking changes come first, under `### Breaking changes`, each as a `#### <title>` with its migration note. The release's npm packages carry the same notes as `CHANGELOG.md`.
 
-- every section whose heading marks it breaking, in any of the spellings the file uses: `(BREAKING)` or `(BREAKING for …)` after the dash or at the end of the heading, or `breaking:` / `BREAKING:` after the dash. A release's "upgrading from …: the checklist" section summarizes the others; use it to check you missed none;
-- any change a section's text marks breaking without its heading saying so, such as `[cli, breaking for scripts]`.
-
-Each is one line of the report. A check under **Checks** covers it when the check's `since` is that release and its title names the change; otherwise say where the change shows (which files, clients or answers), from the section's own "Who is affected" and "What to do".
+Take every release above the current version and at or below the target, oldest first, and list each breaking change in them as one line of the report. A check under **Checks** covers a change when the check's `since` is that release and its title names the change, or, for a later release, when the check's `covers` is the change's `####` title. Otherwise say where the change shows (which files, clients or answers), from its own note.
 
 ## Step 3: what applies here
 
