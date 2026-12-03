@@ -45,6 +45,9 @@ const ADDRESS = "^[a-z0-9_]+__x[0-9a-f]{16}$";
 const ref = (name: string) => `#/components/schemas/${name}`;
 const keys = (schema: Schema) => Object.keys(schema.properties ?? {}).sort();
 const sorted = (names: string[]) => [...names].sort();
+const flat = (text: string | undefined) => (text ?? "").replace(/\s+/g, " ");
+/** A target's form: a named query, a view of a source, or a query-shaped source. */
+const TARGET_FORM = ["queryName", "sourceName", "viewName"];
 
 /** The components both specs declare. */
 const SHARED = [
@@ -124,13 +127,20 @@ describe("the extracts contract", () => {
             sorted([
                "target",
                "address",
-               "queryName",
+               ...TARGET_FORM,
                "modelPath",
                "exactCompare",
             ]),
          );
          expect(sorted(extract.required ?? [])).toEqual(
-            sorted(["target", "address", "queryName", "modelPath"]),
+            sorted(["target", "address", "modelPath"]),
+         );
+         // Any query-shaped target; running it answers from the copy.
+         expect(flat(extract.description)).toContain(
+            "a query-shaped target annotated `#(extract) into=` (a named query, a view, or a query-shaped source)",
+         );
+         expect(flat(extract.description)).toContain(
+            "Running the target answers from its stored copy, never live.",
          );
          expect(extract.properties?.address?.pattern).toBe(ADDRESS);
          // A fallback on #(extract) is refused; an inherited one is ignored.
@@ -262,7 +272,7 @@ describe("the extracts contract", () => {
          expect(keys(status)).toEqual(
             sorted([
                "target",
-               "queryName",
+               ...TARGET_FORM,
                "modelPath",
                "address",
                "state",
@@ -285,7 +295,7 @@ describe("the extracts contract", () => {
             "expired",
          ]);
          expect(sorted(status.required ?? [])).toEqual(
-            sorted(["address", "modelPath", "queryName", "state", "target"]),
+            sorted(["address", "modelPath", "state", "target"]),
          );
          expect(status.description).toContain("THIS server");
          expect(status.description).toContain("aggregates");
@@ -360,7 +370,7 @@ describe("the extracts contract", () => {
             "EXTRACT_NOT_BUILT",
             "EXTRACT_REFUSED",
             "EXTRACT_EXPIRED",
-            "EXTRACT_QUERY_NOT_RUNNABLE",
+            "EXTRACT_REFINEMENT_REFUSED",
             "EXTRACT_SQL_REFUSED",
          ];
          if (name === "v0") {
@@ -384,7 +394,7 @@ describe("the extracts contract", () => {
          expect(keys(details)).toEqual(
             sorted([
                "target",
-               "queryName",
+               ...TARGET_FORM,
                "modelPath",
                "findingCode",
                "generation",
@@ -393,26 +403,31 @@ describe("the extracts contract", () => {
             ]),
          );
          expect(sorted(details.required ?? [])).toEqual(
-            sorted(["modelPath", "queryName", "target"]),
+            sorted(["modelPath", "target"]),
          );
          expect(details.description).toContain("not retried");
-         // Only the build runs an extract query; a query rooted at it is refused.
-         // EXTRACT_QUERY_NOT_RUNNABLE is a 400, not a 409, and never retried.
-         expect(details.description).toContain(
-            "nor is `EXTRACT_QUERY_NOT_RUNNABLE` (a 400, not a 409)",
+         // A refinement the copy cannot answer is a 400, not a 409, never retried.
+         expect(flat(details.description)).toContain(
+            "nor is `EXTRACT_REFINEMENT_REFUSED` (a 400, not a 409)",
          );
-         expect(details.description).toContain(
-            "or a 400 with `EXTRACT_QUERY_NOT_RUNNABLE`",
+         expect(flat(details.description)).toContain(
+            "or a 400 with `EXTRACT_REFINEMENT_REFUSED`",
          );
-         expect(details.description).toContain(
-            `"its query runs only in its build; read it through its target's .table()"`,
+         expect(flat(details.description)).toContain(
+            '"a refinement of it cannot be answered from its stored copy"',
+         );
+         expect(flat(details.description)).toContain(
+            "`<what>` is `query <queryName>`, `view <sourceName> -> <viewName>` or `source <sourceName>`",
+         );
+         expect(JSON.stringify(schemas)).not.toContain(
+            "EXTRACT_QUERY_NOT_RUNNABLE",
          );
          if (name === "v0") {
             const responses = parse(
                readFileSync(resolve(REPO_ROOT, "api-doc.yaml"), "utf8"),
             ).components.responses as Record<string, { description: string }>;
             expect(responses.BadRequest.description).toContain(
-               "EXTRACT_QUERY_NOT_RUNNABLE",
+               "EXTRACT_REFINEMENT_REFUSED",
             );
             expect(responses.BadRequest.description).toContain(
                "EXTRACT_SQL_REFUSED",
@@ -422,7 +437,7 @@ describe("the extracts contract", () => {
                .filter((d) => d.includes("EXTRACT_NOT_BUILT"));
             expect(conflicts.length).toBeGreaterThan(0);
             for (const text of conflicts) {
-               expect(text).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
+               expect(text).not.toContain("EXTRACT_REFINEMENT_REFUSED");
             }
          }
       });
@@ -603,7 +618,7 @@ describe("the extracts contract", () => {
       const badRequest = op?.responses?.["400"]?.description ?? "";
       const conflict = op?.responses?.["409"]?.description ?? "";
       for (const reason of [
-         "EXTRACT_QUERY_NOT_RUNNABLE",
+         "EXTRACT_REFINEMENT_REFUSED",
          "EXTRACT_SQL_REFUSED",
       ]) {
          expect(badRequest).toContain(`\`${reason}\``);
@@ -662,11 +677,32 @@ describe("the extracts contract", () => {
       expect(flat).not.toContain("`neverLive` follows phase 4");
    });
 
-   it("docs/extracts.md: the extract query runs only in its build", () => {
-      expect(docs).toContain("## The extract query runs only in its build");
-      expect(docs).toContain(
-         "is refused with a 400\n`EXTRACT_QUERY_NOT_RUNNABLE`",
-      );
+   it("docs/extracts.md: any query-shaped target, run from its copy, refinements bounded", () => {
+      const d = flat(docs);
+      expect(docs).toContain("## Targets, and running them");
+      // Only "still owe" names it, as what phase 4 replaces.
+      expect(
+         docs.slice(0, docs.indexOf("### What the implementations still owe")),
+      ).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
+      expect(docs).not.toContain("| `extract-query-referenced`");
+      for (const phrase of [
+         "`#(extract)` annotates a query-shaped target, and nothing else (`extract-not-query`): an extract copies an explicit column list, so nothing is copied by accident.",
+         "Running the target answers from its stored copy, never live",
+         "a `where:` on an output that is not a plain projection of a same-named source field",
+         "a nest of a view target (`s -> { nest: v }`), or the view called on an extension of `s`",
+         "`<file>:<line>: [extract-refinement-filters-output] <view or query> uses <construct>: a refinement of it filters the stored output, not <source>'s rows, so it can answer differently from live.`",
+         "`view: w is v + { … }` and `view: w is { nest: v }` are views on `s` that would run `v` live, and fail the load. Both are `extract-refined`.",
+         "An extract may read another extract of its own package",
+         "so `extract-reader-stored` does not apply to it",
+         "a call of an extract's target included, reports `servedBy.kind: extract`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(
+         flat(
+            docs.split("\n").find((l) => l.startsWith("| `extract-not-query`")),
+         ),
+      ).toContain("never a table-shaped source");
    });
 
    it("docs/extracts.md carries phase 1's wording for its codes", () => {
@@ -819,7 +855,6 @@ describe("the extracts contract", () => {
          "extract-into-invalid",
          "extract-target-duplicate",
          "extract-refined",
-         "extract-query-referenced",
          "extract-in-notebook",
          "extract-raw-sql",
          "extract-destination-unconfigured",

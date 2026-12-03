@@ -6,8 +6,8 @@
 > the two API specs are the source of truth for the contract's shapes and wording; each phase's
 > implementation matches them, and drops a marker only for what it actually emits.
 
-An extract is a copy of a named query's rows in a managed DuckLake database, read in place of the
-origin and never answered live:
+An extract is a copy of a query-shaped target's rows (a named query, a view, or a query-shaped
+source) in a managed DuckLake database, read in place of the origin and never answered live:
 
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
@@ -39,16 +39,51 @@ and the database's own table of that name is not the extract.`), MCP `search_dat
 included. Raw SQL on such a connection at package scope is refused whatever it names
 (`EXTRACT_SQL_REFUSED`, below). The environment-scoped routes read the database as it is.
 
-## The extract query runs only in its build
+## Targets, and running them
 
-Only the extract's build runs the extract query. A query rooted at it, whether REST `queryName`
-naming it, an ad-hoc `run: orders_extract -> …`, or MCP `execute_query`, is refused with a 400
-`EXTRACT_QUERY_NOT_RUNNABLE`, never run against the origin. Read the extract through its
-target's `.table()` instead. (A definition in the model that reads the extract query fails the
-load as `extract-query-referenced`; this is the same rule at query time.)
+`#(extract)` annotates a query-shaped target, and nothing else (`extract-not-query`): an extract
+copies an explicit column list, so nothing is copied by accident.
 
-`#(extract)` annotates only a named query (`extract-not-query` otherwise): an extract copies an
-explicit column list, so nothing is copied by accident.
+| Target | Extract query | Running it |
+|---|---|---|
+| Named query `q` | `q` as written | `run: q`, REST `queryName`, MCP and report tiles answer from the copy, with `q`'s output ordering and output annotations. `run: q -> { … }` runs later stages over the copy |
+| View `v` on source `s` | the rows of `s -> v` | `run: s -> v` and `s -> v -> { … }` answer from the copy. Other queries on `s` run as `s` runs: live, if `s` is live |
+| Query-shaped source `s` (`x -> { … }`) | `s`'s query | every query on `s`, and every extension of it, reads the copy |
+
+Running the target answers from its stored copy, never live; readers may still write
+`<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
+{ … }`) reads the copy too. The rule is about the target's name: a query that writes a view's body
+out inline is a different query, and runs as its source runs.
+
+**Refinements.** A refined call (`run: s -> v + { where: … }`, `run: q + { limit: 3 }`) is answered
+from the copy, compiled over it. Text that names the target outside the call is treated the same
+way. Refused with 400 `EXTRACT_REFINEMENT_REFUSED`, its message naming what the refinement needs in
+the target's model names, never the generated re-root or a physical name:
+
+- a refinement that does not compile against the copy (``<view>` does not output `<field>``);
+- a `where:` on an output that is not a plain projection of a same-named source field. Live, a
+  refinement's `where:` resolves against the source's fields; on the copy, against the target's
+  outputs. A measure output (live rejects it, `aggregate-in-where`), an output only the view
+  defines, and one that shadows a source field with another value are all refused;
+- a nest of a view target (`s -> { nest: v }`), or the view called on an extension of `s`: each
+  would run the view live under another shape.
+
+A later stage (`-> { … }`) always compiles. A refinement runs after the target's own constructs,
+where live applies it before them, so it filters the stored output. Each extract-backed view or
+query that uses `limit:`, `all()`/`exclude()`, `calculate:`, a window function or a nest is named
+at load by the package warning `extract-refinement-filters-output` (severity `warn`, the same line
+form as the notice below): `<file>:<line>: [extract-refinement-filters-output] <view or query> uses
+<construct>: a refinement of it filters the stored output, not <source>'s rows, so it can answer
+differently from live.`
+
+**Model-level uses** are checked at load by the same rule. `query: x is s -> v + { … }` and
+`query: r is q + { … }` are kept when they compile against the copy, and otherwise fail the load;
+`view: w is v + { … }` and `view: w is { nest: v }` are views on `s` that would run `v` live, and
+fail the load. Both are `extract-refined`.
+
+**Chained extracts.** An extract may read another extract of its own package, through the
+upstream's target (`<connection>.table('<name>')`): it is built from the upstream's copy, and is
+not a stored table over a reader, so `extract-reader-stored` does not apply to it.
 
 ## Declaring how a column compares
 
@@ -131,14 +166,16 @@ Phase 3 emits the build fields, the `/status` extracts, the path-report kind and
 
 ### The build plan
 
-An extract query's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its mechanism is `query`
-(`origin` in v0, `kind` in v1), since an extract annotates a named query.
+The target's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its mechanism (`origin` in v0,
+`kind` in v1) names the target's kind: `query` for a named query, `view` for a view, `persist` for a
+query-shaped source.
 
 | Field | | Meaning |
 |---|---|---|
 | `target` | required | `<connection>.<name>`, as `into=` names it (`credible.orders`) |
 | `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
-| `queryName`, `modelPath` | required | the extract query and its file |
+| `queryName`, or `sourceName` and `viewName`, or `sourceName` | one form, required | the target: a named query, a view of a source, or a query-shaped source |
+| `modelPath` | required | the target's file |
 | `exactCompare` | | the output columns declared `#(column) compare="exact"`; empty when none |
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
@@ -249,7 +286,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 
 | Field | | Meaning |
 |---|---|---|
-| `target`, `queryName`, `modelPath`, `address` | required | as on `ExtractPlan` |
+| `target`, the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`), `modelPath`, `address` | required | as on `ExtractPlan` |
 | `state` | required | `bound`, `not_built`, `refused` or `expired` (below). An open set: read an unknown value as "not serving" |
 | `physicalTableName` / `tableName`, `storageDestinationName` / `destinationName`, `generation`, `dataAsOf` (v1 also `tableId`) | while a generation is bound (`bound`, `expired`) | the table readers compile to here, its generation and its entry's `dataAsOf` |
 | `manifestGeneration` | | the generation the bound manifest names for the target; absent when none does |
@@ -279,14 +316,13 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 
 | Code | Class | Message |
 |---|---|---|
-| `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a named query, as query: <name>_extract is … -> { select: … }` |
+| `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window= and freshness.max=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
 | `extract-compare-invalid` | declaration | `#(column) on <q>.<column>: compare="<value>" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
-| `extract-refined` | declaration | `<name> refines <q>, an extract query, and would extract into its target again: write <name> as its own query, or read the extract through its target's .table()` |
-| `extract-query-referenced` | declaration | `<name> reads <q>, an extract query, whose rows exist only in its build: read the extract through its target's .table() instead` |
+| `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
 | `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`; and a `.sql()` or `.virtual()` in an extract's reads, `<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead`. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix) names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
 | `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection) |
@@ -343,34 +379,37 @@ A refused extract appears in `BuildPlan.refusedSources` with `reason` `extract_f
 
 ### The path report
 
-A query that read one or more extracts reports `servedBy.kind: extract`, with `servedBy.extracts`
+A query that read one or more extracts, a call of an extract's target included, reports
+`servedBy.kind: extract`, with `servedBy.extracts`
 listing each (`QueryPathExtract`): `target`, the table (`physicalTableName` / `tableName`),
 `generation` and `dataAsOf`, all required, and v1's `tableId`.
 
 ### The `EXTRACT_*` errors
 
 A reader that cannot be answered fails 409 with `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or
-`EXTRACT_EXPIRED`, and a query rooted at the extract query itself fails 400
-`EXTRACT_QUERY_NOT_RUNNABLE` ([above](#the-extract-query-runs-only-in-its-build)), each in the
-existing error body: v0 adds `extract`, and v1 carries the same object as
+`EXTRACT_EXPIRED`, and a refinement of a target that its copy cannot answer fails 400
+`EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)), each in the existing error body: v0 adds `extract`, and v1 carries the same object as
 `details` (`ExtractUnavailableDetails`).
 
 | Field | | Meaning |
 |---|---|---|
-| `target`, `queryName`, `modelPath` | required | the extract, as the model names it; never a physical table |
+| `target`, the target's form, `modelPath` | required | the extract, as the model names it; never a physical table |
+| (`EXTRACT_REFINEMENT_REFUSED`) | | the message's `<detail>` names what the refinement needs |
 | `findingCode` | with `EXTRACT_REFUSED` | the refusing finding's code |
 | `generation`, `dataAsOf`, `freshnessMaxSeconds` | with `EXTRACT_EXPIRED` | the expired generation, its `dataAsOf`, and the declaration's max |
 
 **Retries.** `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` are worth one retry on another replica,
 which may hold a newer generation. `EXTRACT_REFUSED` belongs to the version itself and is not
-retried, nor is `EXTRACT_QUERY_NOT_RUNNABLE` (a 400), which no replica answers.
+retried, nor is `EXTRACT_REFINEMENT_REFUSED` (a 400), which no replica answers.
 
 The message is
-`<reason>: the extract into <target> (query <q> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`
+`<reason>: the extract into <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`
 `<phrase>` is `it has no built table here yet`, `it was refused when the package loaded`,
 `its table is older than its freshness.max=` or
-`its query runs only in its build; read it through its target's .table()`. `<detail>` is `<code>: <finding message>` for a
-refusal and `its rows are <n>s old; freshness.max="<max>"` for an expiry. Branch on `reason`,
+`a refinement of it cannot be answered from its stored copy`. `<what>` is `query <q>`,
+`view <source> -> <view>` or `source <source>`. `<detail>` is `<code>: <finding message>` for a
+refusal, `its rows are <n>s old; freshness.max="<max>"` for an expiry, and what the refinement
+needs for a refused refinement. Branch on `reason`,
 never on the message.
 
 ### What the implementations still owe
@@ -412,7 +451,15 @@ This contract is chosen here, and the phase PRs match it:
   `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind; and
   a guarded v0 storage drop, by extending `drop-materialized-table` or adding a route, that reaches
   storage-destination tables with `drop-table`'s guards, loaded copies' storage bindings included.
-- phase 4 (#2199): `extract-reader-stored` as worded above; the `EXTRACT_SQL_REFUSED` reason on
+- runs (release step 6): a call of a named query or a view, and every query on a query-shaped
+  source, answered from the copy; `EXTRACT_REFINEMENT_REFUSED` with its `where:` rule;
+  `extract-refinement-filters-output`; `servedBy.kind: extract` for a call.
+- phase 1 (#2197): scanning views and query-shaped sources as targets; `extract-not-query` for a
+  table-shaped source; `extract-refined` for model-level refinements and nests that do not hold
+  against the copy; chained reads of the package's own extracts; no `extract-query-referenced`.
+- phase 4 (#2199): its query guard (`extract_query_guard.ts`) and `EXTRACT_QUERY_NOT_RUNNABLE`
+  replaced by the refinement rule, the call shape read by `extractRunViewCall` and
+  `extractRunQueryCall`; `extract-reader-stored` as worded above, applying only to stored tables
+  that are not extracts; the `EXTRACT_SQL_REFUSED` reason on
   its package-scoped raw-SQL refusal (it answers a 400 with no `reason` today);
-  `EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal (likewise); `EXTRACT_QUERY_NOT_RUNNABLE` for
-  every query rooted at an extract query (REST `queryName`, ad-hoc `run:`, MCP); and `neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4.
+  `EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal (likewise); and `neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4.

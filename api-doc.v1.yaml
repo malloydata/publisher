@@ -1713,7 +1713,7 @@ paths:
           $ref: "#/components/responses/BadRequest"
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
             `COMPILE_ERROR`, `QUERY_REJECTED`.
-            `EXTRACT_QUERY_NOT_RUNNABLE` (in development): the query is rooted at an extract query, which only its build runs.
+            `EXTRACT_REFINEMENT_REFUSED` (in development): a refinement of an extract's target that its stored copy cannot answer.
             `EXTRACT_SQL_REFUSED` (in development): SQL the query runs on an extract-bound connection reads past its extracts' scope."
         "409":
           $ref: "#/components/responses/Conflict"
@@ -5938,7 +5938,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_QUERY_NOT_RUNNABLE` (in development;
+            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED` (in development;
             not yet emitted by any release): `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
@@ -5954,9 +5954,11 @@ components:
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
-        EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
-        `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it; read the extract through its target's
-        `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL on a connection the package extracts into
+        A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
+        answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400, also in development) means a
+        refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
+        output that is not a plain projection of a same-named source field, or it nests a view target or calls it on
+        an extension of its source. EXTRACT_SQL_REFUSED (400, also in development) means SQL on a connection the package extracts into
         that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
         package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
         package's table. EXTRACT_TARGET_REFUSED (400, also in development) means a package-scoped read of a declared
@@ -5972,7 +5974,7 @@ components:
         - EXTRACT_NOT_BUILT
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
-        - EXTRACT_QUERY_NOT_RUNNABLE
+        - EXTRACT_REFINEMENT_REFUSED
         - EXTRACT_SQL_REFUSED
         - EXTRACT_TARGET_REFUSED
         - STORAGE_ACCESS_DENIED
@@ -6028,15 +6030,20 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. What a build plan says
-        of an extract: a named query annotated `#(extract) into=`, whose rows
-        are copied into a table of a managed database's storage destination
-        and read in place of the origin, never live. Carried on the extract
-        query's `PersistSourcePlan` as `extract`. That entry's mechanism
-        (`origin` in v0, `kind` in v1) is `query`, since an extract annotates a
-        named query; what makes it an extract is this block, and what makes it
-        never live is `neverLive`, which a host must not infer from either.
-        `#(extract)` annotates only a named query: an extract copies an
-        explicit column list, so nothing is copied by accident. The query
+        of an extract: a query-shaped target annotated `#(extract) into=` (a
+        named query, a view, or a query-shaped source), whose rows are copied
+        into a table of a managed database's storage destination and read in
+        place of the origin, never live. The extract query is the target's
+        query: the named query, `<source> -> <view>`, or the source's own.
+        Carried on the target's `PersistSourcePlan` as `extract`. That entry's
+        mechanism (`origin` in v0, `kind` in v1) names the target's kind:
+        `query` for a named query, `view` for a view, `persist` for a
+        query-shaped source. What makes it an extract is this block, and what
+        makes it never live is `neverLive`, which a host must not infer from
+        either. `#(extract)` annotates only a query-shaped target, never a
+        table-shaped source: an extract copies an explicit column list, so
+        nothing is copied by accident. Running the target answers from its
+        stored copy, never live. The query
         must be caller-independent, as a stored table's build is: one that
         reads a given, or passes through a gated source at any depth, is
         refused (`extract-caller-dependent`).
@@ -6053,7 +6060,7 @@ components:
         (`extract-unknown-key`, failing the load), and one inherited from the
         model file or the package is ignored. docs/extracts.md is the reference, and the source of truth for
         these shapes and their wording.
-      required: [target, address, queryName, modelPath]
+      required: [target, address, modelPath]
       properties:
         target:
           type: string
@@ -6081,7 +6088,16 @@ components:
             `<address>__g<generation>` (`ExtractInstruction`).
         queryName:
           type: string
-          description: The extract query's name, as the model declares it.
+          description: >-
+            The target, when it is a named query: its name. Exactly one target
+            form is present: `queryName` (a named query), `sourceName` and
+            `viewName` (a view), or `sourceName` alone (a query-shaped source).
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
@@ -6218,14 +6234,23 @@ components:
         of the bytes the host wrote. The bound URI alone is not sufficient: a
         host that rewrites one URI in place cannot tell two builds apart by
         it.
-      required: [target, queryName, modelPath, address, state]
+      required: [target, modelPath, address, state]
       properties:
         target:
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
           type: string
-          description: The extract query's name.
+          description: >-
+            The target, when it is a named query: its name. Exactly one target
+            form is present: `queryName` (a named query), `sourceName` and
+            `viewName` (a view), or `sourceName` alone (a query-shaped source).
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         modelPath:
           type: string
           description: Version-relative path of the file that declares it.
@@ -6453,32 +6478,43 @@ components:
       description: >-
         In development; not yet emitted by any release. What a 409 with
         `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
-        or a 400 with `EXTRACT_QUERY_NOT_RUNNABLE`, says about the extract that refused the query (v0: the error body's
+        or a 400 with `EXTRACT_REFINEMENT_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
-        writes it and the extract query, never a physical table. A router
+        writes it and the target, never a physical table. A router
         retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried, nor is `EXTRACT_QUERY_NOT_RUNNABLE`
-        (a 400, not a 409), which answers a query rooted at the extract query
-        itself (REST `queryName`, an ad-hoc `run:`, MCP): only the extract's
-        build runs that query. The body's `message` reads:
-        `<reason>: the extract into <target> (query <queryName> in
-        <modelPath>) cannot answer: <phrase>[ (<detail>)]. Its readers are
+        version's own and is not retried, nor is `EXTRACT_REFINEMENT_REFUSED`
+        (a 400, not a 409), which answers a refinement of the target that the
+        stored copy cannot answer. The body's `message` reads:
+        `<reason>: the extract into <target> (<what> in <modelPath>) cannot
+        answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
         table here yet", "it was refused when the package loaded" or "its
-        table is older than its freshness.max=" or "its query runs only in
-        its build; read it through its target's .table()", and `<detail>` is, for
-        `EXTRACT_REFUSED`, `<code>: <the finding's message>`, and for
-        `EXTRACT_EXPIRED`, `its rows are <n>s old; freshness.max="<max>"`.
-      required: [target, queryName, modelPath]
+        table is older than its freshness.max=" or "a refinement of it cannot
+        be answered from its stored copy"; `<what>` is `query <queryName>`,
+        `view <sourceName> -> <viewName>` or `source <sourceName>`; and
+        `<detail>` is, for `EXTRACT_REFUSED`, `<code>: <the finding's
+        message>`, for `EXTRACT_EXPIRED`, `its rows are <n>s old;
+        freshness.max="<max>"`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
+        refinement needs, in the target's model names.
+      required: [target, modelPath]
       properties:
         target:
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
           type: string
-          description: The extract query.
+          description: >-
+            The target, when it is a named query: its name. Exactly one target
+            form is present: `queryName` (a named query), `sourceName` and
+            `viewName` (a view), or `sourceName` alone (a query-shaped source).
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         modelPath:
           type: string
           description: Version-relative path of the file that declares it.
@@ -7454,7 +7490,7 @@ components:
           $ref: "#/components/schemas/ExtractPlan"
           description: >-
             In development; not yet emitted by any release. Present exactly when this entry is an extract's (a named
-            query annotated `#(extract) into=`): its target, content address
+            query, view or query-shaped source annotated `#(extract) into=`): its target, content address
             (its `freshness.max` is on the entry itself). Such an entry is never answered live, and carries
             `neverLive: true` once Publisher emits it.
         connectionName:
