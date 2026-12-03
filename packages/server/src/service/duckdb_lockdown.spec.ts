@@ -630,7 +630,7 @@ describe("author SQL in a model on a DuckDB connection reads as one SELECT", () 
          `source: s is duckdb.sql("WITH x AS (SELECT 1 AS a) SELECT a FROM x") extend { dimension: d is sql_number("a + 1") }`,
       );
       expect(pkg.getModel("m.malloy")).toBeDefined();
-      await pkg.getMalloyConfig().releaseConnections();
+      await pkg.releaseConnections();
    });
 });
 
@@ -721,7 +721,7 @@ describe("an argument interpolated into a raw SQL expression cannot end the stat
                ),
             ).rejects.toThrow();
             expect(fs.existsSync(target)).toBe(false);
-            await pkg.getMalloyConfig().releaseConnections();
+            await pkg.releaseConnections();
          } finally {
             await release();
          }

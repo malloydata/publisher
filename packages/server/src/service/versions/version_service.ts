@@ -73,12 +73,16 @@ export interface VersionHost<P> {
     * `refuseOnFailure`, a manifest that cannot be fetched or bound throws
     * ManifestBindFailedError and leaves the version serving what it served
     * before; without, the failure is reported as `bind_failed` and the
-    * version serves live.
+    * version serves live. With `withoutFetch`, the manifest is recorded
+    * but not fetched: the version serves what this server's own store
+    * holds for it, or live, reported `bind_failed` (a refused bind's undo
+    * for a copy with nothing in memory to restore, which a fetch of a
+    * location rewritten in place could answer with the refused build).
     */
    bindVersionManifest(
       loaded: P,
       manifestPath: string | null,
-      options?: { refuseOnFailure?: boolean },
+      options?: { refuseOnFailure?: boolean; withoutFetch?: boolean },
    ): Promise<void>;
    /** The downloader for a location, writing into a staging folder. */
    downloaderFor(
@@ -1354,7 +1358,9 @@ export class VersionService<P = unknown> {
          // names again, as a load of that row binds it.
          if (resident === undefined && loaded !== undefined) {
             await host
-               .bindVersionManifest(loaded, current.manifestPath)
+               .bindVersionManifest(loaded, current.manifestPath, {
+                  withoutFetch: true,
+               })
                .catch((rebindError) =>
                   logger.error(
                      "Could not rebind a version after its manifest was refused",

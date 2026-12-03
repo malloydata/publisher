@@ -52,6 +52,7 @@ import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
 import { meterQuerySlots, QuerySlots } from "./query_concurrency";
 import { RetrievalRegistry } from "./retrieval/registry";
+import { nativePoolSize } from "./service/statement_timing";
 import { RetrievalService } from "./retrieval/service";
 import { QueryUseCase } from "./usecases/query";
 import { getModelForQuery } from "./mcp/handler_utils";
@@ -65,6 +66,8 @@ import {
    resolveClientHost,
 } from "./mcp_config";
 import { observePackageStates } from "./package_state_metrics";
+import { observeDuckDBAbandonedInstances } from "./duckdb_instance_metrics";
+import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -271,6 +274,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // Every blocking DuckDB call waits on this one process-wide pool, so it
+   // caps how many statements run at once across every instance.
+   logger.info(
+      `Native worker pool: ${nativePoolSize()} (UV_THREADPOOL_SIZE=${
+         externalEnv("UV_THREADPOOL_SIZE") ?? "unset"
+      }, GOMAXPROCS=${externalEnv("GOMAXPROCS") ?? "unset"}, ${
+         process.versions.bun ? "Bun" : "Node"
+      })`,
+   );
    // Retrieval and embedding settings are resolved once at boot, so a bad value
    // fails loudly with its fix rather than on the first question. The provider
    // getters read them back from module state. Logs name the host, never the key.
@@ -323,6 +335,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    observePackageStates(environmentStore);
+   observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.
@@ -489,8 +502,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(ADMIN_CATALOGS, watchModeController, undefined, () =>
-              environmentStore.getLoadProblems(),
+         : createAdminApp(
+              ADMIN_CATALOGS,
+              watchModeController,
+              undefined,
+              () => environmentStore.getLoadProblems(),
+              () => environmentStore.getUnrecoverable(),
            );
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();

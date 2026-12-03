@@ -81,7 +81,7 @@
     "eslint": "^8.50.0",
     "@malloydata/malloy-filter": "^0.0.441",
     "esbuild": "0.25.9",
-    "happy-dom": "^20.11.1",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.0.0",
     "rimraf": "^5.0.1",
     "rollup": "4.63.5",

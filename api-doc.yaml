@@ -4727,6 +4727,22 @@ components:
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
             in-flight queries are already running on this pod.
+          * A DuckDB instance invalidated by a fatal error. With
+            `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
+            connection's instance is being replaced, or died under this
+            statement: retry shortly. With `reason: CONNECTION_UNRECOVERABLE`
+            and no `Retry-After` the instance could not be closed safely, and
+            this server does not reopen that connection until it restarts or
+            is redeployed (or, for a refusal held only while a dead instance
+            drains, until the drain ends); its other connections are
+            unaffected. Either way
+            the fault is this pod's own and the query never ran to an answer,
+            so a router reruns it on another replica. A DuckLake catalog lost
+            from its locked instance answers the first form.
+          * This server's own database (publisher.db) could not be reopened
+            after a fatal error: `reason: STORE_UNRECOVERABLE` and
+            `Retry-After: 30`. `/health/liveness` fails, so the server
+            restarts, and a retry after that succeeds.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -4767,11 +4783,13 @@ components:
       description: |
         The connection is misconfigured, so the query never ran. `reason`
         says how: CONNECTION_AUTH_FAILED (the database rejected the
-        connection's credentials) or CONNECTION_NOT_FOUND (the model names a
-        connection the environment does not have). The query is fine, and a
-        retry fails the same way until the connection is fixed. For
-        CONNECTION_AUTH_FAILED the body carries a fixed message, because the
-        driver's text can name a user; it is logged.
+        connection's credentials), CONNECTION_NOT_FOUND (the model names a
+        connection the environment does not have) or CONNECTION_SETUP_CRASHED
+        (the connection's own setup, an attached database or its setup SQL,
+        crashes its DuckDB engine). The query is fine, and a retry fails the
+        same way until the connection is fixed; a server restart
+        reruns the same setup. For CONNECTION_AUTH_FAILED the body carries a fixed
+        message, because the driver's text can name a user; it is logged.
       content:
         application/json:
           schema:
@@ -5059,7 +5077,8 @@ components:
             versioned package is listed once for EVERY version this server holds,
             each entry with its own `versionId`, `archiveStatus` and `loaded`. A
             loaded version's entry also carries its manifest binding
-            (`manifestBindingStatus`, `boundManifestUri`); an unloaded one (an
+            (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
+            the last what confirms a bind a host sent); an unloaded one (an
             archived version, or one not loaded since the server started) carries only
             its name and version. An orchestrator reconciles what a server holds
             from this list, so it names every version rather than only `latest`
@@ -5148,10 +5167,11 @@ components:
             load failure is not fatal to the server, so operationalState stays
             serving and the affected packages are absent from environments,
             unless the entry carries stale = true, in which case the package is
-            still listed and still serving its last successful compile. This is
+            still listed and still serving, but not from its current state. This is
             the only place either difference is reported, so check it before
-            treating a serving server as complete or current. Present only when
-            something failed, so a healthy server omits the field.
+            treating a serving server as complete or current. At most one
+            stale entry per package, with its causes' messages joined. Present
+            only when something failed, so a healthy server omits the field.
           items:
             type: object
             properties:
@@ -5181,26 +5201,124 @@ components:
                   none.
               stale:
                 type: boolean
-                description:
-                  When true, the package did load earlier and is still serving
-                  that last successful compile; the message is why its most
-                  recent reload (a watch-mode save, reload_package, or
-                  reload=true) failed, so the served model is older than the
-                  files on disk, or why a model file whose text did not change
-                  stopped compiling when the package bound new tables (most
-                  often a table it reads was dropped), so that file serves the
-                  model it last compiled (the `model-recompile-failed`
-                  warning). Absent on ordinary load failures. This array is the
-                  only place staleness is reported, because the package's entry
-                  under environments, and its own package resource, both read
-                  SERVING; join on the package name here to tell a current
-                  package from a stale one.
+                description: >-
+                  When true, the package is still serving, but not from its
+                  current state; the message says why. Either its most recent
+                  reload (a watch-mode save, reload_package, or reload=true)
+                  failed, so the served model is older than the files on disk;
+                  or a model file whose text did not change stopped compiling
+                  when the package bound new tables (most often a table it
+                  reads was dropped), so that file serves the model it last
+                  compiled (the `model-recompile-failed` warning); or, with
+                  transient = true, the database refused what would bring it
+                  current (a version's rebind from the store, a manifest
+                  bind, or the read of an upstream table its stored tables
+                  were built from). Absent on ordinary load failures. This
+                  array is the only place staleness is reported, because the
+                  package's entry under environments, and its own package
+                  resource, both read SERVING; join on the package name here to
+                  tell a current package from a stale one.
               failedAt:
                 type: string
                 format: date-time
                 description:
                   When the failed reload (or the recompile that kept a model)
                   happened. Only present alongside stale = true.
+              transient:
+                type: boolean
+                description: >-
+                  When true, the database refused: a transient database error
+                  (out of sessions, shutting down or not yet accepting them, a
+                  session lost, a connect refused or timed out, a DuckDB
+                  instance being replaced, a lost DuckLake catalog), not a
+                  fault in the package. Without stale, the package's first
+                  load failed on every attempt the server made for about 5 minutes,
+                  retrying in the background with backoff, so it is not
+                  serving (the next request for it tries again). With stale =
+                  true, the package still serves: a version's rebind from the
+                  store or a manifest bind failed that way for the whole
+                  window, so it serves what it served before; or its stored
+                  tables (`sources`) serve over an upstream table a transient
+                  error left unread, until a read succeeds. A first load, a
+                  rebind and a bind are reported only once the window passes;
+                  until then a first load is a load not yet done. A wrong host
+                  or port reads as transient too, so a lasting entry whose
+                  lastError names a refused or timed-out connect is most often
+                  a connection's configuration. Absent on every other
+                  failure.
+              attempts:
+                type: integer
+                description:
+                  How many attempts the transient error stopped. Present
+                  alongside transient = true for a first load, a rebind or a
+                  bind.
+              sources:
+                type: array
+                items:
+                  type: string
+                description:
+                  The sources serving their stored tables over an upstream
+                  table a transient error left unread, whether it changed
+                  unknown. Present alongside transient = true, until a read of
+                  that upstream succeeds.
+              lastError:
+                type: string
+                description:
+                  The last attempt's error, as the database or its driver
+                  reported it. Only present alongside transient = true.
+        unrecoverable:
+          type: array
+          readOnly: true
+          description: >-
+            The connections, storage destinations and package sandboxes that
+            answer 503 `CONNECTION_UNRECOVERABLE`: a DuckDB instance a fatal
+            error invalidated could not be closed safely, so nothing reopens
+            it in this process until a restart (an entry held only while its
+            dead instance drains clears on its own). The server's
+            other connections are unaffected. An entry clears on a restart, on
+            an edit that opens the connection under a new file or new settings
+            (the same file stays refused), and, for one held only because its
+            dead instance was still draining, when that instance closes. A
+            connection whose own setup crashes DuckDB is not listed: it
+            answers 424 `CONNECTION_SETUP_CRASHED`, which a restart would
+            rerun, so it is not listed. A connection or destination the environment's
+            current config no longer names drops out. Names only, never paths. Present only when
+            something is down, so a healthy server omits the field.
+            `GET /health/liveness?strict=true` reads this same list: it answers
+            503 exactly while the list is non-empty (or the server's own
+            database is lost), so an orchestrator that restarts on it recovers
+            the pod. A scope nothing live owns (a deleted environment, a package
+            version not loaded, a connection test, a build session) is in
+            neither; the server log
+            names it (`duckdb_connection_unrecoverable`).
+          items:
+            type: object
+            required:
+              - environment
+              - kind
+              - name
+            properties:
+              environment:
+                type: string
+                description: Name of the environment the entry belongs to.
+              kind:
+                type: string
+                enum: ["connection", "destination", "package"]
+                description: >-
+                  Whether it is one of the environment's connections, one of
+                  its storage destinations, or a package's own DuckDB sandbox.
+              name:
+                type: string
+                description: >-
+                  The connection's or destination's configured name, or the
+                  package's name.
+              versionId:
+                type: string
+                description: >-
+                  With `kind: package`, the id of the loaded version whose
+                  sandbox is down; a package is listed once per version. Absent
+                  for a package held in the single unversioned slot, and for
+                  the other kinds.
         frozenConfig:
           type: boolean
           description:
@@ -5529,8 +5647,12 @@ components:
             once built) or `builtAt` (when that table was built). Under
             simulated materialization also `storedTypes`, `collation`,
             `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
-            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
-            string: a client must skip a fact it does not know.
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. On a
+            compile-scope `package` dry run, also `stringsCompare` on a
+            stored table whose strings compare unknown, its value
+            `unknown (<reason>)` with the `stored-strings-compare-unknown`
+            warning's `reason`. An open string: a client must skip a fact it
+            does not know.
         value:
           type: string
         basis:
@@ -6026,11 +6148,12 @@ components:
             not hold, and reading no re-rooted base), `fields_not_carried`,
             `column_types`, `classification_not_kept`, `pair_join_not_found`,
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
-            `no_declaration`, `reroot_not_compiled`. With no warning naming
-            one, `inherited_gate` alone (it is re-rooted, or read through a
-            re-rooted base, but a row-level gate declared on a source the
-            re-root replaces cannot be grafted on the copy, so its queries
-            are answered live, under that gate), `through_base` alone (a
+            `no_declaration`, `reroot_not_compiled`. Then `inherited_gate`,
+            last, whenever it is re-rooted, or read through a re-rooted base,
+            but a row-level gate declared on a source the re-root replaces
+            cannot be grafted on the copy, so its queries are answered live,
+            under that gate (alone when no warning names a reason). With
+            neither, `through_base` alone (a
             refinement left as written by design, which reads the re-rooted
             source it refines by name, so that source's table answers its
             queries and its own is unread), or `not_rerooted` alone (no
@@ -6247,6 +6370,23 @@ components:
             is a live reference regardless of `manifestBindingStatus` — see that
             field for the invariant a caller reclaiming superseded physical
             tables has to hold.
+        boundManifestDigest:
+          type: ["string", "null"]
+          readOnly: true
+          description: >-
+            The sha256 (lowercase hex) of the bound manifest's bytes as the
+            object stores them (a leading byte-order mark included; for a GCS
+            object stored with Content-Encoding gzip, the decompressed bytes);
+            null whenever `boundManifestUri` is null. A manifest that is not
+            UTF-8 is refused, never bound under a digest of other bytes.
+            The identity of what is bound, where `boundManifestUri` is not: a host
+            that rewrites one manifest URI in place for every build sees the same
+            URI for two builds. To confirm that a bind it sent landed (one whose
+            response it did not get, say), a host checks `manifestBindingStatus`
+            is `bound` AND this equals the sha256 of the bytes it wrote. Reported
+            only once queries serve from the binding; a refused bind (a PATCH or
+            setManifest that does not apply) keeps reporting the binding from
+            before it, and serves it again, never the refused manifest's digest.
         storageServeBindings:
           type: array
           readOnly: true
@@ -6308,8 +6448,11 @@ components:
       description: |
         A package's entry in `GET /status`, carrying what an orchestrator reconciles
         a server from: which package or version it is, whether it is serving or
-        loading, and which manifest is bound. The rest of the package's serving
-        state is at `GET …/packages/{packageName}/status`.
+        loading, and which manifest is bound: `boundManifestDigest` as well as
+        `boundManifestUri`, since with `bound` the digest is what confirms a
+        bind whose response the orchestrator did not get, and what tells a
+        manifest rewritten in place from the one bound. The rest of the
+        package's serving state is at `GET …/packages/{packageName}/status`.
 
         While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this
         release, an entry is the package's whole response, so it is declared as a
@@ -6388,6 +6531,13 @@ components:
             The manifest URI actually bound to the served models; null when
             unbound. A non-null value is a live reference. See
             `PackageServingState.boundManifestUri`.
+        boundManifestDigest:
+          type: ["string", "null"]
+          description: >-
+            The sha256 (hex) of the bound manifest's bytes; null when
+            `boundManifestUri` is. What confirms a bind: `bound` and this equal
+            to the sha256 of the bytes the host wrote. See
+            `PackageServingState.boundManifestDigest`.
         materializationDigest:
           $ref: "#/components/schemas/MaterializationDigest"
           description: >-
@@ -6699,7 +6849,8 @@ components:
             declares, which rules out an inline time truncation such as
             `order_time.day`; a measure that cannot be correctly
             re-aggregated to a coarser grain, whether because its aggregate has no
-            exact merge function (`count(distinct)`, `median`, percentiles, `mode`,
+            exact merge function (a distinct count `count(x)` whose `x` is not in
+            the grain, `median`, percentiles, `mode`,
             and `avg` until it is decomposed) or because it carries its own filter,
             an ungrouping (`all`, `exclude`), or a required group-by; a measure
             whose expression cannot be POSITIVELY classified as re-aggregatable,
@@ -6874,6 +7025,11 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+        boundManifestDigest:
+          type: ["string", "null"]
+          readOnly: true
+          description: >-
+            The sha256 (hex) of the bound manifest's bytes. Read it from `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestDigest`) or the package's entry in `GET /status`; present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on.
         status:
           deprecated: true
           allOf:
@@ -7209,6 +7365,15 @@ components:
             table (an inlined `join_many`) whose `refresh="incremental"`
             is not honoured: it is rebuilt in full on every refresh, and
             served (`subject` the source; `warn`).
+            `materialize-inline-column-live`: a `#(materialize)` source
+            whose inlined `join_one` stores a column live types as
+            warehouse-native or JSON (a `GEOGRAPHY`, a `UUID`): the
+            served copy leaves it out of the join's record, so a query
+            that reads it is answered live and every other query is
+            answered from the table, unless one of the source's own
+            fields reads it, when the whole source is answered live
+            (`subject` the source; `warn`; the message names each such
+            column).
             `materialize-extension-full-refresh`: an incremental
             `#(materialize)` extension whose watermark is not the same
             stored column as its incremental parent's: it is rebuilt in
@@ -7387,6 +7552,23 @@ components:
             unread until the package reads it again; the message names
             the table or rollup and its destination; same fields and
             reasons.
+            `stored-strings-compare-unknown`: a bound `storage=` table
+            records all its string columns, or a string column of its
+            source's primary key, compared `none` for a reason that is not
+            a collation: its build could not read how its source compares
+            them, or the bind's read of its source left them unknown. A
+            destination compares strings byte for byte, so every query
+            that groups, filters or orders by them is answered live (one
+            per table, `model` its source's model, `subject` and
+            `sourceName` the source, `sourceEntityId` the table; `reason`
+            one of `dry_run_failed`, `dry_run_unverified`,
+            `dry_run_incomplete`, `referenced_table_unread`,
+            `referenced_table_unsupported`, `referenced_table_collated`,
+            `contract_unread`; the message
+            names the source, its destination, the columns (five, and how
+            many more), why and what to do, never a project; `warn`; see
+            docs/materialization.md). It clears at the next bind that
+            proves them, or the next build that reads them.
             `database-native-type-missing`: a database table is bound
             with no captured warehouse type (its manifest entry's
             `nativeSchema`) for a column whose field Malloy types as a big
@@ -7420,7 +7602,11 @@ components:
             refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
             `served-copy-not-served`; `compile_failed` on
             `model-recompile-failed`; the unread reason on
-            `database-table-unread` and `storage-table-unread`; the kept table's reason on
+            `database-table-unread` and `storage-table-unread`; why the
+            strings compare unknown on `stored-strings-compare-unknown`
+            (`dry_run_failed`, `dry_run_unverified`, `dry_run_incomplete`,
+            `referenced_table_unread`, `referenced_table_unsupported`,
+            `referenced_table_collated`, `contract_unread`); the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
@@ -7431,10 +7617,11 @@ components:
           description: >-
             The content address (its manifest key) of the stored table a
             finding is about, so a client routes it without reading the
-            message: set on `database-table-unread` and
-            `storage-table-unread`, where `subject` names the source a
-            query names (a rollup's base) and this names the unread
-            table's own source. Absent on every other finding.
+            message: set on `database-table-unread`,
+            `storage-table-unread` and `stored-strings-compare-unknown`,
+            where `subject` names the source a query names (a rollup's
+            base) and this names the table's own source. Absent on every
+            other finding.
         sourceName:
           type: string
           description: >-
@@ -7442,8 +7629,8 @@ components:
             beside `sourceEntityId`: for a rollup's table, the rollup's
             own source (`<base>__rollup__…`), not the base `subject`
             names. Set on `database-table-unread` and
-            `storage-table-unread` when the build plan knows the table;
-            absent otherwise.
+            `storage-table-unread` when the build plan knows the table,
+            and on `stored-strings-compare-unknown`; absent otherwise.
         severity:
           type: string
           enum:
@@ -9000,7 +9187,10 @@ components:
         loads that compile the dimension's canonical index query to the same
         SQL report the same fingerprint, so a host can reuse one index across
         versions and across sources that extend each other. Absent when that
-        query did not compile.
+        query did not compile. It names the dimension's logical definition,
+        never the tables that serve it: which planned tables a run may change
+        under the index is the build plan's `indexes`
+        (`GET …/build-plan`).
       required:
         - sqlHash
         - requiredFilterDimensions
@@ -10043,6 +10233,28 @@ components:
             names it. `kind: materialized` is `persist` or `materialize`.
             Absent when `kind` is `live`, or when the table's mechanism is not
             known.
+        sourceName:
+          type: string
+          description: >-
+            The source the table materializes; for a rollup, the source it
+            rolls up, as `QueryPathNearby.sourceName`. A name to say to a
+            person, beside `tableId`, which is the table's identity. Absent
+            for a persisted view's or named query's table (the query's
+            `viewName` names it), for a source the caller cannot list, and
+            when the source is not known.
+        grain:
+          type: array
+          description: >-
+            For a rollup: the dimensions it groups by, the ones a query may
+            name (a `private` or `internal` grain dimension is left out), so
+            two rollups of one source can be told apart ("the rollup of
+            `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
+            rollup of a source with a row-level gate or one read past an entry
+            point's gate, used or skipped (a gate's fields are grain
+            dimensions, and the report never names what a gate reads), and for
+            any other kind of table.
+          items:
+            type: string
         outcome:
           type: string
           enum: [used, skipped]
@@ -10072,10 +10284,74 @@ components:
           description: >-
             For a skip, the specifics, for a person, in the caller's own terms:
             for example the field path or aggregate in the query that a rollup
-            cannot reproduce. Never an internal error message (a compile error
-            against the stored form, a run-time storage error), which can name
-            storage paths or synthesized sources; those skips carry no detail.
-            Absent when `outcome` is `used`.
+            cannot reproduce, or the field path of the queried source whose
+            comparison a stored table does not reproduce. Never a table,
+            dataset, project or connection name, and never an internal error
+            message (a compile error against the stored form, a run-time
+            storage error), which can name storage paths or synthesized
+            sources; those skips carry no detail. Absent when `outcome` is
+            `used`.
+        declineCode:
+          type: string
+          description: >-
+            For a skip a serving leg declined, the leg's own decline code: which
+            check of which leg declined the table, for example
+            `served_copy_filter_comparison` (the served copy, over the
+            query's own filters), `served_copy_result_order_comparison` (over
+            what the result groups or orders by),
+            `served_copy_row_scope_comparison` (over the source's row scope),
+            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
+            `code`, which a `NOT_SERVED` skip of the served copy reports as
+            `served_copy` whichever check declined. Always snake_case. An
+            open set: treat a code you do not know as a decline like any
+            other. Absent when `outcome` is `used`, and on a skip no leg
+            declined by code (a table not built, stale, or skipped by the
+            router before any leg tried it).
+        comparison:
+          $ref: "#/components/schemas/QueryPathComparison"
+
+    QueryPathComparison:
+      type: object
+      description: >-
+        For a skip a string comparison declined, the comparison: which field of
+        the queried source it compares, how that field compares at its source,
+        and why the stored table does not compare it the same way. Present only
+        when the decline was over a comparison and said which; absent
+        otherwise, including on every `used` candidate.
+      required: [compare, why]
+      properties:
+        field:
+          type: string
+          description: >-
+            The field's dotted path from the queried source, as the query names
+            it (`region`, `rec.member`, `customer.name`). Never a table,
+            dataset, project, connection or stored column name. Absent when the
+            decline is not about one field (a `COLLATE` in the query's own SQL,
+            or a table that holds a collated column, read for the whole
+            query).
+        compare:
+          type: string
+          enum: [unread, none, equality]
+          description: >-
+            How the field compares at its source, in the column contract's
+            words: `unread`, not known (how its source compares it could not be
+            read); `none`, not byte for byte (it compares under a collation);
+            `equality`, byte for byte for equality only, so it cannot order or
+            range.
+        why:
+          type: string
+          enum: [strings_unread, collation_mismatch, caller_collate]
+          description: >-
+            Why the stored table cannot stand in for it: `strings_unread`, how
+            its source compares the string could not be read (a catalog or
+            dry-run read failed or could not say, or a stored record is
+            missing), so it is not known to compare byte for byte;
+            `collation_mismatch`, its source compares it under a collation the
+            stored table does not keep (for example BigQuery's `und:ci`), or a
+            value combines fields under different ones; `caller_collate`, the
+            query's own text sets a collation (a `COLLATE` in a raw SQL
+            expression or a field its `extend` adds). A closed list; a value
+            added later is documented here first.
 
     QueryPathNearby:
       type: object
@@ -11331,6 +11607,37 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
+            CONNECTION_REPLACING, on a 503 with `Retry-After: 5`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and is being replaced, or died under this statement. The query
+            never ran to an answer, and the next one gets a fresh instance, so
+            retry shortly. The fault is this pod's own, so a router reruns the
+            query on another replica. A DuckLake catalog lost from its locked
+            instance carries the same reason and the same advice.
+
+            CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and could not be closed safely, so this server does not reopen
+            that connection until it restarts or is redeployed, unless the
+            connection recovers on its own (a drain that was its only reason
+            ends) or an edit opens it fresh. Its other connections are
+            unaffected. A router reruns the query on another replica;
+            retrying here fails the same way. `/health/liveness?strict=true`
+            answers 503, and plain `/health/liveness` does not.
+
+            STORE_UNRECOVERABLE, on a 503 with `Retry-After: 30`, means this
+            server's own database (publisher.db) could not be reopened after a
+            fatal error. `/health/liveness` answers 503, so the server
+            restarts; retry after that.
+
+            CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
+            the request crashed its connection's DuckDB instance (an INTERNAL
+            or FATAL error; the message names the class but not DuckDB's text,
+            which can quote a value). The connection is replaced
+            for the next request, or held down as above. Do not resend the
+            request unchanged, here or on another replica: each run takes a
+            connection down. Report it to the operator with the request.
+
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
             than it reported and no row limit cut them: a BigQuery answer
             larger than one results page (about 10 MB) whose later pages were
@@ -11352,6 +11659,20 @@ components:
             CONNECTION_NOT_FOUND, on a 424, means the model names a connection
             the environment does not have, usually one deleted after the
             package was loaded.
+
+            CONNECTION_SETUP_CRASHED, on a 424, means the connection's own
+            setup (an attached database, its setup SQL, a DuckLake attach, a
+            package sandbox's session setup) crashed its DuckDB engine with an
+            INTERNAL or FATAL error; the message names the class but not
+            DuckDB's text, which can quote a value. It is the connection's
+            configuration, so no request reruns the setup and a retry fails
+            the same way and a server restart reruns the same setup. Fix the connection; an edit of
+            that connection clears the latch, and an unrelated edit does not.
+            A file connection whose attach crashed also keeps its file refused
+            until a restart: a lookup of the edited connection that meets that
+            file answers 503 `CONNECTION_UNRECOVERABLE` and is listed.
+            `/status` `unrecoverable` does not list it and
+            `/health/liveness?strict=true` does not fail on it.
 
             STORAGE_ACCESS_DENIED, on a 403, means an object store refused the
             database's read under a data path the environment configures (a
@@ -11546,7 +11867,9 @@ components:
                 the manifest does not declare.
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
-            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
+            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
+            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
@@ -12333,6 +12656,91 @@ components:
             absent on a plan from a Publisher that predates it.
           items:
             $ref: "#/components/schemas/OmittedFile"
+        indexes:
+          type: array
+          description: >-
+            Every `#(index)` dimension `…/entities` reports an
+            `indexFingerprint` for, each with the planned sources whose tables
+            its value queries may be answered from, sorted by `modelPath`,
+            `sourceName`, `fieldName`. Read it to decide which dimensional
+            indexes a run made stale: re-embed an index when the run built any
+            source its entry lists, and after every run when the entry says
+            `null`. Several entries can share one index (their `sqlHash` and
+            `requiredFilterDimensions` are equal, as for sources that extend
+            each other): union their `readsSourceEntityIds`, with `null` in any
+            of them making the union `null`, and only within the plan of the
+            version the run built, never across versions. Always present on a
+            plan from a Publisher that reports it (`[]` when nothing is
+            indexed); absent on one from an older Publisher, which must be read
+            as `null` for every index.
+          items:
+            $ref: "#/components/schemas/IndexUpstreams"
+
+    IndexUpstreams:
+      type: object
+      description: >-
+        One `#(index)` dimension, and the planned sources a run may change its
+        values through. Keyed like its `…/entities` field (`modelPath`,
+        `sourceName`, `fieldName`), and carrying the two inputs a host derives
+        an index's own id from (`sqlHash`, `requiredFilterDimensions`).
+
+
+        What it covers: every query over `sourceName` in this `modelPath` (that
+        model file's own compile, not the same name reached through another
+        file, which has its own entry) that reads only the indexed dimension,
+        the `requiredFilterDimensions` (the required filters and the
+        `#(access_filter)` gate columns) and `count()`, under any givens, read
+        through any serving tier. A query that reads other fields is outside
+        this promise.
+      required:
+        - modelPath
+        - sourceName
+        - fieldName
+        - sqlHash
+        - requiredFilterDimensions
+        - readsSourceEntityIds
+      properties:
+        modelPath:
+          type: string
+          description: The model file, as on `…/entities`.
+        sourceName:
+          type: string
+          description: >-
+            The runnable source the index queries, as the field's `source` on
+            `…/entities`.
+        fieldName:
+          type: string
+          description: >-
+            The dimension, as the field's `name` on `…/entities`: its path
+            from `sourceName` (`customer.region`) when it is reached through
+            a join.
+        sqlHash:
+          type: string
+          description: The dimension's `indexFingerprint.sqlHash`.
+        requiredFilterDimensions:
+          type: array
+          items:
+            type: string
+          description: The dimension's `indexFingerprint.requiredFilterDimensions`.
+        readsSourceEntityIds:
+          type: ["array", "null"]
+          items:
+            type: string
+          description: >-
+            The `sourceEntityId` of every planned source whose table a run may
+            answer these queries from, transitively: through extends, joins at
+            any depth (declared ones included, used or not), query stages and
+            `%{}` embeds, on every tier (`#@ persist`, `#(materialize)`,
+            `storage=`), plus every rollup over a source on that reach.
+            Sorted. An over-approximation: an extra entry costs a needless
+            re-embed, never a stale index. `[]`: no run changes this index.
+            `null`: not known, so re-embed it after every run; today that is a
+            `compose()` source on the reach, an upstream whose build is
+            refused or reads a given, and anything the plan could not place.
+            Content addresses, unlike `BuildNode.dependsOn`'s sourceIDs,
+            because a host joins this list against a run's
+            `BuildManifest.entries` and failures, which are keyed by them; each
+            is the `sourceEntityId` of a `sources` entry of this plan.
 
     OmittedSource:
       type: object
@@ -13241,6 +13649,11 @@ components:
             partial rollup and no per-measure omission to check: a measure that
             cannot be correctly re-aggregated is refused at publish, so a rollup
             that exists carries everything that asked to be in it.
+
+
+            A measure declared over these alone, with no line of its own
+            (`aov is revenue / order_count`), is served from this rollup too
+            and is not listed here; `docs/preaggregation.md` has the rule.
 
     Realization:
       type: string

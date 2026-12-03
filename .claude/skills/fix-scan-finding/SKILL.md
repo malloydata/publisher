@@ -127,9 +127,11 @@ it still holds against the target version rather than assuming either way.
    has to move with it), do not decide alone: tell the user what the migration would involve --
    which APIs or behavior change, which files and consumers are affected, whether the impact is
    runtime or build-time only, and what testing it needs -- and let them choose between migrating
-   now and accepting with an expiry until the migration is scheduled. orval is the worked example:
-   npm had 8.38.0 with the fix, but forcing it broke the only consumer, so the evidence went to the
-   user as a choice rather than a silent accept.
+   now and accepting with an expiry until the migration is scheduled. orval was the worked example
+   (since retired): npm had 8.38.0 with the fix, but forcing it broke the only consumer,
+   `@grafana/openapi-to-k6` in `packages/server/k6-tests`, so the evidence went to the user as a
+   choice rather than a silent accept. The choice ended in an expiring acceptance, and later in
+   retiring that consumer, which removed the findings.
 3. **Test the change against the real consumer**, empirically. When a resolution moves a consumer
    across a major, run the consumer's own call against both versions in scratch installs and diff
    the output. The worked example is in [references/ecosystems.md](references/ecosystems.md) (one
@@ -169,10 +171,11 @@ Both, in that order, and neither substitutes for the other.
 1. **Re-run the step A scan and read what remains.** A move that clears four of five CVEs is a
    partial fix, and the fifth is the one that matters.
 2. **Run what exercises the moved dependency:** `bun run test` for server dependencies;
-   `bun install --frozen-lockfile && bun run generate-clients` in `packages/server/k6-tests` for its
-   codegen; an image build of the red job's platform (step A) for anything in the `Dockerfile`.
-3. **Do not trust a codegen exit code.** `bun run generate-clients` exits 0 even when it generates
-   no files. Count the output files, and diff them against the previous version.
+   `bun install --frozen-lockfile && bun run typecheck:perf` in `packages/server/k6-tests` for its
+   perf harness; an image build of the red job's platform (step A) for anything in the `Dockerfile`.
+3. **Do not trust a codegen exit code.** A generator can exit 0 having written nothing: the retired
+   `@grafana/openapi-to-k6` did. When a moved dependency feeds codegen, count the output files and
+   diff them against the previous version.
 4. **For a Dockerfile change, confirm the component is gone from the built image,** for example
    `docker run --rm --entrypoint sh publisher:scan -c 'cd /publisher && bun why esbuild'`, then
    re-scan the image.
@@ -213,15 +216,16 @@ image) -- removing an unused parent package is option 4 of the rule, and is how 
 
 ## The traps
 
-- **A printed "Fixed Version" can be unreachable through the parent.** orval's 11 CRITICALs in
-  `packages/server/k6-tests` are fixed only in 8.21.0+ (npm `latest` is 8.38.0), but
-  `@grafana/openapi-to-k6` 0.3.2 and its latest, 0.4.1, both declare `orval ^7.5.0`. Forcing orval
-  8.38.0 makes `bun run generate-clients` fail under both ("Cannot read properties of undefined", no
-  files written). So the finding is unfixable on this line, not un-upgraded, and was accepted with
-  `expired_at`. Always check `npm view <pkg> dist-tags` and test forcing the fixed version against
-  the real consumer before accepting -- and before planning a move around it.
+- **A printed "Fixed Version" can be unreachable through the parent.** In a past case, orval's 11
+  CRITICALs in `packages/server/k6-tests` were fixed only in 8.21.0+, but `@grafana/openapi-to-k6`
+  0.3.2 and its last release, 0.4.1, both declared `orval ^7.5.0`, and forcing orval 8.x made its
+  client generation fail under both ("Cannot read properties of undefined", no files written). So
+  the finding was unfixable on that line, not un-upgraded. It was accepted with `expired_at`, and the
+  acceptance was removed when the generator itself was retired. Always check
+  `npm view <pkg> dist-tags` and test forcing the fixed version against the real consumer before
+  accepting -- and before planning a move around it.
 - **Forcing a version can look like a fix and not be one.** A resolution to the newest 7.x of
-  orval cleared the one finding 7.x fixes and left the 8.x-only ones standing. Always re-scan after
+  orval cleared the one finding 7.x fixed and left the 8.x-only ones standing. Always re-scan after
   a resolution; never assume the version you chose covers every CVE you targeted.
 - **`bun update <transitive-pkg>` adds it as a direct dependency.** Run against `basic-ftp` and
   `protobufjs`, it wrote both into the root `package.json` `dependencies` at their latest majors

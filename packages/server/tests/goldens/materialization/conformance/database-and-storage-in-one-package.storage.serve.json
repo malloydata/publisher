@@ -65,6 +65,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "dim_c",
             "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280"
           }
         ],
@@ -139,6 +140,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "fact_s",
             "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
           }
         ],
@@ -212,11 +214,13 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_cross_connection",
             "detail": "The query uses the join `c` of `fact_joined` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
             "kind": "materialized",
             "origin": "persist",
             "outcome": "skipped",
             "reason": "CROSS_CONNECTION",
+            "sourceName": "fact_s",
             "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
           }
         ],

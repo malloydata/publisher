@@ -63,6 +63,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
@@ -144,6 +145,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
@@ -224,6 +226,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],
@@ -293,11 +296,13 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_count_semantics",
             "detail": "The query aggregates at the grain of a join whose fields this table stores inline (a measure of the joined source, or an aggregate such as j.x.sum() or j.count()), which only the join computes, so it is answered live.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "COUNT_SEMANTICS",
+            "sourceName": "with_day",
             "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
           }
         ],

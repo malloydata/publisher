@@ -21,8 +21,10 @@
  * constant, mirroring scripts/sync-duckdb-version.js.
  *
  * packages/server/package.json declares the same version as its direct `pg`
- * dependency. This script does not check or rewrite that entry: when the
- * resolution moves, move it by hand to the same version.
+ * dependency, and this script checks and rewrites that entry with the
+ * resolution: the resolution forces the installed driver either way, but a
+ * stale direct pin (8.7.3 beside a resolution of 8.23.1, found in #2052)
+ * misstates which pg the server is written against.
  *
  * Policy: PLAIN-TRACK. The resolution is set to exactly what
  * @malloydata/db-postgres declares. To move Publisher's pg, bump pg upstream in
@@ -35,18 +37,25 @@
  *
  * Usage:
  *   bun scripts/sync-pg-version.js            # check; exit 1 on drift
- *   bun scripts/sync-pg-version.js --write    # rewrite resolutions.pg to match
+ *   bun scripts/sync-pg-version.js --write    # rewrite both pins to match
  *   bun scripts/sync-pg-version.js --print    # print the bare target version
+ *
+ * `--root=<dir>` reads and writes the repository at <dir> instead (for tests).
  */
 
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
-const REPO_ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "..",
-);
+const ROOT_ARG = process.argv.find((arg) => arg.startsWith("--root="));
+const REPO_ROOT = ROOT_ARG
+  ? path.resolve(ROOT_ARG.slice("--root=".length))
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SERVER_PACKAGE = "packages/server/package.json";
+
+/** Each pin: its prefix, version and suffix as three groups. */
+const RESOLUTION_PG = /("resolutions":\s*\{[^}]*?"pg":\s*")([^"]+)(")/;
+const SERVER_PG = /("dependencies":\s*\{[^}]*?"pg":\s*")([^"]+)(")/;
 
 const WRITE = process.argv.includes("--write");
 const PRINT = process.argv.includes("--print");
@@ -97,16 +106,16 @@ function connectorPgSpec() {
   return m[1];
 }
 
-/** The current root `resolutions.pg` literal, or null if unset. */
-function currentResolutionPg(pkgText) {
-  const m = pkgText.match(/"resolutions":\s*\{[^}]*?"pg":\s*"([^"]+)"/);
-  return m ? m[1] : null;
+/** A pin's version literal, or null if the file does not declare it. */
+function pinned(text, pattern) {
+  const m = text.match(pattern);
+  return m ? m[2] : null;
 }
 
 function main() {
   const connector = connectorPgSpec();
   const pkgText = read("package.json");
-  const current = currentResolutionPg(pkgText);
+  const current = pinned(pkgText, RESOLUTION_PG);
 
   // Plain-track: pin the resolution to exactly what the connector declares.
   const target = normalizeVersion(connector);
@@ -129,39 +138,62 @@ function main() {
     );
   }
 
-  const ok = current === target;
-  console.log(`  ${ok ? "✓" : "✗"} root resolutions.pg: ${current}`);
-
-  if (ok) {
-    console.log(
-      "\n✓ pg resolution already matches the connector-synced target.",
+  const serverText = read(SERVER_PACKAGE);
+  const serverPg = pinned(serverText, SERVER_PG);
+  if (serverPg === null) {
+    fail(
+      `${SERVER_PACKAGE} declares no "pg" dependency. The server calls pg ` +
+        "directly, so it declares the driver it is written against; re-add " +
+        "it, or update scripts/sync-pg-version.js if that changed.",
     );
+  }
+
+  const pins = [
+    {
+      label: "root resolutions.pg",
+      file: "package.json",
+      text: pkgText,
+      current,
+      pattern: RESOLUTION_PG,
+    },
+    {
+      label: `${SERVER_PACKAGE} dependencies.pg`,
+      file: SERVER_PACKAGE,
+      text: serverText,
+      current: serverPg,
+      pattern: SERVER_PG,
+    },
+  ];
+  for (const pin of pins) {
+    const ok = pin.current === target;
+    console.log(`  ${ok ? "✓" : "✗"} ${pin.label}: ${pin.current}`);
+  }
+  const drifted = pins.filter((pin) => pin.current !== target);
+
+  if (drifted.length === 0) {
+    console.log("\n✓ pg pins already match the connector-synced target.");
     return;
   }
 
   if (WRITE) {
-    const updated = pkgText.replace(
-      /("resolutions":\s*\{[^}]*?"pg":\s*")[^"]+(")/,
-      `$1${target}$2`,
-    );
-    if (updated === pkgText) {
-      fail(
-        "--write could not update resolutions.pg in package.json; its " +
-          "structure changed. Update scripts/sync-pg-version.js to match.",
-      );
+    for (const pin of drifted) {
+      const updated = pin.text.replace(pin.pattern, `$1${target}$3`);
+      fs.writeFileSync(path.join(REPO_ROOT, pin.file), updated);
+      console.log(`      -> rewrote ${pin.label} to ${target}`);
     }
-    fs.writeFileSync(path.join(REPO_ROOT, "package.json"), updated);
-    console.log(`      -> rewrote resolutions.pg to ${target}`);
     console.log(
-      "\npg resolution rewritten. Run `bun install` to apply it to bun.lock.",
+      "\npg pins rewritten. Run `bun install` to apply them to bun.lock.",
     );
     return;
   }
 
+  const found = drifted
+    .map((pin) => `${pin.label} is ${pin.current}`)
+    .join(", ");
   fail(
-    `pg resolution drift: pinned ${current}, but @malloydata/db-postgres now ` +
-      `wants ${target}. Run \`bun scripts/sync-pg-version.js --write\` (then ` +
-      "`bun install`) to adopt it.",
+    `pg drift: ${found}, but @malloydata/db-postgres wants ${target}. Run ` +
+      "`bun scripts/sync-pg-version.js --write` (then `bun install`) to " +
+      "adopt it.",
   );
 }
 

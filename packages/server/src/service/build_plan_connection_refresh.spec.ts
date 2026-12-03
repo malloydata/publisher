@@ -225,6 +225,27 @@ describe("a connection edit re-derives the loaded build plans", () => {
       expect(planned(v2)).toEqual(planned(v1));
    });
 
+   it("the plan's indexes name the re-derived addresses, without walking the model again", async () => {
+      const env = await newEnvironment();
+      const indexed = `${MODEL}
+source: daily_live is daily extend {
+   #(index)
+   dimension: id_label is concat('id-', cast(id as string))
+}
+`;
+      const v1 = (await publish(env, source("1.0.0", indexed))).loaded;
+      const reads = () =>
+         v1.getServedBuildPlan().indexes?.map((e) => e.readsSourceEntityIds);
+      const before = planned(v1);
+      expect(reads()).toEqual([before]);
+
+      await editConnection(env, "SELECT 4");
+      await v1.whenBuildPlanCurrent();
+
+      expect(planned(v1)).not.toEqual(before);
+      expect(reads()).toEqual([planned(v1)]);
+   });
+
    it("an edit that changes nothing in the digest keeps the address", async () => {
       const env = await newEnvironment();
       const v1 = (await publish(env, source("1.0.0"))).loaded;

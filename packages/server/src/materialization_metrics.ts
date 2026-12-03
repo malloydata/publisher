@@ -99,6 +99,7 @@ export const ANNOTATION_FINDING_CODES = [
    "materialization-table-collision",
    // Advisories, which build.
    "materialize-pair-full-refresh",
+   "materialize-inline-column-live",
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "persist-incremental-no-merge-key",
@@ -229,8 +230,12 @@ export const MATERIALIZATION_OUTCOMES = [
    "cancelled",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
-/** Manifest bind outcome: timeout is split out from generic failure on purpose. */
-type ManifestBindOutcome = "success" | "failure" | "timeout";
+/**
+ * Manifest bind outcome: timeout is split out from generic failure on
+ * purpose, and `unchanged` is a rebind of the manifest already bound that
+ * read and committed nothing.
+ */
+type ManifestBindOutcome = "success" | "failure" | "timeout" | "unchanged";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
@@ -290,6 +295,7 @@ export const BIND_OUTCOMES = [
    "success",
    "failure",
    "timeout",
+   "unchanged",
    "bound",
    "declined",
 ] as const;

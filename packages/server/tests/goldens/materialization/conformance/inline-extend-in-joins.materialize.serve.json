@@ -64,6 +64,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "by_customer",
             "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99"
           }
         ],
@@ -137,11 +138,13 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_cross_connection",
             "detail": "The query uses the join `cust` of `by_customer_plus` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "CROSS_CONNECTION",
+            "sourceName": "by_customer",
             "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99"
           }
         ],
@@ -213,6 +216,7 @@
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "by_customer",
             "tableId": "71f8495dea14f21de55246d492a02ed7d2988d3cf10cf50157d9c94d37d2eb99"
           }
         ],

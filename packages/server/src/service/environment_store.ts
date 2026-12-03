@@ -56,9 +56,14 @@ import {
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
 import {
+   storageDestinationRoot,
    validateConnectionSqlFields,
    validateReservedAttachNames,
 } from "./connection_config";
+import {
+   type HeldDownConnection,
+   heldDownConnections,
+} from "./duckdb_instance_sharing";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
@@ -67,6 +72,7 @@ import {
    type PackageListingOptions,
 } from "./environment";
 import { formatPublishRejections } from "./publish_checks";
+import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
@@ -76,6 +82,7 @@ import { storageBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
+import { destinationSessionsReady } from "./destination_sessions";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -106,6 +113,188 @@ function codesField(message: string): { codes?: string[] } {
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
+
+export type UnrecoverableEntry = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
+>[number];
+
+/**
+ * The held-down scopes a live environment owns, by environment, kind and
+ * name, each once: its connection (the scope's root is the environment's
+ * path) or storage destination (the destination root) that its current
+ * config still names, or its package's sandbox (the package's directory,
+ * with the `versionId` of a loaded version). The roots the sharing module
+ * records are mapped here and never leave it. A scope nothing live owns (a
+ * deleted environment, a connection or destination the config no longer
+ * names, a package version not loaded, a connection test's temp root, a
+ * build session's work directory, a connection built outside any scope) is
+ * in neither this list nor the probe; the log names it.
+ */
+export function unrecoverableEntries(
+   held: readonly HeldDownConnection[],
+   environments: Iterable<
+      [
+         string,
+         Pick<
+            Environment,
+            | "getEnvironmentPath"
+            | "hasStorageDestination"
+            | "listApiConnections"
+            | "loadedPackageAt"
+         >,
+      ]
+   >,
+): UnrecoverableEntry[] {
+   const listed = new Map<string, UnrecoverableEntry>();
+   for (const { owner, root, connection } of held) {
+      if (
+         owner !== "environment" &&
+         owner !== "destination" &&
+         owner !== "package"
+      ) {
+         continue;
+      }
+      for (const [environment, loaded] of environments) {
+         const environmentPath = loaded.getEnvironmentPath();
+         let entry: UnrecoverableEntry | undefined;
+         if (
+            owner === "environment" &&
+            root === environmentPath &&
+            loaded.listApiConnections().some((c) => c.name === connection)
+         ) {
+            entry = { environment, kind: "connection", name: connection };
+         } else if (
+            owner === "destination" &&
+            root === storageDestinationRoot(environmentPath) &&
+            loaded.hasStorageDestination(connection)
+         ) {
+            entry = { environment, kind: "destination", name: connection };
+         } else if (owner === "package") {
+            const found = loaded.loadedPackageAt(root);
+            if (found) {
+               entry = { environment, kind: "package", ...found };
+            }
+         }
+         if (!entry) continue;
+         listed.set(JSON.stringify(entry), entry);
+         break;
+      }
+   }
+   return [...listed.values()];
+}
+
+/**
+ * One environment's packages under `/status` `loadErrors`.
+ *
+ * - A package that did not load: an entry without `stale`. A first load a
+ *   transient database error stopped for the whole retry window also
+ *   carries `transient`, `attempts` and `lastError`.
+ * - A package that serves, but not from the current state (`stale: true`):
+ *   its latest reload failed to compile, or a recompile kept a file's last
+ *   good model; a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
+ *   its stored tables serve over an upstream a transient error left unread
+ *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
+ *   per package: its messages joined, `transient` when any part is.
+ */
+export function packageLoadProblems(
+   environmentName: string,
+   environment: Pick<
+      Environment,
+      | "getFailedPackages"
+      | "getStaleCompileErrors"
+      | "getExhaustedTransientFailures"
+      | "getKeptUnreadUpstreams"
+   >,
+): LoadError[] {
+   const loadErrors: LoadError[] = [];
+   const transient = environment.getExhaustedTransientFailures();
+   const transientFields = (failure: TransientFailure) => ({
+      transient: true,
+      attempts: failure.attempts,
+      lastError: failure.lastError,
+   });
+   for (const [packageName, message] of environment.getFailedPackages()) {
+      const load = transient.find(
+         (t) => t.work === "load" && t.packageName === packageName,
+      );
+      loadErrors.push({
+         environment: environmentName,
+         package: packageName,
+         message,
+         ...codesField(message),
+         ...(load ? transientFields(load.failure) : {}),
+      });
+   }
+   // Serving, but not from the current state: one entry per package.
+   const serving = new Map<string, LoadError>();
+   const add = (packageName: string, part: LoadError) => {
+      const entry = serving.get(packageName);
+      if (!entry) {
+         serving.set(packageName, {
+            environment: environmentName,
+            package: packageName,
+            stale: true,
+            ...part,
+         });
+         return;
+      }
+      entry.message = [entry.message, part.message]
+         .filter((m) => m !== undefined && m !== "")
+         .join(" ");
+      if (part.transient) {
+         entry.transient = true;
+         entry.lastError = part.lastError ?? entry.lastError;
+         if (part.attempts !== undefined) {
+            entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
+         }
+         if (part.sources !== undefined) {
+            entry.sources = [
+               ...new Set([...(entry.sources ?? []), ...part.sources]),
+            ].sort();
+         }
+      }
+      entry.failedAt ??= part.failedAt;
+   };
+   // Stale packages are SERVING, but from a model older than the files on
+   // disk because the latest reload failed to compile. Without this a
+   // broken save is invisible off-box.
+   for (const [packageName, stale] of environment.getStaleCompileErrors()) {
+      add(packageName, {
+         message: stale.message,
+         ...codesField(stale.message),
+         failedAt: stale.failedAt,
+      });
+   }
+   for (const t of transient) {
+      if (!t.serving) continue;
+      const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      const message =
+         t.work === "rebind"
+            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+      add(t.packageName, {
+         message,
+         failedAt: t.failure.failedAt,
+         ...transientFields(t.failure),
+      });
+   }
+   for (const kept of environment.getKeptUnreadUpstreams()) {
+      add(kept.packageName, {
+         message:
+            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
+            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
+            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
+            `unchecked against the warehouse, until a read succeeds.`,
+         failedAt: kept.since,
+         transient: true,
+         sources: kept.sources,
+         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
+      });
+   }
+   loadErrors.push(...serving.values());
+   return loadErrors;
+}
 
 /**
  * The connection rows one sync could not bring in line with memory. Each was
@@ -790,7 +979,16 @@ export class EnvironmentStore
                      error: message,
                   },
                );
-               environment.setPackageMountError(configured.name, message);
+               // A transient database error is retried in the background,
+               // and reported only once the retries run out.
+               if (
+                  !environment.noteConfiguredPublishFailure(
+                     configured.name,
+                     error,
+                  )
+               ) {
+                  environment.setPackageMountError(configured.name, message);
+               }
             }
          }
       } finally {
@@ -1027,6 +1225,9 @@ export class EnvironmentStore
             `Environment store successfully initialized in ${formatDuration(initializationDuration)}`,
          );
          this.logUnconfiguredNotice(declaredEnvironments);
+         // Every environment's destinations are registered now: one check
+         // of their sessions against the native pool, not one per load.
+         destinationSessionsReady();
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
@@ -1996,6 +2197,10 @@ export class EnvironmentStore
       if (loadErrors.length > 0) {
          status.loadErrors = loadErrors;
       }
+      const unrecoverable = this.getUnrecoverable();
+      if (unrecoverable.length > 0) {
+         status.unrecoverable = unrecoverable;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2022,30 +2227,7 @@ export class EnvironmentStore
          loadErrors.push({ environment: environmentName, message });
       }
       for (const [environmentName, environment] of this.environments) {
-         for (const [packageName, message] of environment.getFailedPackages()) {
-            loadErrors.push({
-               environment: environmentName,
-               package: packageName,
-               message,
-               ...codesField(message),
-            });
-         }
-         // Stale packages are SERVING, but from a model older than the files on
-         // disk because the latest reload failed to compile. Without this a
-         // broken save is invisible off-box.
-         for (const [
-            packageName,
-            stale,
-         ] of environment.getStaleCompileErrors()) {
-            loadErrors.push({
-               environment: environmentName,
-               package: packageName,
-               message: stale.message,
-               ...codesField(stale.message),
-               stale: true,
-               failedAt: stale.failedAt,
-            });
-         }
+         loadErrors.push(...packageLoadProblems(environmentName, environment));
       }
       // A load error can quote a driver's text: never a storage URL in it
       // (the server's own file paths, which name no bucket, stay).
@@ -2055,6 +2237,16 @@ export class EnvironmentStore
             ? { message: redactStorageUrls(e.message) }
             : {}),
       }));
+   }
+
+   /**
+    * What `/status`, `get_status` and the strict liveness probe all read as
+    * `unrecoverable`, from memory alone: the connections, storage
+    * destinations and package sandboxes of a live environment that no lookup
+    * reopens until a restart ({@link unrecoverableEntries}).
+    */
+   public getUnrecoverable(): UnrecoverableEntry[] {
+      return unrecoverableEntries(heldDownConnections(), this.environments);
    }
 
    /**

@@ -215,6 +215,12 @@ export interface Snapshot {
     */
    readonly withdrawn?: ReadonlySet<string>;
    /**
+    * The addresses of {@link withdrawn} taken out because their upstream
+    * could not be read, so whether it changed is not known: an answer that
+    * reads one is declined as `upstream_unread`, not as stale.
+    */
+   readonly withdrawnUnread?: ReadonlySet<string>;
+   /**
     * The key Malloy files each address's table under, where it is not the
     * address (`PackagePlan.compilerKeys`): what {@link underCompilerKeys}
     * files a manifest handed to Malloy under.
@@ -249,12 +255,16 @@ export function makeSnapshot(
    compilerKeys?: Readonly<Record<string, string>>,
    contracts?: ReadonlyMap<string, ColumnContract>,
    mode?: MaterializationMode,
+   withdrawnUnread?: ReadonlySet<string>,
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
       ...(mode ? { mode } : {}),
       ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
+      ...(withdrawn && withdrawn.size > 0 && withdrawnUnread?.size
+         ? { withdrawnUnread }
+         : {}),
       ...(compilerKeys && Object.keys(compilerKeys).length > 0
          ? { compilerKeys }
          : {}),

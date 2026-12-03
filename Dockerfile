@@ -390,6 +390,14 @@ ENV NODE_ENV=production
 # when the host does not have the variable, which re-enables the write. The
 # image uses the current names, so a plain boot logs no deprecation warning.
 ENV PUBLISHER_MCP_CONFIG_FILE_ENABLED=false
+# Every blocking DuckDB call runs on the runtime's native worker pool, which Bun
+# sizes to the container's CPUs (4 on a 4-CPU pod), so it caps how many
+# statements run at once across every DuckDB instance in the process. Mostly
+# waiting statements (a catalog round trip, an object-storage read) want more:
+# 16 leaves room for a storage destination's sessions beside package sandboxes
+# and builds, at a thread count negligible against pids.max. Read once at
+# process start, so it is set here, not by the server. See docs/deployment.md.
+ENV UV_THREADPOOL_SIZE=16
 ENV PATH="/home/bun/.duckdb/cli/${DUCKDB_VERSION}:$PATH"
 # Set rather than left to USER, which derives HOME from /etc/passwd: run as
 # `--user 0`, the server would otherwise resolve ~/.duckdb under /root and find
@@ -412,17 +420,21 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
 # 4040); this just makes them discoverable.
 EXPOSE 4000 4040
 
-# Healthy while the server answers queries: `serving`, or `throttled`, where
-# memory back-pressure refuses new package loads but queries are still
-# answered. `initializing` and `draining` are not healthy. start-period covers a
-# first boot that loads every configured package (the same 90 s as
-# docker-compose.example.yml), so a slow start reads as "starting", not
-# "unhealthy". The port follows PUBLISHER_PORT; a `--port` passed by overriding
-# CMD is not seen here, so set PUBLISHER_PORT instead, or override the check.
+# Healthy while liveness answers 200 and the server answers queries: `serving`,
+# or `throttled`, where memory back-pressure refuses new package loads but
+# queries are still answered. `initializing` and `draining` are not healthy.
+# start-period covers a first boot that loads every configured package (the
+# same 90 s as docker-compose.example.yml), so a slow start reads as
+# "starting", not "unhealthy". The port follows PUBLISHER_PORT; a `--port`
+# passed by overriding CMD is not seen here, so set PUBLISHER_PORT instead, or
+# override the check.
+# Liveness is the strict form: a container serves one deployment, so a DuckDB
+# connection it cannot recover is worth a restart (docs/deployment.md).
 # Docker and Compose act on this; Kubernetes ignores it and uses its own probes,
-# which should hit the same endpoint.
+# where a pod shared by many tenants keeps the plain liveness probe.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
+    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/health/liveness?strict=true" >/dev/null \
+        && curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
         | grep -Eq '"operationalState":"(serving|throttled)"' || exit 1
 
 # Pass --root explicitly so the zero-arg bundled-default trigger

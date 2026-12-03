@@ -70,6 +70,7 @@ source: daily is orders -> {
             tableId: daily,
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "used",
          },
       ]);
@@ -88,6 +89,7 @@ source: daily is orders -> {
             tableId: daily,
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
             // The compiler's message stays in the logs: it names the
             // synthesized serve-shape sources.
@@ -114,6 +116,7 @@ source: daily is orders -> {
             tableId: daily,
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
          },
@@ -174,6 +177,7 @@ source: daily is orders -> {
             tableId: daily,
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "READ_FAILED",
          },

@@ -73,10 +73,16 @@ const MOVED = [
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
+   "boundManifestDigest",
    "storageServeBindings",
 ] as const;
 
-/** What a slim `GET /status` entry may carry (PackageStatusEntry). */
+/**
+ * What a slim `GET /status` entry may carry (PackageStatusEntry): what a
+ * reconcile reads. `boundManifestDigest` is one of them: with `bound`, it is
+ * what confirms a bind whose response a host did not get, and what tells a
+ * manifest rewritten in place apart from the one bound.
+ */
 const STATUS_ENTRY_FIELDS = new Set([
    "resource",
    "name",
@@ -87,6 +93,7 @@ const STATUS_ENTRY_FIELDS = new Set([
    "status",
    "manifestBindingStatus",
    "boundManifestUri",
+   "boundManifestDigest",
 ]);
 
 describe("the package resource and its sub-resources", () => {
@@ -242,13 +249,24 @@ source: shown is ${ROWS} extend {
    it("GET …/build-plan and GET …/embedding-index read the loaded package", async () => {
       const plan = await get(pkgUrl("shop", "/build-plan"));
       expect(plan.status).toBe(200);
-      // The package declares no persist source: an empty plan.
+      // The package declares no persist source: an empty plan, its one
+      // #(index) dimension listed as reading no planned table.
       expect(plan.json).toEqual({
          graphs: [],
          sources: {},
          refusedSources: {},
          omittedSources: [],
          omittedFiles: [],
+         indexes: [
+            {
+               modelPath: "orders.malloy",
+               sourceName: "orders",
+               fieldName: "region_label",
+               sqlHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+               requiredFilterDimensions: ["channel"],
+               readsSourceEntityIds: [],
+            },
+         ],
       });
 
       const index = await get(pkgUrl("shop", "/embedding-index"));

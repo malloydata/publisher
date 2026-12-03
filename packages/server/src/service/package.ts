@@ -25,6 +25,7 @@ import {
 import {
    readTargetContainers,
    readUpstreamSchemas,
+   type UpstreamReadFailure,
    withNameProblems,
 } from "./materialization";
 import {
@@ -49,7 +50,6 @@ import { findingSeverity } from "./annotation_reader";
 import {
    Connection,
    ConnectionRuntime,
-   contextOverlay,
    EmptyURLReader,
    FixedConnectionMap,
    MalloyConfig,
@@ -68,6 +68,8 @@ import {
 } from "./entities/extract";
 import type { SourceAddress } from "./entities/internal_types";
 import { toApiEntities } from "./entities/to_api";
+import { indexedDimensionsOf } from "./entities/index_reach_record";
+import type { IndexedDimension } from "./materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
@@ -95,18 +97,38 @@ import {
    BadRequestError,
    BuildPlanRefreshingError,
    DatabaseBusyError,
+   isDuckDBRefusal,
+   type LoadRefusal,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
+   ConnectionSetupCrashedError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
    SkillSetsUnavailableError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
-import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
-import { withDuckDBIsolationScope } from "./duckdb_instance_sharing";
+import {
+   authorSqlRefusals,
+   duckDBInstanceId,
+   sandboxedDuckDBOptions,
+} from "./duckdb_lockdown";
+import {
+   closeMalloyConfig,
+   retireEvictedDuckDBConnection,
+   invalidatedInstanceOf,
+   isDuckDBConnectionClosed,
+   ownDuckDBConnection,
+} from "./duckdb_hard_close";
+import { fatalErrorType, watchDuckDBKillers } from "./duckdb_fatal";
+import {
+   logSetupCrash,
+   mustEvictDuckDBConnection,
+   withDuckDBIsolationScope,
+} from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -120,6 +142,7 @@ import { recordManifestBindDegraded } from "../materialization_metrics";
 import {
    LOAD_DURATION_BUCKETS_MS,
    recordEntitiesFindings,
+   recordIndexUpstreamsUnknown,
    recordPackageLoadPhaseDurations,
    recordPackageLoadPhases,
    type PackageLoadStatus,
@@ -257,6 +280,12 @@ import {
 } from "./report";
 import { sqlLiteral } from "./introspection_sql";
 import { quoteManifestTablePath, UnquotableIdentifierError } from "./quoting";
+import {
+   transientRetryDelayMs,
+   UPSTREAM_REREAD_ATTEMPTS,
+} from "./transient_retry";
+import { isTransientDatabaseError } from "../transient_database_errors";
+import { redactPgSecrets } from "../pg_helpers";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
    callerVisibleText,
@@ -281,6 +310,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { plansProxiesAsHost } from "./simulation";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -364,6 +394,12 @@ export interface UpstreamWithdrawal {
    sources: string[];
    tables: string[];
    unread: { sources: string[]; tables: string[] | undefined };
+   /**
+    * The sources whose upstream could not be read that a refresh kept
+    * serving (`keepUnread`), with the tables it could not read: nothing was
+    * withdrawn for them, and the read is retried in the background.
+    */
+   keptUnread?: { sources: string[]; tables: string[] | undefined };
 }
 
 const NOTHING_WITHDRAWN: UpstreamWithdrawal = {
@@ -403,6 +439,19 @@ export function upstreamWithdrawalSentences(
             `${unread.join(", ")} answer live until a read of it succeeds ` +
             `and finds it unchanged (the package's next manifest bind or ` +
             `rebind reads it again) or a reload plans it afresh.`,
+      );
+   }
+   const kept = pick(withdrawn.keptUnread?.sources ?? []);
+   if (kept.length > 0) {
+      const tables = withdrawn.keptUnread?.tables;
+      out.push(
+         (tables && tables.length > 0
+            ? `Upstream table ${tables.join(", ")} could not be read`
+            : `The upstream tables of ${kept.join(", ")} could not be read`) +
+            ` (upstream_unread), so whether it changed since the last build ` +
+            `is not known: ${kept.join(", ")} keep serving their stored ` +
+            `tables while it is read again in the background, and answer ` +
+            `live if that read finds it changed.`,
       );
    }
    return out;
@@ -460,7 +509,7 @@ type PackageConnectionInput =
  * The failure `status` label shared by the load-duration histogram and the
  * per-phase load metrics, so both slice failures identically.
  */
-function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
+export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    if (error instanceof ModelCompilationError || error instanceof MalloyError) {
       return "compilation_error";
    }
@@ -472,6 +521,12 @@ function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    }
    if (error instanceof DatabaseBusyError) {
       return "database_busy";
+   }
+   // Before the 503 below: a replacement is one too, but no pool is short.
+   if (isDuckDBRefusal(error)) {
+      return error instanceof DuckDBInstanceUnrecoverableError
+         ? "connection_unrecoverable"
+         : "connection_replacing";
    }
    if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";
@@ -492,6 +547,7 @@ const COMPUTED_PACKAGE_FIELDS = [
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
+   "boundManifestDigest",
    "servedRevision",
    "sourceContentSha",
    "storageServeBindings",
@@ -507,6 +563,20 @@ const JOIN_BYPASS_NOTE =
    "Each gate governs only the source a query enters through, so exposing these rows to every " +
    "caller this entry admits is the author's choice, and a compliance review flags it; " +
    "otherwise apply the fix above.";
+
+/**
+ * A package's in-memory DuckDB sandbox. Caller SQL and model text reach it, so
+ * it runs under Malloy's sandboxed policy: no network, its filesystem confined
+ * to the package directory (duckdb_lockdown.ts). Takes the options Malloy's
+ * `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ */
+export function buildPackageSandbox(packagePath: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name: "duckdb",
+      databasePath: ":memory:",
+      ...sandboxedDuckDBOptions(packagePath),
+   });
+}
 
 /**
  * How long a {@link Package.replanIfContainersAppeared} check is reused: a
@@ -574,6 +644,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * planned on the main thread rather than taking the load worker's plan.
     */
    private entitiesPlannedHere: readonly string[] = [];
+   /**
+    * The fingerprinted `#(index)` dimensions of {@link entities}, with the
+    * build IDs each fingerprint compile recorded, for the build plan's
+    * `indexes` ({@link recordIndexUpstreams}); and the ms those recordings
+    * took, wherever the entities were planned.
+    */
+   private indexedDimensions: IndexedDimension[] = [];
+   private indexReachMs = 0;
    private packagePath: string;
    private malloyConfig: MalloyConfig;
    /**
@@ -1920,6 +1998,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ReturnType<PackageMaterialization["applyLoadBuildPlan"]>
       >;
       let entitiesMs: number;
+      let indexUpstreamsMs: number;
       try {
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
@@ -1942,6 +2021,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
+         indexUpstreamsMs = pkg.recordIndexUpstreams();
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -1987,6 +2067,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          lint: reportTimings.lintMs,
          build_plan: buildPlanMs,
          entities: entitiesMs,
+         index_upstreams: indexUpstreamsMs,
          total: performance.now() - startTime,
       });
       return pkg;
@@ -1995,6 +2076,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.plansProxiesAsHost`. */
+   public plansProxiesAsHost(): boolean {
+      return plansProxiesAsHost({
+         publishedVersion: this.getVersionId() !== undefined,
+      });
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */
@@ -2107,6 +2195,46 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The persist build plan, or null when the package declares no persist source. */
    public getBuildPlan(): BuildPlan | null {
       return this.mz.getBuildPlan();
+   }
+
+   /**
+    * The build plan as a host reads it (`GET …/build-plan`): with each
+    * `#(index)` dimension's upstreams (`indexes`), rendered against the plan
+    * in force. A package that declares no persist source answers an empty
+    * plan, its indexes listed all the same.
+    */
+   public getServedBuildPlan(): BuildPlan {
+      return this.mz.withIndexUpstreams(
+         this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+      );
+   }
+
+   /** The plan of a package that declares no persist source. */
+   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
+      graphs: [],
+      sources: {},
+      refusedSources: {},
+      omittedSources: [],
+      omittedFiles: [],
+   });
+
+   /**
+    * Record each fingerprinted `#(index)` dimension's reach against the plan
+    * now in force, counting the dimensions the plan lists as unknown. Never
+    * fails the load: what it cannot compute is unknown. Returns the ms the
+    * reach took, the fingerprint compiles' recordings included.
+    */
+   private recordIndexUpstreams(): number {
+      const started = performance.now();
+      const unknown = this.mz.recordIndexUpstreams(this.indexedDimensions);
+      if (unknown.length > 0) {
+         logger.info("Package indexes whose upstreams are unknown", {
+            packageName: this.packageName,
+            reasons: unknown,
+         });
+         if (!this.dryRun) recordIndexUpstreamsUnknown(unknown);
+      }
+      return this.indexReachMs + (performance.now() - started);
    }
 
    /** Whether the build plan could not be derived at load, so `getBuildPlan` says nothing. */
@@ -2331,14 +2459,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async computeEntities(
       plans?: ReadonlyMap<string, ModelEntitiesPlan>,
    ): Promise<void> {
-      const { results, findings, plannedHere } = await extractPackageEntities({
-         packageRoot: this.packagePath,
-         packageName: this.packageName,
-         modelFiles: await this.entitiesModelFiles(),
-         queryRoute: this.entitiesQueryRoute(),
-         connections: this.malloyConfig.connections,
-         plans,
-      });
+      const { results, findings, plannedHere, indexReachMs } =
+         await extractPackageEntities({
+            packageRoot: this.packagePath,
+            packageName: this.packageName,
+            modelFiles: await this.entitiesModelFiles(),
+            queryRoute: this.entitiesQueryRoute(),
+            connections: this.malloyConfig.connections,
+            plans,
+         });
       this.entitiesPlannedHere = Object.freeze(plannedHere);
       this.entitiesWarnings = findings.map((finding) => ({
          model: finding.modelPath,
@@ -2357,6 +2486,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
       }
       this.entities = Object.freeze(toApiEntities(results));
+      this.indexedDimensions = indexedDimensionsOf(results);
+      this.indexReachMs = indexReachMs;
       logger.info("Package entities computed", {
          packageName: this.packageName,
          models: this.entities.length,
@@ -2568,6 +2699,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | "manifestBindingStatus"
       | "manifestEntryCount"
       | "boundManifestUri"
+      | "boundManifestDigest"
       | "servedRevision"
       | "sourceContentSha"
       | "storageServeBindings"
@@ -2577,6 +2709,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          manifestBindingStatus: binding.manifestBindingStatus,
          manifestEntryCount: binding.manifestEntryCount,
          boundManifestUri: binding.boundManifestUri,
+         boundManifestDigest: binding.boundManifestDigest,
          servedRevision: this.servedRevision,
          sourceContentSha: this.sourceContentSha,
          ...(binding.storageServeBindings.length > 0 && {
@@ -3217,31 +3350,45 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * tables did not change, or whose tables cannot be known (no `reads`),
     * keeps serving.
     *
-    * Fails closed: a table whose read fails is not known to be unchanged,
-    * so every source that reads it stops serving too, as unread
-    * (`upstream_unread`), until a later call reads it and finds it
+    * A table whose read fails is not known to be unchanged. By default the
+    * call fails closed: every source that reads it stops serving too, as
+    * unread (`upstream_unread`), until a later call reads it and finds it
     * unchanged, which returns it to serving. A failure that leaves it unable
     * to tell which tables (anything thrown) withdraws, as unread, every
     * source of `modelPaths` (every source when absent) and keeps every
     * source already withdrawn as unread. Never throws.
     *
-    * `onlyUnread` reads again only the sources withdrawn as unread now: a
-    * rebind that did not recompile, or whose models all compiled again.
-    * `hold` holds what is withdrawn across a plan derivation
-    * (`PlanLifecycle.holdWithdrawn`), for a failed reload or publish that
-    * keeps this package serving, until a reload replaces it or a rebind
-    * compiles every file.
+    * `keepUnread`, for a refresh (a failed reload or publish, or a reload the
+    * database was too busy to compile): a source whose upstream could not be
+    * read keeps serving its stored tables instead, and the read is retried
+    * in the background ({@link scheduleUpstreamReread}), so a column change
+    * made meanwhile is caught once the database answers. Withdrawing them
+    * would send every such source's queries to a database that just failed a
+    * read, and keep them there after it recovered.
+    *
+    * `onlyUnread` reads again only the sources withdrawn as unread, and
+    * those kept serving over an unread upstream, now: a rebind that did not
+    * recompile, or whose models all compiled again. `hold` holds what is
+    * withdrawn across a plan derivation (`PlanLifecycle.holdWithdrawn`), for
+    * a failed reload or publish that keeps this package serving, until a
+    * reload replaces it or a rebind compiles every file.
     */
    public async withdrawChangedUpstreams(
       options: {
          modelPaths?: readonly string[];
          onlyUnread?: boolean;
          hold?: boolean;
+         keepUnread?: boolean;
       } = {},
    ): Promise<UpstreamWithdrawal> {
       const plan = this.mz.plan;
       const unreadBefore = plan.withdrawnUnread;
-      if (options.onlyUnread && unreadBefore.size === 0) {
+      const keptBefore = this.keptUnread;
+      if (
+         options.onlyUnread &&
+         unreadBefore.size === 0 &&
+         keptBefore.names.size === 0
+      ) {
          return NOTHING_WITHDRAWN;
       }
       let inScope: [string, PersistSourcePlan][] = [];
@@ -3250,28 +3397,34 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          changedTables: string[];
          unread: [string, PersistSourcePlan][];
          unreadTables: string[] | undefined;
+         transientIds: Set<string>;
+         lastError?: string;
       };
       try {
          inScope = Object.entries(plan.servingPlan()?.sources ?? {}).filter(
-            ([, source]) =>
+            ([id, source]) =>
                !options.onlyUnread ||
+               keptBefore.names.has(id) ||
                (source.sourceEntityId !== undefined &&
                   unreadBefore.has(source.sourceEntityId)),
          );
          found = await this.readChangedUpstreams(inScope);
       } catch (error) {
          logger.warn(
-            "Could not read the upstream tables of a model kept from before a failed recompile; its stored tables answer live until a read succeeds",
+            options.keepUnread
+               ? "Could not read the upstream tables of a package a refresh kept serving; its stored tables keep serving and the read is retried"
+               : "Could not read the upstream tables of a model kept from before a failed recompile; its stored tables answer live until a read succeeds",
             { packageName: this.packageName, error: errMessage(error) },
          );
          // Already withdrawn as changed: it stays so.
          const changedBefore = (id: string | undefined) =>
             id !== undefined && plan.withdrawn.has(id) && !unreadBefore.has(id);
          const unread = inScope.filter(
-            ([, source]) =>
+            ([id, source]) =>
                !changedBefore(source.sourceEntityId) &&
-               ((source.sourceEntityId !== undefined &&
-                  unreadBefore.has(source.sourceEntityId)) ||
+               (keptBefore.names.has(id) ||
+                  (source.sourceEntityId !== undefined &&
+                     unreadBefore.has(source.sourceEntityId)) ||
                   options.modelPaths === undefined ||
                   (source.modelPath !== undefined &&
                      options.modelPaths.includes(source.modelPath))),
@@ -3281,23 +3434,218 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             changedTables: [],
             unread,
             unreadTables: undefined,
+            transientIds: isTransientDatabaseError(error)
+               ? new Set(unread.map(([id]) => id))
+               : new Set(),
+            lastError: errMessage(error),
          };
          // Nothing in scope to name (the plan itself could not be read):
          // what is withdrawn now stays withdrawn.
          if (unread.length === 0) return NOTHING_WITHDRAWN;
       }
+      // Kept serving rather than withdrawn: unread now for a transient
+      // reason (the database had no room for the read; a permanent failure,
+      // a refused login say, withdraws as it always did), and not already
+      // withdrawn as unread (a fail-closed call's withdrawal stands).
+      const kept = options.keepUnread
+         ? found.unread.filter(
+              ([id, source]) =>
+                 found.transientIds.has(id) &&
+                 (source.sourceEntityId === undefined ||
+                    !unreadBefore.has(source.sourceEntityId)),
+           )
+         : [];
+      const keptIds = new Set(kept.map(([id]) => id));
+      const withdrawnUnread = found.unread.filter(([id]) => !keptIds.has(id));
       plan.withdraw(
          found.changed.map(([id]) => id),
-         found.unread.map(([id]) => id),
+         withdrawnUnread.map(([id]) => id),
       );
       if (options.hold && plan.withdrawn.size > 0) plan.holdWithdrawn(true);
+      // A source this call read (or withdrew) leaves the kept set; one it
+      // did not read keeps its place there.
+      const scoped = new Set(inScope.map(([id]) => id));
+      const keptNow = new Map(
+         [...keptBefore.names].filter(([id]) => !scoped.has(id)),
+      );
+      for (const [id, source] of kept) keptNow.set(id, source.name);
+      this.setKeptUnread(
+         keptNow,
+         options.hold === true,
+         kept.length > 0 ? found.lastError : undefined,
+      );
       const names = (sources: [string, PersistSourcePlan][]) =>
          [...new Set(sources.map(([, s]) => s.name))].sort();
+      const tablesOf = (sources: [string, PersistSourcePlan][]) =>
+         found.unreadTables === undefined
+            ? undefined
+            : [
+                 ...new Set(
+                    sources.flatMap(([, s]) =>
+                       (s.reads ?? [])
+                          .map((t) => t.table)
+                          .filter((t) => found.unreadTables!.includes(t)),
+                    ),
+                 ),
+              ].sort();
       return {
          sources: names(found.changed),
          tables: found.changedTables,
-         unread: { sources: names(found.unread), tables: found.unreadTables },
+         unread: {
+            sources: names(withdrawnUnread),
+            tables: tablesOf(withdrawnUnread),
+         },
+         keptUnread: { sources: names(kept), tables: tablesOf(kept) },
       };
+   }
+
+   /**
+    * The sources {@link withdrawChangedUpstreams} kept serving although their
+    * upstream could not be read, each plan id with its source's name, and
+    * whether a change a later read finds is held across a derivation.
+    */
+   private keptUnread: {
+      names: ReadonlyMap<string, string>;
+      hold: boolean;
+      /** The last failed read's message, redacted. */
+      lastError?: string;
+      /** When the set first became non-empty. */
+      since?: string;
+   } = { names: new Map(), hold: false };
+
+   /** The background read of {@link keptUnread}'s upstreams, while armed. */
+   private upstreamReread?: {
+      timer: ReturnType<typeof setTimeout>;
+      attempt: number;
+   };
+
+   /** Released: no background read is armed after it. */
+   private released = false;
+
+   private setKeptUnread(
+      names: Map<string, string>,
+      hold: boolean,
+      lastError: string | undefined,
+   ): void {
+      const had = this.keptUnread.names.size > 0;
+      const error = lastError ?? this.keptUnread.lastError;
+      this.keptUnread =
+         names.size === 0
+            ? { names, hold: false }
+            : {
+                 names,
+                 hold: hold || (had && this.keptUnread.hold),
+                 ...(error !== undefined
+                    ? { lastError: redactPgSecrets(error) }
+                    : {}),
+                 since:
+                    (had && this.keptUnread.since) || new Date().toISOString(),
+              };
+      if (names.size === 0) {
+         this.cancelUpstreamReread();
+      } else if (!this.upstreamReread) {
+         this.scheduleUpstreamReread(1);
+      }
+   }
+
+   /**
+    * Whether a rebind of the manifest `key` names may skip its reads and its
+    * commit (`PackageMaterialization.manifestRebindUnchanged`), and no source
+    * is kept serving over an upstream a refresh could not read
+    * ({@link keptUnread}): a manifest bind reads such an upstream again, so
+    * a rebind while one is kept binds in full.
+    */
+   public manifestRebindUnchanged(key: string): boolean {
+      return (
+         this.keptUnread.names.size === 0 &&
+         this.mz.manifestRebindUnchanged(key)
+      );
+   }
+
+   /**
+    * The names of the sources serving their stored tables although a
+    * refresh could not read their upstream (`upstream_unread`), sorted.
+    */
+   public keptUnreadSources(): string[] {
+      return [...new Set(this.keptUnread.names.values())].sort();
+   }
+
+   /**
+    * The sources serving their stored tables over an upstream a transient
+    * error left unread ({@link keptUnreadSources}), with the last read's
+    * error and when it began, for `/status`; undefined when there are none.
+    */
+   public keptUnreadStatus():
+      | { sources: string[]; lastError?: string; since: string }
+      | undefined {
+      const { names, lastError, since } = this.keptUnread;
+      if (names.size === 0) return undefined;
+      return {
+         sources: this.keptUnreadSources(),
+         ...(lastError !== undefined ? { lastError } : {}),
+         since: since ?? new Date().toISOString(),
+      };
+   }
+
+   private cancelUpstreamReread(): void {
+      if (this.upstreamReread) clearTimeout(this.upstreamReread.timer);
+      this.upstreamReread = undefined;
+   }
+
+   /**
+    * Read again, in the background, the upstream tables of the sources kept
+    * serving over an unread upstream ({@link keptUnread}), with the
+    * transient-retry backoff: one found unchanged leaves the set, one found
+    * changed stops serving its stored tables (as a refresh that read it
+    * would have), one still unread is read again later. Gives up after
+    * {@link UPSTREAM_REREAD_ATTEMPTS}; the next reload, rebind or manifest
+    * bind reads it again.
+    */
+   private scheduleUpstreamReread(attempt: number): void {
+      this.cancelUpstreamReread();
+      if (this.released || this.keptUnread.names.size === 0) return;
+      if (attempt > UPSTREAM_REREAD_ATTEMPTS) {
+         logger.warn(
+            "Gave up reading upstream tables a refresh could not read; their stored tables keep serving until the next reload, rebind or manifest bind reads them",
+            {
+               packageName: this.packageName,
+               sources: this.keptUnreadSources(),
+               attempts: UPSTREAM_REREAD_ATTEMPTS,
+            },
+         );
+         return;
+      }
+      const timer = setTimeout(() => {
+         void (async () => {
+            if (this.upstreamReread?.timer !== timer) return;
+            this.upstreamReread = undefined;
+            const withdrawn = await this.withdrawChangedUpstreams({
+               onlyUnread: true,
+               keepUnread: true,
+               hold: this.keptUnread.hold,
+            });
+            if (withdrawn.sources.length > 0) {
+               logger.warn(
+                  "An upstream table a refresh could not read has changed since the last build; its stored tables answer live",
+                  {
+                     packageName: this.packageName,
+                     sources: withdrawn.sources,
+                     tables: withdrawn.tables,
+                  },
+               );
+            }
+            if (this.keptUnread.names.size > 0 && !this.upstreamReread) {
+               this.scheduleUpstreamReread(attempt + 1);
+            }
+         })().catch((error: unknown) =>
+            logger.warn("Reading upstream tables again failed", {
+               packageName: this.packageName,
+               error: errMessage(error),
+            }),
+         );
+      }, transientRetryDelayMs(attempt));
+      timer.unref?.();
+      this.upstreamReread = { timer, attempt };
    }
 
    /**
@@ -3313,6 +3661,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       changedTables: string[];
       unread: [string, PersistSourcePlan][];
       unreadTables: string[];
+      /** Of `unread`, the plan ids whose every failed read was transient. */
+      transientIds: Set<string>;
+      /** The last failed read's message, when one failed. */
+      lastError?: string;
    }> {
       const known = this.mz.plan.upstreamSchemas;
       const keys = new Set(
@@ -3326,6 +3678,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       });
       // A failed read reads as failed, never as the last reading: that
       // would say an upstream nobody could read is unchanged.
+      const failures = new Map<string, UpstreamReadFailure>();
       const now =
          tables.length === 0
             ? {}
@@ -3334,6 +3687,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  connection: (name) => this.getMalloyConnection(name),
                  refresh: true,
                  keepLastOnFailure: false,
+                 failures,
               });
       const unreadNow = (t: UpstreamTable) => {
          const key = upstreamTableKey(t);
@@ -3353,8 +3707,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const unread: [string, PersistSourcePlan][] = [];
       const changedTables = new Set<string>();
       const unreadTables = new Set<string>();
+      const transientIds = new Set<string>();
       for (const entry of sources) {
-         const [, source] = entry;
+         const [id, source] = entry;
          if (source.reads === undefined) continue;
          const failed = source.reads.filter(unreadNow);
          const read = source.reads.filter((t) => !unreadNow(t));
@@ -3365,13 +3720,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          } else if (failed.length > 0) {
             unread.push(entry);
             for (const t of failed) unreadTables.add(t.table);
+            if (
+               failed.every(
+                  (t) => failures.get(upstreamTableKey(t))?.transient === true,
+               )
+            ) {
+               transientIds.add(id);
+            }
          }
       }
+      const lastError = [...failures.values()].find(
+         (f) => f.detail !== undefined,
+      )?.detail;
       return {
          changed,
          changedTables: [...changedTables].sort(),
          unread,
          unreadTables: [...unreadTables].sort(),
+         transientIds,
+         ...(lastError !== undefined ? { lastError } : {}),
       };
    }
 
@@ -3529,7 +3896,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public releaseConnections(): Promise<void> {
       // Nothing of this package's runs after it is released: its unread
-      // tables' retry timer goes too.
+      // tables' retry timers go too.
+      this.released = true;
+      this.cancelUpstreamReread();
       this.mz.dispose();
       return closeMalloyConfig(this.malloyConfig);
    }
@@ -3606,7 +3975,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (
             last.bound === requested &&
             !this.mz.hasUnreadDatabaseTables() &&
-            this.mz.plan.withdrawnUnread.size === 0
+            this.mz.plan.withdrawnUnread.size === 0 &&
+            this.keptUnread.names.size === 0
          ) {
             logger.debug(
                "Skipped reloading models: the manifest is unchanged",
@@ -3674,9 +4044,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             }),
          );
       } catch (error) {
+         // Only a busy database or a DuckDB refusal keeps the models; any other 503 (a failed worker pool) is the caller's to retry.
          if (
-            error instanceof DatabaseBusyError &&
-            (await this.keepModelsThroughBusyReload(error, entries, observed))
+            (error instanceof DatabaseBusyError || isDuckDBRefusal(error)) &&
+            (await this.keepModelsThroughRefusedReload(
+               error,
+               entries,
+               observed,
+            ))
          ) {
             return false;
          }
@@ -3719,7 +4094,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  modelPaths: kept.map((k) => k.modelPath),
               })
             : await this.withdrawChangedUpstreams(
-                 this.mz.plan.holdingWithdrawn ? {} : { onlyUnread: true },
+                 this.mz.plan.holdingWithdrawn
+                    ? {}
+                    : { onlyUnread: true, keepUnread: true },
               );
       // Discover before installing, then install models and reports in one
       // synchronous step: a query must never see one without the other.
@@ -3818,9 +4195,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * force stays (on what is still withdrawn).
     */
    public async rereadWithdrawnUpstreams(): Promise<void> {
-      if (this.mz.plan.withdrawnUnread.size === 0) return;
+      if (
+         this.mz.plan.withdrawnUnread.size === 0 &&
+         this.keptUnread.names.size === 0
+      ) {
+         return;
+      }
       const holding = this.mz.plan.holdingWithdrawn;
-      const reread = await this.withdrawChangedUpstreams({ onlyUnread: true });
+      // What a refresh kept serving over an unread upstream stays kept.
+      const reread = await this.withdrawChangedUpstreams({
+         onlyUnread: true,
+         keepUnread: true,
+      });
       const before = this.kept.withdrawn;
       const withdrawn: UpstreamWithdrawal = {
          sources: [...new Set([...before.sources, ...reread.sources])].sort(),
@@ -3846,8 +4232,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * A reload whose database was busy compiled nothing, but this package
-    * serves: keep serving its models, as a reload whose every file failed
+    * A reload the database (busy) or its DuckDB instance (being replaced or
+    * lost) refused compiled nothing, but this package serves: a lookup has
+    * already waited out a replacement before refusing, so the caller's own
+    * retries would only take the version out of service. Keep serving its
+    * models, as a reload whose every file failed
     * to compile keeps them ({@link keepLastGoodModels}). Each model that
     * compiled is kept, with `error` as its compile error; its sources whose
     * upstream changed stop serving their stored tables and answer live
@@ -3858,10 +4247,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Only when no file a kept model read changed on disk since it compiled:
     * an author's edit is never served from the model before it. Returns
     * false, keeping nothing, otherwise or when no model compiled; the
-    * caller then answers the busy database as a load would.
+    * caller then answers the refusal as a load would.
     */
-   private async keepModelsThroughBusyReload(
-      error: DatabaseBusyError,
+   private async keepModelsThroughRefusedReload(
+      error: LoadRefusal,
       entries: FreshnessManifest,
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
@@ -3894,11 +4283,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             .sort(),
       }));
       logger.warn(
-         "The database was busy during a reload; serving the models compiled before it",
-         { packageName: this.packageName, modelCount: kept.length },
+         "A reload was refused; serving the models compiled before it",
+         {
+            packageName: this.packageName,
+            modelCount: kept.length,
+            refusal: error.kind,
+         },
       );
+      // Busy is a refresh that could not read: an upstream it cannot read
+      // keeps its stored tables serving (keepUnread), so the busy database
+      // is not handed every stored source's queries.
       const withdrawn = await this.withdrawChangedUpstreams({
          modelPaths: kept.map((k) => k.modelPath),
+         keepUnread: true,
       });
       this.kept = { models: kept, withdrawn };
       this.recompileFailedWarnings = kept.map((k) =>
@@ -5071,44 +5468,94 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
    ): MalloyConfig {
-      const malloyConfig = new MalloyConfig(
-         {
-            connections: {
-               // Caller SQL and model text reach the sandbox, so it runs
-               // under Malloy's sandboxed policy: no network, its filesystem
-               // confined to the package directory (duckdb_lockdown.ts).
-               duckdb: {
-                  is: "duckdb",
-                  databasePath: ":memory:",
-                  ...sandboxedDuckDBOptions(packagePath),
+      const malloyConfig = new MalloyConfig({ connections: {} });
+      // One sandbox per package config, built on its first lookup.
+      let sandbox: DuckDBConnection | undefined;
+      // Set when the sandbox's own session setup crashes its engine: a fresh one would crash the same way, so no lookup of this package load builds another.
+      let setupCrash: ConnectionSetupCrashedError | undefined;
+      const crashed = (killer?: Error) => {
+         if (killer && !setupCrash) {
+            setupCrash = new ConnectionSetupCrashedError(
+               fatalErrorType(killer),
+            );
+            logSetupCrash(
+               {
+                  owner: "package",
+                  root: packagePath,
+                  connection: "duckdb",
+                  kind: "sandbox",
                },
-            },
-         },
-         {
-            config: contextOverlay({ rootDirectory: packagePath }),
-         },
-      );
+               setupCrash.fatalType,
+            );
+         }
+         return setupCrash;
+      };
 
-      malloyConfig.wrapConnections((base) => ({
+      malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               // Built in this package's isolation scope, by its configured
-               // path: two packages never share a sandbox instance, even
-               // when their directories resolve to one (symlinks).
-               const connection = await withDuckDBIsolationScope(
-                  { owner: "package", root: packagePath, kind: "sandbox" },
-                  () => base.lookupConnection(name),
-               );
-               // The package's own sandbox: releasing the package frees it.
-               ownDuckDBConnection(malloyConfig, connection);
-               // Pin the sandbox against implicit auto-install too, or
-               // EXTENSION_FETCH_POLICY local-only would have a network hole.
-               if (connection instanceof DuckDBConnection) {
-                  await applyExtensionSessionSettings(connection);
+               for (let attempt = 0; ; attempt++) {
+                  if (setupCrash) throw setupCrash;
+                  // A sandbox whose instance died is disowned, closed and
+                  // replaced, as the environment's cache evicts one.
+                  if (sandbox && mustEvictDuckDBConnection(sandbox)) {
+                     const dead = sandbox;
+                     sandbox = undefined;
+                     const diedInstance = invalidatedInstanceOf(dead)?.instance;
+                     await retireEvictedDuckDBConnection(malloyConfig, dead, {
+                        connection: "duckdb",
+                        origin: "package-sandbox",
+                        reason: diedInstance ? "invalidated" : "draining",
+                        instance: diedInstance
+                           ? duckDBInstanceId(dead, diedInstance)
+                           : undefined,
+                     });
+                  }
+                  // A closed sandbox (a model still holding a released package)
+                  // is rebuilt, as Malloy's managed lookup did after its close.
+                  if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
+                     sandbox = withDuckDBIsolationScope(
+                        {
+                           owner: "package",
+                           root: packagePath,
+                           kind: "sandbox",
+                        },
+                        () => buildPackageSandbox(packagePath),
+                     );
+                     // The package's own sandbox: releasing the package frees it.
+                     ownDuckDBConnection(malloyConfig, sandbox);
+                  }
+                  const connection = sandbox;
+                  // Pin the sandbox against implicit auto-install too, or
+                  // EXTENSION_FETCH_POLICY local-only would have a network hole.
+                  const step = watchDuckDBKillers(
+                     () => applyExtensionSessionSettings(connection),
+                     // Latched the moment the killer is marked, ahead of any concurrent lookup.
+                     (killer) => crashed(killer),
+                  );
+                  try {
+                     await step.done;
+                  } catch (error) {
+                     // A killer is not retried: the step would rerun it on the fresh sandbox.
+                     const latched = crashed(step.killer());
+                     if (latched) throw latched;
+                     if (!mustEvictDuckDBConnection(connection)) throw error;
+                  }
+                  // A killer the step swallowed counts too.
+                  const swallowed = crashed(step.killer());
+                  if (swallowed) throw swallowed;
+                  // A death inside the step, one it swallowed too, replaces the sandbox once.
+                  if (mustEvictDuckDBConnection(connection)) {
+                     if (attempt > 0) {
+                        throw new DuckDBInstanceReplacingError();
+                     }
+                     continue;
+                  }
+                  // The sandbox is a DuckDB connection the package owns, which a
+                  // `storage=` build cannot read (materialization eligibility).
+                  return recordConnectionType(connection, "duckdb");
                }
-               // The sandbox is a DuckDB connection the package owns, which a
-               // `storage=` build cannot read (materialization eligibility).
-               return recordConnectionType(connection, "duckdb");
             }
             // The *current* environment config, so a connection swap needs no reload.
             return getEnvironmentMalloyConfig().connections.lookupConnection(

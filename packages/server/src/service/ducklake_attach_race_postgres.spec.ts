@@ -108,7 +108,7 @@ describe.skipIf(!PG_URL)(
             false,
             {
                origin: "storage-destination",
-               onDuckLakeReopened: (name) => reopened.push(name),
+               onDuckDBReopened: (name) => reopened.push(name),
             },
          );
          return {

@@ -28,6 +28,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import { isTransientDatabaseError } from "../../../transient_database_errors";
 import {
    type UpstreamSchemaReading,
    type UpstreamTable,
@@ -86,18 +87,29 @@ export async function readUpstreamSchemas(args: {
     * Default true: the last reading stands in, so no address moves.
     */
    keepLastOnFailure?: boolean;
+   /**
+    * Filled with each table that reads `read_failed`, by key: whether the
+    * failure was a transient database error, and the driver's message
+    * (redacted), for a caller that treats the two apart.
+    */
+   failures?: Map<string, UpstreamReadFailure>;
 }): Promise<Record<string, UpstreamSchemaReading>> {
    const keepLast = args.keepLastOnFailure ?? true;
    const out: Record<string, UpstreamSchemaReading> = {};
    const connections = new Map<string, UpstreamReadConnection | undefined>();
+   const connectionFailures = new Map<string, UpstreamReadFailure>();
    const digests = new Map<string, string>();
    for (const name of new Set(args.tables.map((t) => t.connectionName))) {
       try {
          const connection = await args.connection(name);
          connections.set(name, connection);
          digests.set(name, String((await connection.getDigest?.()) ?? ""));
-      } catch {
+      } catch (err) {
          connections.set(name, undefined);
+         connectionFailures.set(name, {
+            transient: isTransientDatabaseError(err),
+            detail: err instanceof Error ? err.message : String(err),
+         });
       }
    }
    const toRead: { key: string; table: UpstreamTable; cached: string }[] = [];
@@ -105,6 +117,8 @@ export async function readUpstreamSchemas(args: {
       const key = upstreamTableKey(table);
       if (!connections.get(table.connectionName)) {
          out[key] = { unread: "read_failed" };
+         const failure = connectionFailures.get(table.connectionName);
+         if (failure) args.failures?.set(key, failure);
          continue;
       }
       const cached = cacheKey(digests.get(table.connectionName)!, table.table);
@@ -154,9 +168,15 @@ export async function readUpstreamSchemas(args: {
    /** Record `t`'s reading, keeping its last reading in place of a failure. */
    function settle(
       t: (typeof toRead)[number],
-      { reading: read, reason }: TableRead,
+      { reading: read, reason, transient, detail }: TableRead,
       into: Record<string, UpstreamSchemaReading>,
    ): void {
+      if ("unread" in read && read.unread === "read_failed") {
+         args.failures?.set(t.key, {
+            transient: transient === true,
+            ...(detail !== undefined ? { detail } : {}),
+         });
+      }
       const readings = readingsOf(connections.get(t.table.connectionName)!);
       let reading = read;
       if ("columns" in reading) {
@@ -189,6 +209,16 @@ interface TableRead {
    reading: UpstreamSchemaReading;
    reason?: string;
    retryable: boolean;
+   /** A failed read's error was a transient database error. */
+   transient?: boolean;
+   /** A failed read's driver message, redacted. */
+   detail?: string;
+}
+
+/** Why a table read `read_failed` ({@link readUpstreamSchemas}'s `failures`). */
+export interface UpstreamReadFailure {
+   transient: boolean;
+   detail?: string;
 }
 
 /** Read each of `tables` once, from its catalog or by DuckDB's `DESCRIBE`. */
@@ -221,7 +251,7 @@ async function readOnce(
    for (const { key, table } of tables) {
       const describe = describeOf(table);
       if (describe !== undefined) {
-         const reading = await describeRelation(
+         const { reading, transient, detail } = await describeRelation(
             connections.get(table.connectionName)!,
             describe,
             timeoutMs,
@@ -230,6 +260,8 @@ async function readOnce(
             reading,
             ...("unread" in reading ? { reason: "describe_failed" } : {}),
             retryable: "unread" in reading && reading.unread === "read_failed",
+            ...(transient ? { transient } : {}),
+            ...(detail !== undefined ? { detail } : {}),
          });
          continue;
       }
@@ -260,6 +292,12 @@ async function readOnce(
          out.set(key, {
             reading: { unread: "read_failed" },
             reason,
+            ...(observed && "transient" in observed && observed.transient
+               ? { transient: true }
+               : {}),
+            ...(observed?.detail !== undefined
+               ? { detail: observed.detail }
+               : {}),
             retryable:
                reason === "catalog_query_failed" ||
                reason === "connection_failed",
@@ -278,7 +316,11 @@ async function describeRelation(
    connection: UpstreamReadConnection,
    describe: string,
    timeoutMs: number,
-): Promise<UpstreamSchemaReading> {
+): Promise<{
+   reading: UpstreamSchemaReading;
+   transient?: boolean;
+   detail?: string;
+}> {
    let timer: ReturnType<typeof setTimeout> | undefined;
    try {
       const result = await Promise.race([
@@ -296,17 +338,23 @@ async function describeRelation(
             nativeType: String(r.column_type ?? ""),
          }))
          .filter((c) => c.name !== "" && c.nativeType !== "");
-      return columns.length > 0 ? { columns } : { unread: "read_failed" };
+      return {
+         reading: columns.length > 0 ? { columns } : { unread: "read_failed" },
+      };
    } catch (err) {
       // DuckDB's answer for a relation that does not exist ("Catalog Error:
       // Table with name t does not exist!"): what it holds, not a failure.
       if (/\bdoes not exist\b/i.test(err instanceof Error ? err.message : "")) {
-         return { unread: "not_found" };
+         return { reading: { unread: "not_found" } };
       }
       logger.warn("Upstream relation could not be described", {
          code: errorCodeOf(err),
       });
-      return { unread: "read_failed" };
+      return {
+         reading: { unread: "read_failed" },
+         transient: isTransientDatabaseError(err),
+         detail: err instanceof Error ? err.message : String(err),
+      };
    } finally {
       clearTimeout(timer);
    }

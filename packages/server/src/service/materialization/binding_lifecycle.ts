@@ -35,6 +35,7 @@ import {
    CapabilityReadRound,
    type CapabilityUnread,
    type DryRunFallbackTold,
+   recordedStringCapabilities,
    refreshStringCapabilities,
    stringCapabilitiesOf,
 } from "./serve/source_capability";
@@ -43,7 +44,7 @@ import {
    type UpstreamStringCapability,
 } from "./domain/string_reads";
 import { stringCapabilityKeyParts } from "./domain/compiled_build_plan";
-import type { Collation } from "./domain/collation";
+import { type Collation, stringsUnknownReason } from "./domain/collation";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { stopsReadAt } from "./domain/freshness";
@@ -63,6 +64,7 @@ import {
    recordStoredColumnTypeMismatch,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
+import { withRecompileSlot } from "./recompile_slots";
 import type { MaterializationSummary } from "./materialization_summary";
 import type { Model } from "../model";
 import {
@@ -440,6 +442,8 @@ export class BindingLifecycle implements BoundTables {
            storageBindings: readonly Binding[];
            databaseEntries: FreshnessManifest | undefined;
            contractVerdicts: ReadonlyMap<string, ContractVerdict>;
+           /** What {@link bindingState} reported before the commit began. */
+           bindingState: ReturnType<BindingLifecycle["currentBindingState"]>;
         }
       | undefined;
    /**
@@ -450,6 +454,23 @@ export class BindingLifecycle implements BoundTables {
    private lapseTimer: ReturnType<typeof setTimeout> | undefined;
    /** The pending re-read of the `storage=` tables the last bind left unread. */
    private storageRetry: ReturnType<typeof setTimeout> | undefined;
+   /**
+    * Counts every change to what is bound or served from it: each commit
+    * (a bind, a retry's, a rebind after drift), each publish that hands the
+    * models new bindings, and each mark that the package serves live or
+    * failed to bind. {@link manifestRebindUnchanged} reads it to tell that
+    * nothing moved since a manifest bound.
+    */
+   private stateGeneration = 0;
+   /** What the last manifest bind bound, over which state ({@link recordManifestBound}). */
+   private lastManifestBind:
+      | {
+           key: string;
+           generation: number;
+           models: ReadonlyMap<string, unknown>;
+           buildPlan: unknown;
+        }
+      | undefined;
    /** The `storage=` entries {@link storageBindings} were made from, by address. */
    private storageEntries: Readonly<Record<string, ManifestEntry>> = {};
    /**
@@ -476,6 +497,8 @@ export class BindingLifecycle implements BoundTables {
       "unbound";
    private manifestEntryCount = 0;
    private boundManifestUri: string | null = null;
+   /** The sha256 of the bound manifest's bytes ({@link markManifestBound}). */
+   private boundManifestDigest: string | null = null;
    /**
     * The declined bindings already warned of under the plan they were
     * judged by ({@link logDecline}); a new plan warns afresh.
@@ -568,12 +591,54 @@ export class BindingLifecycle implements BoundTables {
       manifestBindingStatus: "unbound" | "bound" | "bind_failed";
       manifestEntryCount: number;
       boundManifestUri: string | null;
+      boundManifestDigest: string | null;
+      storageServeBindings: NonNullable<ApiPackage["storageServeBindings"]>;
+   } {
+      // While a commit compiles, queries read the snapshot from before it
+      // (servedSnapshot): so does the state reported, so `bound` is never
+      // read before queries serve from what was bound. A refused bind and its
+      // restore hold the state from before it ({@link holdBindingState}).
+      return (
+         this.heldBindingState ??
+         this.committingFacts?.bindingState ??
+         this.currentBindingState()
+      );
+   }
+
+   /**
+    * The state {@link bindingState} reports while a bind that may be refused
+    * runs, and the restore after it: the state from before it. A refused
+    * bind is undone; reporting what it applied for a moment, mid-way, would
+    * read to a host as the bind landing.
+    */
+   private heldBindingState:
+      | ReturnType<BindingLifecycle["currentBindingState"]>
+      | undefined;
+
+   /** Report `state` until {@link releaseBindingState}. */
+   holdBindingState(
+      state: ReturnType<BindingLifecycle["currentBindingState"]>,
+   ): void {
+      this.heldBindingState = state;
+   }
+
+   releaseBindingState(): void {
+      this.heldBindingState = undefined;
+   }
+
+   /** {@link bindingState} as the fields hold it now, mid-commit included. */
+   private currentBindingState(): {
+      manifestBindingStatus: "unbound" | "bound" | "bind_failed";
+      manifestEntryCount: number;
+      boundManifestUri: string | null;
+      boundManifestDigest: string | null;
       storageServeBindings: NonNullable<ApiPackage["storageServeBindings"]>;
    } {
       return {
          manifestBindingStatus: this.manifestBindingStatus,
          manifestEntryCount: this.manifestEntryCount,
          boundManifestUri: this.boundManifestUri,
+         boundManifestDigest: this.boundManifestDigest,
          storageServeBindings: this.storageBindings.map((b) => ({
             origin: originOfTable(b.kind, b.sourceIDs?.[0] ?? ""),
             sourceName: b.sourceName,
@@ -838,6 +903,7 @@ export class BindingLifecycle implements BoundTables {
          plan.databaseSourceEligibility,
          plan.asOfBuild,
          plan.withdrawn,
+         plan.withdrawnUnread,
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
@@ -920,6 +986,7 @@ export class BindingLifecycle implements BoundTables {
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
          this.mode(),
+         plan.withdrawnUnread,
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -985,8 +1052,9 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /** Record that `uri`'s manifest is bound (see the facade's `markManifestBound`). */
-   markManifestBound(uri: string): void {
+   markManifestBound(uri: string, digest?: string): void {
       this.boundManifestUri = uri;
+      this.boundManifestDigest = digest ?? null;
       this.manifestBindingStatus = "bound";
    }
 
@@ -999,7 +1067,9 @@ export class BindingLifecycle implements BoundTables {
     */
    markServingLive(): void {
       this.boundManifestUri = null;
+      this.boundManifestDigest = null;
       this.manifestBindingStatus = "unbound";
+      this.stateGeneration++;
    }
 
    /**
@@ -1008,6 +1078,58 @@ export class BindingLifecycle implements BoundTables {
     */
    markManifestBindFailed(): void {
       this.manifestBindingStatus = "bind_failed";
+      this.stateGeneration++;
+   }
+
+   /**
+    * Record that the manifest `key` names (its location and what it holds,
+    * `Environment.bindManifest`'s) just bound, over the bound state, models
+    * and plan as they stand now.
+    */
+   recordManifestBound(key: string): void {
+      this.lastManifestBind = {
+         key,
+         generation: this.stateGeneration,
+         models: this.owner.models(),
+         buildPlan: this.plan.buildPlan,
+      };
+   }
+
+   /**
+    * Whether binding the manifest `key` names again would change nothing, so
+    * a rebind may skip its reads and its commit: it is the manifest the last
+    * manifest bind bound, it is still bound, and since then nothing else
+    * moved what is bound or served (no commit, no publish, no mark), the
+    * models were not replaced, the plan not derived again, no table the
+    * bind read is unread or awaiting its retry, and no upstream withdrawn
+    * for a failed read is waiting to be read again. Each of those makes a
+    * rebind a full one.
+    */
+   manifestRebindUnchanged(key: string): boolean {
+      const last = this.lastManifestBind;
+      return (
+         last !== undefined &&
+         last.key === key &&
+         last.generation === this.stateGeneration &&
+         last.models === this.owner.models() &&
+         last.buildPlan === this.plan.buildPlan &&
+         this.manifestBindingStatus === "bound" &&
+         this.committing === undefined &&
+         this.readFailed.size === 0 &&
+         this.plan.withdrawnUnread.size === 0 &&
+         !this.hasUnreadDatabaseTables() &&
+         !this.hasUnreadStorageTables()
+      );
+   }
+
+   /** Whether a bound `storage=` table's last read left it unread. */
+   private hasUnreadStorageTables(): boolean {
+      const observed = this.storageObserved;
+      if (!observed) return false;
+      return Object.keys(this.storageEntries).some((id) => {
+         const o = observed.get(id);
+         return o !== undefined && "unread" in o;
+      });
    }
 
    /**
@@ -1042,8 +1164,10 @@ export class BindingLifecycle implements BoundTables {
          storageBindings: this.storageBindings,
          databaseEntries: this.databaseEntries,
          contractVerdicts: this.contractVerdicts(),
+         bindingState: this.currentBindingState(),
       };
       this.committing = before;
+      this.stateGeneration++;
       try {
          change();
          const next = this.snapshot();
@@ -1076,6 +1200,15 @@ export class BindingLifecycle implements BoundTables {
                }),
             );
             this.bindTypeFindings(next.bindings);
+         } else {
+            // The same tables: each copy is compiled already, unless
+            // something dropped it since (an invalidation), which this
+            // commit compiles again as any other would.
+            await Promise.all(
+               [...this.owner.models().values()]
+                  .filter((model) => model.servedCopyStale())
+                  .map((model) => model.prepareServedCopyOver(next)),
+            );
          }
          // What each source's gates and row scope read, over this commit's
          // tables: a commit that changes only the manifest entries (a
@@ -1130,6 +1263,47 @@ export class BindingLifecycle implements BoundTables {
       }, delay);
       (timer as { unref?: () => void }).unref?.();
       this.lapseTimer = timer;
+   }
+
+   /**
+    * Compile again, behind any commit in flight (as a lapse is), every
+    * model's served copy that judged before and is no longer current: an
+    * invalidation (a destination list change, a DuckLake reopen, the
+    * destinations attached again) drops a compiled copy without compiling
+    * it, and until a copy compiled since lands its verdicts read the
+    * dropped copy's judgment. Never throws.
+    */
+   recompileServedCopies(): Promise<void> {
+      const run = this.commitChain.then(async () => {
+         if (this.disposed) return;
+         const stale = [...this.owner.models().values()].filter((model) =>
+            model.servedCopyStale(),
+         );
+         if (stale.length === 0) return;
+         // Within the process-wide limit: one invalidation recompiles every
+         // package and cached version. Only the copy and its scope facts:
+         // an invalidation changes neither the warehouse nor the model's
+         // runtime, so the string capabilities read at the last bind hold,
+         // and the next bind reads them again.
+         await withRecompileSlot(async () => {
+            if (this.disposed) return;
+            const snapshot = this.snapshot();
+            await Promise.all(
+               stale.map(async (model) => {
+                  await model.prepareServedCopyOver(snapshot);
+                  await model.recordScopeFactsOver(snapshot);
+               }),
+            );
+         });
+      });
+      const settled = run.catch((err: unknown) => {
+         logger.warn("Could not compile the served copies again", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
+      });
+      this.commitChain = settled;
+      return settled;
    }
 
    /** The commit {@link scheduleLapse} arms: every model compiled over the tables read now. */
@@ -1262,6 +1436,7 @@ export class BindingLifecycle implements BoundTables {
 
    /** {@link bind}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
+      this.stateGeneration++;
       if (update.database) {
          const database = this.withRecordedKeyChecks(update.database);
          this.adoptDatabase(
@@ -1812,6 +1987,7 @@ export class BindingLifecycle implements BoundTables {
     * check answers live until the run binds a new one.
     */
    forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
+      this.stateGeneration++;
       const ids = new Set(sourceEntityIds);
       const storage = withoutPassedKeysAt(this.storageEntries, ids);
       if (storage !== this.storageEntries) {
@@ -1842,6 +2018,7 @@ export class BindingLifecycle implements BoundTables {
       this.manifestBindingStatus = count > 0 ? "bound" : "unbound";
       if (count === 0) {
          this.boundManifestUri = null;
+         this.boundManifestDigest = null;
       }
    }
 
@@ -2059,6 +2236,7 @@ export class BindingLifecycle implements BoundTables {
    publish(models?: "installed"): void {
       const { bindings } = this.snapshot();
       if (bindings === this.publishedBindings && !models) return;
+      this.stateGeneration++;
       this.publishedBindings = bindings;
       const targets = [...this.owner.models().values()];
       for (const model of targets) this.setServedCopyContextOn(model);
@@ -2322,6 +2500,84 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
+    * A warning per bound `storage=` table whose strings compare unknown
+    * (`stored-strings-compare-unknown`): from its contract, with why from
+    * the bind's read of its source's strings where it left them unknown.
+    */
+   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
+      const plan = this.plan.servingPlan() ?? this.plan.buildPlan;
+      const sources = Object.values(plan?.sources ?? {});
+      const tables: Parameters<
+         typeof warnings.storedStringsCompareUnknownWarnings
+      >[0][number][] = [];
+      for (const b of this.storageBindings) {
+         const contract = parseContract(
+            this.storageEntries[b.virtualHandle]?.contract,
+         );
+         const source = sources.find(
+            (s) => s.sourceEntityId === b.virtualHandle,
+         );
+         if (!contract || !source || source.preaggregate) continue;
+         const model = source.modelPath
+            ? this.owner.models().get(source.modelPath)
+            : undefined;
+         // The source in its model's own namespace, by the sourceIDs the
+         // table stores: its declaration and what the bind read of it.
+         const declared = Object.entries(
+            ((
+               model?.getModelDef() as
+                  | {
+                       contents?: Record<
+                          string,
+                          { sourceID?: unknown; primaryKey?: unknown }
+                       >;
+                    }
+                  | undefined
+            )?.contents ?? {}) as Record<
+               string,
+               { sourceID?: unknown; primaryKey?: unknown }
+            >,
+         ).find(([, d]) =>
+            (b.sourceIDs ?? []).includes(String(d?.sourceID ?? "")),
+         );
+         const [modelName, def] = declared ?? [undefined, undefined];
+         const read =
+            modelName === undefined
+               ? undefined
+               : recordedStringCapabilities(
+                    model?.stringCapabilityRuntime(),
+                 )?.sources.get(modelName);
+         const gap = read?.gap;
+         // The top-level columns the dry run named a collation for.
+         const collated = [...(read?.fields ?? [])].flatMap(([key, f]) =>
+            !key.includes("\u0000") && f.identity?.startsWith("bigquery:")
+               ? [key]
+               : [],
+         );
+         tables.push({
+            sourceEntityId: b.virtualHandle,
+            sourceName: source.name,
+            ...(source.modelPath ? { modelPath: source.modelPath } : {}),
+            destinationName: b.destinationName ?? "",
+            contract,
+            ...(typeof def?.primaryKey === "string"
+               ? { primaryKey: def.primaryKey }
+               : {}),
+            ...(collated.length > 0 ? { collated } : {}),
+            ...(gap !== undefined
+               ? {
+                    gap:
+                       gap === "past_limit" || gap === "probe_failed"
+                          ? "dry_run_incomplete"
+                          : stringsUnknownReason(gap),
+                 }
+               : {}),
+         });
+      }
+      return warnings.storedStringsCompareUnknownWarnings(tables);
+   }
+
+   /**
     * A warning per bound table the bind could not read, while it is unread
     * (`database-table-unread`; `storage-table-unread` for a `storage=` one).
     */
@@ -2398,12 +2654,12 @@ function logStringCapabilityUnread(unread: CapabilityUnread): void {
 }
 
 /**
- * The one line a bind logs for each BigQuery source whose author SQL a dry
- * run could not answer for: its SQL text is read for the projects it may
- * read instead, which can name a project that is not one (a struct path)
- * and leave its strings unproved. A failed dry run (a rate limit, a missing
- * `bigquery.jobs.create`) is a warning; the rest, which a rebind reads the
- * same, are info. Names the source and a bounded reason, never a project.
+ * The one line a bind logs for each BigQuery source whose string fields a
+ * dry run could not all judge: a query that compares one it left unjudged
+ * answers live. A failed dry run (a rate limit, a missing
+ * `bigquery.jobs.create`) and a failed canary are warnings; the rest, which
+ * a rebind reads the same, are info. Names the source and a bounded reason,
+ * never a project.
  */
 function logDryRunFallback(fallback: DryRunFallbackTold): void {
    const fields = {
@@ -2412,9 +2668,15 @@ function logDryRunFallback(fallback: DryRunFallbackTold): void {
       reason: fallback.reason,
    };
    const message =
-      "BigQuery dry run did not list what a source's SQL reads; its SQL text is read for the projects it may read instead";
-   if (fallback.reason === "dry_run_failed") logger.warn(message, fields);
-   else logger.info(message, fields);
+      "BigQuery dry run could not judge every string field of a source; a query comparing one it did not judge answers live";
+   if (
+      fallback.reason === "dry_run_failed" ||
+      fallback.reason === "canary_failed"
+   ) {
+      logger.warn(message, fields);
+   } else {
+      logger.info(message, fields);
+   }
 }
 
 /** {@link refreshStringCapabilities}, logging each unproved BigQuery read. */

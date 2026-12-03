@@ -268,6 +268,24 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
       );
    });
 
+   it("says why side answers live: its upstream is unread, not stale", async () => {
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query: Q("side") } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
+      const considered = result.path?.considered ?? [];
+      expect(considered).toContainEqual(
+         expect.objectContaining({
+            reason: "NOT_SERVED",
+            code: "upstream_unread",
+         }),
+      );
+      expect(considered.map((c) => c.reason)).not.toContain("STALE");
+   });
+
    it("reads side as upstream_unread, not as changed", () => {
       const side = verdictOf("side");
       expect(side).toMatchObject({
