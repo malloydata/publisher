@@ -148,18 +148,19 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     if b == "fixed":
         return 0.0, "fixed-cost database: a query costs nothing extra"
     if b == "bytes":
-        # Unreported bytes price as nothing here; the forecast says so.
-        usd = sum((scan_usd(q["bytes"], obj) or 0.0) * q["count"] * (1 - q["cache"]) for q in live)
-        usd += sum((scan_usd(t["bytes"], obj) or 0.0) for t in builds) * per_day
         unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned")
                 else f"${obj['usd_per_tb_scanned']:g}/TB")
-        floor = obj.get("min_bytes_per_query") or MIN_BYTES
         unpriced = (sum(1 for q in live if q["bytes"] is None),
                     sum(1 for t in builds if t["bytes"] is None))
-        note = (f"; {unpriced[0]} queries and {unpriced[1]} builds report no bytes and are "
-                f"priced at $0" if any(unpriced) else "")
-        return usd, (f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, "
-                     f"cached runs free{note}")
+        if any(unpriced):
+            # A null is "not reported" (a proxy to a host reports no bytes),
+            # never 0: a bill by bytes missing some of them is not known.
+            return None, (f"billed by bytes at {unit}, and {unpriced[0]} queries and {unpriced[1]} "
+                          f"builds report no bytes, so the cost is not known")
+        usd = sum((scan_usd(q["bytes"], obj) or 0.0) * q["count"] * (1 - q["cache"]) for q in live)
+        usd += sum((scan_usd(t["bytes"], obj) or 0.0) for t in builds) * per_day
+        floor = obj.get("min_bytes_per_query") or MIN_BYTES
+        return usd, f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, cached runs free"
     rate = obj.get("usd_per_compute_hour")
     if not rate:
         return None, f"warehouse_billing is {b} but usd_per_compute_hour is not set"

@@ -181,13 +181,17 @@ class BilledBytes(unittest.TestCase):
         self.assertIsNone(cm.billed_bytes(None, by_bytes))
         self.assertEqual(cm.billed_bytes(1000, {"usd_per_compute_hour": 3.6}), 1000)
 
-    def test_unpriced_queries_are_counted_in_the_note(self):
+    def test_unreported_bytes_make_a_bill_by_bytes_unknown_not_cheaper(self):
+        # A null queryCostBytes is "not reported" (always, through a proxy to
+        # a host), never 0, so it is never priced at $0.
         import costmodel as cm
         live = [{"bytes": None, "count": 1, "cache": 0.0, "ms": 5},
                 {"bytes": 2 ** 40, "count": 1, "cache": 0.0, "ms": 5}]
         usd, note = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live, [], 1.0)
+        self.assertIsNone(usd)
+        self.assertIn("1 queries and 0 builds report no bytes, so the cost is not known", note)
+        usd, _ = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live[1:], [], 1.0)
         self.assertAlmostEqual(usd, 6.25)
-        self.assertIn("1 queries and 0 builds report no bytes", note)
 
 
 class Measurements(unittest.TestCase):

@@ -777,7 +777,10 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     for t in serving:
         on = [r for r in rows if (r.get("shape") or {}).get("sourceName") == t["source"]]
         ms = max((r["median_ms"] for r in on), default=0.0) * (obj.get("build_factor") or 1.0)
-        most = max((r.get("query_cost_bytes") or 0 for r in on), default=0.0)
+        # Only the bytes a query reported: a null is "not reported" (a proxy
+        # to a host reports none), and then this guess is unknown, not 0.
+        most = max((r["query_cost_bytes"] for r in on
+                    if isinstance(r.get("query_cost_bytes"), (int, float))), default=None)
         full = (obj.get("source_bytes") or {}).get(t["source"]) if t["kind"] == "materialized" else None
         measured = (obj.get("build_bytes") or {}).get(t.get("name") or t["source"])
         if t.get("build_bytes") is not None:
@@ -803,9 +806,15 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         stored_bytes if on_credible else 0.0)
     wh_storage = 0.0 if on_credible else stored_bytes / 1e9 * (obj.get("usd_per_gb_month") or 0) / 30
     usd = None if wh_usd is None else round(wh_usd + cr_compute + cr_storage + wh_storage, 4)
-    bytes_day = round(sum((costmodel.billed_bytes(q["bytes"], obj) or 0) * q["count"] * (1 - q["cache"])
-                          for q in live)
-                      + sum(b["bytes"] or 0 for b in builds) * per_day)
+    # Bytes a day, None when any query or build it adds up did not report
+    # its bytes: a sum missing some would read as the whole. Then
+    # `bytes_unreported` counts what was missing.
+    known = ([costmodel.billed_bytes(q["bytes"], obj) * q["count"] * (1 - q["cache"])
+              for q in live if q["bytes"] is not None]
+             + [b["bytes"] * per_day for b in builds if b["bytes"] is not None])
+    bytes_unreported = (sum(1 for q in live if q["bytes"] is None)
+                        + sum(1 for b in builds if b["bytes"] is None))
+    bytes_day = round(sum(known)) if not bytes_unreported else None
     build_only, _ = costmodel.warehouse_usd(obj, [], builds, per_day)
     why_not = []
     if obj["max_build_ms_per_day"] and build_day > obj["max_build_ms_per_day"]:
@@ -866,7 +875,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # price is set, and a fixed-cost database's load.
         "warehouse_ms_per_day": round(sum(ms * c for ms, c in after) + build_day, 1),
         "warehouse_bytes_per_day": bytes_day,
-        "build_bytes": round(sum(b["bytes"] or 0 for b in builds)),
+        "build_bytes": (None if any(b["bytes"] is None for b in builds)
+                        else round(sum(b["bytes"] for b in builds))),
+        "bytes_unreported": bytes_unreported,
         "build_usd_per_day": None if build_only is None else round(
             build_only + (costmodel.credible_usd(obj, 0, build_day, 0)[0] if on_credible else 0), 4),
         "storage_usd_per_day": round(cr_storage + wh_storage, 4) if stored_bytes else None,
@@ -1468,7 +1479,9 @@ def report(sim: dict[str, Any]) -> str:
                f"Credible ${x['credible_usd_per_day']:.4g}"
                + (f", storage ${x['storage_usd_per_day']:.4g}" if x.get("storage_usd_per_day") else "")
                + ")")
-        gb = f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned"
+        gb = (f", bytes scanned not reported ({x.get('bytes_unreported')} queries or builds)"
+              if x.get("warehouse_bytes_per_day") is None
+              else f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned")
         name = x["option"] + (f" (= {', '.join(x['also'])})" if x.get("also") else "")
         if latency:
             size = f", stores {x['stored_bytes'] / 1e9:.3g} GB" if x.get("stored_bytes") else ""

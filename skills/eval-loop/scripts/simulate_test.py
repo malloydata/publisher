@@ -111,6 +111,27 @@ class Options(unittest.TestCase):
         after = [o["objective_after"] for o in opts if o["feasible"]]
         self.assertEqual(after, sorted(after))
 
+    def test_bytes_a_server_did_not_report_are_unknown_not_zero(self):
+        # Through a proxy to a host, queryCostBytes is null on every query.
+        rows = [{**r, "query_cost_bytes": None} for r in ROWS]
+        opts, _ = sim.options(rows, sim.proposed_tables(rows), OBJ, candidate=False)
+        built = [o for o in opts if o.get("tables")]
+        self.assertTrue(built)
+        for o in opts:
+            self.assertIsNone(o["warehouse_bytes_per_day"], o["option"])
+            self.assertGreater(o["bytes_unreported"], 0)
+        self.assertTrue(all(o["build_bytes"] is None for o in built))
+        self.assertIn("bytes scanned not reported", sim.report({"options": opts, "predictions": [],
+                                                                "objective": OBJ, "assumptions": [],
+                                                                "unmergeable": [], "label": "x",
+                                                                "tier": "estimate", "from": "r",
+                                                                "packageErrors": []}))
+        # Reported bytes still add up.
+        rows = [{**r, "query_cost_bytes": 1000} for r in ROWS]
+        base = next(o for o in sim.options(rows, [], OBJ, candidate=False)[0] if o["option"] == "baseline")
+        self.assertEqual(base["bytes_unreported"], 0)
+        self.assertGreater(base["warehouse_bytes_per_day"], 0)
+
     def test_p95_counts_each_query_as_often_as_it_ran(self):
         self.assertEqual(sim.rules.weighted_percentile([(10, 99), (1000, 1)], 0.95), 10)
         self.assertEqual(sim.rules.weighted_percentile([(10, 90), (1000, 10)], 0.95), 1000)

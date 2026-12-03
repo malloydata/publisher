@@ -124,6 +124,22 @@ class Timing(unittest.TestCase):
         self.assertEqual((row["median_ms"], row["result_cache"]), (250, "every call"))
         self.assertEqual(qr.summarize([row], None)["cached_every_call"], ["q"])
 
+    def test_bytes_not_reported_are_never_read_as_zero(self):
+        # Through a proxy to a host every queryCostBytes is null: not
+        # reported. A null must not look like a cache hit (0 bytes), and a
+        # total over nothing reported is unknown, not 0.
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 400, 420, 410],
+                                                                                   [None] * 4)):
+            row = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertNotIn("result_cache", row)
+        self.assertEqual(row["median_ms"], 410)
+        s = qr.summarize([row], None)
+        self.assertEqual((s["cost_bytes"], s["weighted_cost_bytes"], s["cost_bytes_unreported"]),
+                         (None, None, 1))
+        other = {**row, "qid": "r", "query_cost_bytes": 10, "count": 3}
+        s = qr.summarize([row, other], None)
+        self.assertEqual((s["cost_bytes"], s["weighted_cost_bytes"], s["cost_bytes_unreported"]), (10, 30, 1))
+
     def test_a_query_that_reads_bytes_every_time_is_timed_as_before(self):
         with unittest.mock.patch.object(qr, "timed_query", side_effect=self.calls([900, 400, 420, 410],
                                                                                    [5, 5, 5, 5])):

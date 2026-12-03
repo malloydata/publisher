@@ -394,6 +394,14 @@ def percentile(xs: list[float], p: float) -> float | None:
     return None if v is None else round(v, 1)
 
 
+def bytes_total(rows: list[dict[str, Any]], weighted: bool) -> float | None:
+    """The bytes the reported queries read (by count when `weighted`), or
+    None when no query reported its bytes."""
+    got = [(r["query_cost_bytes"], r.get("count") or 1) for r in rows
+           if isinstance(r.get("query_cost_bytes"), (int, float))]
+    return sum(b * (c if weighted else 1) for b, c in got) if got else None
+
+
 def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, Any]:
     ok = [r for r in rows if not r.get("error")]
     med = [r["median_ms"] for r in ok]
@@ -436,12 +444,16 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # is the cache's, not the query's.
         "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),
         "timed_first_call": sum(1 for r in ok if r.get("result_cache") == "repeats"),
-        "cost_bytes": sum(r.get("query_cost_bytes") or 0 for r in ok),
+        # Bytes read, over the queries whose bytes the server reported. A
+        # null is "not reported", never 0: a proxy to a host reports none.
+        # None when no query reported any, and `cost_bytes_unreported`
+        # counts the queries left out, so a partial sum is never the whole.
+        "cost_bytes": bytes_total(ok, weighted=False),
         # Bytes scanned by the workload as it runs: each query's bytes by how
         # often it ran. What a warehouse billed by bytes charges, before its
         # result cache answers repeats.
-        "weighted_cost_bytes": sum((r.get("query_cost_bytes") or 0) * (r.get("count") or 1)
-                                   for r in ok),
+        "weighted_cost_bytes": bytes_total(ok, weighted=True),
+        "cost_bytes_unreported": sum(1 for r in ok if r.get("query_cost_bytes") is None),
         "by_source": dict(sorted(by_source.items(), key=lambda kv: -kv[1]["total_ms"])),
     }
 
@@ -831,8 +843,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               f"routed to a table that does not exist and answered live. Which table answers "
               f"each is exact; their times are live times, not the tables'. Build to time them.")
     if s.get("timed_first_call"):
+        read = ("bytes read: not reported" if s.get("cost_bytes") is None
+                else f"{s['cost_bytes'] / 1e9:.2f} GB read in all")
         print(f"  {s['timed_first_call']} queries timed by their first call: the warehouse's result "
-              f"cache answered the repeats. {s['cost_bytes'] / 1e9:.2f} GB read in all")
+              f"cache answered the repeats. {read}")
     if s.get("cached_every_call"):
         print(f"  {len(s['cached_every_call'])} queries were answered from the result cache on every "
               f"call, so their time is the cache's, not the query's. Replay queries the cache has not "
