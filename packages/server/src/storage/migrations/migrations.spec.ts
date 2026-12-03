@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -456,14 +457,93 @@ const SHIPPED_CHECKSUMS: Record<number, string> = {
    19: "dfc303cd8bf438e55e14c95e0fbecfeaeb8661db4da668ece8381fe7ed9b0e7f",
 };
 
+/**
+ * The SHA-256 of each shipped migration file's source, and of `guards.ts`,
+ * whose helpers their `run` steps call. The checksum above covers only a
+ * migration's statements (what the ledger records, the same in the source
+ * tree and in the bundle); this covers the rest, so an edit to a shipped
+ * migration's `run`, or to a guard it relies on, fails CI too. A new
+ * migration adds its line; the test prints the value it expects.
+ */
+const SHIPPED_SOURCES: Record<string, string> = {
+   "0001_drop_projects_schema.ts":
+      "3ebc33f031ba88e9fa7018d801cdc4007d3dbc29e9afe569efdb4fe9380db219",
+   "0002_environments_packages_connections.ts":
+      "5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa",
+   "0003_materializations.ts":
+      "47d2a41fc37d2434c56c3089fbeb93951d2e12e709b1d47394a9fab29966027c",
+   "0004_materializations_manifest.ts":
+      "8cd0f9ee97f34d3d27474916bd761237f05742e271501e917973fd9a2e1fd6be",
+   "0005_themes.ts":
+      "49abb866c005cdbf1a15819dd773a8707d84aaa291dbe8f42de91bbbfc29bdd5",
+   "0006_entity_embeddings.ts":
+      "afd7ad3b3a7668007108eededadaa454b9b2cede52ac1c179ff991894c9097d0",
+   "0007_storage_destinations.ts":
+      "869e8c9bbefc412cac55f3fae0065b9bafac79d69e78ac80de7e5b14d409faf5",
+   "0008_incremental_ledger.ts":
+      "82567a44789f9f9f3d938e77030aa4d855ba784cf10d0adc84e9d6a84596b9ca",
+   "0009_incremental_ledger_by_table.ts":
+      "8881659f0d200ad74d9fcf8a3dcffa06b225e34f978c27521f771783347b5863",
+   "0010_incremental_ledger_by_destination.ts":
+      "4b5f15857827aa504cc2cd4503d1d088c1f2063dc487003b05d44cac4845a24a",
+   "0011_entity_embeddings_facet.ts":
+      "3f9b1384d292bd40b237d2be2cf86606f200197cbf494945cfcf1127a83fb9fb",
+   "0012_keyphrases_and_summaries.ts":
+      "c096dbb70498160159d28fb3beeb1674141089192223f7d7a12c2772c0ed9016",
+   "0013_package_versions.ts":
+      "1389b3d35063c795b3abc8548fc402b98c08ec3e154885a29490f3792bb23f29",
+   "0014_retrieval_catalog.ts":
+      "14f4a60c301ddbbc1a1fd6b002893659a25212d63ca79b5c7ba0d6e7adee64c3",
+   "0015_workload_log.ts":
+      "ccd9d2d98ae923f0c3e5a4dd0fadb43c3ffbe259a667ef39dbfd9f8142ed8f3a",
+   "0016_versions_host_owned.ts":
+      "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
+   "0017_dimension_value_reads.ts":
+      "cff367b4cc83158ead5dbfed2e57ca2b98eaee7e6103c0736d51b33192307c79",
+   "0018_drop_workload_log.ts":
+      "33e19f3af63f3d6a9e473a4661a74076b101cbd499adf5a586db54924ac1ef38",
+   "0019_versions_restore_status.ts":
+      "ccf79ff7c0f9a283a3afb6ee6bc874eaf732ff56fcb8d38457033414b3fc8282",
+   "guards.ts":
+      "bc7648751a2f3a1b0713b01304cac298c1aac0ae56bdf01433584e729083e088",
+};
+
+function migrationSources(): Map<string, string> {
+   const dir = import.meta.dir;
+   return new Map(
+      fs
+         .readdirSync(dir)
+         .filter((f) => /^\d{4}_.*\.ts$/.test(f) || f === "guards.ts")
+         .sort()
+         .map((f) => [
+            f,
+            createHash("sha256")
+               .update(
+                  fs
+                     .readFileSync(path.join(dir, f), "utf8")
+                     .replace(/\r\n/g, "\n"),
+               )
+               .digest("hex"),
+         ]),
+   );
+}
+
 describe("shipped migrations", () => {
-   it("are unchanged", () => {
+   it("record the checksums they shipped with", () => {
       for (const migration of MIGRATIONS) {
          const pinned = SHIPPED_CHECKSUMS[migration.id];
          expect([migration.id, migrationChecksum(migration)]).toEqual([
             migration.id,
             pinned,
          ]);
+      }
+   });
+
+   it("are unchanged files, run steps and guards included, and none is removed", () => {
+      const sources = migrationSources();
+      expect([...sources.keys()]).toEqual(Object.keys(SHIPPED_SOURCES).sort());
+      for (const [file, hash] of sources) {
+         expect([file, hash]).toEqual([file, SHIPPED_SOURCES[file]]);
       }
    });
 });

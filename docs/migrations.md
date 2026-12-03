@@ -47,8 +47,24 @@ CREATE TABLE schema_migrations (
 
 `checksum` is SHA-256 over the migration's id, name and statements (whitespace-insensitive). It does not cover
 a migration's `run` code: the server ships as a Bun bundle, which renames identifiers, so the same `run` reads
-differently in the source tree and in the bundle. `migrations.spec.ts` pins every shipped migration's checksum
-instead, which fails CI on an edit to either half.
+differently in the source tree and in the bundle. CI covers the rest: `migrations.spec.ts` pins every shipped
+migration's checksum (`SHIPPED_CHECKSUMS`) and the SHA-256 of every shipped migration file and of `guards.ts`
+(`SHIPPED_SOURCES`), so an edit to a shipped migration's statements, its `run`, or a guard it calls fails CI, and
+so does removing one.
+
+### When a shipped migration is edited anyway
+
+Say stores are at 0023 and a change edits 0020 (and its pins). A store that recorded 0020 never runs it again,
+so the edit reaches only stores that have not applied 0020 yet: fresh ones, and ones still behind it. At boot:
+
+| What the edit changed | A store that already applied 0020 | A store that has not |
+|---|---|---|
+| The schema it builds: adds or changes a table, column, type, default or constraint | `store_migration_checksum_mismatch` logged if its statements changed, then refused with `PUBLISHER_STORE_SCHEMA_MISMATCH`, because the declared schema is built from the edited copy | Gets the edited schema |
+| The schema it builds: only drops something the old 0020 created | Opens and keeps it: what a store holds beyond the declaration is not a difference | Never has it |
+| Only data, or only its `run` steps, with the same resulting schema | Opens; it keeps what the old 0020 did. A statement edit is logged as a checksum mismatch; a `run`-only edit leaves no trace | Gets the edited behaviour, so two stores at the same version hold different data |
+
+Neither outcome is a fix for the stores that already applied 0020, which is why a shipped migration is never
+edited: the fix is migration 0024, which every store runs once.
 
 ## The history before the ledger: 0001 to 0019
 
@@ -103,8 +119,8 @@ release tags by `generate_schema_history.ts` there.
    };
    ```
 
-   Append it to `MIGRATIONS` in `index.ts`, and its checksum to `SHIPPED_CHECKSUMS` in `migrations.spec.ts`
-   (the spec prints the value it expects).
+   Append it to `MIGRATIONS` in `index.ts`, its checksum to `SHIPPED_CHECKSUMS` and its file's hash to
+   `SHIPPED_SOURCES` in `migrations.spec.ts` (the spec prints the values it expects).
 2. Use `statements` alone when the SQL is the same for every store. Add `run(tx, applyStatements)` only when
    a step depends on what the store holds (a guarded drop, a data move computed in code); it runs inside the
    migration's transaction and must issue every statement through `tx`. Everything a migration does is one
@@ -114,8 +130,10 @@ release tags by `generate_schema_history.ts` there.
    anything it would misread: a rename, a dropped or retyped column it reads, a constraint it would violate, a
    column it must write. The first `false` is the point of no return: from it on, rolling back means restoring a
    backup taken before the upgrade, and the release notes say so.
-4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped; the pinned
-   checksum fails CI on an edit.
+4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped; the pins fail
+   CI on an edit (see [When a shipped migration is edited anyway](#when-a-shipped-migration-is-edited-anyway)).
+   A pin is updated only for a migration that has not shipped in a release yet. `guards.ts` is pinned with them:
+   a guard a shipped migration calls is changed by adding a new one.
 5. Keep it idempotent if it touches a retrieval cache table (`RETRIEVAL_CACHE_TABLES` in `schema.ts`):
    `--initialize-storage` keeps those tables, drops the ledger with everything else, and runs every migration
    again over them.
@@ -137,7 +155,7 @@ The embedded store's engine sets three limits worth knowing before writing the S
 ### Tests
 
 - `src/storage/migrations/migrations.spec.ts`: the ledger, the refusals, the shape check, `--init`, the
-  history against every release's schema, and the pinned checksums. A new migration usually needs a case
+  history against every release's schema, and the pinned checksums and file hashes. A new migration usually needs a case
   here for the store it changes: seed the old shape, call `forgetMigrationLedger` from
   `src/test_helpers/pre_ledger_store.ts` if the shape predates the ledger, migrate, and read the rows back.
 - `tests/integration/store_migrations/`: the stores 0.10.7, 0.17.1 and 0.18.10 wrote, as gzipped fixtures,
