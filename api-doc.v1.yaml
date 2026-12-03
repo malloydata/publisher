@@ -3550,6 +3550,74 @@ paths:
         - $ref: "#/components/parameters/requestId"
 
 
+  /environments/{environmentName}/connections/{connectionName}:describe-extract:
+    post:
+      operationId: describe-extract
+      tags:
+        - connections
+      summary: Describe an extract query on the connection, for a proxy
+      description: "In development; not yet emitted by any release. Describes an extract query on this connection for a
+        `publisher` proxy whose remote it is: each output column's origin and stored types, how its strings compare, and
+        the findings and notices. It takes a query slot: 503 when none is free. An origin that cannot be reached, or a
+        describe that times out, is the `extract-origin-unreachable` finding inside a 200. On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with
+        `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the
+        driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and
+        `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a read-only session or transaction wherever
+        the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a
+        subquery wrap inside one statement the database has verified as single is allowed. A DuckDB file read is first held to the connection's file
+        lockdown (its allowed prefixes, and a managed connection's scope): a disallowed path answers 400 before any glob
+        runs, so only an allowed path can report that it matches no file. A package-relative file read has no package
+        root on this environment-scoped route, so it is refused, as `extract-file-outside-package` in the 200. A file
+        read by URL is refused on this route too, also as `extract-file-outside-package`: describing it would make the
+        remote fetch a URL its caller chose. A URL file in an extract's own package, read by its own server, is
+        unchanged. A proxy reads at most 4 MB of the response and relays only its documented
+        fields, dropping any other. It overwrites every relayed finding's and notice's `location` and target form with
+        the values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it is a type
+        Publisher maps. An unknown finding code, a severity other than `error`, a fix with no edit, an unknown edit kind,
+        a `duckdbType` it does not map, or any malformed field makes the whole describe `extract-origin-unreachable`,
+        failing closed. A 404 means the remote predates extracts; that, any other non-2xx, and a timeout are
+        `extract-origin-unreachable` locally."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExtractDescribeRequest"
+      responses:
+        "200":
+          description: The extract query's description.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExtractDescription"
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+          description: "The body is malformed, or the SQL in it was refused. `reason`: `INVALID_REQUEST`, `QUERY_REJECTED`."
+        "404":
+          $ref: "#/components/responses/NotFound"
+          description: "The environment or the connection does not exist. `reason`: `NOT_FOUND`."
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+          description: "The request body exceeds a size limit. `reason`: `PAYLOAD_TOO_LARGE`."
+        "424":
+          $ref: "#/components/responses/DependencyFailed"
+          description: "The connection is unavailable. `reason`: `CONNECTION_AUTH_FAILED`."
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/Internal"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+          description: No query slot is free.
+      parameters:
+        - $ref: "#/components/parameters/requestId"
+    parameters:
+      - $ref: "#/components/parameters/environmentName"
+      - $ref: "#/components/parameters/connectionName"
+
   /environments/{environmentName}/connections/{connectionName}:run-sql:
     post:
       operationId: run-sql
@@ -6692,6 +6760,201 @@ components:
           description: >-
             With `set_column_compare`, the compare value to declare: `exact`
             today. An open set.
+
+    ExtractDescribeRequest:
+      type: object
+      description: >-
+        In development; not yet emitted by any release. What a `publisher`
+        proxy sends its remote to describe an extract query on the remote's
+        connection: the query's SQL as compiled for that connection, and its
+        output columns.
+        On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ
+        ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with
+        `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately;
+        BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`;
+        Databricks by one statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in
+        a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL
+        and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as
+        single is allowed.
+        A managed connection's catalog scope applies as well.
+      required: [sql, columns]
+      properties:
+        sql:
+          type: string
+          maxLength: 1000000
+          description: The extract query's SQL, as compiled for the remote's connection.
+        columns:
+          type: array
+          maxItems: 10000
+          description: The extract query's output columns, in order.
+          items:
+            $ref: "#/components/schemas/ExtractDescribeColumn"
+        target:
+          type: object
+          description: >-
+            The extract's target, in the form `ExtractPlan` names it
+            (`queryName`, or `sourceName` and `viewName`, or `sourceName`),
+            for the findings' locations.
+          properties:
+            queryName:
+              type: string
+              description: The target, when it is a named query.
+            sourceName:
+              type: string
+              description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+            viewName:
+              type: string
+              description: The target's view, when it is a view of `sourceName`.
+        file:
+          type: string
+          description: Version-relative path of the target's file, for the findings' locations.
+        exactCompare:
+          type: array
+          description: The output columns declared `#(column) compare="exact"`, as `ExtractPlan.exactCompare`.
+          items:
+            type: string
+        timeoutMs:
+          type: integer
+          minimum: 1
+          description: How long the remote may take to describe the query, in milliseconds; capped at 120000.
+
+    ExtractDescribeColumn:
+      type: object
+      description: In development; not yet emitted by any release. One output column of the extract query, as its describe reads it.
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: The output column's name.
+        code:
+          type: string
+          description: The column's Malloy expression as written, for messages.
+        projection:
+          $ref: "#/components/schemas/ExtractColumnRef"
+          description: Present when the column is a plain projection of a table column.
+        aggregate:
+          type: object
+          description: Present when the column is an aggregate (`sum`, `min`, `max` and the like) of one operand.
+          required: [fn]
+          properties:
+            fn:
+              type: string
+              description: The aggregate function.
+            operand:
+              $ref: "#/components/schemas/ExtractColumnRef"
+
+    ExtractColumnRef:
+      type: object
+      description: >-
+        In development; not yet emitted by any release. A table column an
+        output column reads. Only `kind` `table` with a
+        name-only `tablePath` is used; any other reference is dropped, and the
+        column reads as unknown.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          description: "`table` today; an open set."
+        tablePath:
+          type: string
+          description: The table's path, as the model names it.
+        column:
+          type: string
+          description: The column read.
+
+    ExtractDescription:
+      type: object
+      description: >-
+        In development; not yet emitted by any release. What an extract
+        query's describe found: each output column's origin and stored types
+        and how its strings compare, the findings that refuse it (`error`
+        only), and the notices that refuse nothing. An origin that cannot be
+        reached, or a describe that times out, is the
+        `extract-origin-unreachable` finding inside a 200, never an error
+        response.
+      required: [columns, findings, notices]
+      properties:
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractDescribedColumn"
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+        notices:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractNotice"
+
+    ExtractDescribedColumn:
+      type: object
+      description: In development; not yet emitted by any release. One output column, as the origin describes it.
+      required: [name, originType, strings]
+      properties:
+        name:
+          type: string
+        originType:
+          type: string
+          description: The column's type at the origin, as the origin names it.
+        duckdbType:
+          type: string
+          description: The DuckDB type the extract stores it as. Absent when no type holds it exactly.
+        strings:
+          type: array
+          description: Each text value in the column (the column itself, or a path into a record or array), and how it compares.
+          items:
+            type: object
+            required: [path, comparison, acknowledged]
+            properties:
+              path:
+                type: string
+                description: The column, or a path into it (`rec.field`, `tags[]`).
+              comparison:
+                type: object
+                required: [kind]
+                properties:
+                  kind:
+                    type: string
+                    description: >-
+                      `bytewise` (compares as the copy does), `order` (equal
+                      as the copy, ordered otherwise), `equality` (equality
+                      differs), or `unknown`. An open set: read a value you do
+                      not know as `unknown`.
+                  collation:
+                    type: string
+                    description: The origin's collation, when known.
+                  reason:
+                    type: string
+                    description: Why the comparison is `unknown`.
+              acknowledged:
+                type: boolean
+                description: Whether `compare="exact"` declares this value's comparison.
+
+    ExtractNotice:
+      type: object
+      description: In development; not yet emitted by any release. A notice from the describe, which refuses nothing.
+      required: [code, message, why, path]
+      properties:
+        code:
+          type: string
+          description: "`extract-collation-order` today; an open set."
+        message:
+          type: string
+        why:
+          type: string
+        queryName:
+          type: string
+          description: The target, when it is a named query.
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
+        path:
+          type: string
+          description: The column, or a path into it.
 
     ExtractUnavailableDetails:
       type: object

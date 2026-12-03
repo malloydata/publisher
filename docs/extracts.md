@@ -122,12 +122,14 @@ describe answers), and DuckLake for a chained extract. Each origin's types and c
 described from the origin itself at load. A MotherDuck origin is refused
 (`extract-origin-unsupported`).
 
-Two origin rules the type mapping and the collation reads carry:
+Origin rules the type mapping and the collation reads carry:
 
 - **Timestamps** map to microseconds. An origin type finer than that (Snowflake `TIMESTAMP_*(9)`,
   any nanosecond type) maps all the same, and a build that meets a value with a digit past the
   microsecond fails with `extract-precision-lost`. Snowflake `TIMESTAMP_LTZ` is stored as a UTC
   `TIMESTAMP`, so its Malloy type stays `timestamp`.
+- **Snowflake integers.** `NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `HUGEINT`
+  when it is at most 38, so its Malloy type stays `bigint`.
 - **Collations are never kept.** DuckLake stores no collation, so the copy always compares exactly.
   An origin column that compares otherwise (a DuckDB column collated `NOCASE` or `NOACCENT`
   included) is handled like any origin's: a hand-written extract declares `compare="exact"` on it,
@@ -135,9 +137,69 @@ Two origin rules the type mapping and the collation reads carry:
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
 
-The `publisher` proxy's describe is answered by its remote, through
-`POST {connectionUri}/extractDescribe` on the v0 `/environments` routes and the `/projects` alias,
-added by #2218. Its request, response and errors are **pending #2218's shape**.
+The `publisher` proxy's describe is answered by its remote: v0
+`POST /environments/{environment}/connections/{connection}/extractDescribe` (environment-scoped
+only, plus the legacy `/projects/{project}/connections/{connection}/extractDescribe` a proxy's
+`connectionUri` reaches), v1 `POST /environments/{environment}/connections/{connection}:describe-extract`.
+It takes a query slot (503 when none is free).
+
+- **SQL.** Per dialect:
+
+  | Dialect | Single-statement mechanism | Describe mechanism |
+  | --- | --- | --- |
+  | Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |
+  | MySQL | `multipleStatements: false` | prepared-statement metadata |
+  | Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |
+  | SQL Server | `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs. The route accepts only a batch whose first result set it describes, and refuses one the procedure reports an error for. | `sp_describe_first_result_set` |
+  | BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |
+  | Trino | `PREPARE` | `DESCRIBE OUTPUT` |
+  | Databricks | one statement per request | `DESCRIBE QUERY` |
+  | DuckDB | Publisher's lockdown parse, then `prepare()`, which refuses more than one statement | the prepared statement's result types, read without executing it |
+
+  On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by
+  extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false`
+  and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's
+  describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
+  statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a
+  read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped
+  in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the
+  database has verified as single is allowed. A managed connection's catalog
+  scope applies as well.
+- **Collations.** Postgres's Parse/Describe gives types, not collations. A column that projects a
+  table column reads its collation through the RowDescription's table OID and attribute number, from
+  `pg_attribute.attcollation`. A computed text column's collation cannot be read without executing,
+  so it reads as `unknown`, takes `extract-collation-unacknowledged`'s "could not determine" form,
+  and the author declares `compare="exact"`.
+- **Files.** A DuckDB file read is first held to the connection's file lockdown (its allowed prefixes, and a
+  managed connection's scope): a disallowed path answers 400 before any glob runs, so only an
+  allowed path can report that it matches no file. A package-relative file read has no package root
+  on this environment-scoped route, so it is refused, as `extract-file-outside-package` in the 200.
+  A file read by URL is refused on this route too, also as `extract-file-outside-package`:
+  describing it would make the remote fetch a URL its caller chose. A URL file in an extract's own
+  package, read by its own server, is unchanged.
+
+- **Request** (`ExtractDescribeRequest`): `sql` (required, at most 1,000,000 characters: the extract
+  query's SQL as compiled for that connection); `columns` (required, at most 10,000: each `name`,
+  and optionally `code`, `projection`, and `aggregate` with `fn` and an `operand`; a projection or an
+  operand is used only as `{kind: "table", tablePath, column}` with a name-only `tablePath`, and
+  anything else is dropped, so the column reads as unknown); and optionally `target` (the target's
+  form), `file`, `exactCompare`, and `timeoutMs` (positive, capped at 120,000).
+- **200** (`ExtractDescription`): `columns` (each `name`, `originType`, `duckdbType` when one holds
+  it, and `strings`, each a `path`, a `comparison` whose `kind` is `bytewise`, `order`, `equality`
+  or `unknown`, an open set, with a `collation` or a `reason`, and `acknowledged`); `findings`
+  (`ExtractFinding`, `error` only); and `notices` (each `code`, `extract-collation-order` today,
+  `message`, `why`, the target's form and `path`). An origin that cannot be reached, or a describe
+  that times out, is the `extract-origin-unreachable` finding inside a 200.
+- **Errors:** 400 for a malformed body, refused SQL or a disallowed file path; 401 (v0); 404 for an
+  unknown environment or connection; 413 `PAYLOAD_TOO_LARGE` (v1); 424 when the connection is
+  unavailable; 429 (v1); 500; 503 when no query slot is free.
+- **The proxy.** A proxy reads at most 4 MB of the response and relays only its documented fields, dropping any
+  other. It overwrites every relayed finding's and notice's `location` and target form with the
+  values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it
+  is a type Publisher maps. An unknown finding code, a severity other than `error`, a fix with no
+  edit, an unknown edit kind, a `duckdbType` it does not map, or any malformed field makes the
+  whole describe `extract-origin-unreachable`, failing closed. A 404 means the remote predates
+  extracts; that, any other non-2xx, and a timeout are `extract-origin-unreachable` locally.
 
 ## Rewritten `storage=` declarations
 
@@ -515,12 +577,12 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`) | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
 | `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
-| `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on <column> to accept that`; when unknown, `could not determine how <path> compares on <conn> (<reason>); declare #(column) compare="exact" on <column> if it may compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a type that compares the same way extracted, when one is known, then `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`) |
+| `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so <equal> may hold there; the stored copy compares exactly, where <unequal>. Declare #(column) compare="exact" on <column> to accept that`, its example varying with the axes that apply, one per axis: case `'Acme' = 'ACME'` (`'Acme' != 'ACME'`), accent `'é' = 'e'` (`'é' != 'e'`), trim or padding `'a' = 'a '` (`'a' != 'a '`); when unknown, `could not determine how <path> compares on <conn> (<reason>); declare #(column) compare="exact" on <column> if it may compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a type that compares the same way extracted, when one is known, then `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`) |
 | `extract-collation-order` | notice (a `warn` package warning, not an `ExtractFinding`) | `<path> orders by <collation> on <conn>; its stored copy compares exactly, in codepoint order` (a consequence of `exact`; a `#(column) compare="exact"` on the column acknowledges it, and no notice is reported) | `equality is unchanged; order_by, min, max and range filters over it can differ`. A warning has no `why` field, so the emitter appends it to the message: `<message>: <why>` | none |
 | `extract-collation-unsupported` | refusal | `<path> compares punctuation-insensitively on <conn> (<collation>), so 'a-b' = 'ab' may hold there; no compare= value declares that yet` (Snowflake's `-pi`) | `an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged` | none (`fix: []`): change the column's collation at the origin, or leave it out of the query |
 | `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`. A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`. Previous generations keep serving, as for any failed build, and with none bound the extract stays `not_built` | `an extract must hold every value exactly, and its timestamps hold microseconds` | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin` |
 | `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` | none |
-| `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
+| `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>`; for a DuckDB path that matches no file, `<conn> could not describe <q>: <path> matches no file` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`) | none |
 
 A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFinding` object on any
@@ -611,6 +673,7 @@ item is owed by the PR or step named.
   - scanning views and query-shaped sources as targets; `extract-not-query` for a table-shaped
     source; `extract-refined` for model-level refinements and nests that do not hold against the
     copy; chained reads of the package's own extracts; no `extract-query-referenced`;
+  - `extract-file-outside-package` split from `extract-table-unqualified`;
   - the DuckDB file rule (a package-relative path, by content hash; refusing a path outside the
     package), the `publisher` proxy's identity from its remote, and a `.sql()` origin's
     identity (its SQL text and its connection's), with `extract-raw-sql` no longer refusing `.sql()`
@@ -634,14 +697,18 @@ item is owed by the PR or step named.
     with the `EXTRACT_EXPIRED` detail above and no "age cannot be read" case; `freshness.max` from
     the declaration only; the `extract` details on the 409 body; `EXTRACT_*` on MCP as the 409 it
     is, not an internal error.
-- **phase 2 (#2195).** `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
+- **phase 2 (#2195).** Postgres collations read without a temp view (the spike's `CREATE TEMP
+  VIEW`): a projected table column's from the RowDescription's table OID and attribute number into
+  `pg_attribute.attcollation`, and a computed text column's as `unknown`, so it takes the "could not
+  determine" form until the author declares `compare="exact"`; the per-dialect statement and
+  describe mechanisms above (BigQuery's `statementType` check, SQL Server's `sp_describe_first_result_set`, which executes
+  nothing, DuckDB's `prepare()`). `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
   edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan's
   `exactCompare` for `bytewise`, the `extract-numeric-unconstrained` note that varies with its
   cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;
   #2195 reports it in `ExtractDescription.notices`), a 0-based `location.line`, the target's form
   (`queryName`, or `sourceName` and `viewName`, or `sourceName`) on `location` and on each edit in
-  place of `query`, `<q>` rendered `q`, `s -> v` or `s`, and `extract-file-outside-package` split
-  from `extract-table-unqualified`.
+  place of `query`, and `<q>` rendered `q`, `s -> v` or `s`.
 - **phase 3 (extract builds).** Reporting `extract-precision-lost` as a `SourceFailure` (v0
   `code`, v1 `reason` `EXTRACT_PRECISION_LOST`) and populating `SourceFailure.extractFinding`.
   DuckLake time travel is verified on the pinned engine (DuckDB
@@ -683,9 +750,20 @@ item is owed by the PR or step named.
   MySQL, SQL Server, Trino and Databricks, and DuckLake for chained extracts, each with its
   describe, type mapping, collation reads, identity and exact read path; `extract-collation-unsupported`
   for Snowflake `-pi`; `extract-precision-lost` for a value past the microsecond, as a build
-  failure; Snowflake `TIMESTAMP_LTZ` stored as a UTC `TIMESTAMP`; and the proxy describe route,
-  `POST {connectionUri}/extractDescribe` (v0 `/environments` and the `/projects` alias, and its v1
-  form), whose request, response and errors this contract adds once #2218 sends its shape.
+  failure; Snowflake `TIMESTAMP_LTZ` stored as a UTC `TIMESTAMP`; the proxy describe route (#2218:
+  v0 `extractDescribe` with its `/projects` alias, v1 `:describe-extract`) with its request, 200,
+  errors and the proxy's relay rules as above, which a Credible host must implement too; #2218,
+  and phase 2's describe implementations on every dialect, honouring the SQL rule above (one SELECT
+  enforced and described by the database itself, per the table above, in a read-only session or
+  transaction where the dialect offers one, never in DDL or a multi-statement batch: Postgres's
+  `CREATE TEMP VIEW … AS <sql>` replaced); the file lockdown's 400 before any glob, and a
+  package-relative or URL file refused on this route; later, URL files through the proxy only by a
+  per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private
+  addresses refused after DNS resolution and on every redirect, with a generic error ("could not read
+  <url>") that never echoes the remote's response text; verifying that Malloy's DuckDB dialect reads
+  `HUGEINT` as `bigint`, not a float `number`, before the `NUMBER(p,0)` mapping is relied on for `p`
+  from 19 to 38; and
+  `extract-origin-unreachable` for a DuckDB path that matches no file.
 - **the rewrite (release step 8).** Generated extracts (compile, derive, bind, then compile against
   the binding, in every `compile_model` scope and what-if too); `generatedFrom`; the inferred
   `compare="exact"`, BigQuery project and numeric cast; the `storage-rewritten` warning; the failure
