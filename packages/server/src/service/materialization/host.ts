@@ -334,6 +334,7 @@ export type RunStore = Pick<
    | "listEnvironmentMaterializations"
    | "listMaterializations"
    | "listVersionsByEnvironment"
+   | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
    | "upsertIncrementalLedgerEntry"

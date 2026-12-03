@@ -26,8 +26,16 @@ const RUN_TRIGGERS = ["publish", "on_demand", "scheduler"] as const;
  * the version goes out in `metadata.versionId`. So it is left off here, for
  * every package, with versioning on or off.
  */
-function toWire(run: Materialization): Omit<Materialization, "version"> {
-   const { version: _version, ...wire } = run;
+function toWire(
+   run: Materialization,
+): Omit<Materialization, "version" | "leaseOwner" | "leaseExpiresAt"> {
+   // The lease is the server's own bookkeeping, not a field of the resource.
+   const {
+      version: _version,
+      leaseOwner: _leaseOwner,
+      leaseExpiresAt: _leaseExpiresAt,
+      ...wire
+   } = run;
    return wire;
 }
 

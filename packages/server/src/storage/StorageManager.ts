@@ -9,6 +9,7 @@ import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
 import { initializeSchema } from "./duckdb/schema";
+import { createRunLeasePolicy, RunLeasePolicy } from "./duckdb/run_lease";
 
 export interface StorageConfig {
    type: "duckdb";
@@ -32,23 +33,39 @@ export const INTERRUPTED_RUN_ERROR =
  */
 export async function failInterruptedMaterializations(
    connection: DuckDBConnection,
+   lease?: RunLeasePolicy,
 ): Promise<void> {
    const settled = await new MaterializationRepository(
       connection,
+      lease,
    ).failInterrupted(INTERRUPTED_RUN_ERROR);
+   logSettled(
+      settled,
+      "Marked a materialization FAILED: the server restarted during its run",
+   );
+}
+
+/** The error a run whose lease lapsed is settled with. */
+export const LEASE_EXPIRED_RUN_ERROR =
+   "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
+
+/** How often the in-process sweep fails the runs whose lease lapsed. */
+export const LEASE_SWEEP_INTERVAL_MS = 30_000;
+
+function logSettled(
+   settled: Awaited<ReturnType<MaterializationRepository["failExpired"]>>,
+   message: string,
+): void {
    for (const m of settled) {
-      logger.warn(
-         "Marked a materialization FAILED: the server restarted during its run",
-         {
-            runId: m.id,
-            environmentId: m.environmentId,
-            packageName: m.packageName,
-            ...(m.version !== null ? { version: m.version } : {}),
-            ...(Array.isArray(m.metadata?.writesTables)
-               ? { writesTables: m.metadata.writesTables }
-               : {}),
-         },
-      );
+      logger.warn(message, {
+         runId: m.id,
+         environmentId: m.environmentId,
+         packageName: m.packageName,
+         ...(m.version !== null ? { version: m.version } : {}),
+         ...(Array.isArray(m.metadata?.writesTables)
+            ? { writesTables: m.metadata.writesTables }
+            : {}),
+      });
    }
 }
 
@@ -58,7 +75,7 @@ export async function failInterruptedMaterializations(
  */
 const interruptedRunSweepFailureCounter = lazyCounter(
    "publisher_interrupted_run_sweep_failures_total",
-   "Startup sweeps of the materialization runs a restart interrupted that failed. The server still starts; the unsettled runs refuse new builds of their package until a later restart's sweep settles them.",
+   "Sweeps of the materialization runs a restart interrupted that failed. The server still starts, and the periodic sweep retries until it succeeds; until then the unsettled runs refuse new builds of their package.",
 );
 
 /**
@@ -69,8 +86,16 @@ const interruptedRunSweepFailureCounter = lazyCounter(
 export class StorageManager {
    private connection: DuckDBConnection | null = null;
    private repository: ResourceRepository | null = null;
+   private stopLeaseSweep: (() => void) | null = null;
 
-   constructor(private config: StorageConfig) {}
+   constructor(
+      private config: StorageConfig,
+      // A spec's own clock, owner and timer; otherwise this process's.
+      private readonly leases: {
+         policy?: RunLeasePolicy;
+         every?: (ms: number, fn: () => void) => () => void;
+      } = {},
+   ) {}
 
    async initialize(reinit: boolean = false): Promise<void> {
       if (reinit) {
@@ -107,7 +132,8 @@ export class StorageManager {
       }
 
       this.connection = connection;
-      this.repository = createDuckDBRepository(connection);
+      const lease = this.leases.policy ?? createRunLeasePolicy();
+      this.repository = createDuckDBRepository(connection, lease);
 
       // Skipped under simulated materialization (`materialize.simulate`),
       // which makes no materialization write: the runs a previous server
@@ -124,8 +150,10 @@ export class StorageManager {
       // interrupted runs holding their build slots, which refuses builds of
       // those packages until a later restart's sweep settles them; failing
       // the boot would take every package down instead.
+      let openSweepDone = false;
       try {
-         await failInterruptedMaterializations(connection);
+         await failInterruptedMaterializations(connection, lease);
+         openSweepDone = true;
       } catch (error) {
          interruptedRunSweepFailureCounter().add(1);
          logger.error(
@@ -138,6 +166,65 @@ export class StorageManager {
             },
          );
       }
+      this.startLeaseSweep(
+         connection,
+         lease,
+         () => openSweepDone,
+         () => {
+            openSweepDone = true;
+         },
+      );
+   }
+
+   /**
+    * Fail, every `LEASE_SWEEP_INTERVAL_MS`, the runs whose lease lapsed, so a
+    * run that hung or whose owner is gone frees its slot without a restart.
+    * Until the open-time sweep has succeeded once, each tick retries it
+    * instead, which also settles the runs written without a lease. A failed
+    * tick is counted, logged and retried at the next.
+    */
+   private startLeaseSweep(
+      connection: DuckDBConnection,
+      lease: RunLeasePolicy,
+      openSweepDone: () => boolean,
+      markOpenSweepDone: () => void,
+   ): void {
+      this.stopLeaseSweep?.();
+      const every =
+         this.leases.every ??
+         ((ms: number, fn: () => void) => {
+            const t = setInterval(fn, ms);
+            t.unref?.();
+            return () => clearInterval(t);
+         });
+      const runs = new MaterializationRepository(connection, lease);
+      let sweeping = false;
+      this.stopLeaseSweep = every(LEASE_SWEEP_INTERVAL_MS, () => {
+         if (sweeping) return;
+         sweeping = true;
+         const tick = openSweepDone()
+            ? runs
+                 .failExpired(LEASE_EXPIRED_RUN_ERROR)
+                 .then((settled) =>
+                    logSettled(
+                       settled,
+                       "Marked a materialization FAILED: its lease expired",
+                    ),
+                 )
+            : failInterruptedMaterializations(connection, lease).then(
+                 markOpenSweepDone,
+              );
+         tick
+            .catch((error: unknown) => {
+               interruptedRunSweepFailureCounter().add(1);
+               logger.error("Could not sweep the materialization runs", {
+                  error: error instanceof Error ? error.message : String(error),
+               });
+            })
+            .finally(() => {
+               sweeping = false;
+            });
+      });
    }
 
    /**
@@ -159,6 +246,8 @@ export class StorageManager {
    }
 
    async close(): Promise<void> {
+      this.stopLeaseSweep?.();
+      this.stopLeaseSweep = null;
       if (this.connection) {
          await this.connection.close();
          this.connection = null;

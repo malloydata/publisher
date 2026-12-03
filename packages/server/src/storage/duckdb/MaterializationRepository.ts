@@ -11,6 +11,12 @@ import {
 import { DuckDBConnection } from "./DuckDBConnection";
 import { logger } from "../../logger";
 import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
+import {
+   createRunLeasePolicy,
+   isAbandonedAtOpen,
+   ownerOf,
+   RunLeasePolicy,
+} from "./run_lease";
 
 const TERMINAL_STATUSES: ReadonlySet<MaterializationStatus> = new Set([
    "MANIFEST_FILE_READY",
@@ -61,7 +67,14 @@ export class DuplicateActiveMaterializationError extends Error {
  * MANIFEST_FILE_READY, or -> FAILED | CANCELLED.
  */
 export class MaterializationRepository {
-   constructor(private db: DuckDBConnection) {}
+   constructor(
+      private db: DuckDBConnection,
+      private readonly lease: RunLeasePolicy = createRunLeasePolicy(),
+   ) {}
+
+   private leaseExpiry(): string {
+      return new Date(this.lease.now() + this.lease.validityMs).toISOString();
+   }
 
    // Unbounded without a limit: callers may rely on one package's full history,
    // which is bounded by how often that package is built.
@@ -169,6 +182,8 @@ export class MaterializationRepository {
    ): Promise<Materialization> {
       const id = newId();
       const iso = new Date().toISOString();
+      // A run that is still active holds a lease on its slot.
+      const holdsLease = !TERMINAL_STATUSES.has(status);
       // active_key is set iff the row is non-terminal. Its unique index makes a
       // concurrent second create on the same (environment, package) fail here
       // rather than slip through a check-then-write window.
@@ -179,8 +194,8 @@ export class MaterializationRepository {
 
       try {
          const rows = await this.db.all<Row>(
-            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version)
-            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+            `INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, manifest, created_at, updated_at, version, lease_owner, lease_expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
             RETURNING *`,
             [
                id,
@@ -192,6 +207,8 @@ export class MaterializationRepository {
                iso,
                iso,
                options.version ?? null,
+               holdsLease ? ownerOf(this.lease) : null,
+               holdsLease ? this.leaseExpiry() : null,
             ],
          );
          return mapRow(rows[0]);
@@ -248,23 +265,78 @@ export class MaterializationRepository {
    }
 
    /**
-    * Settle, as FAILED with `error`, every run a previous process left
-    * unsettled, freeing the slots they held (`active_key`). Called once when
-    * the store opens: one Publisher process owns its store and a run's abort
-    * controller lives only in that process's memory, so every non-terminal row
-    * found then belongs to a process that is gone and nothing will ever settle
-    * it. One statement, so no row is left half-settled. Returns the runs it
-    * settled.
+    * Settle, as FAILED with `error`, the runs a previous process left
+    * unsettled, freeing the slots they hold (`active_key`). Called when the
+    * store opens, before this process starts any run, so a run found then
+    * belongs to a process that is gone unless its lease says otherwise:
+    * {@link isAbandonedAtOpen} spares a run whose unexpired lease is held by
+    * another host or by a live process. A run without a lease (written by a
+    * release that had none) is settled, as that release did. One statement,
+    * so no row is left half-settled. Returns the runs it settled.
     */
    async failInterrupted(error: string): Promise<Materialization[]> {
+      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const active = await this.db.all<Row>(
+         `SELECT * FROM materializations WHERE status IN (${placeholders})`,
+         [...ACTIVE_STATUSES],
+      );
+      const ids = active
+         .filter((row) => isAbandonedAtOpen(leaseOf(row), this.lease))
+         .map((row) => row.id as string);
+      return this.failRuns(ids, error);
+   }
+
+   /**
+    * Settle as FAILED the runs whose lease has lapsed: their owner stopped
+    * renewing, so it hung or is gone. Runs without a lease are left, since
+    * nothing says they are abandoned (only the store-open sweep settles
+    * those). Called periodically, so a hung run frees its slot without a
+    * restart. Returns the runs it settled.
+    */
+   async failExpired(error: string): Promise<Materialization[]> {
+      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const active = await this.db.all<Row>(
+         `SELECT * FROM materializations
+           WHERE status IN (${placeholders}) AND lease_expires_at IS NOT NULL`,
+         [...ACTIVE_STATUSES],
+      );
+      const now = this.lease.now();
+      const ids = active
+         .filter((row) => leaseOf(row).leaseExpiresAt!.getTime() < now)
+         .map((row) => row.id as string);
+      return this.failRuns(ids, error);
+   }
+
+   /**
+    * Extend the lease of run `id` while it is active and this process holds
+    * it. False when the run is no longer active or another owner holds it.
+    */
+   async renewLease(id: string): Promise<boolean> {
+      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const rows = await this.db.all<Row>(
+         `UPDATE materializations SET lease_expires_at = ?
+           WHERE id = ? AND lease_owner = ? AND status IN (${placeholders})
+           RETURNING id`,
+         [this.leaseExpiry(), id, ownerOf(this.lease), ...ACTIVE_STATUSES],
+      );
+      return rows.length > 0;
+   }
+
+   /** FAILED, in one statement and only while still active, for each of `ids`. */
+   private async failRuns(
+      ids: string[],
+      error: string,
+   ): Promise<Materialization[]> {
+      if (ids.length === 0) return [];
       const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
       const rows = await this.db.all<Row>(
          `UPDATE materializations
              SET status = 'FAILED', active_key = NULL, error = ?, completed_at = ?, updated_at = ?
-           WHERE status IN (${placeholders})
+           WHERE id IN (${ids.map(() => "?").join(", ")})
+             AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ACTIVE_STATUSES],
+         [error, iso, iso, ...ids, ...ACTIVE_STATUSES],
       );
       return rows.map(mapRow);
    }
@@ -348,6 +420,20 @@ function mapRow(row: Row): Materialization {
       error: row.error != null ? (row.error as string) : null,
       version: row.version != null ? (row.version as string) : null,
       ...rowTimestamps(row),
+      ...leaseOf(row),
+   };
+}
+
+/** A row's lease; both null on a run written without one. */
+function leaseOf(row: Row): {
+   leaseOwner: string | null;
+   leaseExpiresAt: Date | null;
+} {
+   return {
+      leaseOwner: row.lease_owner != null ? (row.lease_owner as string) : null,
+      leaseExpiresAt: row.lease_expires_at
+         ? new Date(row.lease_expires_at as string)
+         : null,
    };
 }
 

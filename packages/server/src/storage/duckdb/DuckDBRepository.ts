@@ -8,6 +8,7 @@ import { EnvironmentRepository } from "./EnvironmentRepository";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { StorageDestinationRepository } from "./StorageDestinationRepository";
 import { MaterializationRepository } from "./MaterializationRepository";
+import type { RunLeasePolicy } from "./run_lease";
 import { PackageRepository } from "./PackageRepository";
 import { VersionRepository } from "./VersionRepository";
 
@@ -18,13 +19,16 @@ import { VersionRepository } from "./VersionRepository";
  */
 export function createDuckDBRepository(
    db: DuckDBConnection,
+   // The lease a run created through this repository holds; a spec's own
+   // clock and owner, otherwise this process's.
+   lease?: RunLeasePolicy,
 ): ResourceRepository {
    const environments = new EnvironmentRepository(db);
    const packages = new PackageRepository(db);
    const versions = new VersionRepository(db);
    const connections = new ConnectionRepository(db);
    const destinations = new StorageDestinationRepository(db);
-   const materializations = new MaterializationRepository(db);
+   const materializations = new MaterializationRepository(db, lease);
    const ledger = new IncrementalLedgerRepository(db);
 
    return {
@@ -168,6 +172,7 @@ export function createDuckDBRepository(
          materializations.update(id, updates),
       updateMaterializationFrom: (id, updates, fromStatuses) =>
          materializations.updateFrom(id, updates, fromStatuses),
+      renewMaterializationLease: (id) => materializations.renewLease(id),
       deleteMaterialization: (id) => materializations.deleteById(id),
 
       getIncrementalLedgerEntry: (environmentId, table) =>

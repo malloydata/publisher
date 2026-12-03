@@ -232,8 +232,13 @@ async function createDeclaredTables(db: DuckDBConnection): Promise<void> {
    // violation (translated to `MaterializationConflictError`) instead of racing.
    // `manifest` holds the build output returned inline on the resource.
    // `version` is the package version the run built, NULL for a package with
-   // no versions; declared last and unconstrained for the same reason as
-   // `packages.latest_version`.
+   // no versions; declared before the lease columns and unconstrained for the
+   // same reason as `packages.latest_version`.
+   // `lease_owner` (`<hostname>:<pid>:<bootId>`) and `lease_expires_at` are the
+   // run's lease: renewed by its process's heartbeat, and a run whose lease
+   // expired is failed by a sweep. Both nullable, added by the column
+   // reconcile, so a release without them opens the store and a run written
+   // by one (no lease) is handled as before.
    await db.run(`
     CREATE TABLE IF NOT EXISTS materializations (
       id VARCHAR PRIMARY KEY,
@@ -249,6 +254,8 @@ async function createDeclaredTables(db: DuckDBConnection): Promise<void> {
       created_at TIMESTAMP NOT NULL,
       updated_at TIMESTAMP NOT NULL,
       version VARCHAR,
+      lease_owner VARCHAR,
+      lease_expires_at TIMESTAMP,
       FOREIGN KEY (environment_id) REFERENCES environments(id)
     )
   `);

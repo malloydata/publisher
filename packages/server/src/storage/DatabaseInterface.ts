@@ -266,6 +266,12 @@ export interface ResourceRepository {
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
    ): Promise<Materialization | null>;
+   /**
+    * Extend the lease of a run this process owns, while the run is still
+    * active: false when it is not (it was stopped, failed by a sweep, or is
+    * gone), so its owner knows to stop.
+    */
+   renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
 
    // Incremental ledger
@@ -430,6 +436,13 @@ export interface Materialization {
    version: string | null;
    createdAt: Date;
    updatedAt: Date;
+   /**
+    * The lease a non-terminal run holds, `<hostname>:<pid>:<bootId>` and
+    * when it lapses unless renewed. Null on a run written by a release
+    * without leases. Internal: no API response carries them.
+    */
+   leaseOwner: string | null;
+   leaseExpiresAt: Date | null;
 }
 
 /** Narrows a materialization listing to one version's runs. */
