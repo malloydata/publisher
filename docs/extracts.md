@@ -135,9 +135,30 @@ Two origin rules the type mapping and the collation reads carry:
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
 
-The `publisher` proxy's describe is answered by its remote, through
-`POST {connectionUri}/extractDescribe` on the v0 `/environments` routes and the `/projects` alias,
-added by #2218. Its request, response and errors are **pending #2218's shape**.
+The `publisher` proxy's describe is answered by its remote: v0
+`POST /environments/{environment}/connections/{connection}/extractDescribe` (environment-scoped
+only, plus the legacy `/projects/{project}/connections/{connection}/extractDescribe` a proxy's
+`connectionUri` reaches), v1 `POST /environments/{environment}/connections/{connection}:describe-extract`.
+It takes a query slot (503 when none is free) and checks the SQL as a SQL source's is.
+
+- **Request** (`ExtractDescribeRequest`): `sql` (required, at most 1,000,000 characters: the extract
+  query's SQL as compiled for that connection); `columns` (required, at most 10,000: each `name`,
+  and optionally `code`, `projection`, and `aggregate` with `fn` and an `operand`; a projection or an
+  operand is used only as `{kind: "table", tablePath, column}` with a name-only `tablePath`, and
+  anything else is dropped, so the column reads as unknown); and optionally `target` (the target's
+  form), `file`, `exactCompare`, and `timeoutMs` (positive, capped at 120,000).
+- **200** (`ExtractDescription`): `columns` (each `name`, `originType`, `duckdbType` when one holds
+  it, and `strings`, each a `path`, a `comparison` whose `kind` is `bytewise`, `order`, `equality`
+  or `unknown`, an open set, with a `collation` or a `reason`, and `acknowledged`); `findings`
+  (`ExtractFinding`, `error` only); and `notices` (each `code`, `extract-collation-order` today,
+  `message`, `why`, the target's form and `path`). An origin that cannot be reached, or a describe
+  that times out, is the `extract-origin-unreachable` finding inside a 200.
+- **Errors:** 400 for a malformed body or refused SQL; 401 (v0); 404 for an unknown environment or
+  connection; 424 when the connection is unavailable; 500; 503 when no query slot is free.
+- **The proxy** reads at most 4 MB of the response and relays only the documented fields: it refuses
+  an unknown finding code, a severity other than `error`, a fix with no edit, an unknown edit kind
+  and a malformed target, and drops any other field. A 404 means the remote predates extracts; that,
+  any other non-2xx, and a timeout are `extract-origin-unreachable` locally.
 
 ## Rewritten `storage=` declarations
 
@@ -520,7 +541,7 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-collation-unsupported` | refusal | `<path> compares punctuation-insensitively on <conn> (<collation>), so 'a-b' = 'ab' may hold there; no compare= value declares that yet` (Snowflake's `-pi`) | `an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged` | none (`fix: []`): change the column's collation at the origin, or leave it out of the query |
 | `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`. A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`. Previous generations keep serving, as for any failed build, and with none bound the extract stays `not_built` | `an extract must hold every value exactly, and its timestamps hold microseconds` | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin` |
 | `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` | none |
-| `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
+| `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>`; for a DuckDB path that matches no file, `<conn> could not describe <q>: <path> matches no file` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`) | none |
 
 A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFinding` object on any
@@ -611,6 +632,7 @@ item is owed by the PR or step named.
   - scanning views and query-shaped sources as targets; `extract-not-query` for a table-shaped
     source; `extract-refined` for model-level refinements and nests that do not hold against the
     copy; chained reads of the package's own extracts; no `extract-query-referenced`;
+  - `extract-file-outside-package` split from `extract-table-unqualified`;
   - the DuckDB file rule (a package-relative path, by content hash; refusing a path outside the
     package), the `publisher` proxy's identity from its remote, and a `.sql()` origin's
     identity (its SQL text and its connection's), with `extract-raw-sql` no longer refusing `.sql()`
@@ -640,8 +662,7 @@ item is owed by the PR or step named.
   cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;
   #2195 reports it in `ExtractDescription.notices`), a 0-based `location.line`, the target's form
   (`queryName`, or `sourceName` and `viewName`, or `sourceName`) on `location` and on each edit in
-  place of `query`, `<q>` rendered `q`, `s -> v` or `s`, and `extract-file-outside-package` split
-  from `extract-table-unqualified`.
+  place of `query`, and `<q>` rendered `q`, `s -> v` or `s`.
 - **phase 3 (extract builds).** Reporting `extract-precision-lost` as a `SourceFailure` (v0
   `code`, v1 `reason` `EXTRACT_PRECISION_LOST`) and populating `SourceFailure.extractFinding`.
   DuckLake time travel is verified on the pinned engine (DuckDB
@@ -683,9 +704,10 @@ item is owed by the PR or step named.
   MySQL, SQL Server, Trino and Databricks, and DuckLake for chained extracts, each with its
   describe, type mapping, collation reads, identity and exact read path; `extract-collation-unsupported`
   for Snowflake `-pi`; `extract-precision-lost` for a value past the microsecond, as a build
-  failure; Snowflake `TIMESTAMP_LTZ` stored as a UTC `TIMESTAMP`; and the proxy describe route,
-  `POST {connectionUri}/extractDescribe` (v0 `/environments` and the `/projects` alias, and its v1
-  form), whose request, response and errors this contract adds once #2218 sends its shape.
+  failure; Snowflake `TIMESTAMP_LTZ` stored as a UTC `TIMESTAMP`; the proxy describe route (#2218:
+  v0 `extractDescribe` with its `/projects` alias, v1 `:describe-extract`) with its request, 200,
+  errors and the proxy's relay rules as above, which a Credible host must implement too; and
+  `extract-origin-unreachable` for a DuckDB path that matches no file.
 - **the rewrite (release step 8).** Generated extracts (compile, derive, bind, then compile against
   the binding, in every `compile_model` scope and what-if too); `generatedFrom`; the inferred
   `compare="exact"`, BigQuery project and numeric cast; the `storage-rewritten` warning; the failure

@@ -61,6 +61,12 @@ const SHARED = [
    "ExtractEdit",
    "ExtractUnavailableDetails",
    "QueryPathExtract",
+   "ExtractDescribeRequest",
+   "ExtractDescribeColumn",
+   "ExtractColumnRef",
+   "ExtractDescription",
+   "ExtractDescribedColumn",
+   "ExtractNotice",
 ];
 
 /** A v1 component in v0's words: its table, destination and manifest names, and no `tableId`. */
@@ -866,14 +872,16 @@ describe("the extracts contract", () => {
    it("compare= replaces bytewise=, and an extract query is caller-independent", () => {
       const flat = (text: string | undefined) =>
          (text ?? "").replace(/\s+/g, " ");
-      // bytewise= survives only in what the phases still owe (the rename itself).
+      // bytewise= survives only in what the phases still owe (the rename itself);
+      // `bytewise` as a describe's comparison kind is a different word.
       const owed = docs.indexOf("### What the implementations still owe");
       const all = [
          docs.slice(0, owed),
          ...[v0, v1].map((x) => JSON.stringify(x)),
       ];
       for (const text of all) {
-         expect(text.toLowerCase()).not.toContain("bytewise");
+         expect(text).not.toContain("bytewise=");
+         expect(text).not.toContain("add_bytewise");
       }
       const d = flat(docs);
       expect(d).toContain('#(column) compare="exact" select: name');
@@ -1267,12 +1275,118 @@ describe("the extracts contract", () => {
          "Snowflake `TIMESTAMP_LTZ` is stored as a UTC `TIMESTAMP`, so its Malloy type stays `timestamp`.",
          "**Collations are never kept.** DuckLake stores no collation",
          "a DuckDB column collated `NOCASE` or `NOACCENT` included",
-         "`POST {connectionUri}/extractDescribe` on the v0 `/environments` routes and the `/projects` alias, added by #2218. Its request, response and errors are **pending #2218's shape**.",
-         "the proxy describe route, `POST {connectionUri}/extractDescribe` (v0 `/environments` and the `/projects` alias, and its v1 form)",
+         "v0 `POST /environments/{environment}/connections/{connection}/extractDescribe` (environment-scoped only",
+         "the proxy describe route (#2218: v0 `extractDescribe` with its `/projects` alias, v1 `:describe-extract`)",
       ]) {
          expect(d).toContain(phrase);
       }
       expect(d).not.toContain("keep their collation");
+   });
+
+   it("the proxy describe route (#2218's shape)", () => {
+      type Op = {
+         operationId?: string;
+         requestBody?: { content?: Record<string, { schema?: Schema }> };
+         responses?: Record<
+            string,
+            { $ref?: string; content?: Record<string, { schema?: Schema }> }
+         >;
+      };
+      const pathsOf = (file: string) =>
+         (
+            parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+               paths: Record<string, Record<string, Op>>;
+            }
+         ).paths;
+      const v0Op =
+         pathsOf("api-doc.yaml")[
+            "/environments/{environmentName}/connections/{connectionName}/extractDescribe"
+         ]?.post;
+      const v1Op =
+         pathsOf("api-doc.v1.yaml")[
+            "/environments/{environmentName}/connections/{connectionName}:describe-extract"
+         ]?.post;
+      for (const [op, statuses] of [
+         [v0Op, ["200", "400", "401", "404", "424", "500", "503"]],
+         [v1Op, ["200", "400", "404", "424", "500", "503"]],
+      ] as const) {
+         expect(sorted(Object.keys(op?.responses ?? {}))).toEqual(
+            sorted([...statuses]),
+         );
+         expect(
+            op?.requestBody?.content?.["application/json"]?.schema?.$ref,
+         ).toBe(ref("ExtractDescribeRequest"));
+         expect(
+            op?.responses?.["200"]?.content?.["application/json"]?.schema?.$ref,
+         ).toBe(ref("ExtractDescription"));
+      }
+      for (const schemas of [v0, v1]) {
+         const req = schemas.ExtractDescribeRequest;
+         expect(sorted(req.required ?? [])).toEqual(sorted(["sql", "columns"]));
+         expect(keys(req)).toEqual(
+            sorted([
+               "sql",
+               "columns",
+               "target",
+               "file",
+               "exactCompare",
+               "timeoutMs",
+            ]),
+         );
+         expect(
+            (req.properties?.sql as Schema & { maxLength?: number })?.maxLength,
+         ).toBe(1000000);
+         expect(
+            (req.properties?.columns as Schema & { maxItems?: number })
+               ?.maxItems,
+         ).toBe(10000);
+         expect(keys(req.properties?.target ?? {})).toEqual(
+            sorted(TARGET_FORM),
+         );
+         expect(flat(req.properties?.timeoutMs?.description)).toContain(
+            "capped at 120000",
+         );
+         expect(keys(schemas.ExtractDescribeColumn)).toEqual(
+            sorted(["name", "code", "projection", "aggregate"]),
+         );
+         expect(flat(schemas.ExtractColumnRef.description)).toContain(
+            "Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown.",
+         );
+         const desc = schemas.ExtractDescription;
+         expect(sorted(desc.required ?? [])).toEqual(
+            sorted(["columns", "findings", "notices"]),
+         );
+         expect(flat(desc.description)).toContain(
+            "is the `extract-origin-unreachable` finding inside a 200",
+         );
+         const strings =
+            schemas.ExtractDescribedColumn.properties?.strings?.items;
+         expect(sorted(strings?.required ?? [])).toEqual(
+            sorted(["path", "comparison", "acknowledged"]),
+         );
+         expect(
+            flat(
+               strings?.properties?.comparison?.properties?.kind?.description,
+            ),
+         ).toContain("An open set");
+         expect(keys(schemas.ExtractNotice)).toEqual(
+            sorted(["code", "message", "why", ...TARGET_FORM, "path"]),
+         );
+      }
+      const d = flat(docs);
+      for (const phrase of [
+         "v1 `POST /environments/{environment}/connections/{connection}:describe-extract`",
+         "plus the legacy `/projects/{project}/connections/{connection}/extractDescribe`",
+         "A 404 means the remote predates extracts; that, any other non-2xx, and a timeout are `extract-origin-unreachable` locally.",
+         "which a Credible host must implement too",
+         "`<conn> could not describe <q>: <path> matches no file`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(d).not.toContain("pending #2218's shape");
+      expect(d).toContain(
+         "- `extract-file-outside-package` split from `extract-table-unqualified`;",
+      );
    });
 
    it("docs/extracts.md words every finding code with its class", () => {
