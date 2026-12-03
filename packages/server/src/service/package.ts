@@ -285,7 +285,10 @@ import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
 } from "./transient_retry";
-import { isTransientDatabaseError } from "../transient_database_errors";
+import {
+   isTransientDatabaseError,
+   refuseTransientlyUnread,
+} from "../transient_database_errors";
 import { redactPgSecrets } from "../pg_helpers";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
@@ -311,6 +314,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { plansProxiesAsHost } from "./simulation";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -2076,6 +2080,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.plansProxiesAsHost`. */
+   public plansProxiesAsHost(): boolean {
+      return plansProxiesAsHost({
+         publishedVersion: this.getVersionId() !== undefined,
+      });
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */
@@ -3957,7 +3968,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
-      options: { ifChanged?: boolean } = {},
+      options: {
+         ifChanged?: boolean;
+         /**
+          * A manifest bind over a binding that serves: a table at an address
+          * served from a stored table now whose read failed on a transient
+          * database error stops the reload before it changes anything
+          * (TransientTableReadError), so the tables bound before keep
+          * serving instead of answering live.
+          */
+         refuseTransientlyUnread?: ReadonlySet<string>;
+      } = {},
    ): Promise<boolean> {
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
@@ -3987,12 +4008,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             last.quotedFrom === requested
                ? last.quoted
                : await this.quoteBoundTableNames(entries);
+         // Each table's columns as its warehouse holds them now.
+         const observed = await this.mz.readDatabaseColumns(quoted);
+         if (options.refuseTransientlyUnread) {
+            refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+         }
          await this.rereadWithdrawnUpstreams();
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
-            // Each table's columns as its warehouse holds them now.
-            observed: await this.mz.readDatabaseColumns(quoted),
+            observed,
             // The first bind over a load's models publishes to them, as the
             // reload it stands in for would have.
             ...(last.bound === undefined ? { models: "installed" } : {}),
@@ -4011,6 +4036,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
       const observed = await this.mz.readDatabaseColumns(entries);
+      if (options.refuseTransientlyUnread) {
+         refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+      }
       // As Malloy reads it: each entry also under its compiler key.
       const buildManifest = underCompilerKeys(
          { entries: toTableNameManifest(entries) },

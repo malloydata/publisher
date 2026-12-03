@@ -55,7 +55,11 @@ import {
    withPackageRelativeErrors,
 } from "../package_relative_text";
 import { redactPgSecrets } from "../pg_helpers";
-import { isTransientDatabaseError } from "../transient_database_errors";
+import {
+   isTransientDatabaseError,
+   refuseTransientlyUnread,
+   TransientTableReadError,
+} from "../transient_database_errors";
 import { TransientRetries, type TransientFailure } from "./transient_retry";
 import {
    mergeConnectionUpdate,
@@ -109,6 +113,7 @@ import {
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
+   type DestinationAbsence,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -535,6 +540,11 @@ export class Environment {
     * error stopped, each retried in the background up to a cap.
     */
    private readonly transientRetries = new TransientRetries(redactPgSecrets);
+   /**
+    * For each manifest bind's transient retry record, what the failures it
+    * counts were binding (`retryManifestBindIfTransient`).
+    */
+   private readonly bindRetryAttempts = new Map<string, string>();
    /**
     * The manifest each copy last bound, as fetched: what a refused bind's
     * restore binds again (restoreBinding), since the URI may hold another
@@ -2716,7 +2726,7 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
-         const missing = new Map<string, Promise<boolean>>();
+         const missing = new Map<string, ReturnType<DestinationAbsence>>();
          const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
@@ -2724,16 +2734,29 @@ export class Environment {
             packageName,
             packagePath: pkg.getPackagePath(),
             cache,
-            // A lookup attaches read-only and never creates a catalog.
-            destinationCatalogMissing: (name) => {
+            // A lookup attaches read-only and never creates a catalog. A
+            // `publisher` entry is never found by name, so nothing here
+            // builds into it.
+            destinationAbsence: (name) => {
                let known = missing.get(name);
                if (!known) {
-                  known = this.getStorageDestinationMalloyConfig()
-                     .connections.lookupConnection(name)
-                     .then(
-                        () => false,
-                        (err) => isCatalogNotCreatedYet(err),
-                     );
+                  known = this.hasStorageDestination(name)
+                     ? this.getStorageDestinationMalloyConfig()
+                          .connections.lookupConnection(name)
+                          .then(
+                             () => undefined,
+                             (err) =>
+                                isCatalogNotCreatedYet(err)
+                                   ? ("catalog_missing" as const)
+                                   : undefined,
+                          )
+                     : Promise.resolve(
+                          this.destinations.some(
+                             (d) => d.name === name && isProxyDestination(d),
+                          )
+                             ? ("proxy" as const)
+                             : ("not_declared" as const),
+                       );
                   missing.set(name, known);
                }
                return known;
@@ -4114,6 +4137,10 @@ export class Environment {
                   before.boundManifestUri,
                   "always",
                   Promise.resolve(bound.manifest),
+                  "serve-live",
+                  // What serves now is the refused bind's, not a binding to
+                  // keep: a transient read binds that table live instead.
+                  { restoring: true },
                );
                return;
             }
@@ -5366,8 +5393,21 @@ export class Environment {
        * for a caller that puts the previous binding back.
        */
       onFailure: "serve-live" | "refuse" = "serve-live",
+      /**
+       * `restoring`: a refused bind's restore of the manifest bound before
+       * it, which never holds back on a transient read (what serves while
+       * it runs is the refused bind's state, not a binding to keep).
+       */
+      options: { restoring?: boolean; fromRetry?: boolean } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
+      // What this attempt binds, for its transient retry: the location until
+      // the manifest is read, then its bind key.
+      let attemptKey = manifestLocation;
+      // Rebinding the very manifest bound now (its key, and still bound),
+      // and what was fetched, which such a rebind records as bound.
+      let rebindingBound = false;
+      let fetchedManifest: FetchedManifest | undefined;
       // Simulation binds no host manifest and never fetches one: the package
       // serves live, and its warning says why.
       if (simulationActive()) {
@@ -5383,8 +5423,9 @@ export class Environment {
       let applying = false;
       try {
          // Timed out to live, since binding runs before the package serves.
-         const { tableNameManifest, storageEntries, digest } = await (fetched ??
+         fetchedManifest = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
+         const { tableNameManifest, storageEntries, digest } = fetchedManifest;
          applying = true;
          // A table the host built once a container this plan refused for
          // was created: the plan must plan it before the bind can admit it.
@@ -5400,6 +5441,10 @@ export class Environment {
             storageEntries,
             this.storageDestinationsOf(storageEntries),
          );
+         attemptKey = bindKey;
+         rebindingBound =
+            recompile === "if-changed" &&
+            pkg.materialization().boundManifestKey() === bindKey;
          if (
             recompile === "if-changed" &&
             pkg.manifestRebindUnchanged(bindKey)
@@ -5434,6 +5479,28 @@ export class Environment {
          const hasDatabase = Object.keys(tableNameManifest).length > 0;
          const hadDatabase = pkg.materialization().hasBoundTableNameManifest();
 
+         // A table at an address served from a stored table now, whose
+         // columns a transient database error left unread, stops the bind
+         // before it applies anything (TransientTableReadError): the tables
+         // bound before keep serving, as a refresh keeps the stored tables
+         // of an upstream it could not read, rather than answering live on
+         // the database that just refused a read; the bind is tried again
+         // (the catch). An address served live now (nothing bound yet, a new
+         // source, a table unread before) binds: it answers live either
+         // way, and is read again. A restore never holds back.
+         const keepServed = options.restoring
+            ? new Set<string>()
+            : pkg.materialization().servedTableIds();
+         // Read before the recompile, which applies the database tier, so a
+         // storage read that stops the bind stops it before anything moved.
+         const storageObserved =
+            hasStorage || hadStorage
+               ? await pkg
+                    .materialization()
+                    .readStorageColumns(storageEntries, this)
+               : undefined;
+         refuseTransientlyUnread(storageObserved, keepServed);
+
          // Recompile first: it is the only step that can throw, and the catch
          // reports "no manifest applied", which would be false if the new
          // storage bindings were already routing.
@@ -5441,18 +5508,17 @@ export class Environment {
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
                ifChanged: recompile === "if-changed",
+               refuseTransientlyUnread: keepServed,
             }));
          // No recompile, so read again here what a rebind reads again: the
          // upstream of a stored table withdrawn while it was unread.
          if (!(hasDatabase || hadDatabase))
             await pkg.rereadWithdrawnUpstreams();
 
-         if (hasStorage || hadStorage) {
+         if (storageObserved) {
             await pkg.materialization().bindCompiled({
                storage: storageEntries,
-               storageObserved: await pkg
-                  .materialization()
-                  .readStorageColumns(storageEntries, this),
+               storageObserved,
                storageSite: this,
             });
          }
@@ -5462,9 +5528,9 @@ export class Environment {
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation, digest);
          pkg.materialization().recordManifestBound(bindKey);
-         this.transientRetries.succeeded(
-            transientKey("bind", packageName, pkg.getVersionId()),
-         );
+         const retryKey = transientKey("bind", packageName, pkg.getVersionId());
+         this.transientRetries.succeeded(retryKey);
+         this.bindRetryAttempts.delete(retryKey);
          recordManifestBind("success");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
@@ -5488,33 +5554,84 @@ export class Environment {
       } catch (err) {
          const timedOut =
             err instanceof Error && err.message.includes("Timed out after");
+         // Stopped before it applied anything: the tables bound before
+         // serve on, and a refused bind has nothing to restore.
+         const unapplied = err instanceof TransientTableReadError;
+         const transient = isTransientDatabaseError(err);
+         if (unapplied && rebindingBound && fetchedManifest) {
+            // The manifest it names is the one bound now, and its tables
+            // serve as they were read: nothing failed to land, so it stays
+            // `bound`, and the tables are read again at the next bind that
+            // reads them. Its bytes may be new (a builtAt rewritten in
+            // place), so the digest is recorded as an unchanged rebind's is:
+            // a host confirming by digest sees it landed.
+            pkg.materialization().markManifestBound(
+               manifestLocation,
+               fetchedManifest.digest,
+            );
+            this.boundManifests.set(pkg, {
+               uri: manifestLocation,
+               manifest: fetchedManifest,
+            });
+            const retryKey = transientKey(
+               "bind",
+               packageName,
+               pkg.getVersionId(),
+            );
+            this.transientRetries.succeeded(retryKey);
+            this.bindRetryAttempts.delete(retryKey);
+            recordManifestBind("failure");
+            logger.warn(
+               "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  manifestLocation,
+                  transient,
+                  error: err.message,
+               },
+            );
+            return;
+         }
          recordManifestBind(timedOut ? "timeout" : "failure");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
-               : "Failed to bind build manifest; serving live",
+               : unapplied
+                 ? "Failed to bind build manifest; serving the tables bound before it"
+                 : "Failed to bind build manifest; serving live",
             {
                environmentName: this.environmentName,
                packageName,
                manifestLocation,
                timedOut,
+               transient,
                error: err instanceof Error ? err.message : String(err),
             },
          );
          if (onFailure === "refuse") {
             // Nothing at the location, or not a manifest, is the caller's to
-            // fix; only a fetch can find either.
+            // fix; only a fetch can find either. A transient failure answers
+            // 503: the same manifest may bind in a moment.
             throw new ManifestBindFailedError(
                manifestLocation,
                err,
-               applying,
+               applying && !unapplied,
                !applying && err instanceof ManifestUnusableError
                   ? err.problem
                   : undefined,
+               transient,
             );
          }
          pkg.materialization().markManifestBindFailed();
-         this.retryManifestBindIfTransient(pkg, manifestLocation, err);
+         this.retryManifestBindIfTransient(
+            pkg,
+            manifestLocation,
+            err,
+            attemptKey,
+            recompile,
+            options.fromRetry === true,
+         );
       }
    }
 
@@ -5530,13 +5647,30 @@ export class Environment {
       pkg: Package,
       manifestLocation: string,
       error: unknown,
+      /** What the failed attempt bound: its location, or its bind key. */
+      attemptKey: string,
+      /** The failed attempt's recompile mode, which its retries keep. */
+      recompile: "always" | "if-changed",
+      /** The failed attempt was this retry's own. */
+      fromRetry: boolean,
    ): void {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
       const key = transientKey("bind", packageName, versionId);
       if (!isTransientDatabaseError(error)) {
          this.transientRetries.forget(key);
+         this.bindRetryAttempts.delete(key);
          return;
+      }
+      // A bind someone started for another manifest than the one the
+      // record's failures were for starts a window of its own: an exhausted
+      // record must not leave a later manifest unretried. A retry's own
+      // failure never does (its key may move between a failed fetch and a
+      // failed read, or a host rewriting the manifest), so the window
+      // always runs out.
+      if (!fromRetry && this.bindRetryAttempts.get(key) !== attemptKey) {
+         this.transientRetries.forget(key);
+         this.bindRetryAttempts.set(key, attemptKey);
       }
       const failure = this.transientRetries.failed(key, error, () => {
          const current = (p: Package) =>
@@ -5547,9 +5681,17 @@ export class Environment {
          const bind = async (p: Package) => {
             if (!current(p)) {
                this.transientRetries.forget(key);
+               this.bindRetryAttempts.delete(key);
                return;
             }
-            await this.bindManifest(pkg, manifestLocation);
+            await this.bindManifest(
+               pkg,
+               manifestLocation,
+               recompile,
+               undefined,
+               "serve-live",
+               { fromRetry: true },
+            );
          };
          const run =
             versionId !== undefined
@@ -6185,37 +6327,83 @@ export class Environment {
     * serves the version, and one that still fails answers its own error.
     * `fingerprint` reads the location's model files cheaply, so a change to
     * them retries at once whatever the backoff (configured_publish_retry.ts).
+    *
+    * `releaseMount`, for a remote location whose boot publish failed on a
+    * transient database error: `publish` reads the copy boot fetched, kept
+    * for it, and this removes that copy once nothing will publish from it
+    * again (it published, it failed for a reason a retry of the same files
+    * cannot clear, the package was deleted, or the environment closed).
     */
    public setConfiguredPublishRetry(
       packageName: string,
       publish: () => Promise<unknown>,
       fingerprint?: () => Promise<string | undefined>,
+      releaseMount?: () => Promise<void>,
    ): void {
+      this.dropConfiguredPublishRetry(packageName);
       this.configuredPublishRetries.set(packageName, {
          publish,
          fingerprint,
          failures: 0,
          notBefore: 0,
+         ...(releaseMount ? { releaseMount } : {}),
       });
    }
 
    /**
     * Record a configured package whose boot publish was refused and that can
-    * NOT be published again: a remote location, whose mount is removed after
-    * boot. Its reads answer the boot publish's own error (as a local package's
-    * do after a failed retry) instead of "Package manifest … does not exist",
-    * and never publish; it waits for the next `--init`.
+    * NOT be published again: a remote location whose publish failed for a
+    * reason other than a transient database error, whose mount is removed
+    * after boot. Its reads answer the boot publish's own error (as a local
+    * package's do after a failed retry) instead of "Package manifest … does
+    * not exist", and never publish; it waits for the next `--init`.
     */
    public setConfiguredPublishRefused(
       packageName: string,
       error: unknown,
    ): void {
+      this.dropConfiguredPublishRetry(packageName);
       this.configuredPublishRetries.set(packageName, {
          publish: () => Promise.reject(error),
          failures: 1,
          notBefore: Number.POSITIVE_INFINITY,
          lastError: error,
       });
+   }
+
+   /**
+    * Forget `packageName`'s configured publish retry, removing the remote
+    * copy it kept once any publish running from it has settled.
+    */
+   private dropConfiguredPublishRetry(packageName: string): void {
+      const entry = this.configuredPublishRetries.get(packageName);
+      this.configuredPublishRetries.delete(packageName);
+      if (entry) this.releaseConfiguredPublishMount(packageName, entry);
+   }
+
+   /**
+    * Remove the remote copy `entry` kept for its publish (see
+    * {@link setConfiguredPublishRetry}), once any publish of the package
+    * running now has settled, so none reads a copy being removed.
+    */
+   private releaseConfiguredPublishMount(
+      packageName: string,
+      entry: ConfiguredPublishRetry,
+   ): void {
+      const release = entry.releaseMount;
+      if (!release) return;
+      entry.releaseMount = undefined;
+      const running = this.configuredPublishRetriesRunning.get(packageName);
+      void (running ?? Promise.resolve())
+         .catch(() => undefined)
+         .then(release)
+         .catch((error: unknown) =>
+            logger.warn("Could not remove a configured package's kept copy", {
+               environmentName: this.environmentName,
+               packageName,
+               error: errMessage(error),
+            }),
+         );
    }
 
    /**
@@ -6255,6 +6443,10 @@ export class Environment {
       let running = this.configuredPublishRetriesRunning.get(packageName);
       if (!running) {
          const fingerprint = await entry.fingerprint?.();
+         // Dropped meanwhile (a delete, or a retry set in its place): it
+         // publishes nothing, so a delete never meets a version it did not
+         // wait for, and no publish reads a kept copy being removed.
+         if (this.configuredPublishRetries.get(packageName) !== entry) return;
          // Re-read after the await: another caller may have started one.
          running = this.configuredPublishRetriesRunning.get(packageName);
          if (!running) {
@@ -6286,12 +6478,20 @@ export class Environment {
             this.configuredPublishRetries.delete(packageName);
             this.transition(packageName, { type: "clearProblems" });
          }
+         this.releaseConfiguredPublishMount(packageName, entry);
          this.transientRetries.succeeded(transientKey("load", packageName));
       } catch (error) {
          entry.failures += 1;
          entry.notBefore = Date.now() + backoffAfter(entry.failures);
          entry.lastError = error;
          entry.lastFingerprint = fingerprint;
+         if (entry.releaseMount && !isTransientDatabaseError(error)) {
+            // A remote copy cannot change, so a failure a retry of the same
+            // files cannot clear refuses it until the next --init, as a
+            // remote boot publish that failed that way is.
+            entry.notBefore = Number.POSITIVE_INFINITY;
+            this.releaseConfiguredPublishMount(packageName, entry);
+         }
          if (this.configuredPublishRetries.get(packageName) === entry) {
             // The location mounted; its package did not load. A load error,
             // so /status names the real cause, replacing the boot record,
@@ -6325,7 +6525,8 @@ export class Environment {
       error: unknown,
    ): boolean {
       const key = transientKey("load", packageName);
-      // A remote location's publish cannot be run again (its mount is gone).
+      // A remote location refused at boot, or since, is not run again: its
+      // copy is gone, or holds files that cannot change.
       const retry = this.configuredPublishRetries.get(packageName);
       if (
          !isTransientDatabaseError(error) ||
@@ -6366,7 +6567,7 @@ export class Environment {
 
    /** Forget any recorded failure for a package, whatever its cause. */
    private clearPackageLoadFailure(packageName: string): void {
-      this.configuredPublishRetries.delete(packageName);
+      this.dropConfiguredPublishRetry(packageName);
       // Only the package's own first load: a version's rebind or bind
       // retry is that version's, and goes when the version stops serving
       // (getExhaustedTransientFailures, and the retry's own check).
@@ -6435,6 +6636,7 @@ export class Environment {
                : !this.packages.has(packageName));
          if (gone) {
             this.transientRetries.forget(key);
+            this.bindRetryAttempts.delete(key);
             continue;
          }
          out.push({
@@ -6537,7 +6739,7 @@ export class Environment {
       // from here on, then awaited, so one already publishing lands before
       // this delete removes it rather than after (which would bring the
       // package back). Outside the lock, which that publish takes itself.
-      this.configuredPublishRetries.delete(packageName);
+      this.dropConfiguredPublishRetry(packageName);
       await this.configuredPublishRetriesRunning
          .get(packageName)
          ?.catch(() => {});
@@ -6789,6 +6991,12 @@ export class Environment {
    public cancelPlanRefreshes(): void {
       this.planRefreshesClosed = true;
       this.transientRetries.close();
+      this.bindRetryAttempts.clear();
+      // Nothing publishes a refused configured package after this: remove
+      // the remote copies kept for it.
+      for (const [packageName, entry] of this.configuredPublishRetries) {
+         if (entry.releaseMount) this.dropConfiguredPublishRetry(packageName);
+      }
       for (const backoff of this.planRefreshBackoff.values()) {
          if (backoff.timer) clearTimeout(backoff.timer);
       }
