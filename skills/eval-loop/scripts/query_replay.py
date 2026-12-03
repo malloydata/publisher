@@ -331,8 +331,11 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     """One query: a warm-up, then `a.repeats` timed calls."""
     cold = getattr(a, "cold", False) is True
 
+    form: list[Callable[[str, str], str] | None] = [None]   # the cache-buster in use
+
     def call(i: int, bust: bool) -> dict[str, Any]:
-        text = cold_query(q["query"], f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if bust else q["query"]
+        buster = form[0] if bust else None
+        text = buster(q["query"], f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else q["query"]
         return timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
                            timeout=a.timeout, givens=q.get("givens"), version=version)
 
@@ -341,14 +344,39 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     # warehouse's cache: a stored table has no such cache, and the refinement
     # can stop a rollup answering (it is a filter the rollup's grain lacks).
     calls = [call(0, False)]
-    bust = cold and served_by(calls[0].get("path")).get("kind") in ("live", None)
-    calls += [call(i, bust) for i in range(1, a.repeats + 1)]
+    bust = cold and not calls[0]["error"] and served_by(calls[0].get("path")).get("kind") in ("live", None)
+    cold_note = None
+    if bust:
+        # A refined view is checked again in query scope, so a view that
+        # outputs a private field fails refined ("is private") although it
+        # runs as written. Then try a buster that leaves the view alone; with
+        # none that compiles, time it as written and say so.
+        first = None
+        for f in COLD_FORMS:
+            form[0] = f
+            if f(q["query"], "probe") == q["query"]:
+                continue      # this form does not apply to the query's shape
+            first = call(1, True)
+            if not first["error"]:
+                break
+        if first is None or first["error"]:
+            bust, form[0] = False, None
+            cold_note = ("timed as written, not cold: no cache-buster compiled for this query"
+                         + (f" ({first['error'][:160]})" if first and first["error"] else ""))
+            first = call(1, False)
+        calls.append(first)
+    else:
+        calls.append(call(1, False))
+    calls += [call(i, bust) for i in range(2, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
     for k in ("surfaces", "notebook"):
         if q.get(k):
             row[k] = q[k]
     row["count"] = q.get("count") or 1
+    if cold_note:
+        row["cold"] = False
+        row["cold_reason"] = cold_note
     errors = [c["error"] for c in calls if c["error"]]
     if errors:
         row.update(error=errors[0], rows_sha=None, n_rows=None, median_ms=None)
@@ -398,6 +426,8 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     if bust:
         row["timing"] = "cold: " + row["timing"]
     else:
+        if cold_note:
+            row["timing"] = "not cold (no cache-buster compiled): " + row["timing"]
         row.update(result_cache(calls[0], timed, row))
     row["rows"] = calls[-1]["rows"][:ROWS_KEPT]
     return row
@@ -414,6 +444,24 @@ def cold_query(text: str, nonce: str) -> str:
     it), so it is sent only to a query its warm-up showed answered live."""
     tag = re.sub(r"[^A-Za-z0-9-]", "-", nonce)
     return f"{text.rstrip()} + {{ where: 'cold-{tag}' = 'cold-{tag}' }}"
+
+
+SOURCE_RUN = re.compile(r"^(\s*run:\s*)([A-Za-z_][\w.]*)(\s*->)", re.S)
+
+
+def cold_source(text: str, nonce: str) -> str:
+    """`run: <source> -> ...` with the always-true filter on the source
+    instead of on the view, so the view is not refined (a refined view that
+    outputs a private field fails). The text unchanged when the query is not
+    that shape."""
+    tag = re.sub(r"[^A-Za-z0-9-]", "-", nonce)
+    return SOURCE_RUN.sub(lambda m: f"{m.group(1)}{m.group(2)} extend {{ where: 'cold-{tag}' = "
+                                    f"'cold-{tag}' }}{m.group(3)}", text, count=1)
+
+
+# The cache-busters, in the order tried: refine the query, else filter the
+# source it runs on.
+COLD_FORMS = (cold_query, cold_source)
 
 
 def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
@@ -508,6 +556,8 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # would answer is known, how fast it would be is not.
         "table_not_timed": sorted(r["qid"] for r in ok if r.get("table_time") is False),
         "unstable_rows": sorted(r["qid"] for r in ok if r.get("unstable_rows")),
+        # Under --cold, queries no cache-buster compiled for, timed as written.
+        "not_cold": sorted(r["qid"] for r in ok if r.get("cold") is False),
         # Queries a warehouse result cache answered on every call: their time
         # is the cache's, not the query's.
         "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),

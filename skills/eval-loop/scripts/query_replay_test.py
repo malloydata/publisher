@@ -744,5 +744,49 @@ class PathReport(unittest.TestCase):
         self.assertIsNone(qr.table_time(qr.served_by(path)))
         self.assertEqual(qr.skipped(None), [])
 
+
+
+class ColdForms(unittest.TestCase):
+    """A refined view is checked again in query scope, so a view that
+    outputs a private field fails refined although it runs as written."""
+
+    def a(self):
+        return unittest.mock.Mock(publisher="http://h", environment="e", package="p",
+                                  timeout=5, repeats=3, cold=True)
+
+    def server(self, refuse_source_form):
+        sent = []
+
+        def timed(base, env, pkg, model, text, **kw):
+            sent.append(text)
+            refined = "+ { where: 'cold-" in text
+            on_source = "extend { where: 'cold-" in text
+            if refined or (on_source and refuse_source_form):
+                return {"rows": [], "error": "HTTP 400: 'duration_ms_num' is private (field-not-accessible)",
+                        "executionTimeMs": None, "servedFrom": None, "queryCostBytes": None,
+                        "roundTripMs": None, "path": None}
+            return {"rows": [{"n": 1}], "error": None, "executionTimeMs": 100, "servedFrom": None,
+                    "queryCostBytes": 10, "roundTripMs": 120, "path": {"servedBy": {"kind": "live"}}}
+        return timed, sent
+
+    def test_a_view_that_fails_refined_is_busted_on_its_source(self):
+        timed, sent = self.server(refuse_source_form=False)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=timed):
+            row = qr.time_one({"qid": "q", "query": "run: rides -> by_hour", "modelPath": "m"}, self.a(), None)
+        self.assertIsNone(row["error"])
+        self.assertTrue(row["timing"].startswith("cold: "))
+        self.assertNotEqual(row.get("cold"), False)
+        self.assertTrue(all("rides extend { where: 'cold-" in t for t in sent[-3:]), sent)
+
+    def test_with_no_buster_that_compiles_it_is_timed_as_written_and_said(self):
+        timed, sent = self.server(refuse_source_form=True)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=timed):
+            row = qr.time_one({"qid": "q", "query": "run: rides -> by_hour", "modelPath": "m"}, self.a(), None)
+        self.assertIsNone(row["error"])                      # never counted as an error
+        self.assertIs(row["cold"], False)
+        self.assertIn("is private", row["cold_reason"])
+        self.assertTrue(row["timing"].startswith("not cold"))
+        self.assertEqual(sent[-3:], ["run: rides -> by_hour"] * 3)
+
 if __name__ == "__main__":
     unittest.main()
