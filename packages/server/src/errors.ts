@@ -1416,6 +1416,43 @@ export class UpstreamContractUnreadError extends Error {
 }
 
 /**
+ * A chained build reads a stored upstream whose manifest entry does not prove
+ * it was built on the connection of the source being compiled: the entry
+ * names no `connectionName` while another configured connection may share
+ * that connection's digest (one fingerprint, two BigQuery connections on one
+ * project, ...), so its content address does not say which connection built
+ * it; or it names another connection. The source fails with SourceFailure
+ * code `upstream_connection_unproven`, `retryable: false`: the same manifest
+ * and references fail the same way until the host sets `connectionName` on
+ * every entry and reference, or gives the connections distinct fingerprints.
+ * `unproven` names the upstreams, by content address.
+ */
+export class UpstreamConnectionUnprovenError extends Error {
+   get kind(): "upstream_connection_unproven" {
+      return "upstream_connection_unproven";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_connection_unproven";
+
+   constructor(
+      sourceName: string,
+      upstreams: readonly { name: string; detail: string }[],
+      /** The upstreams' content addresses (`sourceEntityId`). */
+      readonly unproven: readonly string[],
+   ) {
+      super(
+         `Failed to materialize source '${sourceName}': ` +
+            upstreams.map((u) => u.detail).join("; ") +
+            `. A build never reads a stored upstream it cannot prove was built ` +
+            `on its own connection; set connectionName on every manifest entry ` +
+            `and build reference.`,
+      );
+      this.name = "UpstreamConnectionUnprovenError";
+   }
+}
+
+/**
  * The config file exists but cannot be read (malformed JSON, a rejected shape,
  * an unset `${VAR}`). Unlike an absent file, which falls back to the bundled
  * default, this must not degrade to serving nothing while reporting healthy.
@@ -2217,6 +2254,7 @@ interface ErrorByKind {
    schema_incompatible: SchemaIncompatibleError;
    upstream_contract_insufficient: UpstreamContractInsufficientError;
    upstream_contract_unread: UpstreamContractUnreadError;
+   upstream_connection_unproven: UpstreamConnectionUnprovenError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
@@ -2317,6 +2355,7 @@ const ERROR_CLASSES: {
    schema_incompatible: SchemaIncompatibleError,
    upstream_contract_insufficient: UpstreamContractInsufficientError,
    upstream_contract_unread: UpstreamContractUnreadError,
+   upstream_connection_unproven: UpstreamConnectionUnprovenError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
@@ -2961,6 +3000,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    schema_incompatible: UNHANDLED,
    upstream_contract_insufficient: UNHANDLED,
    upstream_contract_unread: UNHANDLED,
+   upstream_connection_unproven: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,
    unknown: UNHANDLED,

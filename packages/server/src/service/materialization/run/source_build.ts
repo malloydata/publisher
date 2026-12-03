@@ -66,6 +66,7 @@ import {
    refuseInlinedUpstreams,
    strictMissSourceId,
    upstreamEntryIsCurrent,
+   refuseUnprovenUpstreams,
    upstreamReuseFromManifest,
    wrongTierDetail,
 } from "./build_upstreams";
@@ -391,6 +392,14 @@ function renderBuildSQL(
    // the walk below finds nothing and the entry carries no
    // `upstreamReuse`: a visible gap, not a wrong answer.
    const { lift, reached, reachedIds } = reach;
+   // An upstream whose entry does not prove it was built on this source's
+   // connection is never read: the build is refused, typed, for the host.
+   refuseUnprovenUpstreams(
+      persistSource.name,
+      reached.persisted,
+      builtEntries,
+      planFacts,
+   );
    // An upstream whose table moved since its build is left out too, so the
    // render inlines it, and a build that reads it is refused
    // (refuseMovedRead).

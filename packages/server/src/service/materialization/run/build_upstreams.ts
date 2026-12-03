@@ -30,7 +30,10 @@ import { type MaterializePlan } from "../domain/table_plans";
 import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
 import type { Connection, PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
-import { ChainedShapeNotCarriedError } from "../../../errors";
+import {
+   ChainedShapeNotCarriedError,
+   UpstreamConnectionUnprovenError,
+} from "../../../errors";
 import { logger } from "../../../logger";
 import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
@@ -106,7 +109,7 @@ export interface ChainedPlanFacts {
     * (connection_digest_peers.ts): an entry that names no connection is never
     * read as an upstream on one ({@link upstreamEntryIsCurrent}).
     */
-   digestSharedConnections?: ReadonlySet<string>;
+   digestSharedConnections?: { has(connectionName: string): boolean };
    /**
     * Whether the host instructed this run (orchestrated), supplying its
     * manifest and references. A host-supplied upstream entry at the wrong tier
@@ -622,6 +625,95 @@ export function currentUpstreamEntries(
 }
 
 /**
+ * Why `entry`, the run's entry for the upstream `name` at `address`, does not
+ * prove it was built on the connection the plan's sources there are on, or
+ * undefined when it does or the plan does not know the address: it names
+ * another connection, or none while another configured connection may share
+ * that connection's digest, or the address is withheld. The cases
+ * {@link upstreamEntryIsCurrent} leaves out for their connection, not tier.
+ */
+export function upstreamConnectionUnproven(
+   name: string,
+   address: string,
+   entry: Pick<ManifestEntry, "connectionName">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
+   >,
+): string | undefined {
+   if (planFacts.withheldKeys?.has(address)) {
+      return (
+         `'${name}' shares its content address with a source on another ` +
+         `connection, so no stored table at it is told apart by connection`
+      );
+   }
+   const connections = planFacts.connectionsByAddress?.[address];
+   if (!connections) return undefined;
+   if (
+      entry.connectionName !== undefined &&
+      !connections.includes(entry.connectionName)
+   ) {
+      return (
+         `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
+         `but its manifest entry was built on '${entry.connectionName}'`
+      );
+   }
+   if (
+      entry.connectionName === undefined &&
+      connections.some((c) => planFacts.digestSharedConnections?.has(c))
+   ) {
+      return (
+         `'${name}''s manifest entry names no connectionName, and another ` +
+         `configured connection may share the digest of ` +
+         `${connections.map((c) => `'${c}'`).join(" or ")}, so its address ` +
+         `does not say which connection built it`
+      );
+   }
+   return undefined;
+}
+
+/**
+ * Refuse a build that reads an upstream whose entry does not prove its
+ * connection ({@link upstreamConnectionUnproven}), with
+ * {@link UpstreamConnectionUnprovenError}: never a recompute, never a read of
+ * another connection's rows.
+ */
+export function refuseUnprovenUpstreams(
+   sourceName: string,
+   reached: readonly { name: string; sourceID: string }[],
+   builtEntries: Readonly<Record<string, ManifestEntry>>,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      | "addressBySourceId"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
+   >,
+): void {
+   const unproven: { name: string; detail: string; address: string }[] = [];
+   for (const { name, sourceID } of reached) {
+      const address = planFacts.addressBySourceId[sourceID];
+      if (address === undefined) continue;
+      const entry = builtEntries[address];
+      if (!entry) continue;
+      const detail = upstreamConnectionUnproven(
+         name,
+         address,
+         entry,
+         planFacts,
+      );
+      if (detail !== undefined) unproven.push({ name, detail, address });
+   }
+   if (unproven.length > 0) {
+      throw new UpstreamConnectionUnprovenError(
+         sourceName,
+         unproven,
+         [...new Set(unproven.map((u) => u.address))].sort(),
+      );
+   }
+}
+
+/**
  * A host-instructed build refused because the host supplied an upstream's
  * entry at the wrong tier for the upstream as declared now. Deterministic:
  * the same instructions fail the same way, so `retryable: false`
@@ -753,7 +845,9 @@ export interface BuildEnvironment {
     * The configured connections that may share a digest with another
     * (connection_digest_peers.ts). Absent in test doubles: none.
     */
-   digestSharedConnections?(): ReadonlySet<string>;
+   digestSharedConnections?(): Promise<{
+      has(connectionName: string): boolean;
+   }>;
    /**
     * The scope managed connection `connectionName`'s storage secret was built
     * with when it attached (`managedScopeOf`), attaching it first; undefined

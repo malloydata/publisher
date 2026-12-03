@@ -136,6 +136,7 @@ import {
    manifestExcludingStorage,
    manifestForCompiler,
    upstreamEntryIsCurrent,
+   refuseUnprovenUpstreams,
    wrongTierDetail,
 } from "./build_upstreams";
 import {
@@ -500,6 +501,11 @@ export class InstructedBuild {
       } = options;
       const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
+      // The connections that may share a digest, read before any build:
+      // every one when they cannot be read (fail closed).
+      const digestPeers = environment.digestSharedConnections
+         ? await environment.digestSharedConnections()
+         : { has: () => true };
       const run: InstructedRun = {
          compiled,
          environment,
@@ -527,8 +533,7 @@ export class InstructedBuild {
             ),
             hostInstructed,
             materializePlans: materializePlansOf(tables),
-            digestSharedConnections:
-               environment.digestSharedConnections?.() ?? new Set(),
+            digestSharedConnections: digestPeers,
          },
          ...this.seedInstructedRun(seedEntries, connections),
          builtThisRun: [],
@@ -2320,6 +2325,16 @@ function rollupBaseUnusable(
    if (!baseEntry?.physicalTableName) {
       return "no table of it is built in this run or carried into it";
    }
+   // A base entry that does not prove its connection is never read.
+   refuseUnprovenUpstreams(
+      sourceName,
+      [{ name: baseName, sourceID: baseAddress }],
+      { [baseAddress]: baseEntry },
+      {
+         ...run.planFacts,
+         addressBySourceId: { [baseAddress]: baseAddress },
+      },
+   );
    if (
       (baseEntry.storageDestinationName ?? undefined) !== destination ||
       !upstreamEntryIsCurrent(baseAddress, baseEntry, run.planFacts)

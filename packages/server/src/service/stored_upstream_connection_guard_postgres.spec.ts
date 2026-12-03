@@ -61,6 +61,12 @@ source: o_alpha is ${ALPHA}.sql("SELECT tenant, 1 AS one FROM orders") -> {
   select: tenant, one
 }
 
+#@ persist name="${ALPHA}.q_built"
+source: q_alpha is o_alpha -> {
+  group_by: tenant
+  aggregate: n is count()
+}
+
 #@ persist name="${ZETA}.d_zeta_built"
 source: d_zeta is s_zeta -> {
   group_by: tenant
@@ -157,6 +163,10 @@ describe.skipIf(!POSTGRES_URL)(
                `CREATE TABLE ${schema}.orders AS SELECT '${schema}'::text AS tenant FROM generate_series(1, ${count})`,
             );
          }
+         // A table of `o_alpha` a host holds, built on alpha.
+         await admin.query(
+            `CREATE TABLE ${ALPHA}.o_ref AS SELECT tenant, 1 AS one FROM ${ALPHA}.orders`,
+         );
          // Alpha's stored table of `s`, as a build on alpha wrote it.
          await admin.query(
             `CREATE TABLE ${ALPHA}.s_built AS SELECT tenant FROM ${ALPHA}.orders`,
@@ -214,11 +224,67 @@ describe.skipIf(!POSTGRES_URL)(
          await freshLoadPool();
       });
 
+      // First, before any run of this package records a table of
+      // `o_alpha` that a later run would carry instead of the reference.
+      for (const named of [false, true])
+         it(`builds alpha's downstream over a host's reference only when it names its connection${named ? " (named)" : " (unnamed: refused, typed)"}`, async () => {
+            await admin.query(`DROP TABLE IF EXISTS ${ALPHA}.q_built`);
+            const sources = Object.values(pkg.getBuildPlan()!.sources);
+            const q = sources.find((s) => s.name === "q_alpha")!;
+            const o = sources.find((s) => s.name === "o_alpha")!;
+            const run = await build({
+               buildInstructions: [
+                  {
+                     sourceEntityId: q.sourceEntityId,
+                     sourceID: q.sourceID,
+                     materializedTableId: "mt-q",
+                     physicalTableName: `${ALPHA}.q_built`,
+                     realization: "COPY",
+                  },
+               ],
+               referenceManifest: [
+                  {
+                     sourceEntityId: o.sourceEntityId,
+                     physicalTableName: `${ALPHA}.o_ref`,
+                     ...(named ? { connectionName: ALPHA } : {}),
+                  },
+               ],
+            });
+            const failures = Object.values(
+               (
+                  run.manifest as {
+                     failures?: Record<
+                        string,
+                        { code?: string; retryable?: boolean; reason: string }
+                     >;
+                  }
+               )?.failures ?? {},
+            );
+            if (named) {
+               expect(run.status).toBe("MANIFEST_FILE_READY");
+               expect(failures).toEqual([]);
+            } else {
+               // Alpha and zeta share a digest, so an unnamed reference
+               // does not prove which connection built its table.
+               expect(run.status).toBe("FAILED");
+               expect(failures.map((f) => [f.code, f.retryable])).toEqual([
+                  ["upstream_connection_unproven", false],
+               ]);
+               expect(failures[0].reason).toContain("connectionName");
+               const exists = await admin.query(
+                  `SELECT to_regclass('${ALPHA}.q_built') AS t`,
+               );
+               expect(exists.rows[0].t).toBeNull();
+            }
+         });
+
       it("leaves the shared sources and the zeta downstream out of the plan, each with its reason", () => {
          const plan = pkg.getBuildPlan()!;
-         expect(Object.values(plan.sources).map((s) => s.name)).toEqual([
-            "o_alpha",
-         ]);
+         expect(
+            Object.values(plan.sources)
+               .map((s) => s.name)
+               .sort(),
+         ).toEqual(["o_alpha", "q_alpha"]);
          expect(
             (plan.omittedSources ?? []).map((o) => [
                o.sourceID.split("@")[0],
