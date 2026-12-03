@@ -8,6 +8,8 @@
 //
 //   node scripts/release/preview.mjs update --plan <plan.json> --notes <notes.md> --creator <login>
 //   node scripts/release/preview.mjs held      prints held=true or held=false
+//   node scripts/release/preview.mjs hold --reason <text>
+//        adds the hold-release label, with a comment saying why
 //
 // It is an issue rather than a PR because nothing about it merges: a release is
 // a tag on a commit already on main. The workflow's GITHUB_TOKEN writes it.
@@ -116,6 +118,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const issue = await findIssue();
     const held = Boolean(issue?.labels.some((label) => label.name === HOLD));
     console.log(`held=${held}`);
+  } else if (command === "hold") {
+    const issue = await findIssue();
+    if (!issue) {
+      console.error("preview: there is no Next release issue to hold");
+      process.exit(1);
+    }
+    await request("POST", `/repos/${repo()}/issues/${issue.number}/labels`, {
+      labels: [HOLD],
+    });
+    await request("POST", `/repos/${repo()}/issues/${issue.number}/comments`, {
+      body: `${option("reason")} Remove the \`${HOLD}\` label to let the next run release.`,
+    });
+    console.log(`#${issue.number} carries ${HOLD}`);
   } else if (command === "update") {
     const plan = JSON.parse(readFileSync(option("plan"), "utf8"));
     const publisher = LINES.find((line) => line.id === "publisher");

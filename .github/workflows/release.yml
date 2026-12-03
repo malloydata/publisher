@@ -29,7 +29,8 @@
 # anything new is released.
 #
 # Publishing to npm is trusted publishing (OIDC) from this file, so every
-# package's npm trusted publisher names release.yml. The release App's key and
+# package's npm trusted publisher names release.yml, with dist-tags allowed for
+# the set-latest task. The release App's key and
 # the Docker Hub token are secrets of the `release` environment. The CI evidence
 # App's key, the only identity whose marks count, is the `ci-evidence`
 # environment's, and the jobs that post marks hold nothing else. Both
@@ -51,11 +52,13 @@ on:
         type: choice
         # release: release now, from the marks already there, as a scheduled
         # run does. To gate a commit now, run release-gates.yml. abandon: give
-        # up on the tagged, unfinished release `tag` names.
-        options: [release, docker-canary, abandon]
+        # up on the tagged, unfinished release `tag` names. set-latest: point
+        # the latest names at the finished release `tag` names, after a bad
+        # release (set-latest.mjs).
+        options: [release, docker-canary, abandon, set-latest]
         default: release
       tag:
-        description: "abandon only: the release tag to give up on, such as v0.19.5"
+        description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
         type: string
         required: false
 
@@ -75,7 +78,7 @@ permissions: {}
 concurrency:
   group: >-
     ${{ (github.event.schedule == '0 7 * * *'
-      || (github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'abandon')))
+      || (github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'abandon' || inputs.task == 'set-latest')))
       && 'release-chain' || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -921,6 +924,163 @@ jobs:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ inputs.tag }}
         run: node scripts/release/draft.mjs abandon --tag "$TAG" --creator "$EVIDENCE_BOT"
+
+  # Points the latest names at a finished release, after a bad one
+  # (RELEASING.md, "A release is bad"). The plan refuses while a release is
+  # unfinished. Each destination is a job of its own, holding only its own
+  # credential, and none waits on another: a refused Docker tag still moves
+  # npm. Every step sets a name to what it should be, so a re-run is safe.
+  set-latest-plan:
+    name: Set latest (plan)
+    needs: route
+    if: needs.route.outputs.task == 'set-latest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      npm: ${{ steps.plan.outputs.npm }}
+      older: ${{ steps.plan.outputs.older }}
+      docker_version: ${{ steps.plan.outputs.docker_version }}
+      docker_tags: ${{ steps.plan.outputs.docker_tags }}
+      docker_digest: ${{ steps.plan.outputs.docker_digest }}
+      github: ${{ steps.plan.outputs.github }}
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/release/set-latest.mjs plan --tag "$TAG" --creator "$EVIDENCE_BOT"
+
+  set-latest-npm:
+    name: Set latest (npm)
+    needs: set-latest-plan
+    if: needs.set-latest-plan.outputs.npm != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    # `npm dist-tag` through trusted publishing (OIDC): each package's trusted
+    # publisher for this file allows dist-tags.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # Trusted publishing authenticates `npm dist-tag` from npm 11.21.0.
+      - run: npm install -g npm@11.21.3
+      - env:
+          SPECS: ${{ needs.set-latest-plan.outputs.npm }}
+        run: |
+          set -euo pipefail
+          for spec in $SPECS; do
+            npm dist-tag add "$spec" latest
+            name="${spec%@*}"
+            got="$(npm view "$name" dist-tags.latest)"
+            if [ "$got" != "${spec##*@}" ]; then
+              echo "::error title=Set latest::$name's latest reads $got, not ${spec##*@}"
+              exit 1
+            fi
+            echo "$name latest -> $got"
+          done
+
+  set-latest-docker:
+    name: Set latest (Docker)
+    needs: set-latest-plan
+    if: needs.set-latest-plan.outputs.docker_version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+      # The release's record names its image; a release from before the record
+      # is named by its version tag. Either way the signature is verified
+      # before a floating tag names it.
+      - env:
+          VERSION: ${{ needs.set-latest-plan.outputs.docker_version }}
+          TAGS: ${{ needs.set-latest-plan.outputs.docker_tags }}
+          DIGEST: ${{ needs.set-latest-plan.outputs.docker_digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DIGEST" ]; then
+            DIGEST="$(docker buildx imagetools inspect "${DOCKER_IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
+          fi
+          scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
+          read -ra tags <<<"$TAGS"
+          scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" "${tags[@]}"
+
+  set-latest-github:
+    name: Set latest (GitHub)
+    needs: set-latest-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Release App token
+        id: app
+        if: needs.set-latest-plan.outputs.github != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: GitHub's latest release
+        if: needs.set-latest-plan.outputs.github != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.set-latest-plan.outputs.github }}
+        run: node scripts/release/set-latest.mjs github --tag "$TAG"
+      # Moving back leaves the bad change on main, and the next release would
+      # ship it again, so releases hold until someone removes the label.
+      - name: Hold releases
+        if: needs.set-latest-plan.outputs.older == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          node scripts/release/preview.mjs hold \
+            --reason "Latest was set back to $TAG, so releases are held: the next one would ship the same change again. Merge the fix first."
 
   docker-canary-plan:
     name: Canary image plan

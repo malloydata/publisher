@@ -108,8 +108,11 @@ a failure.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
   `main`; the gate run the fix's push starts marks it. To gate a commit now, run `release-gates.yml`
   by hand.
-- npm's trusted publishing cannot move a dist-tag. Moving `latest` back after a bad release is a
-  person with npm rights acting by hand; otherwise fix forward.
+- A bad release: run the `Release` workflow with task `set-latest` and the last good release's tag
+  (`v0.19.3`, or `@malloy-publisher/skills@<version>`). It moves npm `latest`, the scaffolder pinning
+  that server, the image's `latest` and `0.N`, and GitHub's latest release, and holds releases when
+  it moves them back. Merge the fix, then remove `hold-release`. It refuses while a release is
+  unfinished.
 - Never delete a published GitHub Release or a release tag: a tag claims its version for good, and
   the release is the record of what shipped.
 
