@@ -150,7 +150,7 @@ It takes a query slot (503 when none is free).
   | Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |
   | MySQL | `multipleStatements: false` | prepared-statement metadata |
   | Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |
-  | SQL Server | Publisher's T-SQL statement check (one statement, a SELECT), before anything is sent | `sp_describe_first_result_set`, which executes nothing |
+  | SQL Server | `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs. The route accepts only a batch whose first result set it describes, and refuses one the procedure reports an error for. | `sp_describe_first_result_set` |
   | BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |
   | Trino | `PREPARE` | `DESCRIBE OUTPUT` |
   | Databricks | one statement per request | `DESCRIBE QUERY` |
@@ -160,7 +160,7 @@ It takes a query slot (503 when none is free).
   enforces the single statement and describes the query without executing it: Postgres by
   extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false`
   and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's
-  describe-only mode; SQL Server by Publisher's T-SQL statement check (exactly one statement, a SELECT) before anything is sent, then `sp_describe_first_result_set`, which executes nothing; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
+  describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
   statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a
   read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped
   in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the
@@ -702,8 +702,8 @@ item is owed by the PR or step named.
   VIEW`): a projected table column's from the RowDescription's table OID and attribute number into
   `pg_attribute.attcollation`, and a computed text column's as `unknown`, so it takes the "could not
   determine" form until the author declares `compare="exact"`; the per-dialect statement and
-  describe mechanisms above (BigQuery's `statementType` check, SQL Server's statement check before
-  `sp_describe_first_result_set`, DuckDB's `prepare()`). `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
+  describe mechanisms above (BigQuery's `statementType` check, SQL Server's `sp_describe_first_result_set`, which executes
+  nothing, DuckDB's `prepare()`). `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
   edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan's
   `exactCompare` for `bytewise`, the `extract-numeric-unconstrained` note that varies with its
   cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;
