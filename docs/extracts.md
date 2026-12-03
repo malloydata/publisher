@@ -112,6 +112,57 @@ of it, reads a given (`$NAME`) or passes through a gated source (`#(access_filte
 fix edit, so a host rejects the publish. Readers' own gates still apply when they read the
 extract.
 
+## Rewritten `storage=` declarations
+
+`storage=` on a source, a view or a named query (`#(materialize) storage=`, `#@ persist storage=`)
+is retired. At load each one is rewritten into a generated extract and a target re-rooted on its
+copy, so it is never answered live. The rewrite is never written to disk; a dry run shows it.
+
+- **The target.** `into=` names the managed DuckLake connection over the `storage=` destination's
+  catalog, and the name is `<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf when one
+  is declared; two that collide fail the load. The plan entry carries `extract.generatedFrom`
+  (`modelPath`, `annotation`, and the declaration's target form): its extract query exists in no
+  file, and the build runs it from Publisher's compiled model.
+- **What it infers, each named in the `storage-rewritten` warning.** `compare="exact"` on every
+  column that compares case-insensitively at the origin, or whose comparison cannot be read; the
+  connection's default project on a BigQuery table that names none (refused when the connection
+  names none); and a cast on an unconstrained numeric, at the widest scale read. A hand-written
+  `#(extract)` infers none of these: it still requires the declaration.
+- **The warning,** one per rewritten declaration, a package load warning in the notice's line form
+  (code `storage-rewritten`, severity `warn`): `<file>:<line>: [storage-rewritten] <source>'s
+  storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`,
+  followed, each part only when it applies, by the columns given `compare="exact"`, the ordering
+  that changed, and what was not applied (`freshness.fallback`, `#@ -persist` on a reader).
+- **Failure scope.** A declaration the rewrite cannot convert **fails the whole package's load**,
+  one `<file>:<line>: [<code>] <message>` line per declaration, each naming a fix that edits the
+  source (a generated extract has no text of its own to edit). That covers a gate or a given the
+  extract would read, an unmappable column, a definition that cannot be carried, a stored table that
+  is not an extract over it, a rollup over it, a chained upstream in another package, a MotherDuck
+  origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
+  refusals still refuse that extract alone. So a generated extract is never refused alone, and a
+  host's empty-`fix` rejection never applies to it.
+- **Origin state, with a generation bound.** Two of those findings can come from the origin's
+  state rather than the author's text: a column retyped at the origin to a type with no exact stored
+  type, and a gate column recollated so that it compares case-insensitively. When the declaration's
+  address already has a bound generation, such a finding, like an origin that cannot be reached at
+  load, does not fail the load: the extract stays `bound` and keeps serving that generation, with a
+  package warning naming the finding, and the next build fails without changing what serves. With
+  no bound generation it fails the load. Findings from the text alone always fail the load.
+- **Rollups.** A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base fails the load
+  (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base). A
+  `#(rollup) storage=` or `#@ preaggregate storage=` over a base that is not rewritten drops
+  `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
+- **Stored readers.** A stored table that is not an extract over a rewritten source fails the load
+  (`extract-reader-stored`). A chained `storage=` source is rewritten into an extract built from its
+  upstream's copy, so it is not a stored reader.
+- **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
+  and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy.
+- **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite
+  each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There
+  is no pre-build. A host builds each first generation once it plans the new release; a standalone
+  server's first run builds them. A standalone configuration with only a storage destination must
+  add a managed DuckLake connection over its catalog before it upgrades.
+
 ## The table's name
 
 Each extract's content address is `<target>__x<hash>`, and each build of it writes a new
@@ -176,6 +227,7 @@ query-shaped source.
 | `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
 | `queryName`, or `sourceName` and `viewName`, or `sourceName` | one form, required | the target: a named query, a view of a source, or a query-shaped source |
 | `modelPath` | required | the target's file |
+| `generatedFrom` | exactly for a generated extract | the retired `storage=` declaration it was generated from: `modelPath`, `annotation` (`materialize` or `persist`), and its target form |
 | `exactCompare` | | the output columns declared `#(column) compare="exact"`; empty when none |
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
@@ -325,7 +377,7 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
 | `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`; and a `.sql()` or `.virtual()` in an extract's reads, `<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead`. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix) names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
-| `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection) |
+| `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one` |
 | `extract-reader-stored` (phase 4) | declaration | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source` |
 
 **Refusals refuse that extract alone.** Its readers fail `EXTRACT_REFUSED` and the rest of the
@@ -454,6 +506,11 @@ This contract is chosen here, and the phase PRs match it:
 - runs (release step 6): a call of a named query or a view, and every query on a query-shaped
   source, answered from the copy; `EXTRACT_REFINEMENT_REFUSED` with its `where:` rule;
   `extract-refinement-filters-output`; `servedBy.kind: extract` for a call.
+- the rewrite (release step 8): generated extracts (compile, derive, bind, then compile against
+  the binding, in every `compile_model` scope and what-if too); `generatedFrom`; the inferred
+  `compare="exact"`, BigQuery project and numeric cast; the `storage-rewritten` warning; the failure
+  scope and the origin-state rule with a generation bound; rollups and stored readers over a
+  rewritten base; the second `extract-destination-unconfigured` message.
 - phase 1 (#2197): scanning views and query-shaped sources as targets; `extract-not-query` for a
   table-shaped source; `extract-refined` for model-level refinements and nests that do not hold
   against the copy; chained reads of the package's own extracts; no `extract-query-referenced`.

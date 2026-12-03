@@ -129,6 +129,7 @@ describe("the extracts contract", () => {
                "address",
                ...TARGET_FORM,
                "modelPath",
+               "generatedFrom",
                "exactCompare",
             ]),
          );
@@ -841,6 +842,47 @@ describe("the extracts contract", () => {
          expect(flat(schemas.ExtractPlan.description)).toContain(
             "an extract copies an explicit column list, so nothing is copied by accident",
          );
+      }
+   });
+
+   it("a retired storage= declaration is rewritten into a generated extract", () => {
+      for (const schemas of [v0, v1]) {
+         const gen = schemas.ExtractPlan.properties?.generatedFrom;
+         expect(gen?.type).toBe("object");
+         expect(sorted(gen?.required ?? [])).toEqual(
+            sorted(["modelPath", "annotation"]),
+         );
+         expect(gen?.properties?.annotation?.enum).toEqual([
+            "materialize",
+            "persist",
+         ]);
+         expect(keys(gen ?? {})).toEqual(
+            sorted(["modelPath", "annotation", ...TARGET_FORM]),
+         );
+         expect(schemas.ExtractPlan.required ?? []).not.toContain(
+            "generatedFrom",
+         );
+         expect(flat(gen?.description)).toContain(
+            "a host's empty-`fix` rejection never applies to it",
+         );
+      }
+      const d = flat(docs);
+      for (const phrase of [
+         "## Rewritten `storage=` declarations",
+         "`<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf",
+         '`compare="exact"` on every column that compares case-insensitively at the origin, or whose comparison cannot be read',
+         "the connection's default project on a BigQuery table that names none (refused when the connection names none)",
+         "a cast on an unconstrained numeric, at the widest scale read",
+         '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
+         "A declaration the rewrite cannot convert **fails the whole package's load**",
+         "A hand-written `#(extract)`'s refusals still refuse that extract alone",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
+         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base fails the load (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
+         "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
+         "`<dest> has no managed DuckLake connection over its catalog: add one`",
+      ]) {
+         expect(d).toContain(phrase);
       }
    });
 

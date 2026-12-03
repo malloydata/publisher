@@ -14971,7 +14971,10 @@ components:
         either. `#(extract)` annotates only a query-shaped target, never a
         table-shaped source: an extract copies an explicit column list, so
         nothing is copied by accident. Running the target answers from its
-        stored copy, never live. The query
+        stored copy, never live. A `storage=` declaration (`#(materialize)
+        storage=`, `#@ persist storage=`) is retired: at load it is rewritten
+        into a generated extract, which carries `generatedFrom`, and its
+        target is re-rooted on the copy. The query
         must be caller-independent, as a stored table's build is: one that
         reads a given, or passes through a gated source at any depth, is
         refused (`extract-caller-dependent`).
@@ -15029,6 +15032,35 @@ components:
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
+        generatedFrom:
+          type: object
+          description: >-
+            Present exactly when the extract was generated at load from a
+            retired `storage=` declaration rather than written as
+            `#(extract)`: the declaration it was generated from. Its extract
+            query exists in no file; the build runs it from Publisher's
+            compiled model. A generated extract that cannot be derived fails
+            the package's load instead of being refused alone, so it is never
+            a `refusedSources` entry, and a host's empty-`fix` rejection never
+            applies to it.
+          required: [modelPath, annotation]
+          properties:
+            modelPath:
+              type: string
+              description: Version-relative path of the file that declares it.
+            annotation:
+              type: string
+              enum: [materialize, persist]
+              description: The retired declaration, `#(materialize) storage=` or `#@ persist storage=`.
+            queryName:
+              type: string
+              description: The declaration's target, when it is a named query.
+            sourceName:
+              type: string
+              description: The declaration's source, alone or with `viewName`.
+            viewName:
+              type: string
+              description: The declaration's view, when it is a view of `sourceName`.
         exactCompare:
           type: array
           description: >-
