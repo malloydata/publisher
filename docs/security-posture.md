@@ -423,7 +423,9 @@ same origin as the REST API. The consequences follow from that and are all inten
   outside it is never opened, not even for its `<title>`.
 - Every `.html` or `.htm` page the static route serves to a document or frame (`Sec-Fetch-Dest` of
   `document`, `iframe` or `frame`, or none) carries a `publisher-context` JSON block spliced in (its environment,
-  package, version, API base and the hosts that may embed it). The block is ASCII-only, so no
+  package, version, API base and the hosts that may embed it), except a page over 2 MiB or in UTF-16,
+  which is sent unchanged: its runtime then reads any `publisher-context` the file itself holds,
+  `hostOrigins` and `apiBase` the server never set among it. The block is ASCII-only, so no
   name in it can close the element or change meaning with the page's charset, and the splice
   works on bytes, so the file is never decoded. It is built from the request's route
   parameters (the environment and package its path names, which the route has already checked),
