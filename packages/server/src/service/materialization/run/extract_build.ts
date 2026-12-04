@@ -69,11 +69,37 @@ import {
    taggedSnapshots,
 } from "../domain/extract_snapshots";
 import {
+   deltaPredicate,
    deltaSql,
    markSql,
    watermarkType as watermarkTypeOf,
+   type DeltaBound,
 } from "../domain/extract_watermark";
-import { watermarkLiteralSql as watermarkLiteral } from "./warehouse_sql";
+import {
+   bytewiseWatermarkSql,
+   nonFiniteWatermarkSql,
+   watermarkLiteralSql as watermarkLiteral,
+} from "./warehouse_sql";
+
+/**
+ * How a delta's bound reads a watermark `column` (quoted) of watermark type
+ * `type` in `dialect`: its non-finite values in every delta, a string
+ * compared bytewise (refused at load where it cannot be).
+ */
+function boundOf(type: string, column: string, dialect: string): DeltaBound {
+   const nonFinite = nonFiniteWatermarkSql(type, column, dialect);
+   const compared =
+      type === "string" ? bytewiseWatermarkSql(column, dialect) : undefined;
+   if (type === "string" && compared === undefined) {
+      throw new ExtractBuildRefusedError(
+         `a string watermark cannot be compared bytewise on dialect '${dialect}'`,
+      );
+   }
+   return {
+      ...(nonFinite ? { nonFinite } : {}),
+      ...(compared && compared !== column ? { compared } : {}),
+   };
+}
 import {
    destinationSchemaOf,
    storageTablePath,
@@ -908,13 +934,15 @@ async function commitDelta(
          mark?.mark === null || mark?.mark === undefined
             ? undefined
             : String(mark.mark);
+      const originColumn = quoteIdentifier(incremental.watermark, dialect);
       const select = await readDelta(
          deltaSql(
             read.sql,
-            quoteIdentifier(incremental.watermark, dialect),
+            originColumn,
             text === undefined
                ? undefined
                : watermarkLiteral(watermarkType, text, dialect, originType),
+            boundOf(watermarkType, originColumn, dialect),
          ),
       );
       const staged = quoteIdentifier(
@@ -945,7 +973,11 @@ async function commitDelta(
             // The range it read is replaced whole, NULL watermarks
             // included: a row gone at the origin goes from the copy too.
             await session.runSQL(
-               `DELETE FROM ${target} WHERE ${watermark} IS NULL OR ${watermark} >= ${watermarkLiteral(watermarkType, text, STORAGE_DIALECT)}`,
+               `DELETE FROM ${target} WHERE ${deltaPredicate(
+                  watermark,
+                  watermarkLiteral(watermarkType, text, STORAGE_DIALECT),
+                  boundOf(watermarkType, watermark, STORAGE_DIALECT),
+               )}`,
             );
          }
          const without =

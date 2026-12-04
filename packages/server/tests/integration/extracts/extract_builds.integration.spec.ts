@@ -583,6 +583,60 @@ describe.skipIf(!url)("extract builds", () => {
       });
    }
 
+   it("bounds a delta by finite watermarks only, and carries NaN and infinite rows in every delta", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.nonfinite (id bigint primary key, wm double precision, ts timestamp)",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nonfinite VALUES (1, 1.0, '2026-01-01'), (2, 2.0, '2026-01-02'), (3, 'NaN', 'infinity'), (4, 'Infinity', '-infinity'), (5, '-Infinity', '2026-01-03')",
+      );
+      const sql = (name: string) =>
+         `SELECT base."id" AS "id", base."wm" AS "wm", base."ts" AS "ts" FROM "public"."${name}" AS base`;
+      const columns = [
+         { name: "id", type: "number" },
+         { name: "wm", type: "number" },
+         { name: "ts", type: "timestamp" },
+      ];
+      for (const watermark of ["wm", "ts"]) {
+         const p = planned(`nonfinite_${watermark}`, {
+            sql: sql("nonfinite"),
+            columns,
+            incremental: { watermark },
+         });
+         const g1 = (await build(p, 1)).entry;
+         const g2 = await build(p, 2, g1);
+         expect(g2.failure).toBeUndefined();
+         // Every row once: the non-finite rows were deleted and read again.
+         expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3, 4, 5]);
+      }
+   });
+
+   it("bounds a string watermark bytewise at the origin, as the copy deletes it ('B' and 'b' on PG16)", async () => {
+      await origin.runSQL(
+         'CREATE TABLE public.collated (id bigint primary key, code text COLLATE "en-US-x-icu")',
+      );
+      await origin.runSQL(
+         "INSERT INTO public.collated VALUES (1, 'B'), (2, 'a')",
+      );
+      const p = planned("collated", {
+         sql: `SELECT base."id" AS "id", base."code" AS "code" FROM "public"."collated" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "code", type: "string" },
+         ],
+         exactCompare: ["code"],
+         incremental: { watermark: "code" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      // Under the column's collation 'B' sorts after 'a'; bytewise it sorts
+      // before. The copy's mark is 'a', so a collated bound would read 'B'
+      // again without the copy deleting it.
+      await origin.runSQL("INSERT INTO public.collated VALUES (3, 'b')");
+      const g2 = await build(p, 2, g1);
+      expect(g2.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
+   });
+
    it("commits both of two concurrent incremental builds of different extracts in one destination", async () => {
       const incremental = { watermark: "updated_at" };
       const pa = planned("pair_a", { incremental });

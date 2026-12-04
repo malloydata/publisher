@@ -175,14 +175,20 @@ interface ExtractRefusal {
  */
 function plannedIncremental(
    inc: NonNullable<ExtractDeclaration["incrementalBuild"]>,
+   columns: PlannedExtract["columns"],
 ): NonNullable<PlannedExtract["incremental"]> {
    const seconds =
       inc.lookback !== undefined
          ? freshnessWindowSeconds(inc.lookback)
          : undefined;
+   // Each key as the column is really named, by the load check's rule
+   // (case-blind): the build quotes it.
+   const real = (name: string) =>
+      columns.find((c) => c.name.toLowerCase() === name.toLowerCase())?.name ??
+      name;
    return {
-      watermark: inc.watermark,
-      ...(inc.mergeKey !== undefined ? { mergeKey: inc.mergeKey } : {}),
+      watermark: real(inc.watermark),
+      ...(inc.mergeKey !== undefined ? { mergeKey: real(inc.mergeKey) } : {}),
       ...(seconds !== undefined ? { lookbackSeconds: seconds } : {}),
       ...(inc.lookback !== undefined && seconds === undefined
          ? { lookbackNumber: inc.lookback }
@@ -266,7 +272,7 @@ export function incrementalRefusal(
       const stringFix = watermark.type === "string" && !exact;
       return {
          code: "extract-watermark-unsupported",
-         message: `${q}'s watermark="${inc.watermark}" is ${watermark.type} on ${originConnection}, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`,
+         message: `${q}'s watermark="${inc.watermark}" is ${watermark.originType ?? watermark.type} on ${originConnection}, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`,
          why,
          fix: stringFix
             ? [
@@ -308,6 +314,18 @@ export function incrementalRefusal(
       return {
          code: "extract-watermark-unsupported",
          message: `${q}'s watermark="${inc.watermark}" is a timestamp without a time zone on ${originConnection}, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      kind === "string" &&
+      originDialect !== undefined &&
+      !capabilitiesOf(originDialect).bytewiseStringCompare
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a string on ${originConnection}, whose comparison Publisher cannot make bytewise, so its bound would not select the rows its bytewise copy replaces`,
          why,
          fix: [],
       };
@@ -2680,7 +2698,12 @@ export class ExtractBinder {
                ]),
             ),
             ...(d.incrementalBuild
-               ? { incremental: plannedIncremental(d.incrementalBuild) }
+               ? {
+                    incremental: plannedIncremental(
+                       d.incrementalBuild,
+                       fieldColumns(compiled?.fields ?? []),
+                    ),
+                 }
                : {}),
             ...(window !== undefined
                ? {

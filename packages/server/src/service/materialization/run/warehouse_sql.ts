@@ -2362,6 +2362,87 @@ export function watermarkLiteralSql(
    }
 }
 
+/**
+ * The predicate, in `dialect`, for a watermark `column` (quoted) of Malloy
+ * type `type` that no mark bounds: NaN or ±Infinity, a number's or a
+ * date's or timestamp's. Such a row is in every delta, as a NULL is.
+ * Undefined where the type holds no such value in the dialect.
+ */
+export function nonFiniteWatermarkSql(
+   type: string,
+   column: string,
+   dialect: string,
+): string | undefined {
+   const numeric = type === "number";
+   const temporal =
+      type === "date" || type === "timestamp" || type === "timestamptz";
+   if (!numeric && !temporal) return undefined;
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "duckdb":
+         return numeric
+            ? `NOT isfinite(${column}::DOUBLE)`
+            : `NOT isfinite(${column})`;
+      case "postgres":
+         // numeric and float8 both spell NaN and ±Infinity so (numeric's
+         // infinities since 14); isfinite() reads only dates and timestamps.
+         return numeric
+            ? `${column}::text IN ('NaN', 'Infinity', '-Infinity')`
+            : `NOT isfinite(${column})`;
+      case "standardsql":
+         // A NUMERIC holds no such value; a FLOAT64 may. Dates and
+         // timestamps are always finite.
+         return numeric
+            ? `(IS_NAN(CAST(${column} AS FLOAT64)) OR IS_INF(CAST(${column} AS FLOAT64)))`
+            : undefined;
+      case "snowflake":
+         return numeric
+            ? `${column}::FLOAT IN ('NaN'::FLOAT, 'inf'::FLOAT, '-inf'::FLOAT)`
+            : undefined;
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return undefined;
+      default:
+         unregistered(knownDialect);
+         return undefined;
+   }
+}
+
+/**
+ * A string watermark `column` (quoted) as `dialect` compares it bytewise,
+ * whatever its collation: the copy compares bytewise, so the origin's delta
+ * must bound the same rows. Undefined where a comparison cannot be forced
+ * bytewise, where a string watermark is refused at load
+ * (domain/dialect.ts, `bytewiseStringCompare`).
+ */
+export function bytewiseWatermarkSql(
+   column: string,
+   dialect: string,
+): string | undefined {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "duckdb":
+         return column;
+      case "postgres":
+         return `${column} COLLATE "C"`;
+      case "standardsql":
+      case "snowflake":
+         return `COLLATE(${column}, '')`;
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return undefined;
+      default:
+         unregistered(knownDialect);
+         return undefined;
+   }
+}
+
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */
 function timestampLiteral(
    text: string,

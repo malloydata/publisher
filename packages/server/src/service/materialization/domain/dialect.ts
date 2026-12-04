@@ -161,6 +161,15 @@ export interface Capabilities {
     */
    naiveWatermarkExact: boolean;
    /**
+    * A string comparison can be forced bytewise at an origin of this
+    * dialect, whatever the column's collation (Postgres `COLLATE "C"`,
+    * BigQuery's and Snowflake's `COLLATE(col, '')`, DuckDB's default), so an
+    * incremental extract's string watermark bounds the rows its bytewise copy
+    * deletes. Elsewhere such an extract is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   bytewiseStringCompare: boolean;
+   /**
     * The longest leaf a table Publisher names itself may have
     * (`domain/table_name.ts`): its identifier limit less the 13 characters a
     * build appends for its staging and aside copies, capped at 120 for
@@ -278,6 +287,7 @@ const NONE: Capabilities = Object.freeze({
    decodedTablePath: false,
    utcSessions: false,
    naiveWatermarkExact: false,
+   bytewiseStringCompare: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
@@ -306,6 +316,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       decodedTablePath: true,
       utcSessions: true,
       naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       leafBudget: 120,
       stringCollation: "instance",
       describesWithoutRunning: true,
@@ -316,6 +327,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       containerCatalog: "pg_namespace",
       naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       stringCollation: "column",
       describesWithoutRunning: true,
       passthroughNumericAsDouble: true,
@@ -355,6 +367,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       decodedTablePath: true,
       naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
@@ -380,6 +393,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       containerCatalog: "schemata",
       naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       decodedTablePath: true,
       catalogHidesTables: true,
       incrementalSourceRange: true,

@@ -104,21 +104,23 @@ export function markSql(
    let expr: string;
    switch (type) {
       case "date":
-         expr = `strftime(max(${c}) - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
+         expr = `strftime(max(${c}) FILTER (WHERE isfinite(${c})) - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
          break;
       case "timestamp":
-         expr = `strftime(max(${c}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(max(${c}) FILTER (WHERE isfinite(${c})) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "timestamptz":
-         expr = `strftime(timezone('UTC', max(${c})) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(timezone('UTC', max(${c}) FILTER (WHERE isfinite(${c}))) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
-      case "number":
+      case "number": {
+         const finiteMax = `max(${c}) FILTER (WHERE isfinite(${c}::DOUBLE))`;
          expr =
             lookback.number !== undefined &&
             NUMERIC_LOOKBACK.test(lookback.number)
-               ? `(max(${c}) - ${lookback.number})::VARCHAR`
-               : `max(${c})::VARCHAR`;
+               ? `(${finiteMax} - ${lookback.number})::VARCHAR`
+               : `${finiteMax}::VARCHAR`;
          break;
+      }
       default:
          expr = `max(${c})::VARCHAR`;
    }
@@ -134,7 +136,29 @@ export function deltaSql(
    selectSQL: string,
    quotedColumn: string,
    literal: string | undefined,
+   bound: DeltaBound = {},
 ): string {
    if (literal === undefined) return selectSQL;
-   return `SELECT * FROM (${selectSQL}) AS __d WHERE ${quotedColumn} IS NULL OR ${quotedColumn} >= ${literal}`;
+   return `SELECT * FROM (${selectSQL}) AS __d WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+}
+
+/** How a delta's bound reads its column, in the dialect it runs in. */
+export interface DeltaBound {
+   /** The predicate for a non-finite watermark (NaN, ±Infinity), which is in every delta as a NULL is. */
+   nonFinite?: string;
+   /** The column as compared with the mark, when not as is: a string's bytewise form. */
+   compared?: string;
+}
+
+/**
+ * The rows a delta holds, and a range replace deletes: at or past
+ * `literal`, and every one whose watermark is NULL or (with `nonFinite`)
+ * NaN or infinite, which no mark bounds.
+ */
+export function deltaPredicate(
+   quotedColumn: string,
+   literal: string,
+   bound: DeltaBound = {},
+): string {
+   return `${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${bound.compared ?? quotedColumn} >= ${literal}`;
 }

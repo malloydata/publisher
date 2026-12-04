@@ -4,12 +4,17 @@
 import { describe, expect, it } from "bun:test";
 import { freshnessWindowSeconds } from "./freshness";
 import {
+   deltaPredicate,
    deltaSql,
    markSql,
    watermarkLookback,
    watermarkType,
 } from "./extract_watermark";
-import { watermarkLiteralSql as watermarkLiteral } from "../run/warehouse_sql";
+import {
+   bytewiseWatermarkSql,
+   nonFiniteWatermarkSql,
+   watermarkLiteralSql as watermarkLiteral,
+} from "../run/warehouse_sql";
 import { capabilitiesOf } from "./dialect";
 
 const naiveTimestampExact = (d: string) =>
@@ -52,7 +57,7 @@ describe("watermark types and lookback", () => {
 describe("the mark and the delta", () => {
    it("subtracts a numeric lookback in the column's units, as text", () => {
       expect(markSql("t", 7, "id", "number", { number: "100" })).toBe(
-         'SELECT (max("id") - 100)::VARCHAR AS mark FROM t AT (VERSION => 7)',
+         `SELECT (max("id") FILTER (WHERE isfinite("id"::DOUBLE)) - 100)::VARCHAR AS mark FROM t AT (VERSION => 7)`,
       );
       expect(markSql("t", 7, "ts", "timestamptz", { seconds: 60 })).toContain(
          "INTERVAL (60) SECOND",
@@ -100,5 +105,42 @@ describe("the mark and the delta", () => {
          'SELECT * FROM (SELECT 1) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
       );
       expect(deltaSql("SELECT 1", '"wm"', undefined)).toBe("SELECT 1");
+   });
+
+   it("marks over finite values only, and keeps every non-finite watermark in the delta", () => {
+      expect(markSql("t", 7, "ts", "timestamp", {})).toContain(
+         'max("ts") FILTER (WHERE isfinite("ts"))',
+      );
+      expect(nonFiniteWatermarkSql("number", '"wm"', "postgres")).toBe(
+         `"wm"::text IN ('NaN', 'Infinity', '-Infinity')`,
+      );
+      expect(nonFiniteWatermarkSql("timestamp", '"ts"', "postgres")).toBe(
+         'NOT isfinite("ts")',
+      );
+      expect(nonFiniteWatermarkSql("number", '"wm"', "duckdb")).toBe(
+         'NOT isfinite("wm"::DOUBLE)',
+      );
+      expect(nonFiniteWatermarkSql("timestamp", "`ts`", "standardsql")).toBe(
+         undefined,
+      );
+      expect(nonFiniteWatermarkSql("string", '"s"', "postgres")).toBe(
+         undefined,
+      );
+      expect(
+         deltaPredicate('"wm"', "5", { nonFinite: 'NOT isfinite("wm")' }),
+      ).toBe('"wm" IS NULL OR NOT isfinite("wm") OR "wm" >= 5');
+   });
+
+   it("compares a string watermark bytewise at the origin", () => {
+      expect(bytewiseWatermarkSql('"c"', "postgres")).toBe('"c" COLLATE "C"');
+      expect(bytewiseWatermarkSql('"C"', "snowflake")).toBe(`COLLATE("C", '')`);
+      expect(bytewiseWatermarkSql("`c`", "standardsql")).toBe(
+         "COLLATE(`c`, '')",
+      );
+      expect(bytewiseWatermarkSql('"c"', "duckdb")).toBe('"c"');
+      expect(bytewiseWatermarkSql("`c`", "mysql")).toBeUndefined();
+      expect(
+         deltaPredicate('"c"', "'a'", { compared: '"c" COLLATE "C"' }),
+      ).toBe(`"c" IS NULL OR "c" COLLATE "C" >= 'a'`);
    });
 });

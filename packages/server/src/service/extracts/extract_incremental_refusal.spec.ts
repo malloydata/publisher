@@ -184,6 +184,31 @@ describe("an incremental extract's load refusals", () => {
       ).toBeUndefined();
    });
 
+   it("refuses a string watermark where its comparison cannot be made bytewise, and names a native type by its origin's name", () => {
+      const r = incrementalRefusal(
+         decl({
+            exactCompare: ["code"],
+            incrementalBuild: { watermark: "code" },
+         }),
+         columns,
+         "my",
+         "mysql",
+      );
+      expect(r?.code).toBe("extract-watermark-unsupported");
+      expect(r?.message).toContain("cannot make bytewise");
+      const geo = incrementalRefusal(
+         decl({ incrementalBuild: { watermark: "geo" } }),
+         [{ name: "geo", type: "sql native", originType: "geography" }],
+         "bq",
+         "standardsql",
+      );
+      expect(
+         geo?.message.startsWith(
+            `orders_x's watermark="geo" is geography on bq,`,
+         ),
+      ).toBe(true);
+   });
+
    it("refuses a naive timestamp on a dialect whose zone is not pinned", () => {
       const r = incrementalRefusal(
          decl({ incrementalBuild: { watermark: "naive" } }),
