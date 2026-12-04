@@ -5,9 +5,10 @@
 # The image installs only what the server bundle loads at run time, so a missing
 # module shows only when its code runs: start a configured image and run a query.
 #
-#   scripts/docker-smoke-query.sh malloy-publisher:smoke-test   (from the repo root)
+#   scripts/docker-smoke-query.sh malloy-publisher:smoke-test
 
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 IMAGE="${1:-malloy-publisher:smoke-test}"
 NAME=malloy-publisher-smoke-query
@@ -36,11 +37,11 @@ docker run -d --name "$NAME" -p "$PORT:4000" \
    -v "$work/publisher.config.json:/publisher/publisher.config.json:ro" \
    "$IMAGE" >/dev/null
 
-# grep exits on the first match, which ends the log follow; timeout bounds a server that never says either.
+# grep stops reading at the first match; timeout bounds a server that prints neither line.
 line=$(grep -m1 -E 'PUBLISHER_READY|PUBLISHER_INIT_FAILED' < <(timeout 180 docker logs -f "$NAME" 2>&1)) || true
 case "$line" in
    PUBLISHER_READY*load_errors=0*) echo "✓ the server reached serving with no load errors" ;;
-   *) fail "the server did not become ready cleanly: ${line:-no ready line within 180s}" ;;
+   *) fail "the server did not become ready cleanly: ${line:-no ready line (the container exited, or 180s passed)}" ;;
 esac
 
 response=$(curl -sS --max-time 60 -X POST "$URL" -H 'content-type: application/json' \
