@@ -2342,23 +2342,33 @@ describe("the extracts contract", () => {
       );
    });
 
-   it("the reader programming model: build on the target; .table() supported, not primary", () => {
+   it("the reader programming model: a query-shaped source with an extension leads; .table() supported, not primary", () => {
       const d = flat(docs);
       const opening = docs.slice(
          0,
-         docs.indexOf("## Readers are bound at load"),
+         docs.indexOf("### Joining extracts from two connections"),
       );
+      const first = opening.slice(opening.indexOf("```malloy"));
+      // The opening leads with the source-extension form, not the named query.
+      expect(
+         first.indexOf("source: orders is pg.table('public.orders') -> {"),
+      ).toBeGreaterThan(-1);
+      expect(
+         first.indexOf("source: orders is pg.table('public.orders') -> {"),
+      ).toBeLessThan(first.indexOf("query: orders_extract"));
       expect(opening).toContain(
-         "source: orders is orders_extract extend { measure: revenue is amount.sum() }",
+         "} extend {\n  measure: revenue is amount.sum()\n}",
       );
       expect(opening).not.toContain(
          "source: orders is credible.table('orders') extend",
       );
       for (const phrase of [
+         "The usual form is a query-shaped source with a source extension:",
+         "The query part is what is copied. The extension (its measures, joins and views) runs over the copy, and running `orders`, or any of its views, reads the copy, never the origin.",
+         "A reader can also build on a named-query target:",
+         "source: orders is orders_extract extend { measure: revenue is amount.sum() }",
          "The target answers from its copy, so anything built on it reads the copy, and is never live.",
          "a rename or a typo in `orders_extract` fails to compile, and the reader's field types come from the query.",
-         "One declaration can be both the extract and its reader: `#(extract)` on a query-shaped source that is itself extended.",
-         "The query part is copied, and the extension runs over the copy.",
          "The copy can also be read by its table name, `<connection>.table('<name>')` (`credible.table('orders')` above), the form raw SQL and outside tools use. It is supported, with the rules below, but it is not the primary model",
          "## Readers are bound at load `credible.table('orders')` in a package that declares the extract compiles to that package's own table",
          "- **Potential future work, not in this release.** - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's managed connection.",
@@ -2366,34 +2376,45 @@ describe("the extracts contract", () => {
       ]) {
          expect(d).toContain(phrase);
       }
-      expect(opening).toMatch(
-         /source: orders is pg\.table\('public\.orders'\) -> \{[^`]*\} extend \{ measure: revenue is amount\.sum\(\) \}/,
-      );
    });
 
-   it("a cross-connection join over two extracts", () => {
+   it("a cross-connection join over two extracts, in the source-extension form", () => {
       const d = flat(docs);
       const section = docs.slice(
          docs.indexOf("### Joining extracts from two connections"),
          docs.indexOf("## Readers are bound at load"),
       );
-      for (const line of [
-         "query: orders_x is pg.table('public.orders') -> {",
-         "query: accounts_x is sf.table('CRM.PUBLIC.ACCOUNTS') -> {",
-         '#(column) compare="exact"',
-         "source: accounts is accounts_x extend { primary_key: account_id }",
-         "source: orders is orders_x extend {",
-         "join_one: accounts with account_id",
+      for (const block of [
+         `#(extract) into="credible.accounts" freshness.window="1d"
+source: accounts is sf.table('CRM.PUBLIC.ACCOUNTS') -> {
+  select:
+    account_id is ACCOUNT_ID
+    #(column) compare="exact"
+    region is REGION
+} extend {
+  primary_key: account_id
+}`,
+         `#(extract) into="credible.orders" freshness.window="1h"
+source: orders is pg.table('public.orders') -> {
+  select: id, account_id, amount, created_at
+} extend {
+  join_one: accounts with account_id
+  measure: revenue is amount.sum()
+}`,
       ]) {
-         expect(section).toContain(line);
+         expect(section).toContain(block);
       }
-      expect(section.split('into="credible.').length - 1).toBe(2);
+      expect(section.indexOf("source: accounts is")).toBeLessThan(
+         section.indexOf("source: orders is"),
+      );
+      expect(section).not.toContain("query: orders_x");
       for (const phrase of [
-         "This compiles because both targets re-root onto one connection, `credible`",
+         "This compiles because both extracts re-root onto one connection, `credible`",
          "is refused by Malloy's cross-connection rule.",
          "If either copy is missing or expired, the query answers 409 for the whole query, never half-live: neither side falls back to its origin.",
          "Each extract builds on its own schedule, so the two sides can come from different moments, and nothing pins them to one point in time.",
          "Text join keys compare exactly in the copy",
+         "A join in the extension is not part of what is copied, so it does not make either extract read the other's origin.",
       ]) {
          expect(d).toContain(phrase);
       }

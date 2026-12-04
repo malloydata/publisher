@@ -7,8 +7,24 @@
 > implementation matches them, and drops a marker only for what it actually emits.
 
 An extract is a copy of a query-shaped target's rows (a named query, a view, or a query-shaped
-source) in a managed DuckLake database, read in place of the origin and never answered live.
-Readers build on the target:
+source) in a managed DuckLake database, read in place of the origin and never answered live. The
+usual form is a query-shaped source with a source extension:
+
+```malloy
+#(extract) into="credible.orders" freshness.max="1d"
+source: orders is pg.table('public.orders') -> {
+  select: id, account_id, amount
+  #(column) compare="exact"
+  select: name
+} extend {
+  measure: revenue is amount.sum()
+}
+```
+
+The query part is what is copied. The extension (its measures, joins and views) runs over the
+copy, and running `orders`, or any of its views, reads the copy, never the origin.
+
+A reader can also build on a named-query target:
 
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
@@ -25,20 +41,6 @@ The target answers from its copy, so anything built on it reads the copy, and is
 reference is checked by the compiler: a rename or a typo in `orders_extract` fails to compile, and
 the reader's field types come from the query.
 
-One declaration can be both the extract and its reader: `#(extract)` on a query-shaped source that
-is itself extended.
-
-```malloy
-#(extract) into="credible.orders" freshness.max="1d"
-source: orders is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
-} extend { measure: revenue is amount.sum() }
-```
-
-The query part is copied, and the extension runs over the copy.
-
 The copy can also be read by its table name, `<connection>.table('<name>')`
 (`credible.table('orders')` above), the form raw SQL and outside tools use. It is supported, with
 the rules below, but it is not the primary model: nothing checks the string against a declared
@@ -47,33 +49,33 @@ the rules below, but it is not the primary model: nothing checks the string agai
 ### Joining extracts from two connections
 
 ```malloy
-#(extract) into="credible.orders" freshness.max="1d"
-query: orders_x is pg.table('public.orders') -> {
-  select: id, account_id, amount
+#(extract) into="credible.accounts" freshness.window="1d"
+source: accounts is sf.table('CRM.PUBLIC.ACCOUNTS') -> {
+  select:
+    account_id is ACCOUNT_ID
+    #(column) compare="exact"
+    region is REGION
+} extend {
+  primary_key: account_id
 }
 
-#(extract) into="credible.accounts" freshness.max="1d"
-query: accounts_x is sf.table('CRM.PUBLIC.ACCOUNTS') -> {
-  select: account_id
-  #(column) compare="exact"
-  select: name
-}
-
-source: accounts is accounts_x extend { primary_key: account_id }
-
-source: orders is orders_x extend {
+#(extract) into="credible.orders" freshness.window="1h"
+source: orders is pg.table('public.orders') -> {
+  select: id, account_id, amount, created_at
+} extend {
   join_one: accounts with account_id
   measure: revenue is amount.sum()
 }
 ```
 
-This compiles because both targets re-root onto one connection, `credible`: each reader reads its
+This compiles because both extracts re-root onto one connection, `credible`: each source reads its
 copy there. The same join written against the live origins, a Postgres source joined to a
 Snowflake one, is refused by Malloy's cross-connection rule. If either copy is missing or expired,
 the query answers 409 for the whole query, never half-live: neither side falls back to its origin.
 Each extract builds on its own schedule, so the two sides can come from different moments, and
 nothing pins them to one point in time. Text join keys compare exactly in the copy, whatever
-their origin's collation.
+their origin's collation. A join in the extension is not part of what is copied, so it does not
+make either extract read the other's origin.
 
 ## Readers are bound at load
 
