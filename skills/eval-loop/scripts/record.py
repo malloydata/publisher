@@ -1885,6 +1885,14 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     record_measurement(a, st, run, seq, "latency", role, cand, cid)
     if role == "baseline":
         st["baseline_replay"] = label
+    if role == "confirm" and json.loads((run / "run.json").read_text()).get("status") == "aborted":
+        # Every query errored: the host did not answer, so nothing was compared.
+        # That says nothing about the candidate's answers; it stays undecided.
+        print(f"# candidate {cid} is undecided: every query in its confirm replay errored, so no answer "
+              f"was compared. Fix what the first error names (often the host is not serving the package "
+              f"yet) and run R measure --confirm {cid} again.", file=sys.stderr)
+        st.save()
+        return rc or 1
     if role == "confirm":
         # Same answers is a hard rule: a confirm replay that changed any
         # query's rows, or broke one, refuses the candidate however fast it

@@ -1411,7 +1411,7 @@ class LatencyTest(Base):
         pkgs = {r["run_id"]: r["package"] for r in self.rows("opt_measurement__")}
         self.assertEqual((pkgs[last(base, "--label")[0]], pkgs[last(conf, "--label")[0]]), (TARGET, test_pkg))
 
-    def confirm(self, compare):
+    def confirm(self, compare, status="complete"):
         """A candidate published, then its confirm replay, whose comparison
         with the baseline is `compare`. Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -1430,6 +1430,9 @@ class LatencyTest(Base):
             if words[:2] == ["EVAL", "query-replay"]:
                 d = self.fake.work / "runs" / words[words.index("--label") + 1]
                 (d / "summary.json").write_text(json.dumps({"compare": compare}))
+                if status != "complete":
+                    meta = json.loads((d / "run.json").read_text())
+                    (d / "run.json").write_text(json.dumps({**meta, "status": status}))
             return got
         record.call = with_compare
         self.R("measure", "--confirm", f"{wf}_c1")
@@ -1438,6 +1441,12 @@ class LatencyTest(Base):
     def test_a_confirm_replay_that_changed_an_answer_refuses_the_candidate(self):
         ev = self.confirm({"blocked": True, "rows_changed": ["w1"], "broke": [], "data_moved": []})
         self.assertIn("answers_changed", ev)
+        self.assertNotIn("confirmed", ev)
+
+    def test_a_confirm_replay_where_every_query_errored_leaves_it_undecided(self):
+        ev = self.confirm({"blocked": True, "rows_changed": [], "broke": ["w1", "w2"], "data_moved": []},
+                          status="aborted")
+        self.assertNotIn("answers_changed", ev)
         self.assertNotIn("confirmed", ev)
 
     def test_rows_that_differ_because_the_data_moved_do_not_refuse_it(self):
