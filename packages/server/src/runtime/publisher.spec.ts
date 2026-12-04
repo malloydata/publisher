@@ -27,6 +27,7 @@ import {
    boot,
    bootHost,
    type Boot,
+   closeWindows,
    CONTEXT,
    flush,
    HOST,
@@ -67,6 +68,8 @@ async function boundPage(opts: Parameters<typeof boot>[0] = {}) {
    page.posted.length = 0;
    return Object.assign(page, { h });
 }
+
+afterEach(closeWindows);
 
 describe("page context", () => {
    it("takes version and apiBase from the injected context, and names from the URL", async () => {

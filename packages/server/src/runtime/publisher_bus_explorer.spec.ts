@@ -16,6 +16,7 @@ import {
    APP_ORIGIN,
    type Boot,
    bootHost,
+   closeWindows,
    type E2eHost,
    HOST,
    type MountHost,
@@ -973,9 +974,7 @@ async function execute(
       globalThis.MessageChannel = realChannel;
       globalThis.setTimeout = realSetTimeout;
       globalThis.clearTimeout = realClearTimeout;
-      for (const win of [hostPage.win, ...w.pages.map((p) => p.win)]) {
-         win.close();
-      }
+      await closeWindows();
    }
 }
 

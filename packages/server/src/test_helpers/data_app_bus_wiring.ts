@@ -43,6 +43,15 @@ export const CONTEXT = {
    hostOrigins: ["'self'", HOST, "https://*.apps.example.com:8443"],
 };
 
+// Every window boot() has made that closeWindows() has not yet released: happy-dom keeps a window, its browser and its
+// timers alive until it is closed, and win.close() does nothing to one no script opened.
+const openWindows = new Set<Json>();
+export async function closeWindows() {
+   const wins = [...openWindows];
+   openWindows.clear();
+   await Promise.all(wins.map((w) => w.happyDOM.close()));
+}
+
 export interface Posted {
    msg: Json;
    port: number;
@@ -204,6 +213,7 @@ export function boot(
       url: opts.url ?? PAGE_URL,
       settings: { disableIframePageLoading: true },
    });
+   openWindows.add(win);
    const clock = makeClock();
    win.setTimeout = clock.setTimeout;
    win.clearTimeout = clock.clearTimeout;
