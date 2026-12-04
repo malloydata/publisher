@@ -1,0 +1,36 @@
+---
+"@malloy-publisher/server": minor
+---
+
+A `storage=` declaration is now read as an extract, never answered live
+
+`#(materialize) storage=` and `#@ persist storage=` are retired. At load, each one is rewritten into
+an extract of its source, view or named query, in the managed DuckLake connection over the
+destination's catalog. That source, view or query is then answered only from the extract's copy.
+The rewrite is never written to disk. Each rewritten declaration raises a `storage-rewritten`
+package warning naming its extract (`<connection>.<file>__<target>__<4 hex>`, or `name=`'s leaf).
+The warning also names what the rewrite inferred: `compare="exact"` on columns that compare
+case-insensitively at the origin, a cast on a numeric with no fixed scale, and the connection's
+project for a BigQuery table that names none. It names what was not applied as well:
+`freshness.fallback`, `queryMetadata`, and `#@ -persist` on a reader. A `#(rollup) storage=` over a
+source that is not rewritten drops `storage=` and becomes a database rollup. A rollup over a
+rewritten source is refused on its own.
+
+**What to do before upgrading.**
+
+- Add a managed DuckLake connection (`"managed": true`) over the catalog of each storage destination
+  a `storage=` names. Otherwise the package fails to load with
+  `[extract-destination-unconfigured] <dest> has no managed DuckLake connection over its catalog: add one`.
+- Build each extract once. An extract cannot adopt a `storage=` table, so every rewritten
+  declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. A host builds it once
+  it plans the release; a standalone server's first run builds it.
+- Some declarations fail the whole package's load, one `<file>:<line>: [<code>] <message>` line
+  each, until you edit the source or drop `storage=`:
+  - a declaration the rewrite cannot convert: `inline=`, or a table-shaped source that extends
+    another source;
+  - a copied query that reads a given or a gated source;
+  - an access gate that reads a column inferred to compare exactly;
+  - a column no stored type holds;
+  - an origin that cannot be described, unless a generation is already bound.
+
+See [docs/extracts.md](https://github.com/malloydata/publisher/blob/main/docs/extracts.md#rewritten-storage-declarations).

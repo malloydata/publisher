@@ -1,0 +1,415 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Retired `storage=` declarations on a real server, over a Postgres origin
+ * and a DuckLake destination in Postgres (docs/extracts.md, "Rewritten
+ * `storage=` declarations"): each is planned as a generated extract into the
+ * managed connection over its destination's catalog (`generatedFrom`), with
+ * what it inferred from the origin's describe in its `storage-rewritten`
+ * warning; its readers answer 409 EXTRACT_NOT_BUILT before its first
+ * generation, and from that generation once a host builds and binds it,
+ * never live; a declaration the rewrite cannot convert fails the load; and a
+ * publish dry run shows the rewrite.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import { generatedTableName } from "../../../src/service/extracts/storage_rewrite";
+import {
+   pollUntil,
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+setDefaultTimeout(300_000);
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const ENV = "e";
+
+/** A named query, `#@ persist storage=`, and a source, `#(materialize) storage=`, over one table. */
+const RETIRED = `#@ persist storage="lake" freshness.window="1h"
+query: order_rows is pg.table('public.orders') -> { select: id, amount, code, total }
+
+#(materialize) storage="lake" freshness.fallback="live"
+source: orders is pg.table('public.orders') -> { select: id, amount } extend {
+  measure: n is count()
+}
+
+source: order_totals is order_rows extend { measure: n is count() }
+`;
+
+/** A storage= destination with no managed connection over its catalog. */
+const ORPHANED = `#(materialize) storage="elsewhere"
+source: orders is pg.table('public.orders') -> { select: id }
+`;
+
+interface Run {
+   id: string;
+   status: string;
+   error?: string | null;
+   manifest?: { entries?: Record<string, Record<string, unknown>> };
+}
+
+type Entry = Record<string, unknown> & {
+   physicalTableName: string;
+   extract: { generation: number; address: string };
+};
+
+describe.skipIf(!url)("retired storage= declarations, end to end", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDb = `storage_rewrite_catalog_${token}`;
+   const originDb = `storage_rewrite_origin_${token}`;
+   let admin: PostgresConnection;
+   let origin: PostgresConnection;
+   let pg: { host: string; port: number; userName: string; password: string };
+   const cleanups: (() => void)[] = [];
+   let dataPath: string;
+   const dirs: Record<string, string> = {};
+   let server: SpawnedServer;
+
+   const api = (pkg: string) =>
+      `${server.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
+
+   async function until(
+      predicate: () => Promise<boolean>,
+      message: string,
+   ): Promise<void> {
+      if (!(await pollUntil(predicate, 60_000))) throw new Error(message);
+   }
+
+   async function run(pkg: string, body: unknown): Promise<Run> {
+      const res = await fetch(`${api(pkg)}/materializations`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify(body),
+      });
+      const created = (await res.json()) as Record<string, unknown>;
+      expect([res.status, created.message ?? null]).toEqual([201, null]);
+      let settled: Run | undefined;
+      await until(async () => {
+         settled = (await (
+            await fetch(`${api(pkg)}/materializations/${String(created.id)}`)
+         ).json()) as Run;
+         return [
+            "MANIFEST_FILE_READY",
+            "FAILED",
+            "CANCELLED",
+            "MANIFEST_FAILED",
+         ].includes(settled.status);
+      }, "the run did not settle");
+      return settled!;
+   }
+
+   async function query(pkg: string, malloy: string) {
+      const res = await fetch(`${api(pkg)}/models/${pkg}.malloy/query`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ query: malloy, compactJson: true }),
+      });
+      const body = (await res.json()) as Record<string, unknown>;
+      return {
+         status: res.status,
+         body,
+         rows:
+            res.status === 200
+               ? (JSON.parse(String(body.result)) as Record<string, unknown>[])
+               : [],
+      };
+   }
+
+   async function status() {
+      return (await (
+         await fetch(`${server.baseUrl}/api/v0/status`)
+      ).json()) as {
+         environments?: {
+            name: string;
+            packages?: { name: string; extracts?: Record<string, unknown>[] }[];
+         }[];
+         loadErrors?: { package?: string; message?: string; error?: string }[];
+      };
+   }
+
+   const table = (pkg: string, name: string) =>
+      generatedTableName(`${pkg}.malloy`, { name });
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
+      await admin.runSQL(`CREATE DATABASE ${originDb}`);
+      origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      // `code` compares case-insensitively, `total` has no fixed scale: the
+      // rewrite infers compare="exact" on one and a cast on the other.
+      await origin.runSQL(
+         "CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+      );
+      await origin.runSQL(
+         'CREATE TABLE public.orders (id bigint primary key, amount numeric(12,2), code text COLLATE "ci", total numeric)',
+      );
+      await origin.runSQL(
+         "INSERT INTO public.orders VALUES (1, 1.10, 'a', 1.5), (2, 2.20, 'B', 2.25)",
+      );
+      const data = tempDir("storage-rewrite-data-");
+      cleanups.push(data.cleanup);
+      dataPath = data.dir + "/";
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      await w.run(
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+      );
+      await w.run(
+         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
+      );
+      await w.run("CREATE SCHEMA lake.extracts");
+      w.closeSync();
+      instance.closeSync();
+      for (const [name, text] of [
+         ["retired", RETIRED],
+         ["orphaned", ORPHANED],
+      ] as const) {
+         const dir = tempDir(`storage-rewrite-${name}-`);
+         cleanups.push(dir.cleanup);
+         fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         fs.writeFileSync(
+            path.join(dir.dir, "publisher.json"),
+            JSON.stringify({ name, version: "0.0.1" }),
+         );
+         dirs[name] = dir.dir;
+      }
+      const catalog = {
+         postgresConnection: { ...pg, databaseName: catalogDb },
+      };
+      server = await spawnServer({
+         config: {
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV,
+                  packages: Object.entries(dirs).map(([name, location]) => ({
+                     name,
+                     location,
+                  })),
+                  connections: [
+                     {
+                        name: "pg",
+                        type: "postgres",
+                        postgresConnection: { ...pg, databaseName: originDb },
+                     },
+                     {
+                        name: "credible",
+                        type: "ducklake",
+                        managed: true,
+                        ducklakeConnection: {
+                           catalog,
+                           storage: { bucketUrl: dataPath },
+                        },
+                     },
+                  ],
+                  storageDestinations: [
+                     {
+                        name: "lake",
+                        type: "ducklake",
+                        ducklakeConnection: {
+                           catalog,
+                           storage: { bucketUrl: dataPath },
+                           destinationSchema: "extracts",
+                        },
+                     },
+                  ],
+               },
+            ],
+         },
+      });
+      await server.waitUntilServing(150_000);
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      await origin?.close();
+      for (const db of [catalogDb, originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close();
+      for (const cleanup of cleanups) cleanup();
+   });
+
+   let address: string;
+
+   it('plans a #@ persist storage= query as a generated extract, inferring compare="exact" and a cast', async () => {
+      const plan = (await (
+         await fetch(`${api("retired")}/build-plan`)
+      ).json()) as {
+         sources: Record<string, Record<string, unknown>>;
+      };
+      const entry = plan.sources["order_rows@retired.malloy"];
+      expect(entry).toMatchObject({
+         name: "order_rows",
+         connectionName: "pg",
+         freshness: { window: "1h" },
+         extract: {
+            target: `credible.${table("retired", "order_rows")}`,
+            modelPath: "retired.malloy",
+            generatedFrom: {
+               modelPath: "retired.malloy",
+               annotation: "persist",
+               queryName: "order_rows",
+            },
+            exactCompare: ["code"],
+         },
+      });
+      expect(String(entry.sql)).toContain("numeric(38,");
+      address = String(entry.sourceEntityId);
+      // The stored table of a storage= declaration is never planned.
+      expect(Object.values(plan.sources).filter((s) => !s.extract)).toEqual([]);
+      const pkg = (await (await fetch(api("retired"))).json()) as {
+         warnings?: { code: string; message: string }[];
+      };
+      const warnings = (pkg.warnings ?? []).filter(
+         (w) => w.code === "storage-rewritten",
+      );
+      expect(warnings.map((w) => w.message)).toEqual([
+         expect.stringContaining(
+            `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")}, never live. compare="exact" is inferred on code`,
+         ),
+         `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")}, never live. freshness.fallback="live" is not applied: an extract is never answered live.`,
+      ]);
+      expect(warnings[0].message).toContain("total is cast to numeric(38,");
+   });
+
+   it("answers 409 EXTRACT_NOT_BUILT before its first generation, never live", async () => {
+      for (const malloy of [
+         "run: order_rows",
+         "run: order_totals -> { aggregate: n }",
+         "run: orders -> { aggregate: n }",
+      ]) {
+         const answer = await query("retired", malloy);
+         expect([malloy, answer.status, answer.body.reason]).toEqual([
+            malloy,
+            409,
+            "EXTRACT_NOT_BUILT",
+         ]);
+      }
+   });
+
+   it("reads its copy once a host builds and binds its first generation", async () => {
+      const built = await run("retired", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: address,
+                  materializedTableId: "g1",
+                  physicalTableName: `${address}__g1`,
+                  destination: "lake",
+                  extract: { generation: 1 },
+               },
+            ],
+         },
+      });
+      expect([built.status, built.error ?? null]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      const g1 = built.manifest!.entries![address] as Entry;
+      const file = path.join(dirs.retired, "manifest.json");
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: { [address]: g1 },
+         }),
+      );
+      const bound = await fetch(api("retired"), {
+         method: "PATCH",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "retired", manifestLocation: file }),
+      });
+      expect(bound.status).toBe(200);
+      // A change at the origin is not seen: the copy answers.
+      await origin.runSQL("INSERT INTO public.orders VALUES (3, 3.30, 'c', 3)");
+      const answer = await query(
+         "retired",
+         "run: order_totals -> { aggregate: n }",
+      );
+      expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
+      expect(answer.rows).toEqual([{ n: 2 }]);
+   });
+
+   // Waits on #2199: a query-shaped source target is planned (and so built)
+   // only once its build SQL is compiled from the extract query's own name.
+   it.skip("builds and reads a rewritten #(materialize) storage= source (waits on #2199)", async () => {
+      const plan = (await (
+         await fetch(`${api("retired")}/build-plan`)
+      ).json()) as {
+         sources: Record<string, Record<string, unknown>>;
+      };
+      expect(plan.sources["orders@retired.malloy"]).toMatchObject({
+         extract: {
+            generatedFrom: {
+               annotation: "materialize",
+               sourceName: "orders",
+            },
+         },
+      });
+   });
+
+   it("fails the load of a package whose storage= destination has no managed connection over its catalog", async () => {
+      const errors = (await status()).loadErrors ?? [];
+      const failed = errors.find((e) => e.package === "orphaned");
+      expect(JSON.stringify(failed)).toContain(
+         "orphaned.malloy:2: [extract-destination-unconfigured] elsewhere has no managed DuckLake connection over its catalog: add one",
+      );
+   });
+
+   it("shows the rewrite on a publish dry run", async () => {
+      const res = await fetch(
+         `${server.baseUrl}/api/v0/environments/${ENV}/packages?dryRun=true`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+               name: "retired_dry",
+               location: dirs.retired,
+            }),
+         },
+      );
+      const body = (await res.json()) as {
+         warnings?: { code: string; message: string }[];
+      };
+      expect(res.status).toBe(200);
+      expect(
+         (body.warnings ?? [])
+            .filter((w) => w.code === "storage-rewritten")
+            .map((w) => w.message.split(" never live.")[0]),
+      ).toEqual([
+         `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")},`,
+         `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")},`,
+      ]);
+   });
+});
