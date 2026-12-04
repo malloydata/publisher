@@ -5,6 +5,9 @@
 // packages the bundle loads from node_modules at run time, so all the image
 // installs. A package read at run time through createRequire belongs here too:
 // build.ts fails when the bundle loads one that is not listed.
+// The target: packages/server `dependencies` equal this list, the packages the
+// bundle inlines becoming devDependencies. Once that holds, the image's prune
+// shrinks to NOT_SHIPPED plus the libc filter.
 export const EXTERNALS: readonly string[] = [
    "@malloydata/db-duckdb",
    // The DuckDB engine binding (used by the storage layer). Externalized,

@@ -32,7 +32,7 @@ echo '{"environments":[{"name":"examples","packages":[{"name":"storefront","loca
 chmod 644 "$work/publisher.config.json" # the server reads it as uid 1000
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" -p "$PORT:4000" \
+docker run -d --name "$NAME" -p "127.0.0.1:$PORT:4000" \
    -v "$PWD/examples:/examples:ro" \
    -v "$work/publisher.config.json:/publisher/publisher.config.json:ro" \
    "$IMAGE" >/dev/null

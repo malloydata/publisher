@@ -118,8 +118,8 @@ forced version. `fast-xml-parser` sat on two majors: 4.x via `snowflake-sdk` 2.3
 
 The image installs only the closure of the server's externals (`packages/server/externals.ts`), not
 the workspaces' production dependencies, so a package is in `/publisher/node_modules` only if an
-external depends on it. Find the edge with `bun why <pkg>` in the checkout: inside the image it reads
-a lockfile that no longer describes `node_modules`. In the image, the `find` in SKILL.md step D.4
+external depends on it. Find the edge with `bun why <pkg>` in the checkout: the image carries no
+lockfile. In the image, the `find` in SKILL.md step D.4
 lists every installed copy, nested ones included. Code compiled into the server bundle or the
 Console is not a package there; it is listed in the bundled-code SBOM (SKILL.md step E). Removing
 it means removing the import for the server bundle, and the dependency (or its parent) from

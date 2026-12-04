@@ -4,9 +4,10 @@
 #
 # Entries here are scoped acceptances, not blanket suppressions: each is pinned to
 # a specific finding id and (where the finding is file-bound) a path, so it cannot
-# relax policy for anything else. Code compiled into the server bundle or the Console
-# has no path in an image scan: Trivy reads it from dist/bundled-packages.cdx.json
-# under the target `Node.js`, so it is scoped by "Node.js" plus a version-pinned purl.
+# relax policy for anything else. Code compiled into the server bundle, or in the
+# Console's dependency closure, has no path in an image scan: Trivy reads it from
+# dist/bundled-packages.cdx.json under the target `Node.js`, so it is scoped by
+# "Node.js" plus a version-pinned purl.
 # That entry covers every copy of the exact version anywhere in the image, installed
 # or bundled, so its statement must hold for all of them.
 # The CRITICAL gates fail the build on any critical finding NOT listed here, so this

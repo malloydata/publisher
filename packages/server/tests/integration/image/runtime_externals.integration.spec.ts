@@ -9,12 +9,14 @@ import {
    bundledPackages,
    consolePackages,
    cycloneDx,
+   packageOf,
    runtimeLoads,
    unexpectedRuntimeLoads,
 } from "../../../bundle_contents";
 import { EXTERNALS } from "../../../externals";
 import {
    dependencyClosure,
+   NOT_SHIPPED,
    pruneNodeModules,
    type Platform,
 } from "../../../scripts/prune-node-modules";
@@ -161,17 +163,40 @@ describe("runtimeLoads", () => {
 });
 
 describe("unexpectedRuntimeLoads", () => {
-   it("allows externals, and baked paths only to packages the image leaves out", () => {
+   it("allows externals, and baked paths only to the exact paths the image leaves out", () => {
       const code =
-         '__require("@malloydata/malloy"); var p = "/abs/node_modules/ssh2/x.exe"; var q = "/abs/node_modules/other/x.js";';
+         '__require("@malloydata/malloy"); var p = "/abs/node_modules/ssh2/lib/protocol/crypto/poly1305.js"; var q = "/abs/node_modules/other/x.js";';
       expect(unexpectedRuntimeLoads(code, EXTERNALS)).toEqual({
          loads: ["@malloydata/malloy", "other", "ssh2"],
          named: [],
-         baked: [{ name: "other", literal: "/abs/node_modules/other/x.js" }],
+         baked: [
+            {
+               name: "other",
+               path: "other/x.js",
+               literal: "/abs/node_modules/other/x.js",
+            },
+         ],
       });
       expect(
          unexpectedRuntimeLoads(`${code} __require("ssh2");`, EXTERNALS),
       ).toMatchObject({ named: ["ssh2"] });
+   });
+
+   it("fails a second baked path into a package that has an allowed one", () => {
+      const code =
+         'var a = "/abs/node_modules/ssh2/lib"; var b = "/abs/node_modules/ssh2/lib/other.js"; var c = "/abs/node_modules/@grpc/grpc-js/build/src/extra.js";';
+      expect(unexpectedRuntimeLoads(code, EXTERNALS).baked).toEqual([
+         {
+            name: "@grpc/grpc-js",
+            path: "@grpc/grpc-js/build/src/extra.js",
+            literal: "/abs/node_modules/@grpc/grpc-js/build/src/extra.js",
+         },
+         {
+            name: "ssh2",
+            path: "ssh2/lib/other.js",
+            literal: "/abs/node_modules/ssh2/lib/other.js",
+         },
+      ]);
    });
 });
 
@@ -336,8 +361,7 @@ describe("the Console's SBOM list", () => {
          for (const pattern of IMPORTS) {
             for (const [, specifier] of code.matchAll(pattern)) {
                if (/^[./]|^[a-z][\w+.-]*:/i.test(specifier)) continue;
-               const [first, second] = specifier.split("/");
-               found.add(first.startsWith("@") ? `${first}/${second}` : first);
+               found.add(packageOf(specifier));
             }
          }
       }
@@ -375,6 +399,67 @@ describe("the Console's SBOM list", () => {
 });
 
 describe("EXTERNALS", () => {
+   const serverDir = path.resolve(import.meta.dir, "../../..");
+   const NOT_SOURCE =
+      /\.spec\.ts$|(^|\/)(test_helpers|test_fixtures|testdata|__fixtures__|__snapshots__)\//;
+
+   /** Each specifier the server's source imports from an external package, with the first file that does. */
+   function externalSpecifiers(): Map<string, string> {
+      const transpiler = new Bun.Transpiler({ loader: "ts" });
+      const found = new Map<string, string>();
+      for (const entry of fs.readdirSync(path.join(serverDir, "src"), {
+         recursive: true,
+      }) as string[]) {
+         const file = norm(entry);
+         if (!file.endsWith(".ts") || NOT_SOURCE.test(file)) continue;
+         const code = fs.readFileSync(
+            path.join(serverDir, "src", entry),
+            "utf8",
+         );
+         for (const { path: specifier } of transpiler.scanImports(code)) {
+            if (/^[./]|^[a-z][\w+.-]*:/i.test(specifier)) continue;
+            const name = packageOf(specifier);
+            if (!EXTERNALS.includes(name) || name === "pg-native") continue;
+            if (!found.has(specifier)) found.set(specifier, `src/${file}`);
+         }
+      }
+      return found;
+   }
+
+   /** The never-shipped packages that `specifier`'s own files import, with every bare import left external. */
+   async function reachedNeverShipped(
+      specifier: string,
+      importer: string,
+   ): Promise<string[]> {
+      let entry: string;
+      try {
+         entry = Bun.resolveSync(specifier, serverDir);
+      } catch (error) {
+         throw new Error(
+            `${specifier}, imported by ${importer}, does not resolve from packages/server: ${(error as Error).message}`,
+         );
+      }
+      const built = await Bun.build({
+         entrypoints: [entry],
+         target: "node",
+         packages: "external",
+         metafile: true,
+      });
+      if (!built.success)
+         throw new Error(
+            `${specifier}, imported by ${importer}, did not build: ${built.logs.join("\n")}`,
+         );
+      return [
+         ...new Set(
+            Object.values(built.metafile?.inputs ?? {})
+               .flatMap((input) => input.imports.map(({ path: p }) => p))
+               .filter((p) => !p.startsWith("."))
+               .map(packageOf)
+               .filter((name) => NOT_SHIPPED.has(name)),
+         ),
+      ].sort();
+   }
+
    it("are all server dependencies, bar the two nobody declares", () => {
       const manifest = JSON.parse(
          fs.readFileSync(
@@ -389,6 +474,43 @@ describe("EXTERNALS", () => {
             !(name in manifest.dependencies),
       );
       expect(missing).toEqual([]);
+   });
+
+   it("no external entry the server imports reaches a package that is never shipped", async () => {
+      const specifiers = externalSpecifiers();
+      expect(specifiers.has("@malloydata/db-duckdb")).toBe(true);
+      const reached = await Promise.all(
+         [...specifiers].map(async ([specifier, importer]) => ({
+            specifier,
+            importer,
+            names: await reachedNeverShipped(specifier, importer),
+         })),
+      );
+      expect(
+         reached
+            .filter(({ names }) => names.length > 0)
+            .map(
+               ({ specifier, importer, names }) =>
+                  `${specifier}, imported by ${importer}, reaches ${names.join(", ")}`,
+            ),
+      ).toEqual([]);
+   }, 120_000);
+
+   it("fails for a specifier that does not resolve, naming it and its importer", async () => {
+      await expect(
+         reachedNeverShipped(
+            "@malloydata/db-duckdb/does-not-exist",
+            "src/x.ts",
+         ),
+      ).rejects.toThrow(
+         /@malloydata\/db-duckdb\/does-not-exist, imported by src\/x\.ts, does not resolve/,
+      );
+   });
+
+   it("sees a never-shipped package that an external subpath reaches", async () => {
+      expect(
+         await reachedNeverShipped("@malloydata/db-duckdb/wasm", "src/x.ts"),
+      ).toContain("@duckdb/duckdb-wasm");
    });
 });
 
@@ -778,6 +900,29 @@ describe("pruneNodeModules", () => {
          }),
       ).toThrow(/is a link, not a directory/);
       expect(fs.existsSync(path.join(outside, "node_modules/z"))).toBe(true);
+   });
+
+   it("throws on a .bin that is a link", () => {
+      const root = tmp();
+      pkg(root, "a");
+      const outside = path.join(tmp(), "bin");
+      fs.mkdirSync(outside);
+      fs.symlinkSync(
+         path.join(outside, "nowhere"),
+         path.join(outside, "dangling"),
+      );
+      fs.symlinkSync(outside, path.join(root, "node_modules/.bin"), "junction");
+      expect(() =>
+         pruneNodeModules({
+            from: root,
+            nodeModules: path.join(root, "node_modules"),
+            roots: ["a"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/\.bin is a link, not a directory/);
+      expect(
+         fs.lstatSync(path.join(outside, "dangling")).isSymbolicLink(),
+      ).toBe(true);
    });
 
    it("throws on a scope that is a link", () => {

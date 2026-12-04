@@ -7,17 +7,25 @@ import path from "path";
 import { dependencyClosure } from "./scripts/prune-node-modules";
 
 /**
- * Packages the bundle references only through absolute paths Bun baked in from
- * `__dirname`, which the image deliberately does not install.
+ * Absolute paths into packages the image does not install, which Bun baked in
+ * from `__dirname`, keyed by the path below `node_modules/`. Each is never read.
  */
 export const PATH_LOADS_NOT_SHIPPED: ReadonlyMap<string, string> = new Map([
    [
-      "@grpc/grpc-js",
+      "@grpc/grpc-js/build/src",
       "its channelz, xDS and ORCA .proto files load only when those features are enabled, which Publisher never does",
    ],
    [
-      "ssh2",
-      "pagent.exe is the Windows SSH agent, never used in the Linux image, and poly1305.js bakes __dirname and __filename harmlessly because its wasm is an inline data: URI",
+      "ssh2/lib",
+      "its only reader is pagent.exe, the Windows SSH agent, never used in the Linux image",
+   ],
+   [
+      "ssh2/lib/protocol/crypto",
+      "poly1305.js bakes __dirname harmlessly because its wasm is an inline data: URI",
+   ],
+   [
+      "ssh2/lib/protocol/crypto/poly1305.js",
+      "poly1305.js bakes __filename harmlessly because its wasm is an inline data: URI",
    ],
 ]);
 
@@ -36,13 +44,14 @@ const LITERAL = String.raw`\(\s*["']([^"']+)["']\s*\)`;
 const ABSOLUTE_PATH = /["']((?:\/|[A-Za-z]:[\\/])[^"'\n]*)["']/g;
 
 /** The package a bare specifier or a path below node_modules names: `@s/b/x` is `@s/b`. */
-function packageOf(specifier: string): string {
+export function packageOf(specifier: string): string {
    const [first, second] = specifier.split("/");
    return first.startsWith("@") ? `${first}/${second}` : first;
 }
 
 function scan(code: string): {
    named: Set<string>;
+   /** Each absolute path below node_modules, keyed by the part below it. */
    baked: Map<string, string>;
 } {
    // What `createRequire` is called in this output: Bun numbers its helper
@@ -99,8 +108,9 @@ function scan(code: string): {
       const file = literal.replace(/\\+/g, "/");
       const at = file.lastIndexOf(marker);
       if (at === -1) continue;
-      const name = packageOf(file.slice(at + marker.length));
-      if (name && name !== "@" && !baked.has(name)) baked.set(name, literal);
+      const below = file.slice(at + marker.length).replace(/\/$/, "");
+      const name = packageOf(below);
+      if (name && name !== "@" && !baked.has(below)) baked.set(below, literal);
    }
    return { named, baked };
 }
@@ -112,13 +122,13 @@ function scan(code: string): {
  */
 export function runtimeLoads(code: string): string[] {
    const { named, baked } = scan(code);
-   return [...new Set([...named, ...baked.keys()])].sort();
+   return [...new Set([...named, ...[...baked.keys()].map(packageOf)])].sort();
 }
 
 /**
  * The runtime loads of `code` (`loads`) and those the image does not cover:
- * `named` ones that are not in `externals`, and `baked` paths to packages
- * outside both `externals` and PATH_LOADS_NOT_SHIPPED (with the literal path).
+ * `named` ones that are not in `externals`, and `baked` paths below a package
+ * that is not external, unless PATH_LOADS_NOT_SHIPPED lists the path.
  */
 export function unexpectedRuntimeLoads(
    code: string,
@@ -126,22 +136,24 @@ export function unexpectedRuntimeLoads(
 ): {
    loads: string[];
    named: string[];
-   baked: { name: string; literal: string }[];
+   baked: { name: string; path: string; literal: string }[];
 } {
    const { named, baked } = scan(code);
    const covered = (name: string): boolean => externals.includes(name);
    return {
-      loads: [...new Set([...named, ...baked.keys()])].sort(),
+      loads: [
+         ...new Set([...named, ...[...baked.keys()].map(packageOf)]),
+      ].sort(),
       named: [...named].filter((name) => !covered(name)).sort(),
       baked: [...baked]
+         .map(([path, literal]) => ({ name: packageOf(path), path, literal }))
          .filter(
-            ([name]) =>
+            ({ name, path }) =>
                !named.has(name) &&
                !covered(name) &&
-               !PATH_LOADS_NOT_SHIPPED.has(name),
+               !PATH_LOADS_NOT_SHIPPED.has(path),
          )
-         .map(([name, literal]) => ({ name, literal }))
-         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+         .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
    };
 }
 

@@ -136,8 +136,8 @@ for (const file of fs.readdirSync("./dist")) {
          ? `dist/${file} loads ${named.join(", ")} at run time, but ${named.length === 1 ? "it is" : "they are"} not external: bundle it, or add it to externals.ts (the image installs only externals)`
          : "",
       ...baked.map(
-         ({ name, literal }) =>
-            `dist/${file} holds the absolute path "${literal}", which reads ${name}. The package is bundled, so the image does not install it: if the path is never read at run time, add ${name} to PATH_LOADS_NOT_SHIPPED in bundle_contents.ts with the reason`,
+         ({ name, path, literal }) =>
+            `dist/${file} holds the absolute path "${literal}", which reads ${name}. The package is bundled, so the image does not install it: if the path is never read at run time, add "${path}" to PATH_LOADS_NOT_SHIPPED in bundle_contents.ts with the reason`,
       ),
    ].filter(Boolean);
    if (problems.length > 0) throw new Error(problems.join("\n"));
@@ -154,8 +154,9 @@ for (const file of fs.readdirSync("./dist")) {
    }
 }
 
-// Scanners read only node_modules, so this file is how they see the code
-// compiled into server.mjs and the Console. A build without dist/app has no Console.
+// Scanners read only node_modules, so this file is how they see the code compiled into
+// server.mjs (exact, from the metafile) and the Console (its dependency closure, a superset
+// that includes code the Console build tree-shakes). A build without dist/app has no Console.
 const sbomParts: [string, { name: string; version: string }[], string[]][] = [
    [
       "server bundle",

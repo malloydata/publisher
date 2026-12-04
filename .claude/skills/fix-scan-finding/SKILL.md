@@ -216,17 +216,18 @@ image) -- removing an unused parent package is option 4 of the rule, and is how 
 `liblmdb0` and `libxml2` findings were cleared rather than accepted.
 
 **Bundled code in an image scan has target `Node.js` and no path.** `/publisher/node_modules` holds
-only what `server.mjs` loads at run time, and their dependencies. The packages compiled into `server.mjs` and the Console
-are listed in `/publisher/packages/server/dist/bundled-packages.cdx.json`, and Trivy reports their
+only what `server.mjs` loads at run time, and their dependencies. The packages compiled into `server.mjs`, and the Console's
+dependency closure, are listed in `/publisher/packages/server/dist/bundled-packages.cdx.json`, and Trivy reports their
 findings from that file under target `Node.js`, with no package path. A file path never matches such
 a finding. `paths: ["Node.js"]` does, but it is the whole Node target at every version, and `purls`
 alone matches in every lockfile, which part 1 forbids. Scope it as `paths: ["bun.lock", "Node.js"]`
 plus a version-pinned `purls: ["pkg:npm/<name>@<version>"]` (`paths: ["Node.js"]` alone when the
 lockfile scan does not report the package: Trivy's `bun.lock` parser skips nested copies); the two are ANDed, so a wrong version does not match. `Node.js` is also
 the target of every installed copy, so the entry covers that version wherever the image has it,
-installed or bundled, under any parent: write the statement for all of them. The Console's entries
-are the dependency closure of `packages/app` and `packages/sdk`, so a listed package is not proof
-that its code ships. List what the file
+installed or bundled, under any parent: write the statement for all of them. The server's entries are exact (Bun's
+metafile); the Console's are the dependency closure of `packages/app` and `packages/sdk`, a
+superset that includes code its build tree-shakes, so a listed Console package is not proof that its
+code ships. List what the file
 holds, on the host (the image has no `jq`; scoped purls encode `@` as `%40`, so match on `name`):
 ```bash
 docker run --rm --entrypoint cat publisher:scan /publisher/packages/server/dist/bundled-packages.cdx.json \
@@ -269,7 +270,7 @@ docker run --rm --entrypoint cat publisher:scan /publisher/packages/server/dist/
 - **A dependency's closure ships.** `@vitejs/plugin-react` in `packages/app` `dependencies` once
   pulled `vite`, and through it `esbuild` (with a Go stdlib CVE in its binary), into the image. Now
   only the closure of the server's externals is installed. Run `bun why <pkg>` in the checkout, not
-  in the image: its `bun.lock` no longer describes its `node_modules`. In the image, list installed
+  in the image: the image carries no lockfile. In the image, list installed
   copies with the `find` in step D.4, and compiled-in ones with the SBOM lookup in section E.
 - **Your architecture is not the whole gate.** CI scans the image on both published platforms, and
   a local build scans only the one you built; the other can carry findings yours does not. Build

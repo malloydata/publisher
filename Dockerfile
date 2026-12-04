@@ -269,11 +269,10 @@ COPY --link --from=prod-deps /publisher/node_modules /publisher/node_modules
 # root-owned, so the server cannot modify one in place. The server root
 # directory itself is owned by uid 1000, because publisher.db is created
 # directly in it, and that lets the server rename aside and replace any of its
-# top-level entries: package.json, bun.lock, and the packages/ and
-# node_modules/ directories. Such a change lasts as long as the container. Some
-# storage drivers, Docker's default overlayfs among them, refuse to rename a
-# directory that comes from an image layer; that limit belongs to the driver,
-# not this image.
+# top-level entries: the packages/ and node_modules/ directories. Such a change
+# lasts as long as the container. Some storage drivers, Docker's default
+# overlayfs among them, refuse to rename a directory that comes from an image
+# layer; that limit belongs to the driver, not this image.
 #
 # publisher_data/ and ducklake_data/ are created here, owned by that user,
 # because Docker seeds a new named volume from the image's directory, ownership
@@ -298,8 +297,6 @@ LABEL org.opencontainers.image.title="Malloy Publisher" \
     org.opencontainers.image.licenses="MIT"
 
 # Copy built artifacts from builder
-COPY --from=builder /publisher/package.json /publisher/bun.lock ./
-COPY --from=builder /publisher/patches/ /publisher/patches/
 COPY --from=builder /publisher/packages/server/dist/ /publisher/packages/server/dist/
 COPY --from=builder /publisher/packages/server/package.json /publisher/packages/server/package.json
 

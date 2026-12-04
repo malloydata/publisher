@@ -20,7 +20,7 @@ export interface InstalledPackage {
 }
 
 /** Packages the walker skips, by name, with why. */
-const NOT_SHIPPED: ReadonlyMap<string, string> = new Map([
+export const NOT_SHIPPED: ReadonlyMap<string, string> = new Map([
    ["pg-native", "pg's optional native binding, never installed"],
    // Remove when db-duckdb stops declaring these as hard dependencies.
    ["@duckdb/duckdb-wasm", "reached only from db-duckdb's ./wasm entry"],
@@ -261,6 +261,9 @@ export function pruneNodeModules(opts: {
    // A .bin link whose target was pruned would dangle.
    const pruneBin = (bin: string): void => {
       if (!fs.existsSync(bin)) return;
+      // Through a link, the walk would leave the tree it was asked to prune.
+      if (fs.lstatSync(bin).isSymbolicLink())
+         throw new Error(`${bin} is a link, not a directory`);
       for (const name of fs.readdirSync(bin)) {
          const entry = path.join(bin, name);
          if (fs.lstatSync(entry).isSymbolicLink() && !fs.existsSync(entry)) {
