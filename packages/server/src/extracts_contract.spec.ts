@@ -38,7 +38,12 @@ function schemasOf(file: string): Record<string, Schema> {
 
 const v0 = schemasOf("api-doc.yaml");
 const v1 = schemasOf("api-doc.v1.yaml");
-const docs = readFileSync(resolve(REPO_ROOT, "docs/extracts.md"), "utf8");
+// LF, whatever the checkout: a Windows checkout's default core.autocrlf
+// gives the file CRLF line endings, and the checks below split on lines.
+const docs = readFileSync(
+   resolve(REPO_ROOT, "docs/extracts.md"),
+   "utf8",
+).replace(/\r\n/g, "\n");
 
 const NOT_EMITTED = "In development; not yet emitted by any release.";
 const ADDRESS = "^[a-z0-9_]+__x[0-9a-f]{16}$";
