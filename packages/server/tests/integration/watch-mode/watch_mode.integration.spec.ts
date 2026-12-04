@@ -59,24 +59,55 @@ const apiUrl = (baseUrl: string, sub: string) =>
 const RESAVE_MS = 3_000;
 
 /**
- * Runs `write` until `served()` holds, or false once `timeoutMs` passes. On
- * macOS the watcher can drop a write outright: under load a file's first
- * write raises no event at all, and only a later one is reported. Writing the
- * same bytes again only asks for one more recompile of the same text, so a
- * spec that waited on the one write would wait out its timeout for nothing.
+ * How long a removed file stays gone before {@link writeUntilServed} creates
+ * it again: chokidar (`atomic`, on by default) reports a file created within
+ * 100 ms of its removal as a change, not a new file.
+ */
+const RECREATE_MS = 500;
+
+/**
+ * Writes each of `files` (path to text) until `served()` holds, or false once
+ * `timeoutMs` passes. On macOS the watcher can drop a write outright: under
+ * load a file's first write raises no event at all, and only a later one is
+ * reported. Writing the same bytes again only asks for one more recompile of
+ * the same text, so a spec that waited on the one write would wait out its
+ * timeout for nothing.
+ *
+ * A file that did not exist (or that `created` names: the spec created it
+ * just before) is removed before each later write and stays gone for
+ * {@link RECREATE_MS}, so every attempt creates it: rewritten in place, a
+ * retry would be a change, and a watcher that never handles a new file would
+ * pass.
  */
 async function writeUntilServed(
-   write: () => void,
+   files: Record<string, string>,
    served: () => Promise<boolean>,
-   timeoutMs = 25_000,
+   { created = [] as string[], timeoutMs = 25_000 } = {},
 ): Promise<boolean> {
+   const fresh = new Set(
+      Object.keys(files).filter(
+         (file) => created.includes(file) || !fs.existsSync(file),
+      ),
+   );
    const deadline = Date.now() + timeoutMs;
-   do {
-      write();
+   for (let attempt = 0; ; attempt++) {
+      for (const file of fresh) {
+         // A file the spec created is created again by every attempt, this one included.
+         if (attempt > 0 || created.includes(file)) {
+            fs.rmSync(file, { force: true });
+         }
+      }
+      // Gone long enough that the write below is a new file to the watcher (see RECREATE_MS).
+      if (attempt > 0 || created.length > 0) {
+         await new Promise((resolve) => setTimeout(resolve, RECREATE_MS));
+      }
+      for (const [file, text] of Object.entries(files)) {
+         fs.writeFileSync(file, text);
+      }
       const wait = Math.max(0, Math.min(RESAVE_MS, deadline - Date.now()));
       if (await pollUntil(served, wait)) return true;
-   } while (Date.now() < deadline);
-   return false;
+      if (Date.now() >= deadline) return false;
+   }
 }
 
 const modelsText = async (baseUrl: string): Promise<string> => {
@@ -227,11 +258,10 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       expect(before).not.toContain("second.malloy");
 
       const appeared = await writeUntilServed(
-         () =>
-            fs.writeFileSync(
-               path.join(server!.srcDir, "second.malloy"),
+         {
+            [path.join(server!.srcDir, "second.malloy")]:
                'source: second_source is duckdb.sql("SELECT 2 as n")\n',
-            ),
+         },
          async () => (await modelsText(baseUrl)).includes("second.malloy"),
       );
       expect(appeared).toBe(true);
@@ -244,15 +274,11 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
          recursive: true,
       });
       const compiled = await writeUntilServed(
-         () => {
-            fs.writeFileSync(
-               path.join(server!.srcDir, "lib", "base.malloy"),
+         {
+            [path.join(server!.srcDir, "lib", "base.malloy")]:
                'source: lib_base is duckdb.sql("SELECT 3 as n")\n',
-            );
-            fs.writeFileSync(
-               path.join(server!.srcDir, "lib", "sub", "importer.malloy"),
+            [path.join(server!.srcDir, "lib", "sub", "importer.malloy")]:
                'import "../base.malloy"\nsource: climbed is lib_base\n',
-            );
          },
          async () => {
             const res = await fetch(
@@ -273,11 +299,10 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       // pick up the new name, proving the package recompiled (not just a
       // directory re-scan).
       const recompiled = await writeUntilServed(
-         () =>
-            fs.writeFileSync(
-               path.join(server!.srcDir, "first.malloy"),
+         {
+            [path.join(server!.srcDir, "first.malloy")]:
                'source: renamed_source is duckdb.sql("SELECT 1 as n")\n',
-            ),
+         },
          async () => {
             const res = await fetch(apiUrl(baseUrl, "/models/first.malloy"));
             if (!res.ok) return false;
@@ -306,11 +331,7 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       const before = await shaOf();
       expect(
          await writeUntilServed(
-            () =>
-               fs.writeFileSync(
-                  path.join(server!.srcDir, LONE_SCRIPT),
-                  'print("edited")\n',
-               ),
+            { [path.join(server!.srcDir, LONE_SCRIPT)]: 'print("edited")\n' },
             async () => (await shaOf()) !== before,
          ),
       ).toBe(true);
@@ -323,9 +344,8 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       // until a restart. Write an invalid model, confirm the mount survives,
       // then fix it and confirm the package recompiles and serves the new source.
       const badPath = path.join(server!.srcDir, "broken.malloy");
-      const writeBroken = () =>
-         fs.writeFileSync(badPath, "source: broken is duckdb.sql(\n"); // parse error
-      writeBroken();
+      const broken = { [badPath]: "source: broken is duckdb.sql(\n" }; // parse error
+      fs.writeFileSync(badPath, broken[badPath]);
 
       // Over a window long enough for the watcher to fire and fail the reload,
       // the mounted package path must never disappear.
@@ -340,38 +360,42 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       // (still serving the last good compile) while the file is broken, and
       // the package stays listed under environments because it IS serving.
       // The broken bytes are written again should the watcher have dropped the first save.
-      const staleStatus = await writeUntilServed(writeBroken, async () => {
-         const res = await fetch(`${baseUrl}/api/v0/status`);
-         if (!res.ok) return false;
-         const status = (await res.json()) as {
-            environments: Array<{ name: string }>;
-            loadErrors?: Array<{
-               package?: string;
-               stale?: boolean;
-               failedAt?: string;
-               message?: string;
-            }>;
-         };
-         const entry = (status.loadErrors ?? []).find(
-            (e) => e.package === PKG_NAME && e.stale === true,
-         );
-         return (
-            entry !== undefined &&
-            typeof entry.failedAt === "string" &&
-            Boolean(entry.message) &&
-            status.environments.some((e) => e.name === ENV_NAME)
-         );
-      });
+      const staleStatus = await writeUntilServed(
+         broken,
+         async () => {
+            const res = await fetch(`${baseUrl}/api/v0/status`);
+            if (!res.ok) return false;
+            const status = (await res.json()) as {
+               environments: Array<{ name: string }>;
+               loadErrors?: Array<{
+                  package?: string;
+                  stale?: boolean;
+                  failedAt?: string;
+                  message?: string;
+               }>;
+            };
+            const entry = (status.loadErrors ?? []).find(
+               (e) => e.package === PKG_NAME && e.stale === true,
+            );
+            return (
+               entry !== undefined &&
+               typeof entry.failedAt === "string" &&
+               Boolean(entry.message) &&
+               status.environments.some((e) => e.name === ENV_NAME)
+            );
+         },
+         // Created just above, so a retry creates it again.
+         { created: [badPath] },
+      );
       expect(staleStatus).toBe(true);
 
       // Fix the model; the package must recompile (proving the mount, hence the
       // live source, is still reachable) and serve the recovered source.
       const recovered = await writeUntilServed(
-         () =>
-            fs.writeFileSync(
-               badPath,
+         {
+            [badPath]:
                'source: recovered_source is duckdb.sql("SELECT 1 as n")\n',
-            ),
+         },
          async () => {
             const res = await fetch(apiUrl(baseUrl, "/models/broken.malloy"));
             if (!res.ok) return false;

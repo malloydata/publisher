@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
@@ -362,7 +362,7 @@ describe("skillFiles", () => {
          write("a.txt");
          write(".skillignore", `a.txt\n${"# pad\n".repeat(3500)}`);
          const real = fs.fstatSync;
-         const spy = spyOn(fs, "fstatSync").mockImplementationOnce(((
+         const spy = spied(fs, "fstatSync").mockImplementationOnce(((
             fd: number,
          ) =>
             Object.assign(
@@ -820,7 +820,7 @@ describe("skillFiles", () => {
          const listingReads = (run: () => void) => {
             let reads = 0;
             const open = fs.opendirSync;
-            const spy = spyOn(fs, "opendirSync").mockImplementation(((
+            const spy = spied(fs, "opendirSync").mockImplementation(((
                ...args: Parameters<typeof fs.opendirSync>
             ) => {
                const opened = open(...args);
@@ -1138,9 +1138,9 @@ describe("skillFiles", () => {
          write("a.txt");
          skillignore("a.txt");
          const spies = [
-            spyOn(fs, "lstatSync"),
-            spyOn(fs, "readFileSync"),
-            spyOn(fs, "openSync"),
+            spied(fs, "lstatSync"),
+            spied(fs, "readFileSync"),
+            spied(fs, "openSync"),
          ];
          try {
             expect(skillFiles(dir).files).toEqual([]);

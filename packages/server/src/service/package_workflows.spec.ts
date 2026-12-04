@@ -2113,7 +2113,7 @@ describe("package workflows", () => {
                [],
                new Map(),
             );
-            const reads = FS_READS.map((fn) => spyOn(fsSync, fn));
+            const reads = FS_READS.map((fn) => spied(fsSync, fn));
             try {
                (
                   pkg as unknown as {

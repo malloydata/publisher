@@ -34,19 +34,36 @@ const EVENTS_PER_SAVE = process.platform === "linux" ? 1 : 2;
 const RESAVE_MS = 1_000;
 
 /**
+ * How long a removed file stays gone before {@link writeUntil} creates it
+ * again: chokidar (`atomic`, on by default) reports a file created within
+ * 100 ms of its removal as a change, not a new file.
+ */
+const RECREATE_MS = 500;
+
+/**
  * Writes `content` to `file` until `seen()` holds, and returns how many
  * writes that took. On macOS a directory watch can drop an event outright:
  * under load, a file's first write raises no event in its directory at all,
  * and only a later write is reported. A spec that waited on the one write
  * would wait until it timed out, so the same bytes are written again.
+ *
+ * A file the first write creates is removed before each later one, and stays
+ * gone for {@link RECREATE_MS}, so every attempt is a create: rewritten in
+ * place, a retry would be a change, and a watcher that never handles a new
+ * file would pass.
  */
 async function writeUntil(
    file: string,
    content: string,
    seen: () => boolean,
 ): Promise<number> {
+   const fresh = !fs.existsSync(file);
    const deadline = Date.now() + 8_000;
    for (let writes = 1; ; writes++) {
+      if (fresh && writes > 1) {
+         fs.rmSync(file);
+         await new Promise((resolve) => setTimeout(resolve, RECREATE_MS));
+      }
       fs.writeFileSync(file, content);
       const resave = Date.now() + RESAVE_MS;
       while (!seen() && Date.now() < resave) {
@@ -153,6 +170,8 @@ describe("live reload of what a package's workflows serve", () => {
    let controller: WatchModeController | undefined;
    /** Writes repeated because the watcher dropped the first (see {@link writeUntil}); each may be announced too. */
    let resaves = 0;
+   /** Files the controller announced as removed: a retry's removal of a file the spec created (see {@link writeUntil}), which may recompile too. */
+   let removed: string[] = [];
    /**
     * Spies restored after each spec rather than in the spec's own `finally`,
     * which a spec that times out never reaches (see restoredSpies).
@@ -176,6 +195,7 @@ describe("live reload of what a package's workflows serve", () => {
    ) {
       envDir = fs.mkdtempSync(path.join(root, "env-"));
       resaves = 0;
+      removed = [];
       fs.mkdirSync(path.join(envDir, "pkg", SET, "skill"), { recursive: true });
       fs.mkdirSync(path.join(envDir, "pkg", "scripts"), { recursive: true });
       before(path.join(envDir, "pkg"));
@@ -210,10 +230,18 @@ describe("live reload of what a package's workflows serve", () => {
             getEnvironment: async () => environment,
          }),
       );
-      controller.events.on("env/pkg", ({ path: file }: { path: string }) => {
-         announced.push(file);
-         waiting.get(file)?.();
-      });
+      controller.events.on(
+         "env/pkg",
+         ({ path: file, kind }: { path: string; kind: string }) => {
+            // A removal is never the save a spec waits on.
+            if (kind === "unlink") {
+               removed.push(file);
+               return;
+            }
+            announced.push(file);
+            waiting.get(file)?.();
+         },
+      );
       await controller.ensureWatching("env");
       // Awaiting the setup takes microtasks only, so the initial scan has not reported yet.
       await new Promise<void>((resolve) =>
@@ -318,7 +346,9 @@ describe("live reload of what a package's workflows serve", () => {
          (files.length + resaves) * EVENTS_PER_SAVE,
       );
       expect(reloaded.length).toBeGreaterThanOrEqual(files.length);
-      expect(reloaded.length).toBeLessThanOrEqual(announced.length);
+      expect(reloaded.length).toBeLessThanOrEqual(
+         announced.length + removed.length,
+      );
       expect(reloaded.filter((name) => name !== "pkg")).toEqual([]);
    }
 
@@ -480,7 +510,11 @@ describe("live reload of what a package's workflows serve", () => {
          if (Date.now() > deadline) {
             throw new Error(`the watcher reported no write of ${dropped}`);
          }
-         for (const i of dropped) fs.writeFileSync(file(i), `write ${i}`);
+         // Each one never reported is created again (see writeUntil).
+         for (const i of dropped) {
+            fs.rmSync(file(i));
+            fs.writeFileSync(file(i), `write ${i}`);
+         }
          resaves += dropped.length;
       }
       release();
@@ -673,16 +707,26 @@ describe("WatchModeController with a real watcher", () => {
             path.join(envDir, ".retired", "x", "m.malloy"),
             "source: a is duckdb.table('a')\n",
          );
+         // Announced once its recompile is done; a retry's removal (see writeUntil) is not the save.
+         let saved = false;
+         controller.events.on(
+            "retired-wiring-marker/sales",
+            ({ kind }: { kind: string }) => {
+               if (kind !== "unlink") saved = true;
+            },
+         );
          const writes = await writeUntil(
             path.join(envDir, "sales", "m.malloy"),
             "source: a is duckdb.table('a')\n",
-            () => reloaded.length > 0,
+            () => saved,
          );
          // Let any event for the retired file settle, bounded.
          await new Promise((resolve) => setTimeout(resolve, 300));
-         // Only the package's own file recompiles, once per event it raised.
+         // Only the package's own file recompiles, once per event its writes, and the removals between them, raised.
          expect(reloaded.length).toBeGreaterThanOrEqual(1);
-         expect(reloaded.length).toBeLessThanOrEqual(writes * EVENTS_PER_SAVE);
+         expect(reloaded.length).toBeLessThanOrEqual(
+            writes * EVENTS_PER_SAVE + (writes - 1),
+         );
          expect(reloaded.filter((name) => name !== "sales")).toEqual([]);
          // A watched .retired would reach reloadPackage, which refuses the
          // name and logs the failure.

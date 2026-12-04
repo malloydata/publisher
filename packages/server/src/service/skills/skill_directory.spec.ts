@@ -7,7 +7,7 @@
  * written by __fixtures__/skill-directory/fixture.ts, and the definition it
  * resolves to is pinned in expected-definition.json beside it.
  */
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { execFileSync } from "child_process";
 import { createHash } from "crypto";
 import fs from "fs";
@@ -289,7 +289,7 @@ describe("a skill is its whole directory", () => {
    it("hashes a workflow's content from the shas the walk took, reading no file, and still moves with an edit to one", () => {
       const before = contentSha();
       const result = read();
-      const reads = spyOn(fs, "readFileSync");
+      const reads = spied(fs, "readFileSync");
       try {
          computeSourceContentSha(result.contentShas);
          const hashed = reads.mock.calls.map((c) => String(c[0]));
@@ -772,7 +772,7 @@ describe("a skill set's own skills", () => {
    it("hashes a set's skills from the shas the walk took, reading no file", () => {
       writeSkill(pkg, "skills");
       const { result, skills } = readSet();
-      const read = spyOn(fs, "readFileSync");
+      const read = spied(fs, "readFileSync");
       try {
          computeSourceContentSha(result.contentShas);
          const hashed = read.mock.calls.map((c) => String(c[0]));
@@ -1183,9 +1183,9 @@ describe("a skill read whole still serves what it served before", () => {
    // The most entries any one directory listing returned while `run` ran, whole or through opendir.
    const largestListing = (run: () => void) => {
       let largest = 0;
-      const listings = spyOn(fs, "readdirSync");
+      const listings = spied(fs, "readdirSync");
       const open = fs.opendirSync;
-      const opens = spyOn(fs, "opendirSync").mockImplementation(((
+      const opens = spied(fs, "opendirSync").mockImplementation(((
          ...args: Parameters<typeof fs.opendirSync>
       ) => {
          const opened = open(...args);
@@ -1381,7 +1381,7 @@ describe("a skill read whole still serves what it served before", () => {
       const eight = Object.fromEntries(
          Array.from({ length: 8 }, (_, i) => [`a${i}`, { ...one }]),
       );
-      const listings = spyOn(fs, "readdirSync");
+      const listings = spied(fs, "readdirSync");
       try {
          read({ ...manifest(), workflows: { a0: one } });
          const calls1 = listings.mock.calls.length;
@@ -1440,8 +1440,8 @@ describe("a skill read whole still serves what it served before", () => {
    describe("a binary file under assets/", () => {
       // What a read takes of a file in this call, by its file descriptor or whole.
       const bytesRead = (run: () => void) => {
-         const whole = spyOn(fs, "readFileSync");
-         const part = spyOn(fs, "readSync");
+         const whole = spied(fs, "readFileSync");
+         const part = spied(fs, "readSync");
          try {
             run();
             const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);

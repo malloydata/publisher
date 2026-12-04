@@ -1173,7 +1173,7 @@ describe("readPackageWorkflows", () => {
          >,
          run: () => void,
       ) => {
-         const spies = names.map((name) => spyOn(fs, name));
+         const spies = names.map((name) => spied(fs, name));
          try {
             run();
             return spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
@@ -1399,7 +1399,7 @@ describe("readPackageWorkflows", () => {
       it("is unavailable, not refused, when a set's folder fails to be examined with anything but absence", () => {
          analyst();
          const real = fs.statSync;
-         const failing = spyOn(fs, "statSync").mockImplementation(((
+         const failing = spied(fs, "statSync").mockImplementation(((
             target: fs.PathLike,
             ...rest: unknown[]
          ) => {
@@ -1440,7 +1440,7 @@ describe("readPackageWorkflows", () => {
       it("names only the workflows that passed declaration, when what failed is a file the declaration reads", () => {
          const entry = analyst();
          const real = fs.readFileSync;
-         const failing = spyOn(fs, "readFileSync").mockImplementation(((
+         const failing = spied(fs, "readFileSync").mockImplementation(((
             target: fs.PathOrFileDescriptor,
             ...rest: unknown[]
          ) => {
@@ -1509,7 +1509,7 @@ describe("readPackageWorkflows", () => {
          (code, cause) => {
             const entry = analyst();
             const real = fs.statSync;
-            const failing = spyOn(fs, "statSync").mockImplementation(((
+            const failing = spied(fs, "statSync").mockImplementation(((
                target: fs.PathLike,
                ...rest: unknown[]
             ) => {
@@ -1787,7 +1787,7 @@ describe("readPackageWorkflows", () => {
             // A SKILL.md below assets/ sets the whole skill aside, after its references were read.
             write(`${MAIN}/${skill}/assets/SKILL.md`, "x");
          }
-         const reads = spyOn(fs, "readFileSync");
+         const reads = spied(fs, "readFileSync");
          let result: PackageWorkflows;
          let referenceReads: number;
          try {
@@ -3881,7 +3881,7 @@ describe("readPackageWorkflows", () => {
          }
          const served = (reverse: boolean) => {
             const open = fs.opendirSync;
-            const spy = spyOn(fs, "opendirSync").mockImplementation(((
+            const spy = spied(fs, "opendirSync").mockImplementation(((
                ...args: Parameters<typeof fs.opendirSync>
             ) => {
                const opened = open(...args);
