@@ -1331,6 +1331,54 @@ query: swapped_extract is pg.table('main.src_orders') -> { select: id }
    });
 });
 
+describe("a join in a query-shaped source target's extension", () => {
+   it("is no input of its address: another origin it joins is never looked up, hashed or read", async () => {
+      // x_accounts reads pg2, which this binder cannot reach; x_orders
+      // joins it in its extension only.
+      const joined = `#(extract) into="credible.x_accounts"
+source: x_accounts is pg2.table('main.accounts') -> {
+  select: account_id, account_name
+} extend {
+  primary_key: account_id
+}
+
+#(extract) into="credible.x_orders"
+source: x_orders is pg.table('main.src_orders') -> {
+  select: id, name
+} extend {
+  join_one: x_accounts on id = x_accounts.account_id
+  measure: n is count()
+}
+`;
+      const alone = `#(extract) into="credible.x_orders"
+source: x_orders is pg.table('main.src_orders') -> {
+  select: id, name
+} extend {
+  measure: n is count()
+}
+`;
+      const addressOf = async (text: string) => {
+         const binder = binderFor(
+            "xjoin",
+            writePackage("xjoin", { "x.malloy": text }),
+         );
+         const scan = await binder.scan();
+         const orders = scan.declarations.find((d) => d.target === "x_orders")!;
+         expect(orders.readsConnections).toEqual(["pg"]);
+         expect(orders.ancestors).toEqual([]);
+         expect(orders.callerDependent).toBeUndefined();
+         expect(orders.queryText).not.toContain("x_accounts");
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         return [...bound.addresses].find((a) => a.startsWith("x_orders__x"));
+      };
+      const withJoin = await addressOf(joined);
+      expect(withJoin).toMatch(/^x_orders__x[0-9a-f]{16}$/);
+      expect(await addressOf(alone)).toBe(withJoin);
+   });
+});
+
 describe("a connection an extract reads that gives it no address", () => {
    it("reads a connection whose lookup throws as an origin that cannot be reached, never a configuration it lacks, and never hashes it", async () => {
       const binder = new ExtractBinder(
