@@ -697,6 +697,15 @@ def dry_run_tables(base: str, environment: str, name: str,
         said = (why.get("message") or why.get("reason") or json.dumps(why)) \
             if isinstance(why, dict) else str(why)
         reason = why.get("reason") if isinstance(why, dict) else None
+        if reason == NOT_CHECKABLE_REASON:
+            # Over a proxy to a host, every storage= table is refused this
+            # way: the dry run says nothing about whether it would serve on
+            # the host, so the table stays a candidate, forecast by the
+            # grain rule, and is marked not checkable here.
+            tables.append({"name": name, "kind": "materialized", "source": str(name).split("@")[0],
+                           "grain": [], "measures": [], "tier": "dry-run", "verdict": "not_checkable",
+                           "verdict_message": f"not checkable here ({reason}): {said}"})
+            continue
         tables.append({"name": name, "kind": "refused", "source": str(name).split("@")[0],
                        "grain": [], "measures": [], "tier": "dry-run", "verdict": "refused",
                        "verdict_message": f"{str(name).split('@')[0]} is refused"
@@ -713,6 +722,22 @@ def fact_number(v: Any) -> float | None:
     """The first number in a fact's value (`"12,345"`, `"about 1.2e6 bytes"`)."""
     m = NUMBER.search(str(v)) if v is not None else None
     return float(m.group(0).replace(",", "")) if m else None
+
+
+# A dry run over a proxy to a host refuses every storage= table this way. It
+# is not "no table would serve": the check could not run here.
+NOT_CHECKABLE_REASON = "storage_source_unsupported"
+
+
+def dry_run_outcome(tables: list[dict[str, Any]]) -> str:
+    """What a candidate's dry run said, for `R predict --dry-run`: `serves`
+    when a table would serve, `not_checkable` when every table it named
+    could not be checked here, else `no_table_serves`."""
+    if any(t.get("verdict") not in ("live", "refused", "not_checkable") for t in tables):
+        return "serves"
+    if any(t.get("verdict") == "not_checkable" for t in tables):
+        return "not_checkable"
+    return "no_table_serves"
 
 
 def apply_summary(tables: list[dict[str, Any]], summary: Any) -> None:
@@ -732,6 +757,10 @@ def apply_summary(tables: list[dict[str, Any]], summary: Any) -> None:
         if t is None:
             continue
         t["state"] = it.get("state")
+        if it.get("reason") == NOT_CHECKABLE_REASON:
+            t["verdict"] = "not_checkable"
+            t["verdict_message"] = f"not checkable here ({NOT_CHECKABLE_REASON}): {it.get('message') or ''}".rstrip(": ")
+            continue
         if it.get("state") in ("refused", "not_buildable") or it.get("serves") == "live":
             t["verdict"] = "refused" if it.get("state") != "awaiting_build" else "live"
             t["verdict_message"] = it.get("message") or it.get("reason") or t.get("verdict_message")
@@ -1615,6 +1644,13 @@ def report(sim: dict[str, Any]) -> str:
     for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
         lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
                      f"host, so it is not proposed again")
+    if sim.get("dry_run"):
+        lines.append({"serves": "dry run: its tables would serve (R predict --dry-run serves)",
+                      "no_table_serves": "dry run: no table would serve (R reject --reason no_table_serves)",
+                      "not_checkable": "dry run: not checkable here. Every storage= table was refused as "
+                                       f"{NOT_CHECKABLE_REASON} over a proxy to a host, which says nothing "
+                                       "about the host. Record it with R predict --dry-run not_checkable and "
+                                       "measure it on a host; never reject it as no_table_serves"}[sim["dry_run"]])
     for src in sim.get("unsized_sources") or []:
         lines.append(f"build of a stored copy of {src}: its bytes and time are a guess (the largest query "
                      f"on {src}), because [performance] source_bytes does not size {src}. Fix: read the "
@@ -2041,6 +2077,7 @@ def main(argv: list[str] | None = None) -> int:
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
+           "dry_run": dry_run_outcome(tables) if a.candidate else None,
            "unsized_sources": sorted({t["source"] for t in tables if t.get("kind") == "materialized"
                                       and t.get("build_bytes") is None
                                       and (obj.get("source_bytes") or {}).get(t["source"]) is None}),

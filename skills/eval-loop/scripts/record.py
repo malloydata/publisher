@@ -242,6 +242,11 @@ ROLES = ("baseline", "candidate", "confirm")
 # latency, so `p95_ms` (or `p50_ms`); the others are for a cost goal.
 METRICS = ("p95_ms", "p50_ms", "total_ms", "usd_per_day")
 BASES = ("exact", "predicted", "not_knowable")
+# What the candidate's dry run (simulate --candidate) said: its tables serve;
+# no table would serve; it could not be checked here (over a proxy to a host
+# every storage= table is refused as storage_source_unsupported, which says
+# nothing about the host); or no dry run ran.
+DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "not_run")
 
 V = None  # any value
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
@@ -361,7 +366,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("at", "timestamp", V), ("event", "varchar", EVENTS), ("metric", "varchar", (*METRICS, "")),
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
-        ("version", "varchar", V)]),
+        ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
     # One read of the logs over a window: questions for a quality set, or
     # queries for a latency workload.
     "log_sample": (("sample_id",), [
@@ -2389,7 +2394,9 @@ def cmd_predict(a) -> int:
     oc = st.open_candidate()
     if not oc or oc[1].get("kind") != "latency":
         raise Refused("no open latency candidate.", "R candidate --option ... first")
-    event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis)
+    extra = {"dry_run": a.dry_run} if a.dry_run else {}
+    event(a, st, oc[1]["id"], "predicted", metric=a.metric, before=a.before, after=a.after, basis=a.basis,
+          **extra)
     oc[1]["last"] = "predicted"
     st.save()
     return 0
@@ -3253,6 +3260,9 @@ def parser() -> argparse.ArgumentParser:
     pr.add_argument("--before", required=True, type=float)
     pr.add_argument("--after", required=True, type=float)
     pr.add_argument("--basis", required=True, choices=BASES)
+    pr.add_argument("--dry-run", default=None, choices=DRY_RUNS,
+                    help="what the candidate's dry run said; not_checkable when it could not check the "
+                         "tables here (storage_source_unsupported over a proxy), not_run when none ran")
 
     rj = P("reject", "reject the open candidate")
     rj.add_argument("--reason", required=True, choices=REJECT_REASONS)

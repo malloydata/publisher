@@ -961,6 +961,42 @@ class UnsizedSources(unittest.TestCase):
         self.assertIn("search_database_schema tool with tableName", text)
         self.assertIn("source_bytes = { events = <bytes> }", text)
 
+
+
+class NotCheckableDryRun(unittest.TestCase):
+    """Over a proxy to a host, a dry run refuses every storage= table as
+    storage_source_unsupported. That is not "no table would serve"."""
+
+    def test_storage_source_unsupported_is_not_checkable_not_refused(self):
+        body = {"buildPlan": {"sources": {}, "refusedSources": {
+            "events@1": {"reason": "storage_source_unsupported", "message": "a proxy source"}}},
+            "serveVerdicts": [], "warnings": []}
+
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(body).encode()
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
+        with unittest.mock.patch.object(sim.urllib.request, "urlopen", lambda *a, **k: R()):
+            tables, _ = sim.dry_run_tables("http://h", "e", "p-sim", d)
+        (t,) = tables
+        self.assertEqual((t["verdict"], t["kind"], t["source"]), ("not_checkable", "materialized", "events"))
+        self.assertEqual(sim.dry_run_outcome(tables), "not_checkable")
+        self.assertEqual(sim.dry_run_outcome([{"verdict": "refused"}]), "no_table_serves")
+        self.assertEqual(sim.dry_run_outcome([{"verdict": "serves"}, {"verdict": "not_checkable"}]), "serves")
+        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "dry-run", "from": "r",
+                           "packageErrors": [], "dry_run": "not_checkable"})
+        self.assertIn("dry run: not checkable here", text)
+        self.assertIn("never reject it as no_table_serves", text)
+
 if __name__ == "__main__":
     unittest.main()
 

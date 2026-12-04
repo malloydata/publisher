@@ -64,10 +64,16 @@ effect is measured after a person publishes.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
       replay> --candidate <copy dir> --count-rows`. It plans each table
       without building it and says whether it would serve.
-   6. **Decide.** The dry run serves what was predicted: `R predict --metric
-      p95_ms --before <x> --after <y> --basis predicted`, and go to 4. It
-      serves far less, or no table would serve: `R reject --reason
-      no_table_serves|worse_than_predicted`, and back to 1. `constraint` is
+   6. **Decide.** The report's "dry run:" line says one of three things.
+      Its tables would serve: `R predict --metric p95_ms --before <x>
+      --after <y> --basis predicted --dry-run serves`, and go to 4. No table
+      would serve, or it serves far less: `R reject --reason
+      no_table_serves|worse_than_predicted`, and back to 1. **Not checkable
+      here** (over a proxy to a host, every `storage=` table is refused as
+      `storage_source_unsupported`, which says nothing about the host):
+      `R predict ... --dry-run not_checkable`, and go to 4. Never reject it
+      as `no_table_serves`: nothing showed that. Its check is a test package
+      on a host (the next step, below). `constraint` is
       for a limit the dry run showed broken (the build budget), never for
       "the build takes longer than it saves".
       **A string comparison the table cannot prove.** When a replay's path

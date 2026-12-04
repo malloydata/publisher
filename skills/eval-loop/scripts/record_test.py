@@ -1268,6 +1268,15 @@ class LatencyTest(Base):
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
 
+    def test_a_dry_run_that_could_not_check_is_recorded_with_the_prediction(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.assertEqual(self.R("predict", "--metric", "p95_ms", "--before", "1200", "--after", "700",
+                                "--basis", "predicted", "--dry-run", "not_checkable")[0], 0)
+        (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "predicted"]
+        self.assertEqual(ev["dry_run"], "not_checkable")
+
     def test_a_confirm_beside_another_package_replays_both_now(self):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.
