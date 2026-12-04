@@ -486,9 +486,9 @@ of what shipped.
 Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
 releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
-commit without its gate marks, and the release notes say so and name who dispatched it. Everything
-else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` dispatch
-fails.
+commit without its gate marks, and the release notes say so and name who started it. Everything
+else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,
+a re-run included: the check is of whoever started the attempt, not the original dispatcher.
 
 **I didn't write a changeset.**
 Nothing is lost: the change ships in the next release, listed by its PR title. If it deserves a

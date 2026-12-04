@@ -273,7 +273,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       }
     }
     if (plan && skipGates) {
-      plan.notes = `> [!WARNING]\n> Released without its release gates: a break-glass dispatch by @${actor}.\n\n${plan.notes ?? ""}`;
+      plan.notes = `> [!WARNING]\n> Released without its release gates: a break-glass run started by @${actor}.\n\n${plan.notes ?? ""}`;
     }
     if (plan) {
       writePlan(out, plan);
