@@ -289,6 +289,33 @@ describe("a storage destination's schema", () => {
       expect(await load(a, "main")).toEqual([400, "SCHEMA_RESERVED"]);
    });
 
+   it("is refused as the target of a compaction, which would rewrite a build table; main is refused only when the destination is on it", async () => {
+      const compact = (a: CatalogAdmin, schema: string) =>
+         refusalOf(() => a.compactTable("c", schema, "t", {}));
+      const named = adminOver([
+         {
+            name: "prod",
+            destinations: [lake("dest", "c", "materialized")],
+         },
+      ]);
+      for (const schema of ["materialized", "Materialized"]) {
+         expect(await compact(named, schema)).toEqual([
+            409,
+            "SCHEMA_IS_DESTINATION",
+         ]);
+      }
+      // Another schema, and main with no destination on it, pass the refusal and fail reaching the unreachable catalog database.
+      expect(await compact(named, "staging")).toBeUndefined();
+      expect(await compact(named, "main")).toBeUndefined();
+      const onMain = adminOver([
+         { name: "prod", destinations: [lake("dest", "c")] },
+      ]);
+      expect(await compact(onMain, "main")).toEqual([
+         409,
+         "SCHEMA_IS_DESTINATION",
+      ]);
+   });
+
    it("is refused as the target of a schema DELETE, which would cascade over every build table", async () => {
       const a = adminOver([
          {
@@ -2828,6 +2855,17 @@ describe("a table compaction", () => {
             tag: "publisher-load:00ff00ff00ff00ff",
             fence: async () => ({ ended: 0, stuck: s.stuck ?? [] }),
          };
+         const compacting = spyOn(
+            tableLoad,
+            "compactStorageTable",
+         ).mockImplementation(
+            (async () =>
+               s.compact?.() ??
+               Promise.resolve({
+                  filesRewritten: 1,
+                  filesMerged: 2,
+               })) as never,
+         );
          const spies = [
             spyOn(target, "withTableLock").mockImplementation(((
                _name: string,
@@ -2841,14 +2879,7 @@ describe("a table compaction", () => {
             spyOn(internals, "schemaOwner" as never).mockResolvedValue(
                "o" as never,
             ),
-            spyOn(tableLoad, "compactStorageTable").mockImplementation(
-               (async () =>
-                  s.compact?.() ??
-                  Promise.resolve({
-                     filesRewritten: 1,
-                     filesMerged: 2,
-                  })) as never,
-            ),
+            compacting,
             spyOn(tableLoad, "checkFilesPresent").mockImplementation(
                (async () => s.check ?? "present") as never,
             ),
@@ -2863,6 +2894,7 @@ describe("a table compaction", () => {
             return {
                outcome,
                sent,
+               compactions: compacting.mock.calls.length,
                errors: error.mock.calls.map((c) => String(c[0])),
             };
          } finally {
@@ -2882,11 +2914,12 @@ describe("a table compaction", () => {
       });
 
       it("answers 404 TABLE_NOT_FOUND for a table the catalog does not record, before it compacts anything", async () => {
-         const { outcome } = await run({ table: false });
+         const { outcome, compactions } = await run({ table: false });
          expect([outcome.status, outcome.reason]).toEqual([
             404,
             "TABLE_NOT_FOUND",
          ]);
+         expect(compactions).toBe(0);
       });
 
       it("answers 503 LOAD_BUSY predecessor when an earlier write's backend will not end", async () => {
@@ -2950,6 +2983,24 @@ describe("a table compaction", () => {
          });
          expect(outcome).not.toBeInstanceOf(CatalogAdminError);
          expect(sent.some((sql) => sql.includes("commit_message"))).toBe(false);
+      });
+
+      it("answers 424 LOAD_FILES_LOST, without an Idempotency-Key to retry with, for a table whose files were already missing", async () => {
+         const { outcome } = await run({
+            compact: async () => {
+               throw new Error(
+                  "HTTP Error: HTTP GET error on 'https://s3.example/b/ducklake-0198e1a2-7c3b-7d11-9a4e-5b6f7a8b9c0d.parquet' (HTTP 404)",
+               );
+            },
+         });
+         expect([outcome.status, outcome.reason]).toEqual([
+            424,
+            "LOAD_FILES_LOST",
+         ]);
+         expect(outcome.message).toContain(
+            "the snapshot before the one that lost its files",
+         );
+         expect(outcome.message).not.toContain("Idempotency-Key");
       });
 
       it("answers a conflicting commit as 409 LOAD_CONFLICT", async () => {

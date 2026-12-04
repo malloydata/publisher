@@ -2011,7 +2011,7 @@ export async function flushCommittedLoad(params: {
    );
 }
 
-/** DuckLake merges every group in one call unless capped, and a cap counts the files the merge creates, so this bounds one call's work to that many merged files. */
+/** DuckLake merges every group in one call unless capped, and a cap counts the files the merge creates; 8 keeps one call's merge (and the table lock it holds) short, and the caller repeats until a call merges nothing. */
 const MAX_COMPACTED_FILES = 8;
 
 /** What a compaction did: the files each step processed. */
@@ -2054,12 +2054,8 @@ export async function compactTable(
    const { destinationName, schemaName, tableName } = params;
    const target = [destinationName, schemaName, tableName].map(q).join(".");
    await params.assertLockHeld();
-   await flushInlinedRows(
-      session,
-      destinationName,
-      schemaName,
-      tableName,
-   ).catch(afterCommit);
+   // Nothing has committed yet, so a flush failure is a compaction step's, not a post-commit one.
+   await flushInlinedRows(session, destinationName, schemaName, tableName);
    // A merge does not see the files a rewrite made in its own transaction, so each step commits on its own and one call leaves nothing for the next.
    const step = (fn: string, options = "") =>
       inTransaction(

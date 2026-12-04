@@ -2444,6 +2444,22 @@ describe("compacting a table", () => {
       expect(await table(session)).toEqual(rowsBefore);
    });
 
+   it("lets a failed flush through as the engine's own error, not as a post-commit one, since nothing has committed", async () => {
+      const oom = new Error("Out of Memory Error: failed to pin block");
+      const sent: string[] = [];
+      const session = {
+         runSQL: async (sql: string) => {
+            sent.push(sql);
+            if (sql.includes("ducklake_flush_inlined_data")) throw oom;
+            return { rows: [] };
+         },
+      } as unknown as IsolatedSessionConnection;
+      const failure = await compact(session).catch((error) => error);
+      expect(failure).toBe(oom);
+      expect(failure).not.toBeInstanceOf(CommittedLoadError);
+      expect(sent.some((sql) => sql.startsWith("BEGIN"))).toBe(false);
+   });
+
    it("confirms the lock before it flushes and again right before it commits, and a lost lock commits nothing", async () => {
       const session = await attached();
       await pileUp(session);

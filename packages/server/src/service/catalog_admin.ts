@@ -151,10 +151,11 @@ const loadInProgress = (message: string) =>
       "Retry-After": "10",
    });
 
-/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a compaction none); only a restore from the snapshot before it repairs it. */
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a compaction none); only a restore from the snapshot before it repairs it. `takesKey` is whether the write has an `Idempotency-Key` to retry with. */
 const loadFilesLost = (
    lost?: { id?: string; snapshotId: number },
    cause?: unknown,
+   takesKey = true,
 ) => {
    logger.error("A table's files are missing from storage", {
       ...(lost ?? {}),
@@ -174,9 +175,9 @@ const loadFilesLost = (
       424,
       "LOAD_FILES_LOST",
       `Files the table needs are missing from storage, so reads of it fail${committed}. Have the table exported from ${restore}, then rebuild it from that export.${
-         lost && !lost.id
-            ? ""
-            : " A retry with the same Idempotency-Key answers this until then."
+         takesKey
+            ? " A retry with the same Idempotency-Key answers this until then."
+            : ""
       }`,
       lost?.id ? { id: lost.id, snapshotId: lost.snapshotId } : undefined,
    );
@@ -1408,15 +1409,12 @@ export class CatalogAdmin {
                error: unknown,
             ): Promise<{ outcome: LoadOutcome; stored?: StoredLoad }> => {
                if (error instanceof CommitOutcomeUnknownError) {
-                  if (!(await confirmed())) throw error;
-                  let found: StoredLoad | undefined;
-                  try {
-                     [found] = await readBack(error.fromSnapshot);
-                  } catch (readError) {
-                     unconfirmed(errMessage(readError));
-                     throw error;
-                  }
-                  if (!found) throw error;
+                  const found = await landedInDoubt(
+                     error,
+                     fence,
+                     unconfirmed,
+                     async (above) => (await readBack(above))[0],
+                  );
                   if ((await checkFiles(error.fromSnapshot)) === "missing") {
                      throw loadFilesLost(found.load, error);
                   }
@@ -1650,32 +1648,22 @@ export class CatalogAdmin {
             );
          /** A commit in doubt answers 424 when it landed and its files are gone; otherwise the failure itself. */
          const settle = async (error: unknown): Promise<never> => {
-            if (
-               error instanceof CommitOutcomeUnknownError &&
-               (await outcomeFinal(fence, unconfirmed))
-            ) {
-               let snapshotId: number | undefined;
-               try {
-                  snapshotId = await readCompaction(
-                     pgAfterCommit,
-                     name,
-                     schema,
-                     table,
-                     error.fromSnapshot,
-                  );
-               } catch (readError) {
-                  unconfirmed(errMessage(readError));
-                  throw error;
-               }
+            if (error instanceof CommitOutcomeUnknownError) {
+               const snapshotId = await landedInDoubt(
+                  error,
+                  fence,
+                  unconfirmed,
+                  (above) =>
+                     readCompaction(pgAfterCommit, name, schema, table, above),
+               );
                if (
-                  snapshotId !== undefined &&
                   (await checkCommittedFiles(
                      pgAfterCommit,
                      target,
                      error.fromSnapshot,
                   )) === "missing"
                ) {
-                  throw loadFilesLost({ snapshotId }, error);
+                  throw loadFilesLost({ snapshotId }, error, false);
                }
             }
             throw error;
@@ -1701,6 +1689,7 @@ export class CatalogAdmin {
                   false,
                   [],
                   "Compact the table more often, before so many files pile up",
+                  false,
                ),
                error,
                assertLockHeld,
@@ -1726,12 +1715,13 @@ export class CatalogAdmin {
       advice = keyed
          ? "Split the load's objects across loads"
          : "Give the load a key, split its objects across loads",
+      takesKey = true,
    ): unknown {
       const mapped = this.redacted(error);
       // Past the apply, a 409 or 422 with this load's advice would mislead: the rows are written, or the flush after a no-op is sized by earlier loads.
       if (error instanceof PostApplyError) return mapped;
       if (tableFileMissing(error, objects))
-         return loadFilesLost(undefined, error);
+         return loadFilesLost(undefined, error, takesKey);
       if (
          mapped instanceof Error &&
          !(mapped instanceof CatalogAdminError) &&
@@ -2711,6 +2701,25 @@ async function outcomeFinal(
       unconfirmed(errMessage(error));
    }
    return false;
+}
+
+/** What a commit in doubt left behind: after the fence makes its outcome final, what `readBack` finds above `error.fromSnapshot`; the failure itself when the fence or the read could not confirm, or nothing landed. */
+async function landedInDoubt<T>(
+   error: CommitOutcomeUnknownError,
+   fence: TableLock["fence"],
+   unconfirmed: (why: string) => void,
+   readBack: (above: number) => Promise<T | undefined>,
+): Promise<T> {
+   if (!(await outcomeFinal(fence, unconfirmed))) throw error;
+   let found: T | undefined;
+   try {
+      found = await readBack(error.fromSnapshot);
+   } catch (readError) {
+      unconfirmed(errMessage(readError));
+      throw error;
+   }
+   if (found === undefined) throw error;
+   return found;
 }
 
 /** Whether the files a commit above `fromSnapshot` (and through `throughSnapshot`) wrote are in storage; a check that cannot be made is a failure after the commit. */

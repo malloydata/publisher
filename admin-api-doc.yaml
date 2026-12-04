@@ -833,15 +833,19 @@ paths:
         Merges the files a table's many small loads leave behind. It flushes the
         rows the table holds inlined in the catalog database to files, rewrites the
         data files whose deleted rows pass DuckLake's threshold (95% of a file's rows
-        by default), then merges adjacent small files into at most 8 new files a call:
-        a table with more to merge answers non-zero again until it answers zeros. It
+        by default), then merges adjacent small files into a bounded number of new
+        files a call: a table with more to merge answers non-zero again until it
+        answers zeros. It
         changes no row. It takes no body and no query parameter (`400` otherwise),
         and no `Idempotency-Key`, as a repeat is safe: the second compaction of a
         table that needs no more answers zeros and commits nothing.
 
-        Each step that changes the table commits a snapshot of its own (at most
-        two), with the author `publisher-admin` and the message `compact
-        <schema>.<table>` and no record, so `GET …/loads` never lists it. The
+        The flush, when the table holds inlined rows, commits a snapshot of its
+        own that carries no author or message, as a load's flush does. The
+        rewrite and the merge each commit one when they change anything (at most
+        three snapshots a call), with the author `publisher-admin` and the
+        message `compact <schema>.<table>` and no record, so `GET …/loads` never
+        lists them. The
         files it replaced stay readable at an earlier snapshot until a snapshot
         delete reclaims them. `fileCount` and `deleteFileCount` on the table's
         summary say when a table needs it.
@@ -873,7 +877,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: A commit changed the table while it was compacted (`LOAD_CONFLICT`), so retry; or the schema is one a storage destination builds (`SCHEMA_IS_DESTINATION`)
+          description: A commit changed the table while it was compacted (`LOAD_CONFLICT`), so retry; or the schema is one a storage destination builds (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`)
           content:
             application/json:
               schema:
@@ -886,7 +890,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's commit was in doubt and DuckLake then deleted its files. The message names the snapshot that lost them; have the table exported from the snapshot before it, then rebuild it from that export
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's commit was in doubt and DuckLake then deleted its files, or the table's files were already missing when the compaction read them. A commit's message names the snapshot that lost its files; have the table exported from the snapshot before it, then rebuild it from that export. When the message names none, export from the snapshot before the one that lost its files
           content:
             application/json:
               schema:
