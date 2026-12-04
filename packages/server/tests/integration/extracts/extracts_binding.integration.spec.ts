@@ -157,17 +157,49 @@ source: r_orders2 is r_orders_q extend { measure: revenue2 is amount.sum() }
 source: r_sales2 is r_sales extend { measure: sales_count is count() }
 `;
 
-/** A gate on a query-shaped source target's own source, not in its query. */
+/**
+ * Gates written outside a query-shaped source target's copied query (on its
+ * own source, in its extension) apply at query time over the copy; a gate
+ * on a source the copied query reads refuses the extract.
+ */
 const GATED = `##! experimental.givens
 
 given:
   ROLE :: string
+given:
+  NAME :: string
+given:
+  ACCOUNT :: number
 
 #(extract) into="credible.g_sales"
 #(authorize) 'admin' = $ROLE
 source: g_sales is pg.table('public.orders') -> {
   select: id, account_id, name, amount
 } extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.f_sales"
+#(access_filter) name = $NAME
+source: f_sales is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.w_sales"
+source: w_sales is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  where: account_id = $ACCOUNT
+  measure: revenue is amount.sum()
+}
+
+#(authorize) 'admin' = $ROLE
+source: locked is pg.table('public.orders')
+
+#(extract) into="credible.l_sales"
+source: l_sales is locked -> { select: id, amount } extend {
   measure: revenue is amount.sum()
 }
 `;
@@ -1393,21 +1425,68 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             );
          });
 
-         // A contract question, pinned as the code stands: a gate on the
-         // target's own source (not in its copied query) is enforced at
-         // query time, and today also refuses the extract as
-         // caller-dependent. Never answered live either way.
-         it("enforces a gate on a query-shaped source target's own source at query time, and today refuses its extract", async () => {
+         /** `call` on gated.malloy with `givens`. */
+         const gatedRun = (call: string, givens: Record<string, unknown>) =>
+            query("gated", "gated.malloy", { query: call, givens });
+
+         it("enforces an #(authorize) on a query-shaped source target's own source at query time over its copy, never refusing the extract", async () => {
             const call = "run: g_sales -> { aggregate: revenue }";
-            const denied = await query("gated", "gated.malloy", {
-               query: call,
-               givens: { ROLE: "viewer" },
-            });
-            expect(denied.status).toBe(403);
-            const admitted = await query("gated", "gated.malloy", {
-               query: call,
-               givens: { ROLE: "admin" },
-            });
+            expect((await gatedRun(call, { ROLE: "viewer" })).status).toBe(403);
+            const before = await gatedRun(call, { ROLE: "admin" });
+            expect([before.status, before.body.reason]).toEqual([
+               409,
+               "EXTRACT_NOT_BUILT",
+            ]);
+            const table = generationTable("gated", "credible.g_sales", 1);
+            await asBuild(table, ORDERS_SQL(table));
+            await bindGeneration("gated", "credible.g_sales", 1);
+            const after = await gatedRun(call, { ROLE: "admin" });
+            expect([after.status, rows(after)]).toEqual([
+               200,
+               [{ revenue: 12 }],
+            ]);
+            expect((await gatedRun(call, { ROLE: "viewer" })).status).toBe(403);
+         });
+
+         it("filters a copy's rows per caller by an #(access_filter) on its target's own source, and by a given its extension reads", async () => {
+            const filtered = "run: f_sales -> { aggregate: revenue }";
+            const where = "run: w_sales -> { aggregate: revenue }";
+            for (const [call, givens] of [
+               [filtered, { NAME: "COPY" }],
+               [where, { ACCOUNT: 2 }],
+            ] as const) {
+               const before = await gatedRun(call, givens);
+               expect([call, before.status, before.body.reason]).toEqual([
+                  call,
+                  409,
+                  "EXTRACT_NOT_BUILT",
+               ]);
+            }
+            for (const target of ["credible.f_sales", "credible.w_sales"]) {
+               const table = generationTable("gated", target, 1);
+               await asBuild(table, ORDERS_SQL(table));
+               await bindGeneration("gated", target, 1);
+            }
+            for (const [call, givens, revenue] of [
+               [filtered, { NAME: "COPY" }, 5],
+               [filtered, { NAME: "COPY2" }, 7],
+               [filtered, { NAME: "Acme" }, 0],
+               [where, { ACCOUNT: 2 }, 7],
+               [where, { ACCOUNT: 1 }, 5],
+            ] as const) {
+               const answer = await gatedRun(call, givens);
+               expect([call, givens, answer.status, rows(answer)]).toEqual([
+                  call,
+                  givens,
+                  200,
+                  [{ revenue }],
+               ]);
+            }
+         });
+
+         it("still refuses an extract whose copied query reads a gated source", async () => {
+            const call = "run: l_sales -> { aggregate: revenue }";
+            const admitted = await gatedRun(call, { ROLE: "admin" });
             expect([admitted.status, admitted.body.reason]).toEqual([
                409,
                "EXTRACT_REFUSED",

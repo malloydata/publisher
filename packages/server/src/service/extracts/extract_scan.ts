@@ -1480,17 +1480,12 @@ function declarationsOf(
                }
             }
          };
-         // A view's query reads its source; a source's, its own query.
+         // A view's query reads its source; a source's, its own query. Only
+         // what the copied query reads decides: a query-shaped source
+         // target's own gates, and its extension's, are enforced at query
+         // time over the copy (gates apply to entry points only).
          if (target.kind === "view") visit([target.sourceName!], file);
          for (const r of own) visit(r.names, file);
-         if (target.kind === "source") {
-            for (const kind of [
-               ...gateKindsOf(file.file, def),
-               ...file.modelGates,
-            ]) {
-               gated.push({ source: def.name, kind });
-            }
-         }
          const queryText =
             target.kind === "query"
                ? target.expression

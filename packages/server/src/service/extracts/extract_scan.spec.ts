@@ -669,6 +669,39 @@ query: c_extract is accounts -> { select: id }
       });
    });
 
+   it("decides caller-dependence from what a query-shaped source target's copied query reads, never its own gates or its extension", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.givens
+given:
+  ROLE :: string
+given:
+  ORG :: string
+#(access_filter) "org = 'a'"
+source: gated is pg.table('public.secret')
+#(extract) into="credible.own"
+#(authorize) 'admin' = $ROLE
+#(access_filter) org = $ORG
+source: own is pg.table('public.t') -> { select: id, org } extend {
+  where: org = $ORG
+  measure: n is count()
+  join_one: g is gated on id = g.id
+}
+#(extract) into="credible.reads"
+source: reads is gated -> { select: id } extend { measure: n is count() }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const why = Object.fromEntries(
+         scan.declarations.map((d) => [d.target, d.callerDependent]),
+      );
+      expect(why).toEqual({
+         own: undefined,
+         reads: "reads reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+      });
+   });
+
    it("decides a gate as Malloy routes it: every spelling Publisher enforces, on the source or the model", async () => {
       for (const route of ["authorize", "access_filter"]) {
          for (const spelling of [
