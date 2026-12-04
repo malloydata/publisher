@@ -44,6 +44,7 @@ import {
 } from "./warehouse_sql";
 import type { PairDelta } from "../domain/incremental";
 import { widenedColumns } from "./delta_type_widening";
+import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
    windowDeleteBefore,
@@ -382,7 +383,7 @@ export function deltaSelect(params: {
 }): string {
    const watermark = quoteIdentifier(params.watermarkName, params.dialect);
    return (
-      `SELECT * FROM (${params.sourceSQL}) AS __d ` +
+      `SELECT * ${fromSubselect(params.sourceSQL, "__d")} ` +
       `WHERE ${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
       (params.end
          ? ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
@@ -536,7 +537,7 @@ export async function probeMaxWatermark(
    const sql = probeSelect(
       dialect,
       `SELECT ${max} AS ${probeAlias("watermark_max", dialect)} ` +
-         `FROM (${innerSelect}) AS __w`,
+         fromSubselect(innerSelect, "__w"),
    );
    try {
       const result = await runner(sql);

@@ -226,7 +226,9 @@ describe("buildOneSource: incremental refresh", () => {
       // The INSERT reads the SEED's own SQL, filtered. Not a compiled query's
       // SQL, which on Postgres would arrive wrapped in row_to_json and make this
       // INSERT fail on the first column it names — see deltaSelect.
-      expect(script).toContain(`FROM (SELECT * FROM (SELECT * FROM t) AS __d`);
+      expect(script).toContain(
+         `FROM (SELECT * FROM (\nSELECT * FROM t\n) AS __d`,
+      );
       expect(script).toContain("COMMIT;");
       // And nothing rebuilt the table.
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(false);

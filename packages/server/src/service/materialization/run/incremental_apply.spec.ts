@@ -260,10 +260,29 @@ describe("deltaSelect", () => {
             end: { malloyType: "date", value: "2024-07-01" },
          }),
       ).toBe(
-         `SELECT * FROM (SELECT 1 AS amount, DATE '2024-01-01' AS order_date) ` +
+         `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
             `AS __d WHERE "order_date" >= DATE '2024-06-01' ` +
             `AND "order_date" < DATE '2024-07-01'`,
       );
+   });
+
+   it("reads a source whose SQL ends in a -- comment, or a terminator", async () => {
+      // Wrapped by hand as `FROM (<sql>) AS __d`, the comment swallowed the
+      // closing paren. fromSubselect puts it on its own line.
+      for (const sourceSQL of [
+         "SELECT 1 AS id, 'a' AS v UNION ALL SELECT 2, 'b' -- trailing note",
+         "SELECT 1 AS id, 'a' AS v UNION ALL SELECT 2, 'b';\n",
+      ]) {
+         const sql = deltaSelect({
+            dialect: "duckdb",
+            sourceSQL,
+            watermarkName: "id",
+            start: { malloyType: "number", value: "2" },
+            end: { malloyType: "number", value: "3" },
+         });
+         const result = await duckdb.runSQL(sql);
+         expect(result.rows).toEqual([{ id: 2, v: "b" }]);
+      }
    });
 
    it("bounds a watermark past 2^53 to the exact row", async () => {
@@ -311,7 +330,7 @@ describe("deltaSelect", () => {
             end: undefined,
          }),
       ).toBe(
-         `SELECT * FROM (SELECT 1 AS __pair_watermark) AS __d ` +
+         `SELECT * FROM (\nSELECT 1 AS __pair_watermark\n) AS __d ` +
             `WHERE "__pair_watermark" >= TIMESTAMP '2024-06-01 00:00:00'`,
       );
    });
@@ -600,7 +619,7 @@ describe("probeMaxWatermark", () => {
       );
       expect(result.bound).toEqual({ malloyType: "date", value: "2024-06-01" });
       expect(sql).toContain(`MAX("order_date")`);
-      expect(sql).toContain("FROM (SELECT * FROM base) AS __w");
+      expect(sql).toContain("FROM (\nSELECT * FROM base\n) AS __w");
       // Quoted so the read key stays exact on a case-folding dialect: Snowflake
       // returns a bare `AS watermark_max` as WATERMARK_MAX.
       expect(sql).toContain(`AS "watermark_max"`);
@@ -1208,7 +1227,7 @@ describe("planIncrementalStep", () => {
       expect(script).toContain("DELETE FROM");
       expect(script).toContain("INSERT INTO");
       // The delta filters the source's OWN build SQL at the planned range.
-      expect(script).toContain("FROM (SELECT * FROM base)");
+      expect(script).toContain("FROM (\nSELECT * FROM base\n)");
       expect(script).toContain("2024-06-01");
       expect(script).toContain("2024-07-01");
    });
@@ -1408,7 +1427,7 @@ describe("planIncrementalStep", () => {
       // The frontier probe runs over the SOURCE query, not the target: the
       // target by definition stops at the last boundary.
       expect(
-         seen.some((s) => s.includes("FROM (SELECT * FROM base) AS __w")),
+         seen.some((s) => s.includes("FROM (\nSELECT * FROM base\n) AS __w")),
       ).toBe(true);
    });
 

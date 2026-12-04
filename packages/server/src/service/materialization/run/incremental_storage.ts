@@ -38,6 +38,7 @@ import { errMessage } from "../../../utils";
 import { errorCodeOf } from "../../../error_code";
 import { storageTablePath } from "../domain/storage_table_path";
 import { storedTypesAsBuilt } from "../stored_column_types";
+import { fromSubselect } from "../subselect";
 import { numberTextSql } from "./warehouse_sql";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
@@ -396,7 +397,7 @@ export function storageDeltaTarget(params: {
                   ? numberTextSql(sourceDialect, `MAX(${column})`)
                   : `MAX(${column})`;
             const inner =
-               `SELECT ${max} AS ${alias} ` + `FROM (${buildSQL}) AS __w`;
+               `SELECT ${max} AS ${alias} ` + fromSubselect(buildSQL, "__w");
             // NOT probeSelect(): its `row_to_json` wrapper is for Malloy's
             // PostgresConnection row rewrite, which this DuckDB session lacks.
             // Wrapping would make every probe read undefined and seed forever.
