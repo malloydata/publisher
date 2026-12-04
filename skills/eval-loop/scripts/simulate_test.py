@@ -827,6 +827,30 @@ class OwnReplaysOnly(unittest.TestCase):
         self.assertEqual(sim.replays_newest_first(runs, "p"), ["mine", "old"])
         self.assertEqual(sim.replays_newest_first(runs), ["other", "mine", "old"])
 
+
+
+class MeasureNames(unittest.TestCase):
+    """`call_count` and `total_cost_usd`, declared on llm_usage under #(doc)
+    tags, were reported as "aggregated in the query, not a measure the model
+    names"."""
+
+    def test_every_measure_in_a_tagged_block_is_read(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "source: llm_usage is bq.table('x') extend {\n"
+            "  #(doc) Calls and spend\n  measure:\n"
+            "    #(doc) Calls\n    call_count is count()\n"
+            "    #(doc) Spend\n    total_cost_usd is cost_usd.sum()\n"
+            "  measure: users is count(user_id), avg_cost is cost_usd.avg()\n"
+            "  dimension: d is 1\n}\n")
+        kinds = sim.measure_kinds(d)
+        self.assertEqual(set(kinds), {"call_count", "total_cost_usd", "users", "avg_cost"})
+        self.assertIsNone(kinds["call_count"])
+        self.assertIsNone(kinds["total_cost_usd"])
+        self.assertIn("distinct count", kinds["users"])
+        self.assertEqual(sim.unmergeable({"measures": ["call_count", "total_cost_usd"]}, kinds), [])
+
 if __name__ == "__main__":
     unittest.main()
 

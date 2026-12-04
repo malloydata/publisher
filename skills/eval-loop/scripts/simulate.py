@@ -209,8 +209,28 @@ def objective(cfg: Any) -> dict[str, Any]:
 
 import re  # noqa: E402
 
-MEASURE = re.compile(r"\bmeasure:\s*(.*?)(?=\n\s*(?:#|dimension:|measure:|view:|join_\w+:|"
-                     r"primary_key:|where:|rename:|except:|accept:|\}|$))", re.S)
+MEASURE_BLOCK = re.compile(r"\bmeasure:(.*?)(?=\n\s*(?:dimension:|measure:|view:|join_\w+:|primary_key:|"
+                           r"where:|rename:|except:|accept:|query:|source:|\})|\Z)", re.S)
+MEASURE_NAME = re.compile(r"(?:^|,)\s*([A-Za-z_]\w*)\s+is\s+", re.M)
+
+
+def measure_defs(text: str) -> dict[str, str]:
+    """Every measure the text declares, name -> expression (each definition,
+    when a name is declared twice, on its own line). A `measure:` block may
+    hold several definitions, by newline or by comma, each after its own
+    `#(doc)` or other tag line; the tags and comments are not part of any."""
+    defs: dict[str, str] = {}
+    for block in MEASURE_BLOCK.finditer(text):
+        body = "\n".join(l for l in block.group(1).splitlines()
+                         if not l.strip().startswith(("#", "//")))
+        starts = list(MEASURE_NAME.finditer(body))
+        for i, m in enumerate(starts):
+            end = starts[i + 1].start() if i + 1 < len(starts) else len(body)
+            expr = body[m.end():end].strip().rstrip(",").strip()
+            if expr:
+                n = m.group(1)
+                defs[n] = f"{defs[n]}\n{expr}" if n in defs else expr
+    return defs
 NOT_MERGEABLE = (
     (re.compile(r"\bcount\s*\(\s*[^)\s]"), "a distinct count (count(x))"),
     (re.compile(r"\.avg\s*\(|\bavg\s*\("), "an average"),
@@ -231,12 +251,7 @@ def distinct_needs(repo: pathlib.Path | None) -> dict[str, set[str] | None]:
     if not repo or not repo.is_dir():
         return {}
     text = "\n".join(f.read_text() for f in config.malloy_files(repo))
-    defs: dict[str, str] = {}
-    for m in MEASURE.finditer(text):
-        for part in re.split(r",\s*\n", m.group(1)):
-            name, _, expr = part.partition(" is ")
-            if expr:
-                defs.setdefault(name.strip(), expr.strip())
+    defs = {n: e.split("\n")[0] for n, e in measure_defs(text).items()}
     out: dict[str, set[str] | None] = {}
 
     def needs(name: str, seen: frozenset[str] = frozenset()) -> set[str] | None:
@@ -280,13 +295,7 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
     # name differently (a distinct count on the raw table, count() on a
     # table one row per thing counted). Every definition is kept, and the name
     # reads as one a rollup cannot hold if any of them cannot be added up.
-    defs: dict[str, str] = {}
-    for m in MEASURE.finditer(text):
-        for part in re.split(r",\s*\n", m.group(1)):
-            name, _, expr = part.partition(" is ")
-            if expr:
-                n = name.strip()
-                defs[n] = f"{defs[n]}\n{expr.strip()}" if n in defs else expr.strip()
+    defs = measure_defs(text)
     kinds: dict[str, str | None] = {}
 
     def kind(name: str, seen: frozenset[str] = frozenset()) -> str | None:
