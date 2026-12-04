@@ -487,8 +487,8 @@ token. When a query gets a `401`:
 A `getToken` that has not settled in 10 seconds is dropped: the bind goes
 without a token, a late result is ignored, and the next request asks again, so a
 host whose tokens take longer than that to mint should cache them. A `getToken`
-that throws or rejects at the bind is logged on the host with `console.error`, and
-the bind goes without a token too. A host with no
+that throws, rejects or does not settle in 10 seconds at the bind is logged on the
+host with `console.error`, and the bind goes without a token. A host with no
 `getToken` answers `unhandled`, and the query fails with its `401` at once. Several queries that fail together share one request, and a retry
 is never retried. A long-lived page therefore pays one `401` and one token
 request each time its token expires; size token lifetimes for that. A page with
@@ -693,8 +693,8 @@ store. The host holds the givens it puts in every bind: its own `givens.set`
 sends, merged in order (a `null` removing a key), replaced whole by a
 `givens.changed` from a page that handles `givens.set`. A `givens.set` patch holds
 only what JSON carries as it is: strings, finite numbers, booleans, `null`, and
-arrays and plain objects of them. Anything else (`undefined`, a `Date` or other
-non-plain object, `NaN`, `Infinity`, a bigint, a function, a cycle) is refused before
+arrays and plain objects of them. Anything else (`undefined`, a `Date`, `Map` or
+other built-in object, `NaN`, `Infinity`, a bigint, a function, a cycle) is refused before
 anything is held: the `send` rejects with a `TypeError` at once, and the next bind
 carries what was held before. A host's `{ region: undefined }` is refused, where the
 page's own `setGivens` drops the key. A report from a page that

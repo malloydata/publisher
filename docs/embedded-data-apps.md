@@ -93,7 +93,7 @@ the URL; without it that request is answered `unhandled` and the page's 401 fail
 query runs without one, and a 401 then asks for one), and a late result is ignored. A `getToken`
 that throws or rejects answers the page's token request with `handler_error` and the message
 `getToken failed`: the cause is logged on the host with `console.error` and never sent. One that fails
-at the bind is logged the same way, and the bind goes without a token. **The
+or does not settle in 10 s at the bind is logged the same way, and the bind goes without a token. **The
 host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
 time its token expires. Size token lifetimes for that.
 

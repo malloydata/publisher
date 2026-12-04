@@ -1639,7 +1639,7 @@ describe("the data-app bus, under every order of the browser's task sources", ()
             }
             const seen = coverage.get(kind.id) ?? { ran: 0, branched: 0 };
             seen.ran++;
-            if (result.explored > 1) seen.branched++;
+            if (result.explored > 1 || !result.exhausted) seen.branched++;
             coverage.set(kind.id, seen);
             stats.push(
                `${scenario.id} | ${kind.id} | explored ${result.explored}${result.exhausted ? " (all)" : ""} | sampled ${result.sampled} | ${Math.round(performance.now() - t0)} ms | ${result.reds.length} red`,
