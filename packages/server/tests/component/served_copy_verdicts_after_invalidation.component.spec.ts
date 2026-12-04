@@ -144,10 +144,12 @@ describe("serve verdicts after a served copy is dropped", () => {
          stage,
          "live",
       ]);
-      expect([stage, "answer" in c && c.answer.servedBy]).not.toEqual([
+      // Answered, and not live: a destination that failed to reopen fails
+      // here, at its own stage, rather than as a later verdict.
+      expect([
          stage,
-         "live",
-      ]);
+         "answer" in c ? c.answer.servedBy !== "live" : c.error,
+      ]).toEqual([stage, true]);
    }
 
    async function afterInvalidation(stage: string, drop: () => unknown) {
