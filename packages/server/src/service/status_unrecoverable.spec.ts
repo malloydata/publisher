@@ -340,7 +340,22 @@ describe("/status unrecoverable", () => {
       const dead = (
          DuckDBConnection.activeDBs as Record<string, DuckDBActiveInstance>
       )[(connection as unknown as { shareKey: string }).shareKey];
+      const handle = (
+         connection as unknown as {
+            connection: {
+               run(sql: string): Promise<unknown>;
+               disconnectSync(): void;
+            };
+         }
+      ).connection;
+      const run = handle.run.bind(handle);
       await kill(connection);
+      // The kill is faked, so the abandoned instance can be freed once the test is done.
+      released.push(() => {
+         handle.run = run;
+         handle.disconnectSync();
+         dead.instance.closeSync();
+      });
       expect(await deadInstanceClosed(dead)).toBe("abandoned");
 
       expect(heldDownConnections().map(({ kind }) => kind)).toEqual(["duckdb"]);

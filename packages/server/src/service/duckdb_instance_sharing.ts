@@ -182,7 +182,7 @@ const heldDownScopes = new Map<
    string,
    { source: HeldDownSource; dead?: DuckDBActiveInstance }
 >();
-/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
+/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so an edit of it, which changes the key, clears it. Process memory, so a restart clears it too, and usually reruns the crash; not listed as held down. */
 const setupCrashes = new Map<
    string,
    { fatalType: "INTERNAL" | "FATAL"; connection: string }
