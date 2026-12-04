@@ -845,9 +845,13 @@ and v1's `tableId`.
 A reader that cannot be answered fails 409 with `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or
 `EXTRACT_EXPIRED`; a refinement of a target that its copy cannot answer fails 400
 `EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)); and a query that sets `timezone:`
-(its own, or a source's) and reads a stored zone-dependent truncation that cannot be carried to read
-time (an aggregated `group_by: d is ts.day`, which the copy holds in the build's zone) fails 400
-`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. Each is in the existing
+(its own, on any stage, or its head source's) and reads a stored zone-dependent truncation fails 400
+`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A stored
+zone-dependent truncation is any output the copy holds computed in the build's zone: a truncation
+or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted),
+a cast of one to another type, or a function over one, read directly or through any dimension,
+join or source built on the copy. None is carried to read time, so every such read is refused,
+even where the timestamp itself is stored beside it; a stored timestamp read as itself is not. Each is in the existing
 error body: v0 adds `extract`, and v1 carries the same object as
 `details` (`ExtractUnavailableDetails`).
 
