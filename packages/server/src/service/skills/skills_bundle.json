@@ -391,8 +391,8 @@
                "size": 5901
             },
             "scripts/history_model.py": {
-               "digest": "sha256:e57dfaaf117115df3a433a1a23ba906e578705c365b02e8283b489fa4706108a",
-               "size": 113572
+               "digest": "sha256:382936d3877c21a2d8d17cf575fd9763487d2f5f3e61a1f41a8fbc87dc43cac1",
+               "size": 116148
             },
             "scripts/hosted_history.py": {
                "digest": "sha256:f6ba0de0bebc4b391dcbf3d4d8e318b6b271276baa33a4d8a89e3e7f122e8a0b",

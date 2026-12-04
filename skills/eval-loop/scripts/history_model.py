@@ -360,6 +360,21 @@ CANDIDATE_STATUS = """with ev as (
         max(case when role = 'confirm' then p50_ms end) as confirm_p50_ms,
         max(case when role = 'confirm' then p95_ms end) as confirm_p95_ms
       from t group by candidate_id),
+    -- a latency candidate's measured effect: its latest valid confirm replay
+    -- (not aborted, and a stored table answered some of it: one no table
+    -- answered measured the model as it was), against the baseline replayed
+    -- beside it (record.py names it after the confirm, with `b`), else the
+    -- candidate's own baseline
+    lc as (select cr.candidate_id, arg_max(m.run_id, m.started_at) as confirm_run_id
+           from ({candidate_run}) cr join ({measurement_totals}) m using (run_id)
+           where cr.role = 'confirm' and m.kind = 'latency' and coalesce(m.status, '') <> 'aborted'
+             and coalesce(m.from_storage, 0) > 0
+           group by cr.candidate_id),
+    lv as (select lc.candidate_id, lc.confirm_run_id, b.run_id as side_baseline_run_id,
+             c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
+             b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
+           from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
+           left join ({measurement_totals}) b on b.run_id = lc.confirm_run_id || 'b' and b.role = 'baseline'),
     -- whether a candidate's run is still going, and the last reason a step of it stored
     w as (select workflow_run_id, bool_or(status = 'running') as running,
             -- why the run stopped: the code its last workflow step was ended
@@ -369,11 +384,23 @@ CANDIDATE_STATUS = """with ev as (
     c as (select candidate_id, workflow_run_id, kind, string_split(candidate_id, '_c')[-1] as n,
             nullif(title, '') as title, {candidate_title} as full_title
           from ({candidate})),
-    j as (select c.*, ev.* exclude (candidate_id), r.* exclude (candidate_id),
+    j as (select c.*, ev.* exclude (candidate_id),
+            r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
+                         baseline_total_ms, baseline_p50_ms, baseline_p95_ms),
+            lv.confirm_run_id, lv.side_baseline_run_id,
+            case when c.kind = 'latency' then lv.lv_confirm_total_ms else r.confirm_total_ms end as confirm_total_ms,
+            case when c.kind = 'latency' then lv.lv_confirm_p50_ms else r.confirm_p50_ms end as confirm_p50_ms,
+            case when c.kind = 'latency' then lv.lv_confirm_p95_ms else r.confirm_p95_ms end as confirm_p95_ms,
+            coalesce(lv.lv_baseline_total_ms, r.baseline_total_ms) as baseline_total_ms,
+            case when lv.side_baseline_run_id is not null then lv.lv_baseline_p50_ms else r.baseline_p50_ms end
+              as baseline_p50_ms,
+            case when lv.side_baseline_run_id is not null then lv.lv_baseline_p95_ms else r.baseline_p95_ms end
+              as baseline_p95_ms,
             c.candidate_id in (select candidate_id from fm) as screened_on_focus,
             (coalesce(ev.status, 'open') = 'open' and not coalesce(w.running, false)) as undecided,
             w.stop_reason
           from c left join ev using (candidate_id) left join r using (candidate_id)
+          left join lv using (candidate_id)
           left join w using (workflow_run_id)),
     e as (select *,
       case when kind = 'quality' and coalesce(confirm_passed, candidate_passed) is not null then 'measured'
@@ -395,6 +422,7 @@ CANDIDATE_STATUS = """with ev as (
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
       baseline_total_ms, candidate_total_ms, confirm_total_ms,
       baseline_p50_ms, baseline_p95_ms, confirm_p50_ms, confirm_p95_ms,
+      confirm_run_id, side_baseline_run_id,
       effect_kind,
       screened_on_focus,
       case when effect_kind = 'measured' and confirmed_on_draft then 'confirm_check'
@@ -486,7 +514,7 @@ MEASUREMENT_TOTALS = """select m.*,
       case when m.parts > 1 then sum(a.questions) over (partition by m.workflow_run_id, m.check_n, m.side) end
         as try_questions,
       t.queries, t.total_ms, t.failed, t.p50_ms, t.p95_ms, t.share_instant, t.share_slow,
-      t.bytes_once, t.bytes_weighted, t.bytes_recorded
+      t.bytes_once, t.bytes_weighted, t.bytes_recorded, t.from_storage
     from ({measurement_labelled}) m
     left join (select run_id, count(distinct qid) as questions,
                       count(*) filter (where passed) as passed,
@@ -498,6 +526,7 @@ MEASUREMENT_TOTALS = """select m.*,
                       sum("bytes")::double as bytes_once, sum("bytes" * w)::double as bytes_weighted,
                       count("bytes") as bytes_recorded,
                       count(*) filter (where nullif(error, '') is not null) as failed,
+                      count(*) filter (where served_from like '%storage%') as from_storage,
                       min(median_ms) filter (where median_ms is not null and cum >= 0.5 * tot) as p50_ms,
                       min(median_ms) filter (where median_ms is not null and cum >= 0.95 * tot) as p95_ms,
                       sum(w) filter (where median_ms < 1000) / nullif(max(tot), 0) as share_instant,
@@ -818,7 +847,10 @@ TIMELINE = """select t.*, t.workflow_run_id || '|' || t.what || '|' || t.row_id 
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
           when 'merged' then 'merged' when 'published' then 'published'
-          when 'confirmed' then 'confirmed by a replay' else e.event end),
+          when 'confirmed' then 'confirmed by a replay'
+          when 'answers_changed' then 'refused: its confirm replay changed an answer'
+          when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
+          else e.event end),
       case e.event when 'open' then c.title when 'rejected' then {reason_words}
                    when 'pr_opened' then e.pr_url when 'published' then nullif(e.version, '') end,
       null, null, null, null,
@@ -1673,6 +1705,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("names", NAMES, "workflow_named measurement_labelled case candidate", candidate_title=CANDIDATE_TITLE)
     part("timeline", TIMELINE, "steps_labelled measurement_totals check candidate_event candidate candidate_run",
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
+         undecided_label=label("e.reason", UNDECIDED_LABEL),
          reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL))
     part("attention", ATTENTION, "question_status check steps candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")

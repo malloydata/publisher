@@ -2235,6 +2235,54 @@ class CandidateOutcomeTest(unittest.TestCase):
                                      ("merged", "09:00", "")]).startswith("confirmed,"))
 
 
+class LatencyEffectTest(unittest.TestCase):
+    """A latency candidate's measured effect: its latest valid confirm replay
+    (not aborted, some query answered from storage), against the baseline
+    replayed beside it (the same label with `b`), else its own baseline."""
+
+    def test_the_latest_valid_confirm_and_its_side_by_side_baseline(self):
+        import shutil as sh
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wf, cid = "t_2612040721", "t_2612040721_c1"
+        runs = [  # run_id, role, status, started, ms of each query, served_from
+            ("l-old", "baseline", "complete", "07:18", 900, "none"),
+            ("l-1", "confirm", "aborted", "07:46", None, ""),
+            ("l-2b", "baseline", "complete", "08:29", 800, "none"),
+            ("l-2", "confirm", "complete", "08:30", 790, "none"),
+            ("l-3b", "baseline", "complete", "08:35", 700, "none"),
+            ("l-3", "confirm", "complete", "08:36", 100, "storage"),
+            ("l-4", "confirm", "complete", "08:50", 650, "none")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
+                                                "kind": "latency", "title": "x"}])
+            record.write(d, "candidate_event", f"{cid}_op", [{"candidate_id": cid, "workflow_run_id": wf,
+                                                              "target": "t", "at": "2026-12-04T07:23:00+00:00",
+                                                              "event": "open"}])
+            for rid, role, status, at, ms, served in runs:
+                record.write(d, "measurement", rid, [{
+                    "run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1, "kind": "latency",
+                    "role": role, "candidate_id": cid if role == "confirm" else "", "status": status,
+                    "started_at": f"2026-12-04T{at}:00+00:00"}])
+                record.write(d, "timing", rid, [{
+                    "run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
+                    "median_ms": ms, "served_from": served, "error": "" if ms else "HTTP 500"} for i in range(3)])
+                if rid in ("l-old",) or role == "confirm":
+                    record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid,
+                                                                   "workflow_run_id": wf, "target": "t",
+                                                                   "role": role}])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, "t")["candidate_status"]
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c",
+                            f"select confirm_run_id, side_baseline_run_id, effect_kind, effect_before, effect_after "
+                            f"from ({body})"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "l-3,l-3b,measured,2100.0,300.0")
+
+
 class HistoryModelTest(unittest.TestCase):
     """Both kinds of stored table are read, and one row per key survives:
     the highest revision, then the batch read last."""
