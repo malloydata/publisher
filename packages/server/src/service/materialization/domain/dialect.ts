@@ -92,6 +92,21 @@ export interface Capabilities {
     */
    needsQualifiedTable: boolean;
    /**
+    * A database-tier table cannot hold two column names that differ only by
+    * case: it refuses the second (BigQuery), or renames it (DuckDB stores
+    * `name_1`, so reading `name` reads the other column). A `storage=`
+    * destination cannot on any dialect. A Postgres or Snowflake table, whose
+    * quoted names keep their case, holds both.
+    */
+   caseBlindColumnNames: boolean;
+   /**
+    * Of two column names that differ only by case, the table keeps the
+    * second under another name (DuckDB: `name_1`) rather than refusing it,
+    * so the build succeeds and reading `name` reads the first column. Only
+    * meaningful with {@link caseBlindColumnNames}.
+    */
+   renamesCaseFoldedColumn: boolean;
+   /**
     * A stored table can hold nested (array and record) columns that Malloy
     * reads back as it built them.
     */
@@ -259,6 +274,8 @@ const NONE: Capabilities = Object.freeze({
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
+   caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -283,6 +300,8 @@ const NONE: Capabilities = Object.freeze({
 export const CAPABILITIES: Record<DialectName, Capabilities> = {
    duckdb: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
+      renamesCaseFoldedColumn: true,
       incrementalTargetDml: true,
       merge: true,
       pairDelta: true,
@@ -348,6 +367,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       relationProbe: true,
       tableOwnership: true,
       needsQualifiedTable: true,
+      caseBlindColumnNames: true,
       // A BigQuery table holds an ARRAY or STRUCT column natively, and a
       // Malloy nest is stored as one (not as JSON, as on Postgres or
       // Snowflake), so Malloy reads it back as the list or record it built.
@@ -398,6 +418,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    databricks: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -406,6 +427,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    trino: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -413,17 +435,20 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    presto: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
    }),
    mysql: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       catalogHidesTables: true,
       tableOwnership: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,

@@ -19,6 +19,9 @@ import { type CatalogIO, catalogIO } from "./catalog_io";
 import {
    BigQueryCatalog,
    columnKey,
+   hostCollated,
+   type HostTableCollations,
+   hostUnreadReason,
    MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
@@ -45,6 +48,10 @@ import {
  * (`sql`'s output columns), true when it compares byte-exact, false when a
  * read settled that it does not, and leaves out a column it could not judge.
  *
+ * On a `publisher` proxy (`host`), the tables are judged instead from what
+ * the host the proxy forwards to reports of each ({@link hostCompareBinary}),
+ * since the catalog reads would run through the proxy.
+ *
  * Each false, and each column left out, tells `onUnread` why and where
  * ({@link BigQueryBuildUnread}): the build's column contract then records
  * the strings compared `none`, which fails closed and refuses every
@@ -60,9 +67,21 @@ export async function bigqueryBuildCompareBinary(args: {
    onUnread?: (unread: BigQueryBuildUnread) => void;
    /** {@link MAX_DATASET_READS}, which a spec lowers. */
    datasetReadLimit?: number;
+   /** A proxy's host's answer for a table it reads, by path. */
+   host?: (tablePath: string) => Promise<HostTableCollations>;
+   /**
+    * The catalog reads, and a proxy's host answers, to share with the
+    * caller's other reads; a build's own by default. A simulation shares
+    * one across its tables, so a dataset or a host table it reads for
+    * several is read once.
+    */
+   reads?: Map<string, Promise<unknown>>;
 }): Promise<boolean | ReadonlyMap<string, boolean>> {
    const io = catalogIO(args.connection);
    const tables = sourceReads(args.source);
+   if (tables !== undefined && args.host) {
+      return hostCompareBinary(args, tables, args.host);
+   }
    if (tables === undefined) {
       return bigqueryBuildColumns({
          io,
@@ -75,7 +94,7 @@ export async function bigqueryBuildCompareBinary(args: {
    let read: Awaited<ReturnType<typeof bigqueryCollatedPaths>>;
    try {
       read = await bigqueryCollatedPaths({
-         reads: new Map(),
+         reads: args.reads ?? new Map(),
          io,
          connectionName: args.source.connectionName,
          sql: args.sql,
@@ -90,6 +109,131 @@ export async function bigqueryBuildCompareBinary(args: {
       return false;
    }
    return read.collated.size === 0;
+}
+
+/**
+ * {@link bigqueryBuildCompareBinary} for known tables on a `publisher` proxy:
+ * true when the host reports every one holding no collated column; false,
+ * settled, when one holds one; false, told why, when the SQL names a
+ * `COLLATE`, a table is on another connection or names no one table, or the
+ * host did not answer for one in a way that proves it ({@link hostCollated}).
+ */
+async function hostCompareBinary(
+   args: Parameters<typeof bigqueryBuildCompareBinary>[0],
+   tables: NonNullable<ReturnType<typeof sourceReads>>,
+   host: (tablePath: string) => Promise<HostTableCollations>,
+): Promise<boolean> {
+   const { connectionName } = args.source;
+   if (/\bcollate\b/i.test(args.sql)) {
+      args.onUnread?.({ reason: "collate_in_sql" });
+      return false;
+   }
+   const placed: { path: string; table: PlacedTable }[] = [];
+   for (const t of tables) {
+      if (connectionName !== undefined && t.connectionName !== connectionName) {
+         args.onUnread?.({ reason: "table_on_other_connection" });
+         return false;
+      }
+      // A wildcard, or a path of one segment or more than three, names no
+      // one table the host could answer for; settled, as a direct read is.
+      const table = placeTable(t.table, []);
+      if (table === undefined) {
+         args.onUnread?.({ reason: "table_unplaceable" });
+         return false;
+      }
+      placed.push({ path: t.table, table });
+   }
+   // The host is asked for each table once per simulation (`reads`),
+   // however many planned tables read it, and for at most
+   // HOST_READ_CONCURRENCY tables at once, as the bind asks it.
+   const reads = args.reads ?? new Map<string, Promise<unknown>>();
+   // By position, so the first unread told is the source's first table
+   // unread, whichever answer comes back first.
+   const answers: HostAnswer[] = [];
+   await eachLimited(
+      placed.map((p, i) => ({ ...p, i })),
+      HOST_READ_CONCURRENCY,
+      async ({ path, table, i }) => {
+         answers[i] = await hostAnswerOnce(reads, connectionName, table, () =>
+            host(path),
+         );
+      },
+   );
+   let binary = true;
+   for (const [i, { table }] of placed.entries()) {
+      const answered = answers[i];
+      if (answered?.collated === undefined) {
+         args.onUnread?.({
+            reason: answered
+               ? hostUnreadReason(answered.answer)
+               : "host_unreachable",
+            dataset: table.datasetName,
+            table: table.name,
+         });
+         return false;
+      }
+      if (answered.collated.size > 0) binary = false;
+   }
+   return binary;
+}
+
+/** A host's answer for one table, judged; undefined when it did not answer. */
+type HostAnswer =
+   | {
+        answer: HostTableCollations;
+        collated: ReadonlyMap<string, string> | undefined;
+     }
+   | undefined;
+
+/**
+ * Most host reads in flight at once, per build judgement and per bind
+ * (source_capability.ts, recordHostBigQuery).
+ */
+export const HOST_READ_CONCURRENCY = 8;
+
+/** `fn` over `items`, at most `limit` at a time. */
+export async function eachLimited<T>(
+   items: readonly T[],
+   limit: number,
+   fn: (item: T) => Promise<void>,
+): Promise<void> {
+   let next = 0;
+   const worker = async () => {
+      while (next < items.length) await fn(items[next++]);
+   };
+   await Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, worker),
+   );
+}
+
+/**
+ * `table`'s answer from the host, asked once per `reads` (a simulation's,
+ * shared by its tables) and kept whether or not the host answered, as a
+ * catalog read is. A read that fails or is aborted (the first asker's
+ * budget ran out) answers undefined for every table that reads it, until
+ * the next simulation.
+ */
+function hostAnswerOnce(
+   reads: Map<string, Promise<unknown>>,
+   connectionName: string | undefined,
+   table: PlacedTable,
+   ask: () => Promise<HostTableCollations>,
+): Promise<HostAnswer> {
+   const key = JSON.stringify([
+      connectionName,
+      "host_collations",
+      table.dataset,
+      table.name,
+   ]);
+   let p = reads.get(key) as Promise<HostAnswer> | undefined;
+   if (!p) {
+      p = ask().then(
+         (answer) => ({ answer, collated: hostCollated(answer) }),
+         () => undefined,
+      );
+      reads.set(key, p);
+   }
+   return p;
 }
 
 /**

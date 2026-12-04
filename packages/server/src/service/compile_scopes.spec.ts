@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { CompileRefusedError } from "../errors";
 import { logger } from "../logger";
 import { Environment } from "./environment";
 
@@ -780,5 +781,76 @@ query: x is sales -> by_n
          "append",
       );
       expect(problems.filter((p) => p.severity === "error")).toEqual([]);
+   });
+
+   // -- append on a notebook -----------------------------------------------
+
+   // DEPRECATED FEATURE COVERAGE: delete together with `.malloynb` notebooks.
+   describe("append: a notebook path", () => {
+      const writeNotebook = (name: string, text: string) =>
+         fs.writeFile(path.join(rootDir, "env", "pkg", name), text);
+
+      it("compiles a cell that only parses with the next one as /query does: it fails", async () => {
+         // Each cell is compiled on its own, one extending the last. The
+         // first cell opens a block the second closes, so neither cell
+         // parses alone, though their joined text would.
+         await writeNotebook(
+            "split.malloynb",
+            `>>>malloy
+import "base.malloy"
+source: split is base_source extend {
+>>>malloy
+  dimension: twice is n * 2
+}
+`,
+         );
+         const query = "run: split -> { group_by: twice }";
+         const compiled = await compile("split.malloynb", query, "append").then(
+            () => undefined,
+            (error: Error) => error,
+         );
+         expect(compiled).toBeInstanceOf(CompileRefusedError);
+
+         // /query runs on the model the package load builds, which refuses
+         // this notebook with the same problem.
+         const loadError = await env
+            .getPackage(parsePackageName("pkg"), true)
+            .then(
+               () => undefined,
+               (error: Error) => error,
+            );
+         const problem = "Missing '}' at '<EOF>'";
+         expect(loadError?.message).toContain(problem);
+         expect(compiled?.message).toContain(problem);
+      });
+
+      it("reports a problem in the caller's text at the caller's own line", async () => {
+         await writeNotebook(
+            "cells.malloynb",
+            `>>>markdown
+# Cells
+>>>malloy
+import "base.malloy"
+>>>malloy
+source: doubled is base_source extend {
+  dimension: twice is n * 2
+}
+>>>malloy
+run: doubled -> { group_by: twice }
+`,
+         );
+         // Line 2 (0-based) of the caller's text names a field no cell defines.
+         const { problems } = await compile(
+            "cells.malloynb",
+            "run: doubled -> {\n  group_by: twice\n  aggregate: nope\n}",
+            "append",
+         );
+         const nope = problems.find((p) => p.message.includes("nope"));
+         expect(nope).toMatchObject({
+            severity: "error",
+            model: "cells.malloynb",
+            at: { range: { start: { line: 2 } } },
+         });
+      });
    });
 });

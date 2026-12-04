@@ -1298,6 +1298,47 @@ describe("publisher proxy introspection", () => {
       });
    });
 
+   it("relays the remote's relationKind only when it is a documented kind", async () => {
+      for (const [sent, relayed] of [
+         ["table", "table"],
+         ["view", "view"],
+         ["materialized_view", "materialized_view"],
+         // A spelling no release shipped is not a kind.
+         ["materialized view", undefined],
+         ["a-row-value", undefined],
+         [7, undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.relationKind).toBe(relayed);
+      }
+   });
+
+   it("relays the remote's collationRead only when it is a documented one", async () => {
+      for (const [sent, relayed] of [
+         ["information_schema", "information_schema"],
+         ["table_metadata", "table_metadata"],
+         // A spelling no release shipped is not a read.
+         ["catalog", undefined],
+         ["tables.get", undefined],
+         ["a-row-value", undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            collationRead: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.collationRead).toBe(relayed);
+      }
+   });
+
    it("reads a remote table answer with no collation fields as collationUnsupported", async () => {
       stubFetch({ resource: "s.t", columns: [{ name: "a", type: "int" }] });
       expect(await forwardedTableCollations(conn, "s", "s.t")).toMatchObject({

@@ -3757,6 +3757,41 @@ function planUpstreamTables(
  * thread; counts each refusal into `eligibilityRefused` (and into `counts`,
  * which a caller holds when the derivation may throw) and records none.
  */
+/**
+ * The publish failure of each `#(materialize)` source still planned whose
+ * table cannot hold a dimension it inherits beside a column named like it
+ * but for case (`MaterializePlan.caseFoldClash`). Read once every stage has
+ * refused what it refuses: a source refused for another reason is answered
+ * live and never built, so its clash fails nothing; so is one the plan
+ * left out because planning it failed.
+ */
+function caseFoldClashFindings(
+   tables: Readonly<Record<string, TablePlan>>,
+   plan: BuildPlan | null,
+): PackageAnnotationFinding[] {
+   // Refused, or left out because planning it failed: either way never built.
+   const unbuilt = new Set([
+      ...Object.keys(plan?.refusedSources ?? {}),
+      ...(plan?.omittedSources ?? []).map((o) => o.sourceID),
+   ]);
+   return Object.entries(tables).flatMap(([sourceID, table]) => {
+      const m = table.materialize;
+      if (!m?.caseFoldClash) return [];
+      if (unbuilt.has(sourceID)) return [];
+      return [
+         materializeRefusalFinding(
+            {
+               sourceName: m.sourceName,
+               sourceID,
+               reason: m.caseFoldClash,
+               outcome: { malformed: MATERIALIZE_INVALID_CODE },
+            },
+            table.modelPath ?? "",
+         ),
+      ];
+   });
+}
+
 export function derivePackagePlan(
    compiled: Omit<FinishedBuildPlan, "connections">,
    materializationConfig: WirePackageMaterialization | null,
@@ -3782,7 +3817,11 @@ export function derivePackagePlan(
       compiled.annotationFindings,
       counts,
    );
-   const { annotationFindings, refusalNotices } = projected;
+   const { refusalNotices } = projected;
+   const annotationFindings = [
+      ...projected.annotationFindings,
+      ...caseFoldClashFindings(compiled.tables, projected.plan),
+   ];
    const refusedPlan = withRefusalOrigins(
       projected.plan,
       compiled.tables,

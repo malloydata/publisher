@@ -252,11 +252,57 @@ export interface Introspector {
       connection: ApiConnection,
       schemaName: string,
       tablePath: string,
+      /** Aborts the forward, besides its own introspection timeout. */
+      signal?: AbortSignal,
    ): Promise<ForwardedCollations>;
 }
 
 /** A table's stats, as the API carries it. */
 export type ApiTableStats = components["schemas"]["TableStats"];
+
+/**
+ * What a table route's relation is, as a table read with
+ * `include=collations` reports it in `relationKind`. On BigQuery `table`
+ * covers a base table, a snapshot and a clone, whose columns carry their own
+ * collations, and `foreign_table` is an external table; `relation` is a
+ * kind the catalog names but this list does not.
+ */
+export const RELATION_KINDS = [
+   "table",
+   "partitioned_table",
+   "materialized_view",
+   "view",
+   "foreign_table",
+   "index",
+   "partitioned_index",
+   "sequence",
+   "toast_table",
+   "composite_type",
+   "relation",
+] as const;
+
+/** One of {@link RELATION_KINDS}. */
+export type RelationKind = (typeof RELATION_KINDS)[number];
+
+/** A relation kind in words, for a message: `materialized view`, `TOAST table`. */
+export function relationKindWords(kind: RelationKind): string {
+   return kind === "toast_table" ? "TOAST table" : kind.replace(/_/g, " ");
+}
+
+/**
+ * Where a BigQuery table read with `include=collations` read its collations,
+ * in `collationRead`: `information_schema`, the dataset's
+ * `INFORMATION_SCHEMA`, which a build reads too; `table_metadata`, the
+ * table's own metadata (BigQuery's `tables.get`), which a build does not
+ * read.
+ */
+export const COLLATION_READS = [
+   "information_schema",
+   "table_metadata",
+] as const;
+
+/** One of {@link COLLATION_READS}. */
+export type CollationRead = (typeof COLLATION_READS)[number];
 
 /**
  * The collation fields a table read with `include=collations` carries, as a
@@ -265,6 +311,10 @@ export type ApiTableStats = components["schemas"]["TableStats"];
 export interface ForwardedCollations {
    method: "host";
    asOf: string;
+   /** What the remote read the relation as; absent when it did not read it. */
+   relationKind?: RelationKind;
+   /** BigQuery: where the remote read the collations. */
+   collationRead?: CollationRead;
    columns?: {
       name: string;
       nativeType: string;

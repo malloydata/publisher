@@ -333,7 +333,7 @@
           },
           "modelPath": {
             "type": "string",
-            "description": "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source)."
+            "description": "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source). A .malloynb notebook is taken at scope append, against its code cells."
           },
           "source": {
             "type": "string",

@@ -452,12 +452,22 @@ export function materializeColumns(
       leftOut?: ReadonlySet<string>;
       /** Stored computed dimensions the probe cleared of the time zone. */
       zoneFree?: ReadonlySet<string>;
+      /**
+       * The table cannot hold two column names that differ only by case
+       * ({@link foldsColumnCase}): a computed dimension the source's own
+       * `extend` writes, named like another column but for case, is left
+       * out and computed at read.
+       */
+      foldsCase?: boolean;
    } = {},
 ): MaterializeColumn[] {
    const out: MaterializeColumn[] = [];
    const perRead = currentTimeFields(def.fields);
    // A dimension that reads a given is never stored, whoever asks.
    const perCaller = givenReadingFields(def.fields);
+   const writesOwn = ownDeclarationWrites(def);
+   // Computed dimensions the served copy can compute at read if left out.
+   const leavable = new Set<string>();
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
       const nested = storableNested(field);
@@ -489,6 +499,7 @@ export function materializeColumns(
             continue;
          }
       }
+      if (computed && writesOwn(field)) leavable.add(dimension);
       out.push({
          dimension,
          column: dimension,
@@ -499,7 +510,166 @@ export function materializeColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   return options.foldsCase
+      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
+      : out;
+}
+
+/**
+ * Whether the table a source builds cannot hold two column names that differ
+ * only by case: a `storage=` destination (DuckLake) never can, and on the
+ * database tier the dialect says ({@link Capabilities.caseBlindColumnNames}:
+ * BigQuery refuses the second, DuckDB renames it to `name_1`, so reading
+ * the name reads the other column). A Postgres or Snowflake table holds
+ * both, and stores them as before.
+ */
+function foldsColumnCase(storage: boolean, dialect: unknown): boolean {
+   return storage || capabilitiesOf(dialect).caseBlindColumnNames;
+}
+
+/**
+ * `columns` less each one `leavable` allows whose name another column's
+ * equals once case is ignored (`scientific_name is SCIENTIFIC_NAME`).
+ * DuckDB, a `storage=` destination and BigQuery ignore the case of a
+ * column's name, so a table holding both fails its build as ambiguous or as
+ * a duplicate. A column left out is computed at read, so only one the served
+ * copy keeps the definition of may be: a source's own computed dimension.
+ * Every other column is kept, so of two that collide and neither may be left
+ * out, both are stored as before; of two leavable, the first is kept.
+ */
+function withoutCaseFoldedDuplicates(
+   columns: MaterializeColumn[],
+   leavable: (c: MaterializeColumn) => boolean,
+): MaterializeColumn[] {
+   const taken = new Set(
+      columns.filter((c) => !leavable(c)).map((c) => c.column.toLowerCase()),
+   );
+   return columns.filter((c) => {
+      if (!leavable(c)) return true;
+      const folded = c.column.toLowerCase();
+      if (taken.has(folded)) return false;
+      taken.add(folded);
+      return true;
+   });
+}
+
+/**
+ * A publish failure for a source that inherits a computed dimension named
+ * like one of its stored columns but for case (`scientific_name is
+ * SCIENTIFIC_NAME` declared in a source it extends), where its table cannot
+ * hold both names. The source's own such dimension is left out and computed
+ * at read ({@link withoutCaseFoldedDuplicates}), but an inherited one is
+ * not in the served copy's text, so the build would fail: the publish fails
+ * first, saying how to rename it.
+ */
+function caseFoldedInheritedDecline(
+   def: PlannedDef,
+   columns: readonly MaterializeColumn[],
+   persist: { storage?: string },
+   map: SourceMap,
+): Declined | undefined {
+   const writesOwn = ownDeclarationWrites(def);
+   const fieldOf = new Map<string, FieldLike>();
+   for (const raw of def.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) fieldOf.set(dimension, field);
+   }
+   // A table that renames the second name keeps both columns; reading
+   // either name then reads one of them, which is right only when the two
+   // hold the same values: one is the other under another case.
+   const renames =
+      persist.storage === undefined &&
+      capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
+   // A field private in the source this one extends is never stored: no
+   // extension can select it, so its build copy drops it, and it clashes
+   // with nothing in the table. One this source makes private itself
+   // (`include { private: x }`) is lifted by its build copy and stored. A
+   // base that does not resolve here counts as keeping it, so a clash is
+   // never missed.
+   const baseFields = new Map<string, FieldLike>();
+   for (const raw of map.node(def.sourceID)?.base?.def?.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) baseFields.set(dimension, field);
+   }
+   const stored = columns.filter((c) => {
+      if (c.access !== "private") return true;
+      const inBase = baseFields.get(c.dimension);
+      return !(inBase !== undefined && hiddenAccess(inBase) === "private");
+   });
+   for (const c of stored) {
+      // An inlined join's columns are the joined source's, not inherited.
+      if (!c.computed || c.join !== undefined) continue;
+      const field = fieldOf.get(c.dimension);
+      if (field === undefined || writesOwn(field)) continue;
+      const folded = c.column.toLowerCase();
+      const other = stored.find(
+         (d) => d !== c && d.column.toLowerCase() === folded,
+      );
+      if (!other) continue;
+      const otherField = fieldOf.get(other.dimension);
+      if (
+         renames &&
+         (isBareReferenceTo(field, other.column) ||
+            (otherField !== undefined &&
+               isBareReferenceTo(otherField, c.dimension)))
+      ) {
+         continue;
+      }
+      const where =
+         persist.storage !== undefined
+            ? `storage destination "${persist.storage}"`
+            : `a ${describeDialects(new Set([String(def.dialect)]))} table`;
+      // `rename:` renames a column, so it is advice only when the other
+      // name is one.
+      const rename = other.computed
+         ? ""
+         : `, or, if it only renames the column, replace it there with ` +
+           `\`rename: ${c.dimension} is ${other.column}\``;
+      return new Declined(
+         `it inherits dimension "${c.dimension}" from a source it extends, ` +
+            `and its stored table would also hold ` +
+            `${other.computed ? "dimension" : "column"} "${other.column}", ` +
+            `a name ${where} treats as the same, so it cannot be built. ` +
+            `Rename the dimension where it is declared (for example ` +
+            `"${c.dimension}_value")${rename}`,
+         { malformed: MATERIALIZE_INVALID_CODE },
+      );
+   }
+   return undefined;
+}
+
+/** Whether `field` is `column` itself under another name (`x is COLUMN`). */
+function isBareReferenceTo(field: FieldLike, column: string): boolean {
+   const e = (field as { e?: { node?: unknown; path?: unknown } }).e;
+   return (
+      e?.node === "field" &&
+      Array.isArray(e.path) &&
+      e.path.length === 1 &&
+      e.path[0] === column
+   );
+}
+
+/**
+ * Whether the source's own declaration writes a field, so the served copy
+ * keeps its definition and can compute it at read; one a base declares is
+ * not in the served copy's text.
+ */
+function ownDeclarationWrites(
+   def: SourceDefLike,
+): (field: FieldLike) => boolean {
+   const declaration = declarationOf(def);
+   return (field) => {
+      const at = (
+         field as { location?: { url?: unknown; range?: MalloyRange } }
+      ).location;
+      return (
+         typeof at?.url === "string" &&
+         at.range !== undefined &&
+         withinDeclaration([{ url: at.url, range: at.range }], declaration)
+      );
+   };
 }
 
 /**
@@ -544,19 +714,9 @@ function callerDependentDimensions(
       }
    }
    const timeIR = currentTimeFields(def.fields);
-   const declaration = declarationOf(def);
    // The served copy keeps the field's definition only when the source's own
    // declaration writes it.
-   const kept = (field: FieldLike): boolean => {
-      const at = (
-         field as { location?: { url?: unknown; range?: MalloyRange } }
-      ).location;
-      return (
-         typeof at?.url === "string" &&
-         at.range !== undefined &&
-         withinDeclaration([{ url: at.url, range: at.range }], declaration)
-      );
-   };
+   const kept = ownDeclarationWrites(def);
    const leftOut: LeftOutDimension[] = [];
    const zoneFree = new Set<string>();
    for (const raw of def.fields ?? []) {
@@ -640,6 +800,7 @@ function inlinedJoinColumns(
    join: SourceJoin,
    path: readonly string[] = [join.name],
    access?: "private" | "internal",
+   foldsCase = false,
 ): MaterializeColumn[] {
    const joined = map.joinedReadsOf(join);
    const reads = joined.fieldJoins;
@@ -647,6 +808,9 @@ function inlinedJoinColumns(
    // Computed at read, like the source's own (Rolling windows).
    const perRead = currentTimeFields(join.fields);
    const out: MaterializeColumn[] = [];
+   // The joined source's computed dimensions: one left out is answered live
+   // (the served copy has no join to compute it through), never wrong.
+   const leavable = new Set<string>();
    for (const raw of join.fields) {
       const field = raw as FieldLike;
       const dimension = storableDimension(field);
@@ -660,6 +824,7 @@ function inlinedJoinColumns(
          if (r === undefined ? hasJoins : r.joins.size > 0 || r.nested) {
             continue;
          }
+         leavable.add(dimension);
       }
       out.push({
          dimension,
@@ -670,7 +835,9 @@ function inlinedJoinColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   return foldsCase
+      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
+      : out;
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
@@ -1876,7 +2043,11 @@ function planSource(
       free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
    if (inlined instanceof Declined) return declined(inlined);
-   const stored = storedColumnsOf(def, inlined, ctx);
+   const foldsCase = foldsColumnCase(
+      declaredTier(def, ctx.contents) === "storage",
+      def.dialect,
+   );
+   const stored = storedColumnsOf(def, inlined, ctx, foldsCase);
    if (stored instanceof Declined) return declined(stored);
    const { columns } = stored;
    const terms = readTermsOf(def, columns, inlined.inline, ctx.givens);
@@ -1894,6 +2065,11 @@ function planSource(
    });
    if (layout instanceof Declined) return declined(layout);
    if (free) return free;
+   // Recorded, not returned: a source a later stage refuses is answered
+   // live, so the clash fails the publish only once the plan is settled.
+   const folded = foldsCase
+      ? caseFoldedInheritedDecline(def, columns, persist, ctx.map)
+      : undefined;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
@@ -1930,6 +2106,7 @@ function planSource(
       buildSourceName: build,
       columns,
       persist,
+      ...(folded ? { caseFoldClash: folded.reason } : {}),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),
@@ -2264,6 +2441,7 @@ function storedColumnsOf(
    def: PlannedDef,
    inlined: InlinedJoins,
    ctx: Pick<PlanContext, "map" | "probed">,
+   foldsCase: boolean,
 ): Staged<{
    columns: MaterializeColumn[];
    joinedColumns: MaterializeColumn[];
@@ -2289,8 +2467,12 @@ function storedColumnsOf(
       hasJoins: joins.length > 0,
       leftOut: new Set(dependence.leftOut.map((d) => d.dimension)),
       zoneFree: dependence.zoneFree,
+      foldsCase,
    });
-   const ownColumns = new Set(columns.map((c) => c.column));
+   // Names compare as the table compares them.
+   const nameOf = (column: string) =>
+      foldsCase ? column.toLowerCase() : column;
+   const ownColumns = new Set(columns.map((c) => nameOf(c.column)));
    const joinedColumns = [
       ...ones.flatMap((j) =>
          inlinedJoinColumns(
@@ -2298,6 +2480,7 @@ function storedColumnsOf(
             joins.find((x) => x.name === j) as SourceJoin,
             undefined,
             joinAccess.get(j),
+            foldsCase,
          ),
       ),
       ...paths.flatMap((p) =>
@@ -2307,11 +2490,12 @@ function storedColumnsOf(
                j,
                p.slice(0, k + 1).map((x) => x.name),
                joinAccess.get(p[0].name),
+               foldsCase,
             ),
          ),
       ),
    ];
-   const clash = joinedColumns.find((c) => ownColumns.has(c.column));
+   const clash = joinedColumns.find((c) => ownColumns.has(nameOf(c.column)));
    if (clash) {
       return new Declined(
          `the inlined column \`${clash.column}\` has the name of one of the ` +

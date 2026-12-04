@@ -541,9 +541,12 @@ describe("a build's live read, as its contract records it", () => {
          "project_unread",
          "dataset_unread",
          "dataset_table_not_listed",
+         "host_unreachable",
+         "host_read_failed",
          "read_failed",
       ];
       const settled: BigQueryBuildUnreadReason[] = [
+         "host_table_unread",
          "collate_in_sql",
          "no_job_project",
          "table_on_other_connection",
