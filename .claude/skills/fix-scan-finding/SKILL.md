@@ -177,9 +177,9 @@ Both, in that order, and neither substitutes for the other.
    `@grafana/openapi-to-k6` did. When a moved dependency feeds codegen, count the output files and
    diff them against the previous version.
 4. **For a Dockerfile change, confirm the component is gone from the built image.** Check both
-   places Trivy reads: `docker run --rm --entrypoint sh publisher:scan -c 'ls /publisher/node_modules/esbuild'`
-   for installed packages, and the bundled-code SBOM (section E) for compiled-in ones. Then re-scan
-   the image.
+   places Trivy reads. Installed copies, nested ones included (empty output means not installed):
+   `docker run --rm --entrypoint sh publisher:scan -c 'find /publisher/node_modules -path "*/node_modules/<pkg>/package.json"'`.
+   Compiled-in copies: the bundled-code SBOM lookup in section E. Then re-scan the image.
 
 ## E. If it cannot be fixed: accept it properly
 
@@ -218,16 +218,17 @@ image) -- removing an unused parent package is option 4 of the rule, and is how 
 **Bundled code in an image scan has target `Node.js` and no path.** `/publisher/node_modules` holds
 only what `server.mjs` loads at run time. The packages compiled into `server.mjs` and the Console
 are listed in `/publisher/packages/server/dist/bundled-packages.cdx.json`, and Trivy reports their
-findings from that file under target `Node.js`, with no package path. Measured on the built image: an
-entry scoped by `paths` alone never matches such a finding, and `purls` alone matches but widens to
-every lockfile, which part 1 forbids. Scope it as `paths: ["bun.lock", "Node.js"]` plus a
-version-pinned `purls: ["pkg:npm/<name>@<version>"]`; the two are ANDed, so a wrong version does not
-match. A package in both `node_modules` and the file is reported twice under `Node.js`, and the one
-entry covers both. Keep an entry's `node_modules` paths while the weekly scan of the published
-`latest` can still see an older image. Check what the file lists:
+findings from that file under target `Node.js`, with no package path. A file path never matches such
+a finding. `paths: ["Node.js"]` does, but it is the whole Node target at every version, and `purls`
+alone matches in every lockfile, which part 1 forbids. Scope it as `paths: ["bun.lock", "Node.js"]`
+plus a version-pinned `purls: ["pkg:npm/<name>@<version>"]` (`paths: ["Node.js"]` alone if no
+lockfile lists the package); the two are ANDed, so a wrong version does not match. `Node.js` is also
+the target of every installed copy, so the entry covers that version wherever the image has it,
+installed or bundled, under any parent: write the statement for all of them. List what the file
+holds, on the host (the image has no `jq`; scoped purls encode `@` as `%40`, so match on `name`):
 ```bash
 docker run --rm --entrypoint cat publisher:scan /publisher/packages/server/dist/bundled-packages.cdx.json \
-  | jq -r '.components[].purl' | grep <name>
+  | jq -r --arg n '<name>' '.components[] | select(.name == $n) | .purl'
 ```
 
 ## The traps
@@ -263,11 +264,11 @@ docker run --rm --entrypoint cat publisher:scan /publisher/packages/server/dist/
   reported zero HIGH, the image scan of the same tree still found nested `lodash` 4.17.21,
   `ip-address` 10.0.1 and `ws` 5.2.4 that the filesystem scan never listed. Scan the built image
   before calling a Node finding gone, or list every lockfile key still at the vulnerable version.
-- **A production dependency's peers ship.** `@vitejs/plugin-react` in `packages/app` `dependencies`
-  pulled `vite`, and through it `esbuild` (with a Go stdlib CVE in its binary), into the image
-  despite `bun install --production`. Run `bun why <pkg>` in the checkout, not in the image: its
-  `bun.lock` no longer describes its `node_modules`. In the image, `ls /publisher/node_modules/<pkg>`
-  and the bundled-code SBOM say what is there.
+- **A dependency's closure ships.** `@vitejs/plugin-react` in `packages/app` `dependencies` once
+  pulled `vite`, and through it `esbuild` (with a Go stdlib CVE in its binary), into the image. Now
+  only the closure of the server's externals is installed. Run `bun why <pkg>` in the checkout, not
+  in the image: its `bun.lock` no longer describes its `node_modules`. In the image, list installed
+  copies with the `find` in step D.4, and compiled-in ones with the SBOM lookup in section E.
 - **Your architecture is not the whole gate.** CI scans the image on both published platforms, and
   a local build scans only the one you built; the other can carry findings yours does not. Build
   the red job's `--platform` before concluding an image finding is gone.
