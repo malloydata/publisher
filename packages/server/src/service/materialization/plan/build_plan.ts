@@ -4030,12 +4030,18 @@ function refuseExtractReaderStored<
       const { source, modelPath } = table;
       const view = persistedViewOf(source);
       // The stored source's declared name: its own, its #(materialize)'s,
-      // its rollup's base's, or its persisted view's source's.
+      // its rollup's base's, its persisted view's source's, or its
+      // persisted query's.
+      // A persisted query's build source is `<query>__query`.
+      const query = isPersistedResultSourceID(source.sourceID)
+         ? /^(.+)__query$/.exec(source.name)?.[1]
+         : undefined;
       const entry = [
          source.name,
          table.materialize?.sourceName,
          table.rollup?.baseSourceName,
          view?.sourceName,
+         query,
       ]
          .filter((n): n is string => n !== undefined)
          .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))

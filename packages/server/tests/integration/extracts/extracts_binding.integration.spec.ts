@@ -652,6 +652,9 @@ import "a.malloy"
 
 #(materialize) storage="credible"
 source: st_over is st_reader extend { primary_key: id }
+
+#@ persist storage="credible"
+query: pq is st_reader -> { group_by: name }
 `,
          },
          // An extract, a rollup and a persisted view in one file.
@@ -1640,10 +1643,15 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   }
                >;
             };
+            const queryMessage =
+               "pq stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
             const refused = Object.values(plan.refusedSources ?? {});
             expect(
-               refused.map((r) => [r.name, r.reason, r.modelPath, r.message]),
+               refused
+                  .map((r) => [r.name, r.reason, r.modelPath, r.message])
+                  .sort(),
             ).toEqual([
+               ["pq__query", "extract_reader_stored", "b.malloy", queryMessage],
                ["st_over", "extract_reader_stored", "b.malloy", message],
             ]);
             const pkg = (await (
@@ -1660,19 +1668,22 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const warning = (pkg.warnings ?? []).filter(
                (w) => w.code === "extract-reader-stored",
             );
-            expect(warning.map((w) => [w.severity, w.message])).toEqual([
+            expect(warning.map((w) => [w.severity, w.message]).sort()).toEqual([
                ["warn", `b.malloy:5: [extract-reader-stored] ${message}`],
+               ["warn", `b.malloy:8: [extract-reader-stored] ${queryMessage}`],
             ]);
             // Not stored: it runs over the extract's copy, never the origin.
             const call = "run: st_over -> { group_by: name; order_by: name }";
-            await allNotBuilt("stored_over", "b.malloy", [call]);
+            const persisted = "run: pq -> { group_by: name; order_by: name }";
+            await allNotBuilt("stored_over", "b.malloy", [call, persisted]);
             const table = generationTable("stored_over", "credible.st_q", 1);
             await asBuild(table, ORDERS_SQL(table));
             await bindGeneration("stored_over", "credible.st_q", 1);
-            expect(await answered("stored_over", "b.malloy", call)).toEqual([
-               { name: "COPY" },
-               { name: "COPY2" },
-            ]);
+            for (const malloy of [call, persisted]) {
+               expect(
+                  await answered("stored_over", "b.malloy", malloy),
+               ).toEqual([{ name: "COPY" }, { name: "COPY2" }]);
+            }
          });
 
          /** `call` on gated.malloy with `givens`. */

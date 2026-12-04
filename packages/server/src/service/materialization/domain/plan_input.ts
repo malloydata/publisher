@@ -53,7 +53,7 @@ export interface ExtractReaderStoredSource {
 
 export interface BuildPlanPackage {
    /** The stored sources over extract readers its scan found; none when absent. */
-   extractReaderStored?(): readonly ExtractReaderStoredSource[];
+   extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;

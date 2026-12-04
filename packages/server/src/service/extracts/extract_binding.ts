@@ -2032,9 +2032,18 @@ export class ExtractBinder {
       return found;
    }
 
-   /** The stored sources over extract readers the served scan found (`extract-reader-stored`). */
-   readerStored(): NonNullable<ExtractScan["readerStored"]> {
-      return this.adopted?.readerStored ?? [];
+   /**
+    * The stored sources over extract readers (`extract-reader-stored`) the
+    * scan a plan on this thread compiles under found: a what-if's own when
+    * one is running, else the current one. Throws when the package's
+    * declarations cannot be read, so no plan builds a reader's table.
+    */
+   async readerStored(): Promise<NonNullable<ExtractScan["readerStored"]>> {
+      const scoped = whatIf.getStore();
+      const scan =
+         (scoped?.binder === this ? scoped.scan : undefined) ??
+         (await this.current());
+      return scan.readerStored ?? [];
    }
 
    /** The package files the served scan re-roots (extract targets answered from their copies). */

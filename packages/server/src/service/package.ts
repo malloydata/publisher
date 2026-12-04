@@ -2156,8 +2156,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /** See `BuildPlanPackage.extractReaderStored`. */
-   public extractReaderStored(): readonly ExtractReaderStoredSource[] {
-      return extractBinderOf(this.malloyConfig)?.readerStored() ?? [];
+   public async extractReaderStored(): Promise<
+      readonly ExtractReaderStoredSource[]
+   > {
+      return (await extractBinderOf(this.malloyConfig)?.readerStored()) ?? [];
    }
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
