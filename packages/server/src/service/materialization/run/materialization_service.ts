@@ -68,12 +68,13 @@ import {
    failedRunManifestOf,
    withFailedRunManifest,
 } from "./build_failure_class";
-import { autoExtractOrders, buildExtracts } from "./extract_build";
-import {
-   checkExtractInstructions,
-   type ExtractBuildOrder,
-   type PlannedExtract,
+import { autoExtractOrders } from "./extract_auto_orders";
+import { buildExtracts } from "./extract_build";
+import type {
+   ExtractBuildOrder,
+   PlannedExtract,
 } from "../domain/extract_generation";
+import { checkExtractInstructions } from "../domain/extract_instructions";
 import { MAIN_ONLY, managedSchemasOf } from "../../connection_type";
 import {
    incrementalRunContext,

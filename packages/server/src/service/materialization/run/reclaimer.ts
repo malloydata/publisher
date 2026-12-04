@@ -95,6 +95,7 @@ import {
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
+import { isGenerationTableName } from "../domain/extract_generation";
 import { type RunLifecycle } from "./run_lifecycle";
 import {
    entryTable,
@@ -242,22 +243,13 @@ function committedAt(m: Materialization): number {
 }
 
 /**
- * The tables an archived version's run owes back: its manifest's entries, and
- * every table it recorded writing (WRITES_TARGETS_KEY) that the
- * manifest does not name. For a run that failed or was cancelled before it
- * committed, the manifest names none, so the recorded tables are all of them;
- * without them the reclaim would delete the run's record and leave its tables
- * with nothing that names them.
- */
-/**
  * Whether an entry is an extract's generation: its `extract`, or a table
- * named as one (`<name>__x<16 hex>__g<n>`), as a run's write targets name
- * it without the entry.
+ * named as one, as a run's write targets name it without the entry.
  */
 function isExtractTableEntry(entry: ManifestEntry): boolean {
    return (
       entry.extract !== undefined ||
-      /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(entry.physicalTableName ?? "")
+      isGenerationTableName(entry.physicalTableName)
    );
 }
 
@@ -317,6 +309,14 @@ async function expireDroppedGenerations(
    }
 }
 
+/**
+ * The tables an archived version's run owes back: its manifest's entries, and
+ * every table it recorded writing (WRITES_TARGETS_KEY) that the
+ * manifest does not name. For a run that failed or was cancelled before it
+ * committed, the manifest names none, so the recorded tables are all of them;
+ * without them the reclaim would delete the run's record and leave its tables
+ * with nothing that names them.
+ */
 function reclaimableEntries(m: Materialization): ManifestEntry[] {
    const entries = Object.values(m.manifest?.entries ?? {});
    const named = new Set(entries.map((e) => recordedTableKey(e)));

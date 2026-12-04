@@ -202,22 +202,6 @@ interface StorageFileCleanupResult {
 }
 
 /**
- * Reclaim object-storage bytes in a DuckLake destination.
- *
- * Dropping a DuckLake table only retires it in the catalog; its files stay while
- * any snapshot references them. Two calls, in order:
- *
- *  1. `ducklake_expire_snapshots(older_than)` — forgets snapshots older than the
- *     cutoff (never the latest) and schedules files only they referenced. This
- *     cutoff is the recovery window for a dropped table.
- *  2. `ducklake_cleanup_old_files(older_than)` — deletes files scheduled before
- *     the cutoff, protecting a reader still scanning a just-expired snapshot.
- *
- * NOT `CHECKPOINT` or `ducklake_delete_orphaned_files`: both delete untracked
- * files, which include another catalog's live files on a shared data path and a
- * concurrent build's uncommitted ones. Non-DuckLake destinations are refused.
- */
-/**
  * Expire `snapshots` of a DuckLake destination's catalog: the snapshots of
  * extract generations whose tables a reclaim just dropped (a drop alone
  * frees no files), but each in `keep` (one a stored or bound manifest still
@@ -257,6 +241,26 @@ export async function expireGenerationSnapshots(params: {
    });
 }
 
+/**
+ * Reclaim object-storage bytes in a DuckLake destination.
+ *
+ * Dropping a DuckLake table only retires it in the catalog; its files stay while
+ * any snapshot references them. Two calls, in order:
+ *
+ *  1. `ducklake_expire_snapshots(versions => [...])` — forgets an explicit
+ *     list: every snapshot older than `snapshotsOlderThan` but the catalog's
+ *     head and an extract generation's (domain/extract_snapshots.ts), which a
+ *     bound manifest or a serving replica may read `AT (VERSION => …)`. It
+ *     schedules the files only those snapshots referenced; the cutoff is the
+ *     recovery window for a dropped table.
+ *  2. `ducklake_cleanup_old_files(older_than)` — deletes files scheduled before
+ *     `filesOlderThan`, protecting a reader still scanning a just-expired
+ *     snapshot.
+ *
+ * NOT `CHECKPOINT` or `ducklake_delete_orphaned_files`: both delete untracked
+ * files, which include another catalog's live files on a shared data path and a
+ * concurrent build's uncommitted ones. Non-DuckLake destinations are refused.
+ */
 export async function cleanupStorageFiles(params: {
    destinationName: string;
    destinationConnection: ApiConnection;

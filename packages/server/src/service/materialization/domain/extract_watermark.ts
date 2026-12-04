@@ -19,6 +19,8 @@
  * Pure.
  */
 
+import { duckdbIdent } from "./duckdb_sql";
+
 /** The temporal Malloy types a watermark may be. */
 const TEMPORAL = new Set(["date", "timestamp", "timestamptz"]);
 
@@ -82,9 +84,6 @@ export function watermarkLookback(
    return { problem: "type" };
 }
 
-/** A double-quoted DuckDB identifier. */
-const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
-
 /**
  * The DuckDB statement answering one row, `mark`, the high-water mark of
  * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
@@ -99,7 +98,7 @@ export function markSql(
    type: string,
    lookback: Lookback,
 ): string {
-   const c = ident(column);
+   const c = duckdbIdent(column);
    const back = lookback.seconds ?? 0;
    let expr: string;
    switch (type) {

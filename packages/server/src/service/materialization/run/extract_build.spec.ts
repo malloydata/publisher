@@ -14,17 +14,12 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { components } from "../../../api";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import {
-   checkExtractInstructions,
-   type PlannedExtract,
-} from "../domain/extract_generation";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { checkExtractInstructions } from "../domain/extract_instructions";
 import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
-import {
-   autoExtractOrders,
-   buildExtracts,
-   type ExtractBuildContext,
-} from "./extract_build";
+import { autoExtractOrders } from "./extract_auto_orders";
+import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 import type { BuildSessionDeps } from "./materialization_build_session";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];

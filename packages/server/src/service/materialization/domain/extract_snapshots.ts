@@ -19,24 +19,20 @@
  * - Expiry names an explicit version list ({@link expirableSnapshots}): a
  *   cut-off (`older_than`) would expire a bound generation's snapshot, or
  *   pin expiry for every table of a shared catalog.
- *
- * Verified on DuckDB 1.5.5 with DuckLake d8a1881e, over a DuckDB-file and a
- * Postgres catalog: `AT (VERSION => n)` reads, `snapshots()` with commit
- * messages, `ducklake_table_changes`, and `ducklake_expire_snapshots(versions
- * => [...])` sparing every snapshot it does not list, files cleaned up after.
- *
  * - Two builds of one address never both commit: DuckLake lets two
  *   transactions append to one table from the same head and commits both,
  *   so each build also rewrites its address's one-row head table
  *   ({@link headTableName}), which DuckLake does conflict on, and the
  *   second commit fails.
  *
- * Pure: {@link taggedSnapshots} and {@link tableHead} read through the
- * runner they are given.
+ * SQL builders, and {@link taggedSnapshots} and {@link snapshotsChanging},
+ * which read through the runner they are given: no other I/O.
  */
 
+import { commitMessageSql, duckdbString } from "./duckdb_sql";
+
 /** The author every build's commit names. */
-export const SNAPSHOT_AUTHOR = "malloy-publisher";
+const SNAPSHOT_AUTHOR = "malloy-publisher";
 
 /** The tag of a generation's snapshot: its commit's `commit_extra_info`. */
 export function snapshotTag(address: string, generation: number): string {
@@ -68,12 +64,7 @@ export function readSnapshotTag(
    return { address: tag.address, generation: tag.generation };
 }
 
-/** A SQL string literal, for DuckDB. */
-const sqlString = (value: string) => `'${value.replace(/'/g, "''")}'`;
-
-/** A double-quoted DuckDB identifier. */
-const sqlIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
-
+const sqlString = duckdbString;
 /**
  * The statement that tags the transaction it runs in as generation
  * `generation` of `address`, on catalog `catalog` (an attach alias). A
@@ -87,8 +78,12 @@ export function tagCommitSql(
    generation: number,
    nonce?: string,
 ): string {
-   const message = `extract ${address}__g${generation}${nonce ? ` build ${nonce}` : ""}`;
-   return `CALL ${sqlIdent(catalog)}.set_commit_message(${sqlString(SNAPSHOT_AUTHOR)}, ${sqlString(message)}, extra_info => ${sqlString(snapshotTag(address, generation))})`;
+   return commitMessageSql(
+      catalog,
+      SNAPSHOT_AUTHOR,
+      `extract ${address}__g${generation}${nonce ? ` build ${nonce}` : ""}`,
+      snapshotTag(address, generation),
+   );
 }
 
 /** The build nonce a tagged commit's message names, or undefined. */
@@ -196,43 +191,40 @@ export function isBuildConflict(error: unknown): boolean {
 }
 
 /**
- * The newest snapshot of catalog `catalog` that changed `schema.table` (it
- * created the table, or inserted into, deleted from or altered it): the
- * table's head, which an incremental build checks is the snapshot it
- * extends. Undefined when the catalog names no such table, or more than
- * one. A snapshot that touched the table without changing its rows (a
- * compaction) is a head too, which fails safe: the build fails and the host
- * reseeds.
+ * The statement listing, as one row (`l`), each snapshot of catalog
+ * `catalog` that changed table `tableId` (`schema`.`table`): created it, or
+ * inserted into, deleted from or altered it. What tells a build's own
+ * commit apart from another tagged the same: the table it changed.
  */
-export async function tableHead(
-   run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
+export function snapshotsChangingSql(
    catalog: string,
+   tableId: number | string,
    schema: string,
    table: string,
-   /** See {@link snapshotsChanging}. */
-   metadataCatalog?: string,
-): Promise<number | undefined> {
-   const changes = await snapshotsChanging(
-      run,
-      catalog,
-      schema,
-      table,
-      metadataCatalog,
+): string {
+   // One row, the snapshots as a list (a runner may cap the rows).
+   return (
+      `SELECT list(DISTINCT snapshot_id::VARCHAR) AS l FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
+      `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(String(tableId))}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)}))`
    );
-   return changes === undefined || changes.length === 0
-      ? undefined
-      : changes[changes.length - 1];
+}
+
+/** The snapshot ids `snapshotsChangingSql`'s row lists, oldest first. */
+export function snapshotIdsOf(
+   row: Record<string, unknown> | undefined,
+): number[] {
+   return (Array.isArray(row?.l) ? (row.l as unknown[]) : [])
+      .map((s) => Number(s))
+      .filter((n) => Number.isSafeInteger(n))
+      .sort((a, b) => a - b);
 }
 
 /**
  * Each snapshot of catalog `catalog` that changed `schema.table`, oldest
  * first; undefined when the catalog names no such table, or more than one.
- * What tells a build's own commit apart from another tagged the same: the
- * table it changed. The table is found by name in the schema's id, read
- * from the catalog's metadata database (`metadataCatalog`, its quoted
- * reference, dialects/ducklake_catalog.ts `metadataCatalogRef`);
- * where that cannot be read, by name alone, and a name in two schemas
- * finds none.
+ * The table is found by name in the schema's id, read from the catalog's
+ * metadata database (`metadataCatalog`, its quoted reference); where that
+ * cannot be read, by name alone, and a name in two schemas finds none.
  */
 export async function snapshotsChanging(
    run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
@@ -262,16 +254,10 @@ export async function snapshotsChanging(
       (r) => schemaIds === undefined || schemaIds.includes(String(r.schema_id)),
    );
    if (ids.length !== 1) return undefined;
-   const id = String(ids[0].table_id);
-   // One row, the snapshots as a list (a runner may cap the rows).
    const [row] = await run(
-      `SELECT list(DISTINCT snapshot_id::VARCHAR) AS l FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
-         `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(id)}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)}))`,
+      snapshotsChangingSql(catalog, String(ids[0].table_id), schema, table),
    );
-   return (Array.isArray(row?.l) ? (row.l as unknown[]) : [])
-      .map((s) => Number(s))
-      .filter((n) => Number.isSafeInteger(n))
-      .sort((a, b) => a - b);
+   return snapshotIdsOf(row);
 }
 
 /**

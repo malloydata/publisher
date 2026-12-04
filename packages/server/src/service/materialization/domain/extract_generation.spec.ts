@@ -15,13 +15,15 @@ import {
    autoGeneration,
    autoMode,
    chainedDataAsOf,
-   checkExtractInstructions,
    extractFindingOf,
    extractManifestEntry,
-   readEchoedGeneration,
    tableGeneration,
    type PlannedExtract,
 } from "./extract_generation";
+import {
+   checkExtractInstructions,
+   readEchoedGeneration,
+} from "./extract_instructions";
 import type { BuildInstruction, ManifestEntry } from "./types";
 
 const ADDRESS = "orders__x0123456789abcdef";

@@ -34,10 +34,8 @@ import {
    spyOn,
 } from "bun:test";
 import type { components } from "../../../src/api";
-import {
-   checkExtractInstructions,
-   type PlannedExtract,
-} from "../../../src/service/materialization/domain/extract_generation";
+import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
+import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
 import {
    claimHeadSql,
    headTableName,
@@ -1191,6 +1189,6 @@ describe.skipIf(!url)("extract builds", () => {
       });
       // With no upstream it is read from its origin, which is no warehouse.
       const result = await build(down, 1);
-      expect(result.failure?.reason).toMatch(/no extract build reads yet/);
+      expect(result.failure?.reason).toMatch(/which no extract build reads/);
    });
 });
