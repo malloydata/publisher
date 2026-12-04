@@ -1019,6 +1019,43 @@ export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
+ * The givens a source-level `where:` of `def`'s extension reads: its
+ * top-level statements only, never a view's or a measure's own filter.
+ */
+function extensionWhereGivens(file: ParsedFile, def: Definition): Set<string> {
+   const out = new Set<string>();
+   const tokens = codeTokens(file, def.node);
+   const sym = (k: number) => (tokens[k] ? file.symbol(tokens[k]) : undefined);
+   // From the extension's `{` on: the depth of its top-level statements is 1.
+   let start = tokens.findIndex(
+      (t, k) => file.symbol(t) === "EXTEND" && sym(k + 1) === "OCURLY",
+   );
+   if (start < 0) return out;
+   start += 2;
+   let depth = 1;
+   let inWhere = false;
+   for (let k = start; k < tokens.length && depth > 0; k++) {
+      const t = sym(k);
+      if (t === "OCURLY" || t === "OPAREN" || t === "OBRACK") {
+         depth++;
+         continue;
+      }
+      if (t === "CCURLY" || t === "CPAREN" || t === "CBRACK") {
+         depth--;
+         continue;
+      }
+      if (depth === 1 && (tokens[k].text ?? "").endsWith(":")) {
+         inWhere = t === "WHERE";
+         continue;
+      }
+      if (inWhere && t === "GIVEN_REF") {
+         out.add((tokens[k].text ?? "").replace(/^\$/, ""));
+      }
+   }
+   return out;
+}
+
+/**
  * The names `def` reads as sources: the head its expression starts from
  * (`is <here> extend`, `is <here> -> …`, `is <here> + …`), and each join's
  * source (`join_*: a is <here>`, or `join_*: <here> on …` naming the source
@@ -1659,8 +1696,10 @@ function declarationsOf(
          let perCaller: string | undefined;
          if (target.kind === "source") {
             const kinds = [...gateKindsOf(file.file, def), ...file.modelGates];
+            // A given filters its rows per caller only in a source-level
+            // where: of its extension, never in a view or a measure.
             const extensionGivens = [
-               ...referencesOf(file.file, def.node).givens,
+               ...extensionWhereGivens(file.file, def),
             ].sort();
             perCaller = kinds.length
                ? gatedWhat(def.name, kinds[0])
@@ -1848,19 +1887,21 @@ function declarationsOf(
    const chainedWhat = (
       d: ExtractDeclaration,
       seen: Set<ExtractDeclaration>,
-   ): string | undefined => {
+   ): { up: string; what: string } | undefined => {
       for (const u of upstreamsOf(d)) {
          if (seen.has(u)) continue;
          seen.add(u);
-         const what = callerWhatOf.get(u) ?? chainedWhat(u, seen);
-         if (what) return what;
+         const what = callerWhatOf.get(u) ?? chainedWhat(u, seen)?.what;
+         if (what) return { up: u.queryName, what };
       }
       return undefined;
    };
    for (const d of declarations) {
       if (d.callerDependent) continue;
-      const what = chainedWhat(d, new Set([d]));
-      if (what) d.callerDependent = callerDependentMessage(d.queryName, what);
+      const chained = chainedWhat(d, new Set([d]));
+      if (chained) {
+         d.callerDependent = `${d.queryName} reads ${chained.up}, an extract whose copy is gated per caller (it reads ${chained.what}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read ${chained.up} through a gated source, outside the copied query part, rather than copying it`;
+      }
    }
 
    // A view target is never run live. A definition that calls it at the head

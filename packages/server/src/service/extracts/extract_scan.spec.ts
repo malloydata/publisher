@@ -735,6 +735,13 @@ source: open is pg.table('public.t') -> { select: id, org } extend {
 }
 #(extract) into="credible.down_open"
 query: down_open is credible.table('open') -> { select: id }
+#(extract) into="credible.up_view"
+source: up_view is pg.table('public.t') -> { select: id, org } extend {
+  measure: mine is count() { where: org = $ORG }
+  view: for_me is { where: org = $ORG; group_by: id }
+}
+#(extract) into="credible.down_view"
+query: down_view is credible.table('up_view') -> { select: id }
 `,
          }),
       });
@@ -742,8 +749,8 @@ query: down_open is credible.table('open') -> { select: id }
       const why = Object.fromEntries(
          scan.declarations.map((d) => [d.target, d.callerDependent]),
       );
-      const refused = (q: string, what: string) =>
-         `${q} reads ${what}, so its rows depend on the caller: put the gate or the given on ${q}'s source, in its extension, or on a source built on ${q}, outside the copied query part`;
+      const refused = (q: string, up: string, what: string) =>
+         `${q} reads ${up}, an extract whose copy is gated per caller (it reads ${what}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read ${up} through a gated source, outside the copied query part, rather than copying it`;
       const upGate =
          "up, which is protected by an #(authorize) gate (its own, a joined source's, or inherited from a source it derives from)";
       expect(why).toEqual({
@@ -751,12 +758,16 @@ query: down_open is credible.table('open') -> { select: id }
          up: undefined,
          up_where: undefined,
          open: undefined,
-         down: refused("down", upGate),
-         deeper: refused("deeper", upGate),
-         down_conn: refused("down_conn", upGate),
-         down_full: refused("down_full", upGate),
-         down_where: refused("down_where", "the given $ORG"),
+         up_view: undefined,
+         down: refused("down", "up", upGate),
+         deeper: refused("deeper", "down", upGate),
+         down_conn: refused("down_conn", "up", upGate),
+         down_full: refused("down_full", "up", upGate),
+         down_where: refused("down_where", "up_where", "the given $ORG"),
          down_open: undefined,
+         // A given in a view's or a measure's own filter filters no row of
+         // the copy: copying it again copies nothing gated.
+         down_view: undefined,
       });
    });
 
