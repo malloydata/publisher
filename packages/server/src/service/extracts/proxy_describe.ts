@@ -41,7 +41,10 @@ import type { components } from "../../api";
 import { logger } from "../../logger";
 import { connectionConfigOf } from "../connection_type";
 import type { ExtractDescribeRequest } from "./describe_request";
-import type { DescribeDeadline } from "./describe_timeout";
+import {
+   type DescribeDeadline,
+   DescribeTimeoutError,
+} from "./describe_timeout";
 import {
    type DuckdbType,
    duckdbOriginType,
@@ -50,7 +53,7 @@ import {
 } from "./duckdb_describe";
 import { PG_CASTS } from "./postgres_describe";
 import { castHead, duckdbTypeOf as serializedType } from "./extract_types";
-import { targetFields } from "./extract_findings";
+import { COMPARE_EXACT_NOTE, targetFields } from "./extract_findings";
 import type {
    ExtractEdit,
    ExtractFinding,
@@ -367,6 +370,17 @@ async function cappedText(
    return Buffer.concat(chunks).toString("utf8");
 }
 
+/** A column path's first segment: `rec` of `rec.a`, `tags` of `tags[]`. */
+function rootOf(path: string): string {
+   return path.split(/[.[]/)[0];
+}
+
+/** The finding codes whose fix may declare a column `compare="exact"`. */
+const COMPARE_CODES = new Set<string>([
+   "extract-collation-unacknowledged",
+   "extract-watermark-unsupported",
+]);
+
 /** Whether `path` is column `name` or a path under it (`name.field`, `name[]`). */
 function isUnder(path: string, name: string): boolean {
    return (
@@ -457,19 +471,29 @@ function castNote(
  * sets is exactly what this server writes to cast that column: its head
  * ({@link castHead} of the code it sent), `::`, and a quoted type of
  * {@link isServerCastType}'s closed set, of a family the finding's code
- * admits ({@link castFits}). Throws otherwise. A cast fix's note is
- * replaced by this server's own ({@link castNote}). A request with no
- * columns (a query whose shape this server could not read) admits none.
+ * admits ({@link castFits}). An edit's column is the root of its finding's
+ * column; a fix sets at most one query column; a `set_column_compare` comes
+ * only under {@link COMPARE_CODES}, and a cast beside it is a text cast.
+ * Throws otherwise. Every fix's note is this server's own ({@link castNote},
+ * or {@link COMPARE_EXACT_NOTE} for a compare alone): the remote's is never
+ * shown. A request with no columns (a query whose shape this server could
+ * not read) admits none.
  */
 export function matchingRequest(
    d: ExtractDescription,
    request: ExtractDescribeRequest,
 ): ExtractDescription {
    const asked = new Map(request.columns.map((c) => [c.name, c]));
+   // The asked names by their first segment, so a path is checked only
+   // against the names it can sit under.
+   const byRoot = new Map<string, string[]>();
+   for (const name of asked.keys()) {
+      byRoot.set(rootOf(name), [...(byRoot.get(rootOf(name)) ?? []), name]);
+   }
    const askedPath = (path: string | undefined, what: string) => {
       if (
          path !== undefined &&
-         ![...asked.keys()].some((name) => isUnder(path, name))
+         !(byRoot.get(rootOf(path)) ?? []).some((name) => isUnder(path, name))
       ) {
          throw new BadAnswer(
             `${what} ${clipped(path)} is not a column it was asked about`,
@@ -496,6 +520,7 @@ export function matchingRequest(
       askedPath(f.location.column, "a finding's column");
       const fix = f.fix.map((x) => {
          let cast: { type: string; family: CastFamily } | undefined;
+         let compare = false;
          for (const e of x.edits) {
             const col = asked.get(e.column);
             if (!col) {
@@ -503,7 +528,26 @@ export function matchingRequest(
                   `an edit's column ${clipped(e.column)} is not a column it was asked about`,
                );
             }
-            if (e.kind !== "set_query_column") continue;
+            if (
+               f.location.column === undefined ||
+               !isUnder(f.location.column, e.column)
+            ) {
+               throw new BadAnswer(
+                  `an edit's column ${clipped(e.column)} is not the root of its finding's column`,
+               );
+            }
+            if (e.kind === "set_column_compare") {
+               if (!COMPARE_CODES.has(f.code)) {
+                  throw new BadAnswer(
+                     `a compare="exact" is not one ${f.code} offers`,
+                  );
+               }
+               compare = true;
+               continue;
+            }
+            if (cast !== undefined) {
+               throw new BadAnswer("a fix that sets a query column twice");
+            }
             const head = `${castHead(col.code ?? col.name)}::"`;
             const type = e.expression.startsWith(head)
                ? e.expression.slice(head.length, -1)
@@ -524,13 +568,17 @@ export function matchingRequest(
             }
             cast = { type: type as string, family };
          }
-         if (cast === undefined) return x;
-         const declaresExact = x.edits.some(
-            (e) => e.kind === "set_column_compare",
-         );
+         if (compare && cast !== undefined && cast.family !== "text") {
+            throw new BadAnswer(
+               `a ${cast.family} cast beside a compare="exact" is not one this server offers`,
+            );
+         }
          return {
             ...x,
-            note: castNote(cast.type, cast.family, declaresExact),
+            note:
+               cast !== undefined
+                  ? castNote(cast.type, cast.family, compare)
+                  : COMPARE_EXACT_NOTE,
          };
       });
       return { ...f, fix };
@@ -604,6 +652,20 @@ function redacted(url: string): string {
  */
 class RemoteFailure extends Error {}
 
+/** Every message a proxy describe's failure reaches its caller with. */
+export const PROXY_FAILURE = {
+   noRemote: "the proxy names no remote connection",
+   connect: "could not connect to the remote",
+   timeout: "the remote did not answer within the describe's timeout",
+   tooLong: "the remote answered more than it may",
+   predates:
+      "the remote does not describe extracts (404): it predates extracts",
+   refusedQuery: "the remote refused the extract query (400)",
+   refusedOrigin: "the remote refused its connection as an origin",
+   notDescription: "the remote answered something other than a description",
+   status: (status: number) => `the remote answered ${status}`,
+} as const;
+
 /**
  * The remote refused its connection as an origin (400,
  * `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: a DuckDB, DuckLake or MotherDuck
@@ -655,7 +717,7 @@ export async function describeThroughProxy(
 ): Promise<ExtractDescription> {
    const publisher = proxyConfigOf(connection);
    if (!publisher?.connectionUri) {
-      throw new Error("the proxy names no remote connection");
+      throw new RemoteFailure(PROXY_FAILURE.noRemote);
    }
    const url = `${publisher.connectionUri.replace(/\/+$/, "")}/extractDescribe`;
    const headers: Record<string, string> = {
@@ -679,43 +741,38 @@ export async function describeThroughProxy(
          });
          text = await cappedText(response, () => controller.abort());
       } catch (err) {
-         throw failed("could not connect to the remote", url, {
+         throw failed(PROXY_FAILURE.connect, url, {
             error: err instanceof Error ? err.message : String(err),
          });
       }
       if (text === undefined) {
-         throw failed("the remote answered more than it may", url, {
+         throw failed(PROXY_FAILURE.tooLong, url, {
             status: response.status,
          });
       }
       const excerpt = text.slice(0, 200);
       if (response.status === 404) {
-         throw failed(
-            "the remote does not describe extracts (404): it predates extracts",
-            url,
-            { status: 404, body: excerpt },
-         );
+         throw failed(PROXY_FAILURE.predates, url, {
+            status: 404,
+            body: excerpt,
+         });
       }
       if (
          response.status === 400 &&
          reasonOf(text) === "EXTRACT_DESCRIBE_ORIGIN_REFUSED"
       ) {
          // The remote's text is not logged: it can echo the caller's SQL.
-         failed("the remote refused its connection as an origin", url, {
-            status: 400,
-         });
-         throw new ProxyOriginRefused(
-            "the remote refused its connection as an origin",
-         );
+         failed(PROXY_FAILURE.refusedOrigin, url, { status: 400 });
+         throw new ProxyOriginRefused(PROXY_FAILURE.refusedOrigin);
       }
       if (response.status === 400) {
-         throw failed("the remote refused the extract query (400)", url, {
+         throw failed(PROXY_FAILURE.refusedQuery, url, {
             status: 400,
             body: excerpt,
          });
       }
       if (!response.ok) {
-         throw failed(`the remote answered ${response.status}`, url, {
+         throw failed(PROXY_FAILURE.status(response.status), url, {
             status: response.status,
             body: excerpt,
          });
@@ -726,15 +783,18 @@ export async function describeThroughProxy(
             request,
          );
       } catch (err) {
-         throw failed(
-            "the remote answered something other than a description",
-            url,
-            { error: err instanceof Error ? err.message : String(err) },
-         );
+         throw failed(PROXY_FAILURE.notDescription, url, {
+            error: err instanceof Error ? err.message : String(err),
+         });
       }
    })();
    try {
       return await deadline.bound("the remote's describe", work);
+   } catch (err) {
+      if (err instanceof DescribeTimeoutError) {
+         throw failed(PROXY_FAILURE.timeout, url, { error: err.message });
+      }
+      throw err;
    } finally {
       controller.abort();
    }

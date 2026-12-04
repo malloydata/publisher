@@ -134,6 +134,10 @@ export interface ExtractNotice {
    readonly path: string;
 }
 
+/** The note a `compare="exact"` fix carries unless it says more. */
+export const COMPARE_EXACT_NOTE =
+   "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently";
+
 /**
  * The fix that declares output `column` `#(column) compare="exact"`: always
  * the author's call. It covers every text value in the column, a record's
@@ -146,9 +150,7 @@ export function compareExactFix(
 ): ExtractFix {
    return {
       requiresConfirmation: true,
-      note:
-         note ??
-         "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+      note: note ?? COMPARE_EXACT_NOTE,
       edits: [
          {
             kind: "set_column_compare",

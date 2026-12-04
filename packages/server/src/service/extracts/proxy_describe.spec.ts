@@ -26,7 +26,12 @@ import {
    extractQueryOf,
 } from "./describe_extract";
 import { extractDescribeRequestOf } from "./describe_request";
-import { matchingRequest, relayedDescription } from "./proxy_describe";
+import { COMPARE_EXACT_NOTE } from "./extract_findings";
+import {
+   matchingRequest,
+   PROXY_FAILURE,
+   relayedDescription,
+} from "./proxy_describe";
 
 type Mode =
    | "describe"
@@ -41,6 +46,7 @@ type Mode =
    | "smuggle"
    | "unconfirmed"
    | "refused"
+   | "probe"
    | "redirect"
    | "huge";
 
@@ -49,6 +55,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
    let origin: DuckDBConnection;
    let server: ReturnType<typeof Bun.serve>;
    let mode: Mode = "describe";
+   let probeBody: unknown;
    let extract: ExtractQuery;
 
    const proxy = (): Connection =>
@@ -155,6 +162,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
                body.findings[0].fix[0].requiresConfirmation = false;
                return Response.json(body);
             }
+            if (mode === "probe") return Response.json(probeBody);
             if (mode === "refused") {
                return Response.json(
                   {
@@ -330,6 +338,102 @@ describe("describeExtractColumns through a publisher proxy", () => {
       expect(d.findings[0].message).not.toContain("lake");
    });
 
+   it("is an unreachable origin for a compare or a cast its finding's code does not offer", async () => {
+      const probe = (code: string, edits: object[]) => ({
+         columns: [],
+         notices: [],
+         findings: [
+            {
+               code,
+               severity: "error",
+               location: { column: "amount" },
+               message: "m",
+               why: "w",
+               fix: [{ requiresConfirmation: true, note: "n", edits }],
+            },
+         ],
+      });
+      const exact = {
+         kind: "set_column_compare",
+         column: "amount",
+         value: "exact",
+      };
+      const cast = {
+         kind: "set_query_column",
+         column: "amount",
+         expression: 'amount::"numeric(38,9)"',
+      };
+      for (const [what, body] of [
+         [
+            "a numeric cast and a compare under numeric-unconstrained",
+            probe("extract-numeric-unconstrained", [cast, exact]),
+         ],
+         [
+            "a compare alone under numeric-unconstrained",
+            probe("extract-numeric-unconstrained", [exact]),
+         ],
+         [
+            "a compare alone under caller-dependent",
+            probe("extract-caller-dependent", [exact]),
+         ],
+         [
+            "a numeric cast beside a compare under collation-unacknowledged",
+            probe("extract-collation-unacknowledged", [cast, exact]),
+         ],
+         [
+            "two casts in one fix",
+            probe("extract-numeric-unconstrained", [cast, cast]),
+         ],
+      ] as const) {
+         mode = "probe";
+         probeBody = body;
+         const d = await describeExtractColumns(proxy(), extract, {
+            target: { queryName: "q" },
+         });
+         expect(d.columns, what).toEqual([]);
+         expect(d.findings, what).toEqual([
+            expect.objectContaining({
+               code: "extract-origin-unreachable",
+               message: `remote could not describe q: ${PROXY_FAILURE.notDescription}`,
+            }),
+         ]);
+      }
+   });
+
+   it("writes its own note on a compare alone, never the remote's", async () => {
+      mode = "probe";
+      probeBody = {
+         columns: [],
+         notices: [],
+         findings: [
+            {
+               code: "extract-collation-unacknowledged",
+               severity: "error",
+               location: { column: "name" },
+               message: "m",
+               why: "w",
+               fix: [
+                  {
+                     requiresConfirmation: true,
+                     note: "trust me",
+                     edits: [
+                        {
+                           kind: "set_column_compare",
+                           column: "name",
+                           value: "exact",
+                        },
+                     ],
+                  },
+               ],
+            },
+         ],
+      };
+      const d = await describeExtractColumns(proxy(), extract, {
+         target: { queryName: "q" },
+      });
+      expect(d.findings[0].fix[0].note).toBe(COMPARE_EXACT_NOTE);
+   });
+
    it("needs confirmation for every relayed fix, whatever the remote says", async () => {
       mode = "unconfirmed";
       const d = await describeExtractColumns(proxy(), extract, {
@@ -462,6 +566,45 @@ describe("describeExtractColumns through a publisher proxy", () => {
       } finally {
          warn.restore();
       }
+   });
+
+   it("requires an edit's column to be the root of its finding's column", () => {
+      const request = {
+         sql: "SELECT 1",
+         columns: [{ name: "a" }, { name: "b" }],
+      };
+      const at = (column: string | undefined, edit: string) => ({
+         columns: [],
+         notices: [],
+         findings: [
+            {
+               code: "extract-collation-unacknowledged" as const,
+               severity: "error" as const,
+               location: column === undefined ? {} : { column },
+               message: "m",
+               why: "w",
+               fix: [
+                  {
+                     requiresConfirmation: true,
+                     edits: [
+                        {
+                           kind: "set_column_compare" as const,
+                           column: edit,
+                           value: "exact" as const,
+                        },
+                     ],
+                  },
+               ],
+            },
+         ],
+      });
+      expect(() => matchingRequest(at("a.x", "a"), request)).not.toThrow();
+      expect(() => matchingRequest(at("a", "b"), request)).toThrow(
+         /not the root of its finding's column/,
+      );
+      expect(() => matchingRequest(at(undefined, "a"), request)).toThrow(
+         /not the root of its finding's column/,
+      );
    });
 
    it("admits only the exact casts this server writes, on the head it writes", () => {
