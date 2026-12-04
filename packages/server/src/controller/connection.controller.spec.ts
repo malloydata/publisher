@@ -677,12 +677,14 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
    function buildStreamingController(opts: {
       rows: QueryRecord[];
       honorRowLimit?: boolean;
+      /** Stats the fake driver reports through `onRunStats`. */
+      runStats?: { queryCostBytes?: number };
    }): {
       controller: ConnectionController;
       seenSql: { value: string | undefined };
       seenOptions: { value: RunSQLOptions | undefined };
    } {
-      const { rows, honorRowLimit = true } = opts;
+      const { rows, honorRowLimit = true, runStats } = opts;
       const seenSql = { value: undefined as string | undefined };
       const seenOptions = { value: undefined as RunSQLOptions | undefined };
       const fakeConnection = {
@@ -701,6 +703,9 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
                   : rows.length;
             for (let i = 0; i < Math.min(rows.length, limit); i += 1) {
                yield rows[i];
+            }
+            if (runStats) {
+               options?.onRunStats?.(runStats);
             }
          },
       } as unknown as StreamingConnection;
@@ -722,6 +727,33 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
          .resolves(fakeConnection as unknown as Connection);
       return { controller, seenSql, seenOptions };
    }
+
+   it("answers with the bytes the query scanned, which a publisher proxy reads from data", async () => {
+      const { controller, seenOptions } = buildStreamingController({
+         rows: [{ a: 1 }],
+         runStats: { queryCostBytes: 1234 },
+      });
+      const result = await controller.getConnectionQueryData(
+         "env",
+         "conn",
+         "SELECT a FROM t",
+         // A caller-sent onRunStats must not reach the driver.
+         JSON.stringify({ onRunStats: "x" }),
+         undefined,
+         undefined,
+         undefined,
+         {},
+      );
+      const parsed = JSON.parse(result.data ?? "") as {
+         runStats?: { queryCostBytes?: number };
+      };
+      expect(parsed.runStats).toEqual({ queryCostBytes: 1234 });
+      // The driver is handed the server's callback, not the caller's value.
+      expect(
+         typeof (seenOptions.value as { onRunStats?: unknown } | undefined)
+            ?.onRunStats,
+      ).toBe("function");
+   });
 
    it("routes through runSQLStream and asks the driver for cap+1 rows", async () => {
       setEnv({ PUBLISHER_MAX_QUERY_ROWS: "5" });
