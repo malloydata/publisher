@@ -2325,6 +2325,28 @@ class MeasurementLabelTest(unittest.TestCase):
             "version 0.2.4 (before any edit) · replay"])
 
 
+class RunOnlyQuestionTest(unittest.TestCase):
+    def test_a_question_the_runs_answered_without_a_set_row_is_in_the_set(self):
+        import shutil as sh
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "case", "s", [{"target": "t", "qid": "q1", "question": "one?", "split": "dev",
+                                           "state": "selected"}])
+            record.write(d, "answer", "r1", [{"run_id": "r1", "workflow_run_id": "w", "target": "t", "qid": q,
+                                              "attempt": 0, "split": "dev", "passed": True} for q in ("q1", "q2")])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, "t")["question_status"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select qid, split, state, key_status, answers_scored from ({body}) order by qid"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["q1|dev|selected|no_key|1", "q2|dev|selected|from_runs|1"])
+
+
 class HistoryModelTest(unittest.TestCase):
     """Both kinds of stored table are read, and one row per key survives:
     the highest revision, then the batch read last."""

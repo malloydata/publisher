@@ -273,15 +273,19 @@ const latencyWords = (m) => (m && m.p50_ms != null ? `typical query ${secs(m.p50
 const NO_REPLAY = 'Latency: no replay has been measured for this package yet. A measure-latency or improve-latency run records one.'
 const NO_CHECK = 'Quality: no check has come out valid yet, so there is no quality number. A run’s page says why each of its checks failed.'
 // What the set holds now: the questions being measured, by split, and how many of them can be scored.
+// A question the runs answered but the set has no row for (key status `from_runs`) counts, and counts as scorable when a
+// run scored it: the runs pulled its key from a set that was not stored here.
 function setCounts(qs) {
   const live = qs.filter((q) => q.state === 'selected')
-  const scorable = (list) => list.filter((q) => q.key_status === 'verified').length
+  const scorable = (list) => list.filter((q) => q.key_status === 'verified' || (q.key_status === 'from_runs' && q.answers_scored)).length
   const splits = ['dev', 'holdout', 'test', 'none'].map((split) => { const list = live.filter((q) => (q.split || 'none') === split); return { split, n: list.length, scorable: scorable(list) } }).filter((x) => x.n)
   const why = {}
-  for (const q of live.filter((x) => x.key_status !== 'verified')) why[q.key_status_label] = (why[q.key_status_label] || 0) + 1
-  return { all: qs.length, live: live.length, retired: qs.length - live.length, splits, scorable: scorable(live), why }
+  for (const q of live.filter((x) => x.key_status !== 'verified' && !(x.key_status === 'from_runs' && x.answers_scored))) why[q.key_status_label] = (why[q.key_status_label] || 0) + 1
+  const fromRuns = live.filter((q) => q.key_status === 'from_runs').length
+  return { all: qs.length, live: live.length, retired: qs.length - live.length, splits, scorable: scorable(live), why, fromRuns }
 }
-const setLine = (c) => [b(plural(c.live, 'question')), `: ${c.splits.map((x) => `${x.n} ${SPLIT_NAME[x.split].toLowerCase()}`).join(', ')}. `, c.scorable === c.live ? 'Every one can be scored.' : `${c.scorable} can be scored; ${c.live - c.scorable} cannot.`]
+const setLine = (c) => [b(plural(c.live, 'question')), `: ${c.splits.map((x) => `${x.n} ${SPLIT_NAME[x.split].toLowerCase()}`).join(', ')}. `, c.scorable === c.live ? 'Every one can be scored.' : `${c.scorable} can be scored; ${c.live - c.scorable} cannot.`,
+  c.fromRuns ? ` ${c.fromRuns} of them ${c.fromRuns === 1 ? 'is' : 'are'} known only from the runs that answered ${c.fromRuns === 1 ? 'it' : 'them'}: the set’s rows for ${c.fromRuns === 1 ? 'it were' : 'them were'} not stored here.` : '']
 // The run this version of the app was built after, named by index.html's <html data-run>. Its name is written
 // once the names are in.
 function builtAfter() {
@@ -958,17 +962,18 @@ function questionPage(s) {
         what: 'Where the question came from, how it is used, and its answer key: the right answer (or, for a question the data cannot answer, the refusal that is right), the canonical query and the verify query that derived it, and each earlier revision. A key is scored only once it is verified. Only modelers can open this app; the agent that edits the model never reads a key.',
         headline: ([[q], revs]) => {
           if (!q) return 'This question is not in the set.'
+          if (q.key_status === 'from_runs') return [b(q.answers_scored ? `Right in ${q.answers_right} of ${q.answers_scored} scored answers` : 'Not scored yet'), `. Question ${qid} is known only from the runs that answered it: its text and key were not stored in this set.`]
           const no = notScored(q, revs[0])
           return no ? [b(`Not scored: ${no.why}`), '.'] : [b(q.answers_scored ? `Right in ${q.answers_right} of ${q.answers_scored} scored answers` : 'Not answered yet'), '. Its key is verified.']
         },
         draw: ([[q], revs], body) => {
           if (!q) return put(body, state('This question is not in the set this version of the app reads. It may have been added after this version was built.'))
-          const no = notScored(q, revs[0])
+          const no = q.key_status === 'from_runs' ? null : notScored(q, revs[0])
           put(body, no ? h('p', { class: 'asked', text: `What to do: ${no.todo}` }) : null,
             facts([['Split', q.split ? `${SPLIT_NAME[q.split] || q.split}: ${String(SPLIT_FOR[q.split] || '').split(':')[0].toLowerCase()}` : null], ['Measured', q.state === 'selected' ? 'Yes' : 'No: retired'], ['Came from', sourceWords(q.source)],
               ['Asked in the logs', q.asks ? `${plural(q.asks, 'time')}${q.users ? ` by ${plural(q.users, 'user')}` : ''}` : null], ['First and last asked', q.first_seen ? `${day(q.first_seen)} to ${day(q.last_seen)}` : null],
               ['Key status', q.key_status_label], ['Id in storage', q.qid]]),
-            revs.length ? [part('Its key', keyView(revs[0])), revs.length > 1 ? more(`${plural(revs.length - 1, 'earlier revision')} of the key`, revs.slice(1).map(keyView)) : null] : part('Its key', missing('This question has no key: nothing says what the right answer is, so it cannot be scored.')))
+            revs.length ? [part('Its key', keyView(revs[0])), revs.length > 1 ? more(`${plural(revs.length - 1, 'earlier revision')} of the key`, revs.slice(1).map(keyView)) : null] : part('Its key', missing(q.key_status === 'from_runs' ? 'Its key was not stored here. The runs scored it against the set they pulled; store that set (R set-rows) to keep the key with the question.' : 'This question has no key: nothing says what the right answer is, so it cannot be scored.')))
         },
       }),
       block({

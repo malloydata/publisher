@@ -391,8 +391,8 @@
                "size": 5901
             },
             "scripts/history_model.py": {
-               "digest": "sha256:5404af76abe6c012704fbf6ba3d73d11a4be53e0ead1c42b942b1512754f4d02",
-               "size": 117214
+               "digest": "sha256:aaaecd37580d22168db2e5a72af8c5be7b9891363b11f1ffa1082e7a32db4e92",
+               "size": 117890
             },
             "scripts/hosted_history.py": {
                "digest": "sha256:f6ba0de0bebc4b391dcbf3d4d8e318b6b271276baa33a4d8a89e3e7f122e8a0b",
@@ -535,8 +535,8 @@
                "size": 10607
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:ba3784f68e489099d7fdcd1e83b942080c73baea0d8ec48cc4e9863f5870fefb",
-               "size": 138941
+               "digest": "sha256:e24c5fc4135db2c545a79169198ed2cdd76eba59eb03ef968580958787ca03ab",
+               "size": 140065
             },
             "templates/history-package/public/index.html": {
                "digest": "sha256:f756ac724011f296be2c284fdae60f7fc9c7bddfb59154ce8329d6bb6f371eda",

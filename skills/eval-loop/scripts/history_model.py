@@ -565,13 +565,22 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
       case when g.status = 'needs_review' and r.decision = 'accept' then 'verified'
            when g.status = 'needs_review' and r.decision = 'reject' then 'invalid'
            else g.status end as golden_status,
-      case when g.qid is null then 'no_key'
+      case when g.qid is null and not c.in_set then 'from_runs'
+           when g.qid is null then 'no_key'
            when g.status = 'needs_review' and r.decision = 'accept' then 'verified'
            when g.status = 'needs_review' and r.decision = 'reject' then 'invalid'
            else coalesce(nullif(g.status, ''), 'no_key') end as key_status,
       coalesce(a.answers_right, 0) as answers_right, coalesce(a.answers_scored, 0) as answers_scored,
       coalesce(k.asks, 0) as asks, k.users, k.first_seen, k.last_seen
-    from ({case}) c
+    -- a question the runs answered that the set has no row for (its set was
+    -- not stored here): known by its id and split from its answers
+    from (select *, true as in_set from ({case})
+          union all by name
+          select a.target, a.qid, arg_max(a.split, a.run_id) as split, 'selected' as state, false as in_set
+          from ({answer}) a
+          where not exists (select 1 from ({case}) c2 where c2.target = a.target and c2.qid = a.qid)
+            and nullif(a.qid, '') is not null
+          group by a.target, a.qid) c
     left join ({golden}) g on g.target = c.target and g.qid = c.qid
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
     left join (select qid, count(*) filter (where passed) as answers_right,
@@ -581,7 +590,8 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
                       max(last_seen) as last_seen
                from ({case_ask}) group by qid) k on k.qid = c.qid) q"""
 KEY_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "provisional": "Provisional",
-                    "invalid": "Rejected in review", "no_key": "No key"}
+                    "invalid": "Rejected in review", "no_key": "No key",
+                    "from_runs": "Known from the runs only: its set row was not stored"}
 
 # Every revision of every golden, with the review of it and the key itself:
 # its value, both derivation queries and what each returned. The app shows
