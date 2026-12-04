@@ -635,6 +635,8 @@ jobs:
         # their own ports, so the container above is untouched. Extracted to a
         # script so it runs identically on a laptop.
         run: scripts/docker-smoke-fs-write-errors.sh malloy-publisher:smoke-test
+      - name: Assert a configured image answers a query
+        run: scripts/docker-smoke-query.sh malloy-publisher:smoke-test
       - name: Container logs (always)
         if: always()
         run: docker logs malloy-publisher-smoke || true
