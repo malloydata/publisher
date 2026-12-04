@@ -353,6 +353,48 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
 JOIN_DEF = re.compile(r"\bjoin_(?:one|many|cross):\s*(?:\w+\s+is\s+)?(\w+)")
 
 
+def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
+    """Each source the package declares on another source (`source: s is
+    p extend {...}`), and that parent. Read from the .malloy files."""
+    if not repo or not repo.is_dir():
+        return {}
+    text = "\n".join(re.sub(r"//[^\n]*", "", f.read_text()) for f in config.malloy_files(repo))
+    return {m.group(1): m.group(2) for m in SOURCE_DEF.finditer(text)
+            if m.group(2) and m.group(2) != m.group(1) and not text[m.end():m.end() + 1] == "."}
+
+
+def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> None:
+    """The refusals the model's text already shows, marked on each table as
+    `predicted_refusals` (code and why), before any dry run:
+
+    - upstream_table_unusable: a stored copy of an extension of a `storage=`
+      source cannot be built over its parent's table, so it is refused (the
+      table is marked refused and serves nothing);
+    - cross_connection_join: a query that joins from a stored source to one
+      that is not stored runs live; the table still serves its other
+      queries."""
+    declared = (obj.get("declared") or {}).get("materialized") or {}
+    extends, joins = obj.get("extends") or {}, obj.get("joins") or {}
+    stored = set(declared) | {t["source"] for t in tables if t.get("kind") == "materialized"}
+    for t in tables:
+        if t.get("kind") != "materialized":
+            continue
+        notes = []
+        parent = extends.get(t["source"])
+        if parent and declared.get(parent):
+            notes.append(("upstream_table_unusable",
+                          f"{t['source']} extends {parent}, a storage= source, and a build over its "
+                          f"parent's table is refused"))
+            t["verdict"], t["verdict_message"] = "refused", f"predicted refusal (upstream_table_unusable): {notes[-1][1]}"
+        live_joins = sorted(j for j in joins.get(t["source"], set()) if j not in stored)
+        if live_joins:
+            notes.append(("cross_connection_join",
+                          f"a query on {t['source']} that joins {', '.join(live_joins)} runs live while "
+                          f"{'it is' if len(live_joins) == 1 else 'they are'} not stored"))
+        if notes:
+            t["predicted_refusals"] = [{"code": c, "why": w} for c, w in notes]
+
+
 def model_joins(repo: pathlib.Path | None) -> dict[str, set[str]]:
     """Each source the package declares, and the sources it joins, its own
     and those of the source it extends. Read from the .malloy files, so it is
@@ -365,7 +407,12 @@ def model_joins(repo: pathlib.Path | None) -> dict[str, set[str]]:
     base: dict[str, str | None] = {}
     for i, (at, name, parent) in enumerate(starts):
         end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
-        own[name] = set(JOIN_DEF.findall(text[at:end]))
+        seg = text[at:end]
+        # `join_one: u is users` joins users; `join_one: users is bq.table(...)`
+        # joins an inline table, named here by its alias, never by the
+        # connection; `join_one: users on ...` joins users.
+        own[name] = {(m.group(2) if m.group(2) and seg[m.end():m.end() + 1] != "." else m.group(1))
+                     for m in JOIN_ALIAS.finditer(seg)}
         base[name] = parent
 
     def joins(name: str, seen: frozenset[str] = frozenset()) -> set[str]:
@@ -1569,6 +1616,8 @@ def report(sim: dict[str, Any]) -> str:
     for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
         lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
                      f"host, so it is not proposed again")
+    for t in sim.get("predicted_refusals") or []:
+        lines.append(f"predicted refusal ({t['code']}): {t['why']}")
     for src, b in (sim.get("gate_blocked") or {}).items():
         lines.append(f"{rules.STRING_GATE_SAYS}: {src} ({b['reason']} on {', '.join(map(str, b['qids'][:5]))}"
                      + (f"; the router said: {b['detail']}" if b.get("detail") else "") + "). "
@@ -1883,6 +1932,7 @@ def main(argv: list[str] | None = None) -> int:
     kinds = measure_kinds(pathlib.Path(repo) if repo else None)
     obj["joins"] = model_joins(pathlib.Path(repo) if repo else None)
     obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
+    obj["extends"] = model_extends(pathlib.Path(repo) if repo else None)
     obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
@@ -1947,6 +1997,7 @@ def main(argv: list[str] | None = None) -> int:
         gate_rows += read_replay(runs / m)
     blocked = rules.string_gate_blocks(gate_rows)
     tables = block_tables(tables, blocked)
+    predicted_refusals(tables, obj)
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
@@ -1983,6 +2034,7 @@ def main(argv: list[str] | None = None) -> int:
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
            "packageErrors": errors, "options": opts, "predictions": preds,
            "gate_blocked": blocked,
+           "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
            "declared": {"materialized": obj.get("declared", {}).get("materialized") or {},
                         "rollups": sorted(list(r) for r in obj.get("declared", {}).get("rollups") or [])}}
     write(sims / label, sim)

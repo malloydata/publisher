@@ -924,6 +924,32 @@ class DeclaredTables(unittest.TestCase):
                       text)
         self.assertIn("declared: a rollup of usage at [event_date]", text)
 
+
+
+class PredictedRefusals(unittest.TestCase):
+    def test_the_two_refusals_the_model_text_shows(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "#(materialize) storage=\"lake\"\nsource: base is bq.table('b')\n"
+            "source: ext is base extend { dimension: y is 1 }\n"
+            "source: orders is bq.table('o') extend { join_one: users is bq.table('u') on uid = users.id }\n")
+        obj = {"declared": sim.declared_tables(d), "extends": sim.model_extends(d),
+               "joins": sim.model_joins(d)}
+        self.assertEqual(obj["extends"], {"ext": "base"})
+        tables = [{"kind": "materialized", "source": "ext", "name": "copy of ext"},
+                  {"kind": "materialized", "source": "orders", "name": "copy of orders"}]
+        sim.predicted_refusals(tables, obj)
+        ext, orders = tables
+        self.assertEqual(ext["verdict"], "refused")
+        self.assertIn("predicted refusal (upstream_table_unusable)", ext["verdict_message"])
+        self.assertEqual([p["code"] for p in orders["predicted_refusals"]], ["cross_connection_join"])
+        self.assertNotIn("verdict", orders)                     # it still serves its other queries
+        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": [], "predicted_refusals": orders["predicted_refusals"]})
+        self.assertIn("predicted refusal (cross_connection_join): a query on orders that joins users runs live", text)
+
 if __name__ == "__main__":
     unittest.main()
 
