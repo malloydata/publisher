@@ -19,6 +19,7 @@ import {
    beginStorageRead,
    enableStorageReadLogging,
    isStorageReadLogEmptyingForTesting,
+   setStorageReadLogMaxRowsForTesting,
    type StorageRead,
 } from "./storage_read";
 
@@ -373,6 +374,44 @@ describe("a storage read's numbers", () => {
             rowGroupsRead: 20,
          },
       });
+   });
+
+   it("empty a log past its row cap under overlapping reads, and the read it cut says so", async () => {
+      const { sessions } = await destination(2);
+      // Reads that always overlap never leave the instance with one read in
+      // flight. Past the cap the log is emptied anyway, and the long read it
+      // cut reports log_emptied rather than a short count.
+      setStorageReadLogMaxRowsForTesting(10);
+      try {
+         const long = await beginStorageRead();
+         const { timing, result } = withStatementTiming(() => {
+            long.watch();
+            return sessions[1].runSQL(
+               `SELECT count(DISTINCT s) FROM '${url("a.parquet")}?long=${randomUUID()}'`,
+            );
+         });
+         while (!timing.holds?.length) {
+            await new Promise((resolve) => setImmediate(resolve));
+         }
+         const short = await measured(
+            sessions[0],
+            `SELECT sum(i) FROM '${url("b.parquet")}?short=${randomUUID()}'`,
+         );
+         // The short read's own rows were counted before the log was emptied.
+         expect(short.rowGroupsRead).toBe(20);
+         await result;
+         await long.settled();
+         const outcome = long.outcome(timing);
+         long.end();
+         expect(outcome).toEqual({ storageReadUnavailable: "log_emptied" });
+      } finally {
+         setStorageReadLogMaxRowsForTesting();
+      }
+      // The long read ended alone, so it emptied the log as it went.
+      const rows = await sessions[0].runSQL(
+         "SELECT count(*) AS n FROM duckdb_logs",
+      );
+      expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
    });
 
    it("are whole for a read that begins while the log is being emptied", async () => {

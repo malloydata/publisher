@@ -33,7 +33,10 @@
  *    would instead queue behind that next statement.
  * 3. When no other read in flight is on that instance, or could yet be, the
  *    log is emptied there too (`truncate_duckdb_logs`), so it holds only the
- *    rows of reads still to be measured.
+ *    rows of reads still to be measured. A destination whose reads always
+ *    overlap would never get there, so once the log passes
+ *    {@link STORAGE_READ_LOG_MAX_ROWS} it is emptied anyway, and a read it
+ *    overlapped says `log_emptied` rather than counting short.
  *
  * The HTTP rows carry each request's headers, credentials included; they are
  * read for counts only and never leave the instance.
@@ -97,12 +100,15 @@ export type StorageReadField = "bytesFetched" | "cacheBytesMissed" | "coldRead";
  * `log_read_failed` (the statement that reads the log failed), `not_logged`
  * (the instance's log is off: turning it on failed, or the instance was
  * locked before it could be), or `no_session_hold` (the statement gate
- * recorded no session, so there is no span to read).
+ * recorded no session, so there is no span to read), or `log_emptied` (the
+ * log was emptied while the query held a session, under the row cap, so
+ * some of its rows may be gone).
  */
 export type StorageReadUnavailable =
    | "log_read_failed"
    | "not_logged"
-   | "no_session_hold";
+   | "no_session_hold"
+   | "log_emptied";
 
 /** What a measured run carries: the block, or why there is none. */
 export type StorageReadOutcome =
@@ -111,6 +117,21 @@ export type StorageReadOutcome =
 
 /** The log types turned on. */
 export const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
+
+/**
+ * Rows the log may hold before a read empties it even under other reads in
+ * flight on its instance. A row is about 1 KB (an HTTP row carries its
+ * headers), so this bounds the log near 20 MB; a cold scan of a 366-row-group
+ * table writes about 1,100.
+ */
+export const STORAGE_READ_LOG_MAX_ROWS = 20_000;
+
+let logMaxRows = STORAGE_READ_LOG_MAX_ROWS;
+
+/** Lower the row cap; for tests. Pass nothing to restore it. */
+export function setStorageReadLogMaxRowsForTesting(rows?: number): void {
+   logMaxRows = rows ?? STORAGE_READ_LOG_MAX_ROWS;
+}
 
 /** Instances whose log {@link enableStorageReadLogging} turned on. */
 const loggedInstances = new WeakSet<object>();
@@ -196,6 +217,13 @@ const inFlight = new Set<InFlight>();
 /** Truncations running, by the instance they empty. */
 const truncations = new Map<object, Promise<void>>();
 
+/**
+ * Each instance's latest truncation, by wall clock; `end` is unset while it
+ * runs. An instance's truncations never overlap, so a hold is cut by one
+ * only if it is cut by the latest.
+ */
+const lastEmptied = new WeakMap<object, { start: number; end?: number }>();
+
 /** The instance a read's statements run on; undefined until one is granted. */
 function instanceOfRead(read: InFlight): object | undefined {
    for (const hold of read.timing?.holds ?? []) {
@@ -222,6 +250,8 @@ interface Measured {
    /** Holds of a logged session read, and holds whose read failed. */
    read: Set<SessionHold>;
    failed: boolean;
+   /** A truncation ran while one of the holds was held. */
+   emptied: boolean;
 }
 
 /** A read in flight on a destination. */
@@ -271,6 +301,7 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
       fileCache: true,
       read: new Set(),
       failed: false,
+      emptied: false,
    };
    const reads: Promise<void>[] = [];
    const readHold = async (
@@ -279,6 +310,8 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
    ): Promise<void> => {
       if (!isStorageReadLogged(hold.connection)) return;
       const session = hold.connection as RunsDuckDBQuery;
+      const instance = duckDBInstanceOf(session);
+      let logRows = 0;
       try {
          const row = firstRow(
             await inHold(() =>
@@ -294,6 +327,17 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
          for (const file of filesOf(row.files)) measured.files.add(file);
          measured.fileCache = isTrue(row.file_cache);
          measured.read.add(hold);
+         logRows = count(row.log_rows);
+         // A truncation of this instance that ran at any point between the
+         // grant and the end of this read may have taken rows of the hold.
+         const last = instance ? lastEmptied.get(instance) : undefined;
+         if (
+            last &&
+            last.start < wallClockMs() &&
+            (last.end === undefined || last.end > hold.grantedAt)
+         ) {
+            measured.emptied = true;
+         }
       } catch (error) {
          measured.failed = true;
          logger.debug("Could not read a storage destination's read log", {
@@ -303,14 +347,20 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
       }
       // No other read is on this instance, or could yet be: every row in its
       // log is read, so empty it now, while the hold keeps the session from
-      // anything else.
-      const instance = duckDBInstanceOf(session);
+      // anything else. Past the row cap, empty it anyway: the reads it cuts
+      // say so (`log_emptied`) rather than growing the log without end.
       if (!instance || truncations.has(instance)) return;
-      for (const other of inFlight) {
-         if (other === me) continue;
-         const theirs = instanceOfRead(other);
-         if (theirs === undefined || theirs === instance) return;
+      if (logRows < logMaxRows) {
+         for (const other of inFlight) {
+            if (other === me) continue;
+            const theirs = instanceOfRead(other);
+            if (theirs === undefined || theirs === instance) return;
+         }
       }
+      const emptying: { start: number; end?: number } = {
+         start: wallClockMs(),
+      };
+      lastEmptied.set(instance, emptying);
       const truncation = inHold(() =>
          runOwn(session, "CALL truncate_duckdb_logs()"),
       ).then(
@@ -326,6 +376,7 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
       );
       truncations.set(instance, truncation);
       await truncation;
+      emptying.end = wallClockMs();
       truncations.delete(instance);
    };
    // Registered synchronously, as the gate calls it, so `settled` sees a
@@ -392,21 +443,24 @@ function withinSpan(from: number, to: number): string {
  * so `current_connection_id()` names it.
  */
 export function storageReadSql(from: number, to: number): string {
-   const mine = `connection_id = current_connection_id() AND ${withinSpan(from, to)}`;
-   const http = `type = 'HTTP' AND ${mine}`;
+   const http = "type = 'HTTP'";
    const get = `${http} AND contains(message, ${lit(HTTP_GET_OK)}) AND regexp_matches(message, ${lit(HTTP_OK_STATUS)})`;
    const length = `try_cast(regexp_extract(message, ${lit("(?i)'response':.*content-length=(\\d+)")}, 1) AS BIGINT)`;
-   const rowGroup = `type = 'PhysicalOperator' AND ${mine} AND contains(message, ${lit("'event': ReadRowGroup")})`;
+   const rowGroup = `type = 'PhysicalOperator' AND contains(message, ${lit("'event': ReadRowGroup")})`;
    const file = `regexp_extract(message, ${lit("'info': \\{file=(.*), row_group_id=")}, 1)`;
+   // One pass over this session's rows in the span, and a count of the
+   // whole log for the row cap.
    return (
       "SELECT " +
-      `(SELECT count(*) FROM duckdb_logs WHERE ${http}) AS http_requests, ` +
-      `(SELECT count(*) FROM duckdb_logs WHERE ${get}) AS gets, ` +
-      `(SELECT count(${length}) FROM duckdb_logs WHERE ${get}) AS gets_with_length, ` +
-      `(SELECT coalesce(sum(${length}), 0) FROM duckdb_logs WHERE ${get}) AS bytes_fetched, ` +
-      `(SELECT count(*) FROM duckdb_logs WHERE ${rowGroup}) AS row_groups, ` +
-      `(SELECT to_json(coalesce(list(DISTINCT ${file}), [])) FROM duckdb_logs WHERE ${rowGroup}) AS files, ` +
-      "current_setting('enable_external_file_cache') AS file_cache"
+      `count(*) FILTER (WHERE ${http}) AS http_requests, ` +
+      `count(*) FILTER (WHERE ${get}) AS gets, ` +
+      `count(${length}) FILTER (WHERE ${get}) AS gets_with_length, ` +
+      `coalesce(sum(${length}) FILTER (WHERE ${get}), 0) AS bytes_fetched, ` +
+      `count(*) FILTER (WHERE ${rowGroup}) AS row_groups, ` +
+      `to_json(coalesce(list(DISTINCT ${file}) FILTER (WHERE ${rowGroup}), [])) AS files, ` +
+      "(SELECT count(*) FROM duckdb_logs) AS log_rows, " +
+      "(SELECT current_setting('enable_external_file_cache')) AS file_cache " +
+      `FROM duckdb_logs WHERE connection_id = current_connection_id() AND ${withinSpan(from, to)}`
    );
 }
 
@@ -452,6 +506,7 @@ function outcomeOf(
    if (measured.failed || logged.some((h) => !measured.read.has(h))) {
       return { storageReadUnavailable: "log_read_failed" };
    }
+   if (measured.emptied) return { storageReadUnavailable: "log_emptied" };
    const bytesFetched =
       measured.getsWithLength === measured.gets ? measured.bytesFetched : null;
    const notMeasured: StorageReadField[] = [];
