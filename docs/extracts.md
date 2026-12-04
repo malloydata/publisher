@@ -46,6 +46,32 @@ The copy can also be read by its table name, `<connection>.table('<name>')`
 the rules below, but it is not the primary model: nothing checks the string against a declared
 `into=`, so a typo is not reported as one.
 
+### Gates on an extract's source
+
+```malloy
+##! experimental.givens
+
+#(secure)
+given: ROLE :: string
+#(secure)
+given: TENANTS :: string[]
+
+#(extract) into="credible.orders" freshness.max="1d"
+#(authorize) 'analyst' = $ROLE
+#(access_filter) tenant in $TENANTS
+source: orders is pg.table('public.orders') -> {
+  select: id, tenant, account_id, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+```
+
+The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no
+caller and is not refused. They apply per caller over the copy: `#(authorize)` admits only an
+analyst, and `#(access_filter)` keeps each caller to their tenants' rows, as strictly as live. The
+same gates inside the copied part, on a source the query reads, would refuse the extract
+(`extract-caller-dependent`).
+
 ### Joining extracts from two connections
 
 ```malloy
@@ -163,13 +189,18 @@ for stored tables and shapes, where `type=` is its other decided key.
 
 ## Caller-independent queries
 
-An extract query is built for no caller, which is stricter than a stored table's build. If it, or anything upstream
-of it, reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`,
-`#(authorize)`, a row-level gate), the extract is refused (`extract-caller-dependent`), with no
-fix edit, so a host rejects the publish. A joined source's gate counts, at any depth. A stored table's
-build keeps a source's own given-reading `where:` and applies it at read; an extract query reads no
-given at all. Readers' own gates still apply when they read
-the extract.
+An extract query is built for no caller, which is stricter than a stored table's build. Only the
+copied query part counts: if it reads a given (`$NAME`) or passes through a gated source
+(`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their
+extend/derive chains, joins included, the extract is refused (`extract-caller-dependent`), with no
+fix edit, so a host rejects the publish. A joined source's gate counts, at any depth.
+
+A gate or a given on the target source itself, or in its extension (written outside the copied
+`-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the
+copy. The copy holds the same rows the query part selects, so an `#(authorize)` or an
+`#(access_filter)` evaluated over it is as strict as it is live. A stored table's build keeps a
+source's own given-reading `where:` and applies it at read; the copied query part reads no given at
+all. Readers' own gates apply when they read the extract.
 
 ## Origins
 
@@ -753,7 +784,7 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-collation-order` | notice (a `warn` package warning, not an `ExtractFinding`) | `<path> orders by <collation> on <conn>; its stored copy compares exactly, in codepoint order` (a consequence of `exact`; a `#(column) compare="exact"` on the column acknowledges it, and no notice is reported) | `equality is unchanged; order_by, min, max and range filters over it can differ`. A warning has no `why` field, so the emitter appends it to the message: `<message>: <why>` | none |
 | `extract-collation-unsupported` | refusal | `<path> compares punctuation-insensitively on <conn> (<collation>), so 'a-b' = 'ab' may hold there; no compare= value declares that yet` (Snowflake's `-pi`) | `an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged` | none (`fix: []`): change the column's collation at the origin, or leave it out of the query |
 | `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`; on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it. A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`. Previous generations keep serving, as for any failed build, and with none bound the extract stays `not_built` | `an extract must hold every value exactly, and its timestamps hold microseconds` (NaN: `an extract must hold every value exactly, and a DECIMAL holds no NaN`) | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin`; none (`fix: []`) for NaN |
-| `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` | none |
+| `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: put the gate or the given on <q>'s source, in its extension, or on a source built on <q>, outside the copied query part` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` Only the copied query part counts, through its own sources and their extend/derive chains, joins included; a gate or given on the target source itself or in its extension is enforced per caller over the copy and refuses nothing | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>`; for a DuckDB path that matches no file, `<conn> could not describe <q>: <path> matches no file` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the same message, with the why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself`. For a URL with a query string or a fragment, `<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials` (`<url>` without its userinfo, query or fragment), why `an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped`. For a URL that does not parse, `<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`, why `an extract's table name hashes a URL as its address, in its normalized form, so one address has one name`. For an other-scheme URL with userinfo, `<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`, why `an extract's table name hashes a URL as its address; on this scheme the userinfo can be part of the address (an abfss container) or a credential, which cannot be told apart, so it is neither hashed nor dropped`. For one with a dot segment or a percent-escape, `<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`, why `an extract's table name hashes a URL as its address; a dot segment or an escape would be rewritten into another object's key, so two objects could share one name`. | none |
 | `extract-key-not-output` | refusal | `<q>'s <key>="<column>" is not an output column of <q>: an incremental extract reads its watermark and merge key on its stored copy, which holds only <q>'s output columns. Name one of them, or add <column> to <q>'s output` (`<key>` is `watermark` or `merge_key`) | `each delta is found and merged on the stored copy, so its keys must be columns the copy holds` | none (`fix: []`) |
@@ -843,8 +874,7 @@ item is owed by the PR or step named.
   `^[A-Za-z_][A-Za-z0-9_]*$`. Still owed:
   - reading `#(column) compare=` on the extract query's output fields in place of `bytewise=`
     (`extract-compare-invalid` for any value but `exact`; `#(column)` elsewhere unread and never
-    failing a package); `extract-caller-dependent` for an extract query that reads a given or
-    passes through a gated source, at any depth upstream, a joined source's gate included;
+    failing a package); `extract-caller-dependent` for an extract whose copied query part reads a given or passes through a gated source, through its own sources and their extend/derive chains, joins included, at any depth, and never for a gate or given on the target source itself or in its extension, which is enforced per caller over the copy;
   - `freshness.window=` optional on `#(extract)` and resolved through the model file and the
     package as a stored table's is, with no `extract-freshness-window-missing` (it requires the
     window today), and the max-at-least-window check against the resolved window; `extract-invalid`

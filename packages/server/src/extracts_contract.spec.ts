@@ -917,7 +917,9 @@ describe("the extracts contract", () => {
       expect(d).toContain(
          "reading `#(column) compare=` on the extract query's output fields in place of `bytewise=`",
       );
-      expect(d).toContain("`extract-caller-dependent` for an extract query");
+      expect(d).toContain(
+         "`extract-caller-dependent` for an extract whose copied query part",
+      );
       expect(d).toContain(
          'the `set_column_compare` edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan\'s `exactCompare` for `bytewise`',
       );
@@ -2417,6 +2419,63 @@ source: orders is pg.table('public.orders') -> {
          "A join in the extension is not part of what is copied, so it does not make either extract read the other's origin.",
       ]) {
          expect(d).toContain(phrase);
+      }
+   });
+
+   it("gates: only the copied query part refuses; gates on the target source apply per caller over the copy", () => {
+      const d = flat(docs);
+      const all = [
+         d,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      for (const text of all) {
+         expect(text).not.toContain(
+            "If it, or anything upstream of it, reads a given",
+         );
+         expect(text).not.toContain(
+            "read it where the extract is read, on a source over its target's .table(), not in the extract query",
+         );
+         expect(text).not.toContain(
+            "one that reads a given, or passes through a gated source at any depth",
+         );
+      }
+      for (const phrase of [
+         "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the extract is refused (`extract-caller-dependent`)",
+         "A gate or a given on the target source itself, or in its extension (written outside the copied `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the copy.",
+         "so an `#(authorize)` or an `#(access_filter)` evaluated over it is as strict as it is live.",
+         "The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no caller and is not refused. They apply per caller over the copy",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      const section = docs.slice(
+         docs.indexOf("### Gates on an extract's source"),
+         docs.indexOf("### Joining extracts from two connections"),
+      );
+      for (const line of [
+         '#(extract) into="credible.orders" freshness.max="1d"',
+         "#(authorize) 'analyst' = $ROLE",
+         "#(access_filter) tenant in $TENANTS",
+         "source: orders is pg.table('public.orders') -> {",
+         "} extend {",
+      ]) {
+         expect(section).toContain(line);
+      }
+      const row = flat(
+         docs
+            .split("\n")
+            .find((l) => l.startsWith("| `extract-caller-dependent`")),
+      );
+      expect(row).toContain(
+         "put the gate or the given on <q>'s source, in its extension, or on a source built on <q>, outside the copied query part",
+      );
+      expect(row).toContain(
+         "a gate or given on the target source itself or in its extension is enforced per caller over the copy and refuses nothing",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(flat(schemas.ExtractPlan.description)).toContain(
+            "A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.",
+         );
       }
    });
 

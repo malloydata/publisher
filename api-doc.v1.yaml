@@ -6117,10 +6117,7 @@ components:
         stored copy, never live. A `storage=` declaration (`#(materialize)
         storage=`, `#@ persist storage=`) is retired: at load it is rewritten
         into a generated extract, which carries `generatedFrom`, and its
-        target is re-rooted on the copy. The query is built for no caller,
-        which is stricter than a stored table's build: one that reads a
-        given, or passes through a gated source at any depth, a joined
-        source's gate included, is refused (`extract-caller-dependent`).
+        target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, then the model
