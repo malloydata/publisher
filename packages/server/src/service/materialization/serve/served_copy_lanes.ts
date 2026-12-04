@@ -194,10 +194,16 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
     * copy is compiled again (`BindingLifecycle.recompileServedCopies`).
     */
    stale(lane: number, bindings: readonly Binding[]): boolean {
-      return (
-         (!!this.judged(lane) || this.owed.has(lane)) &&
-         !this.keepsFor(lane, bindings)
-      );
+      return this.mayBeStale(lane) && !this.keepsFor(lane, bindings);
+   }
+
+   /**
+    * Whether `lane` has judged at least once, or is owed a compile: the
+    * first half of {@link stale}, which needs no bindings, so a caller that
+    * has to work out the bindings asks this first.
+    */
+   mayBeStale(lane: number): boolean {
+      return !!this.judged(lane) || this.owed.has(lane);
    }
 
    /**

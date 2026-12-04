@@ -51,6 +51,7 @@ import type { PackageRetrievalSettings } from "../service/package_retrieval_sett
 import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 import type {
    UpstreamSchemaReadings,
    UpstreamTable,
@@ -105,8 +106,11 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * each listed file's `binary` flag ({@link WorkflowsRead}, `workflowsRead`);
  * and the serving identity's `sourceContentSha`, which the worker hashes and
  * ships whole. They replace `packageMetadata.workflows`.
+ *
+ * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
+ * computed here so the main thread only matches and renders it.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 12;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 13;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -417,6 +421,14 @@ export interface LoadPackageResult {
     * main thread derives the plan.
     */
    buildPlan?: WorkerBuildPlan;
+   /**
+    * The reach of each source an `#(index)` dimension of the worker's
+    * entities plans is on (`BuildPlan.indexes`), walked here rather than on
+    * the main thread, with what it was computed against. Absent when the
+    * load planned no entities or found no indexed dimension; the main
+    * thread walks any source it lacks.
+    */
+   indexReach?: WorkerIndexReach;
 }
 
 /**

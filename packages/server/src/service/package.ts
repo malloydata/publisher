@@ -88,7 +88,10 @@ import {
 import type { SourceAddress } from "./entities/internal_types";
 import { toApiEntities } from "./entities/to_api";
 import { indexedDimensionsOf } from "./entities/index_reach_record";
-import type { IndexedDimension } from "./materialization/domain/index_upstreams";
+import type {
+   IndexedDimension,
+   WorkerIndexReach,
+} from "./materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
@@ -2105,7 +2108,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
-         indexUpstreamsMs = pkg.recordIndexUpstreams();
+         indexUpstreamsMs = await pkg.recordIndexUpstreams(outcome.indexReach);
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -2397,11 +2400,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Record each fingerprinted `#(index)` dimension's reach against the plan
     * now in force, counting the dimensions the plan lists as unknown. Never
     * fails the load: what it cannot compute is unknown. Returns the ms the
-    * reach took, the fingerprint compiles' recordings included.
+    * reach took on this thread, the fingerprint compiles' recordings
+    * included. `computed` is the load worker's reach of each indexed source
+    * (`LoadPackageOutcome.indexReach`).
     */
-   private recordIndexUpstreams(): number {
+   private async recordIndexUpstreams(
+      computed: WorkerIndexReach | undefined,
+   ): Promise<number> {
       const started = performance.now();
-      const unknown = this.mz.recordIndexUpstreams(this.indexedDimensions);
+      const unknown = await this.mz.recordIndexUpstreams(
+         this.indexedDimensions,
+         computed,
+      );
       if (unknown.length > 0) {
          logger.info("Package indexes whose upstreams are unknown", {
             packageName: this.packageName,
