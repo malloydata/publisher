@@ -134,7 +134,8 @@ RUN bun scripts/set-version.mjs 0.0.0 packages/*/package.json
 
 # Production node_modules, from the dependency manifests alone. Its own stage,
 # on the plain bun base rather than base-deps, so its build cache is keyed on
-# bun.lock, patches/ and the prepared manifests: the final stage copies the
+# bun.lock, patches/, the prepared manifests, externals.ts and the prune script:
+# the final stage copies the
 # result with COPY --link, so the tree keeps its layer digest from one release
 # to the next until a dependency changes. An install in the final stage would
 # sit after the dist/ copies and on top of base-deps (which APT_REFRESH rebuilds
@@ -147,16 +148,12 @@ COPY patches/ ./patches/
 COPY --from=prod-manifests /publisher/packages/ ./packages/
 COPY packages/server/externals.ts ./packages/server/
 COPY packages/server/scripts/prune-node-modules.ts ./packages/server/scripts/
-# The committed bun.lock covers every workspace under packages/, and the image
-# carries three, so it is re-resolved for those three first, as the builder's
-# `bun install` does, so the versions match the builder's. `--production
-# --filter` then installs only the server's dependencies from it: the Console's
-# and the SDK's are compiled into dist/app, and the server bundle inlines the
-# rest. The prune shares this RUN so the layer never holds the full tree: it
-# deletes every package outside the closure of the bundle's externals
-# (externals.ts), which is all the bundle loads at run time. The cache is locked
-# because the builder installs into the same cache, and the two stages build in
-# parallel.
+# bun.lock is re-resolved for the three workspaces this stage carries, as the
+# builder's `bun install` does, so versions match the builder's. Only the
+# server's dependencies are installed (dist/app compiles in the Console's), and
+# the prune, in the same RUN so no layer holds the full tree, keeps only the
+# closure of externals.ts: all the bundle loads at run time. Locked: the builder
+# installs into the same cache in parallel.
 #
 # Only the root node_modules leaves this stage. A workspace-local one (bun makes
 # packages/<name>/node_modules when a dependency's version conflicts with the
@@ -167,12 +164,13 @@ RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
     if ls -d packages/*/node_modules >/dev/null 2>&1; then \
       echo "workspace-local node_modules the final stage would not copy:" packages/*/node_modules >&2; exit 1; \
     fi && \
-    bun packages/server/scripts/prune-node-modules.ts
+    bun packages/server/scripts/prune-node-modules.ts /publisher/node_modules
 
 # DuckDB extensions, baked with the same @duckdb/node-api the server runs: this
 # stage is built FROM prod-deps, so it loads node-api from the pruned tree. Keyed
 # on prod-deps' inputs and the bake script, so like prod-deps it ships as a layer
-# that keeps its digest until a production dependency changes; a bake in the
+# that keeps its digest until a production dependency, externals.ts or the prune
+# script changes; a bake in the
 # server build would rerun, with new file timestamps, on every release. The bake is strict
 # here: with this cache key a bake that skipped an extension would be reused by
 # every later build, so any extension that fails to install fails the stage.

@@ -622,8 +622,9 @@ describe("pruneNodeModules", () => {
       pkg(root, "@s/unused");
       const bin = path.join(root, "node_modules/.bin");
       fs.mkdirSync(bin);
-      fs.symlinkSync("../express/index.js", path.join(bin, "express"));
-      fs.symlinkSync("../a/index.js", path.join(bin, "a"));
+      const nm = path.join(root, "node_modules");
+      for (const name of ["express", "a"])
+         fs.symlinkSync(path.join(nm, name), path.join(bin, name), "junction");
       fs.mkdirSync(path.join(root, "node_modules/.cache"));
 
       const result = pruneNodeModules({
@@ -634,14 +635,13 @@ describe("pruneNodeModules", () => {
       });
 
       expect(result.kept).toBe(2);
-      expect([...result.removed].sort()).toEqual([
+      expect(result.removed).toEqual([
          ".bin/express",
          "@s/unused",
          "a/node_modules/nested",
          "b/node_modules/gone",
          "express",
       ]);
-      const nm = path.join(root, "node_modules");
       expect(exists(path.join(nm, "express"))).toBe(false);
       expect(exists(path.join(nm, "@s"))).toBe(false);
       expect(exists(path.join(bin, "express"))).toBe(false);
@@ -671,10 +671,91 @@ describe("pruneNodeModules", () => {
          platform: linuxX64,
       });
 
-      expect(result.removed.map(norm)).toEqual(["@malloy-publisher/server"]);
+      expect(result.removed).toEqual(["@malloy-publisher/server"]);
       expect(exists(path.join(root, "node_modules/@malloy-publisher"))).toBe(
          false,
       );
       expect(exists(path.join(target, "package.json"))).toBe(true);
+   });
+
+   it("prunes a platform-excluded optional", () => {
+      const root = tmp();
+      pkg(root, "bindings", {
+         version: "1.0.0",
+         optionalDependencies: {
+            "bindings-linux-x64": "*",
+            "bindings-linux-x64-musl": "*",
+         },
+      });
+      const native = { version: "1.0.0", os: ["linux"], cpu: ["x64"] };
+      pkg(root, "bindings-linux-x64", { ...native, libc: ["glibc"] });
+      pkg(root, "bindings-linux-x64-musl", { ...native, libc: ["musl"] });
+
+      const result = pruneNodeModules({
+         from: root,
+         nodeModules: path.join(root, "node_modules"),
+         roots: ["bindings"],
+         platform: linuxX64,
+      });
+
+      expect(result.removed).toEqual(["bindings-linux-x64-musl"]);
+      expect(exists(path.join(root, "node_modules/bindings-linux-x64"))).toBe(
+         true,
+      );
+   });
+
+   it("a kept package that is a link is not recursed into", () => {
+      const root = tmp();
+      const target = path.join(tmp(), "a");
+      fs.mkdirSync(target);
+      fs.writeFileSync(
+         path.join(target, "package.json"),
+         '{"name":"a","version":"1.0.0"}',
+      );
+      pkg(target, "junk");
+      fs.mkdirSync(path.join(root, "node_modules"));
+      fs.symlinkSync(target, path.join(root, "node_modules/a"), "junction");
+
+      const result = pruneNodeModules({
+         from: root,
+         nodeModules: path.join(root, "node_modules"),
+         roots: ["a"],
+         platform: linuxX64,
+      });
+
+      expect(result).toEqual({ kept: 1, removed: [] });
+      expect(exists(path.join(root, "node_modules/a"))).toBe(true);
+      expect(exists(path.join(target, "node_modules/junk"))).toBe(true);
+   });
+
+   it("throws when the prune removed a package the closure keeps", () => {
+      const root = tmp();
+      pkg(root, "x");
+      // k resolves from inside x, which is not in the closure, so x's removal takes k.
+      pkg(path.join(root, "node_modules/x"), "k");
+      expect(() =>
+         pruneNodeModules({
+            from: path.join(root, "node_modules/x"),
+            nodeModules: path.join(root, "node_modules"),
+            roots: ["k"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/the prune removed k, which the closure keeps/);
+   });
+
+   it("throws on a scope that is a link", () => {
+      const root = tmp();
+      pkg(root, "a");
+      const target = path.join(tmp(), "scope");
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, path.join(root, "node_modules/@s"), "junction");
+      expect(() =>
+         pruneNodeModules({
+            from: root,
+            nodeModules: path.join(root, "node_modules"),
+            roots: ["a"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/@s is a scope, but not a directory/);
    });
 });

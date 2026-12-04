@@ -192,6 +192,7 @@ export function pruneNodeModules(opts: {
    platform?: Platform;
 }): { kept: number; removed: string[] } {
    const closure = dependencyClosure(opts);
+   const realNodeModules = fs.realpathSync(opts.nodeModules);
    const removed: string[] = [];
    const record = (entry: string): void => {
       removed.push(
@@ -203,10 +204,15 @@ export function pruneNodeModules(opts: {
       let real: string | undefined;
       try {
          real = fs.realpathSync(entry);
-      } catch {
+      } catch (error) {
          // A dangling link has no package to keep.
+         const code = (error as NodeJS.ErrnoException).code;
+         if (code !== "ENOENT" && code !== "ELOOP") throw error;
       }
       if (real !== undefined && closure.has(real)) {
+         // A kept link to outside the tree is not ours to prune.
+         const rel = path.relative(realNodeModules, real);
+         if (rel.startsWith("..") || path.isAbsolute(rel)) return;
          const nested = path.join(real, "node_modules");
          if (fs.existsSync(nested)) pruneDir(nested);
          return;
@@ -225,6 +231,8 @@ export function pruneNodeModules(opts: {
             pruneEntry(entry);
             continue;
          }
+         if (!dirent.isDirectory())
+            throw new Error(`${entry} is a scope, but not a directory`);
          for (const member of fs.readdirSync(entry)) {
             pruneEntry(path.join(entry, member));
          }
@@ -246,15 +254,23 @@ export function pruneNodeModules(opts: {
    };
 
    pruneDir(opts.nodeModules);
+   for (const { name, dir } of closure.values()) {
+      if (!fs.existsSync(path.join(dir, "package.json")))
+         throw new Error(`the prune removed ${name}, which the closure keeps`);
+   }
    return { kept: closure.size, removed: removed.sort() };
 }
 
 if (import.meta.main) {
-   const from = path.resolve(import.meta.dirname, "..");
+   const nodeModules = process.argv[2];
+   if (!nodeModules) {
+      console.error("usage: bun prune-node-modules.ts <node_modules to prune>");
+      process.exit(2);
+   }
    const platform = defaultPlatform();
    const { kept, removed } = pruneNodeModules({
-      from,
-      nodeModules: path.resolve(from, "../../node_modules"),
+      from: path.resolve(import.meta.dirname, ".."),
+      nodeModules: path.resolve(nodeModules),
       roots: EXTERNALS,
       platform,
    });
