@@ -2182,8 +2182,11 @@ def cmd_candidate(a) -> int:
     else:
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
+        if getattr(a, "baseline_replay", None):
+            st["baseline_replay"] = earlier_baseline(a, st, a.baseline_replay)
         if not st.get("baseline_replay"):
-            raise Refused("there is no baseline replay.", "R measure on the published model")
+            raise Refused("there is no baseline replay.", "R measure on the published model, or "
+                          "--baseline-replay <label> for one of the same model from an earlier workflow run")
     oc = st.open_candidate()
     if oc:
         raise Refused(f"candidate {oc[1]['id']} is still open.", "R decide, R predict or R reject it first")
@@ -2230,6 +2233,45 @@ def cmd_candidate(a) -> int:
     st.save()
     print(f"# candidate {cid} open; notes in {a.out / 'notes' / (cid + '.md')}", file=sys.stderr)
     return 0
+
+
+def earlier_baseline(a, st: State, label: str) -> str:
+    """A baseline replay from an earlier workflow run, checked: it must be a
+    complete query replay, and of the same model content as the target the
+    server serves now (the package version's contentHash, where both are
+    known). Says how old it is; an old one is allowed, a different model is
+    not."""
+    run = run_dir(a, label)
+    if not (run / "run.json").is_file():
+        raise Refused(f"no replay {label} in {run.parent}.", "name a replay in the workdir (eval.py runs --set <set>)")
+    meta = json.loads((run / "run.json").read_text())
+    if meta.get("phase") != "query-replay" or meta.get("status") not in (None, "complete"):
+        raise Refused(f"{label} is not a complete query replay.", "name a complete baseline replay")
+    then = (meta.get("packageVersion") or {}).get("contentHash")
+    now_ = None
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+        if cfg.path:
+            now_ = publisher_rest.package_version(cfg.model_publisher(), cfg.get("model", "environment"),
+                                                  st.get("target") or cfg.get("model", "package")).get("contentHash")
+    except Exception:  # noqa: BLE001 -- unknown is not "different"
+        now_ = None
+    if then and now_ and then != now_:
+        raise Refused(f"{label} replayed model content {then[:12]}, and the server now serves {now_[:12]}: "
+                      f"another model, so its times are not this candidate's baseline.",
+                      "R measure a new baseline replay of the model served now")
+    started = meta.get("started")
+    try:
+        aware = lambda t: t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)  # noqa: E731
+        age = aware(utcnow()) - aware(datetime.datetime.fromisoformat(str(started).replace("Z", "+00:00")))
+        said = (f"{age.days} day(s)" if age.days else f"{round(age.total_seconds() / 3600, 1)} hour(s)") + " old"
+    except (TypeError, ValueError):
+        said = "of unknown age"
+    same = "the same model content" if then and now_ else "model content that could not be compared"
+    print(f"# baseline replay {label}, from an earlier workflow run: {said}, {same}. Its data may have moved "
+          f"since; compare like with like (measure-latency.md).", file=sys.stderr)
+    return label
 
 
 def non_dev_targets(set_dir: pathlib.Path, targets: list[str]) -> list[str]:
@@ -3251,6 +3293,9 @@ def parser() -> argparse.ArgumentParser:
     cd.add_argument("--title", required=True)
     cd.add_argument("--what", default="")
     cd.add_argument("--max-tries", type=int, default=MAX_TRIES)
+    cd.add_argument("--baseline-replay", default=None, metavar="LABEL",
+                    help="latency: a baseline replay of the same model from an earlier workflow run "
+                         "(refused only when the model content differs)")
 
     d = P("decide", "quality: keep or reject the open candidate, by eval.py accept")
     d.add_argument("--targets", default="", help="only when state was rebuilt and lost them")

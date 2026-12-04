@@ -1277,6 +1277,33 @@ class LatencyTest(Base):
         (ev,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "predicted"]
         self.assertEqual(ev["dry_run"], "not_checkable")
 
+    def test_a_candidate_can_take_an_earlier_runs_baseline_of_the_same_model(self):
+        from unittest import mock
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "%s"\n'
+                                            'publisher = "http://box"\n' % TARGET)
+        old = self.work / "runs" / "l-old-1"
+        old.mkdir(parents=True)
+        (old / "run.json").write_text(json.dumps({"phase": "query-replay", "status": "complete",
+                                                  "started": "2026-12-01T10:00:00+00:00",
+                                                  "packageVersion": {"id": "1.0.0", "contentHash": "h1"}}))
+        record.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
+        watch = {"enabled": True, "environmentName": "e"}
+        with mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch), \
+                mock.patch.object(record.publisher_rest, "package_version",
+                                  lambda b, e, p: {"id": "1.0.0", "contentHash": "h1"}):
+            self.R("begin", "--task", "improve-latency", "--target", TARGET)
+            self.assertIn("there is no baseline replay", self.refused("candidate", "--option", "o1", "--title", "t"))
+            self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
+                                    "--baseline-replay", "l-old-1")[0], 0)
+        self.assertIn("2 day(s) old, the same model content", self.err)
+        self.assertEqual(self.state()["candidates"]["1"]["baseline"], "l-old-1")
+        self.R("reject", "--reason", "other")
+        with mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch), \
+                mock.patch.object(record.publisher_rest, "package_version",
+                                  lambda b, e, p: {"id": "1.1.0", "contentHash": "h2"}):
+            self.assertIn("another model", self.refused("candidate", "--option", "o2", "--title", "t",
+                                                        "--baseline-replay", "l-old-1"))
+
     def test_a_confirm_beside_another_package_replays_both_now(self):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.

@@ -19,7 +19,10 @@ in the workload never decides whether a table is worth building. The real
 effect is measured after a person publishes.
 
 1. **Baseline.** `R begin --task improve-latency --target <target>`, then a
-   replay as in `measure-latency` (`R measure`). Its cost rule applies: say
+   replay as in `measure-latency` (`R measure`). A replay of the same model
+   from an earlier workflow run can stand in: `R candidate ...
+   --baseline-replay <label>` says how old it is and refuses it only when
+   the model content differs. Its cost rule applies: say
    how many queries the replay and `--count-rows` will run against the
    warehouse, and ask first. On a laptop, `R begin` refuses unless the model
    server watches the target (`../reference/optimizing-locally.md`).
