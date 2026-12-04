@@ -97,6 +97,11 @@ type Matched = { bound: BoundSource[] } | { unknown: IndexUpstreamsUnknown };
  * lost to a failed file, and no rollup. Then no run builds any table, so no
  * index's reach can name one, and the struct walks are skipped. False for a
  * plan that was not derived (`derived` false): what it holds is not known.
+ *
+ * Every kind of stored table the plan can hold must count here: once
+ * `#(extract)` targets reach the build plan, a plan holding one stores
+ * something, and this must say so, or an index reading an extract would
+ * list `[]` and never be re-embedded.
  */
 export function planStoresNothing(
    derived: boolean,

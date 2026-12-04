@@ -4794,8 +4794,10 @@ components:
             stages and `%{}` embeds, on every tier, plus every rollup over a source on that reach. Sorted. An
             over-approximation: an extra entry costs a needless re-embed, never a stale index. `[]`: no run changes
             this index. `null`: not known, so re-embed it after every run (a `compose()` source on the reach, an
-            upstream whose build is refused or reads a given, anything the plan could not place). A plan that stores
-            nothing (no source planned, refused, skipped or omitted) lists every index as `[]`."
+            upstream whose build is refused or reads a given, anything the plan could not place). In a plan that stores
+            nothing (no source planned, refused, skipped or omitted, and no rollup) nothing is walked, so a `compose()`
+            source, a walk's depth limit or a source on the reach that did not resolve gives `[]`; an unknown recorded
+            lookup or an unresolved indexed source is still `null`."
 
     Classification:
       type: object
