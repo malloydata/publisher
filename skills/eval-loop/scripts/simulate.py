@@ -154,6 +154,13 @@ def replays_newest_first(runs: pathlib.Path) -> list[str]:
     return [n for _, n in sorted(out, reverse=True)]
 
 
+def sim_label(from_run: str) -> str:
+    """The default simulation label, and so its folder's name: `sim-` and the
+    replay's own name, never the path it was given by (an absolute --from
+    made the folder a path under simulations/)."""
+    return f"sim-{pathlib.Path(str(from_run).rstrip('/')).name}"
+
+
 def objective(cfg: Any) -> dict[str, Any]:
     """The speed objective from [performance], with every default said."""
     get = lambda k: cfg.get("performance", k)  # noqa: E731
@@ -1883,7 +1890,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
     tier = "dry-run" if a.candidate else "hand" if a.tables else "estimate"
     opts, preds = options(rows, tables, obj, bool(a.candidate))
-    label = a.label or f"sim-{a.from_run}"
+    label = a.label or sim_label(a.from_run)
     sim_stuck = [{"qid": r["qid"], "why": "; ".join(r["unmergeable"]),
                   "weighted_ms": r["median_ms"] * (r.get("count") or 1)}
                  for r in rows if r.get("unmergeable")]

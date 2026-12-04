@@ -805,6 +805,14 @@ class DistinctCountRollups(unittest.TestCase):
         self.assertIn(["SUB_ID", "state"], [t["grain"] for t in tables if t["kind"] == "rollup"])
 
 
+
+
+class SimulationFolder(unittest.TestCase):
+    def test_the_folder_is_named_by_the_replay_not_its_path(self):
+        self.assertEqual(sim.sim_label("/abs/w/runs/perf-01"), "sim-perf-01")
+        self.assertEqual(sim.sim_label("perf-01/"), "sim-perf-01")
+        self.assertEqual(sim.sim_label("perf-01"), "sim-perf-01")
+
 if __name__ == "__main__":
     unittest.main()
 
