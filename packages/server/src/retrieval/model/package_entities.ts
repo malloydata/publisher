@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { isUnconditionalDenyAuthorize } from "../../service/entities/access_gates";
+import { GENERATED_PREFIX } from "../../service/extracts/extract_scan";
 import { isOnRoute, payloadsOnRoute } from "../../service/annotation_reader";
 import { hasEnvReference, warnEnvReferenceDropped } from "../../service/motly";
 import path from "path";
@@ -1697,7 +1698,14 @@ export async function packageIndexOf(
    if (cached) return cached;
 
    const collected = await collectEntities(pkg);
-   const { entities } = collected;
+   // An extracts compile's own query (`__publisher_extract__…`) is no
+   // caller's to find, whatever surface it reached the walk through.
+   const entities = collected.entities.filter(
+      (e) =>
+         ![e.name, e.source].some((n) =>
+            n?.toLowerCase().startsWith(GENERATED_PREFIX),
+         ),
+   );
    const byId = new Map(entities.map((e) => [e.id, e]));
    const retrievalEntities = Object.freeze(Array.from(byId.values()));
    const built: PackageIndex = {
