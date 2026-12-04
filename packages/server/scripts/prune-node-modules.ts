@@ -227,7 +227,11 @@ export function pruneNodeModules(opts: {
          const rel = path.relative(realNodeModules, real);
          if (rel.startsWith("..") || path.isAbsolute(rel)) return;
          const nested = path.join(real, "node_modules");
-         if (fs.existsSync(nested)) pruneDir(nested);
+         if (!fs.existsSync(nested)) return;
+         // Through a link, the walk would leave the tree it was asked to prune.
+         if (fs.lstatSync(nested).isSymbolicLink())
+            throw new Error(`${nested} is a link, not a directory`);
+         pruneDir(nested);
          return;
       }
       removeEntry(entry);

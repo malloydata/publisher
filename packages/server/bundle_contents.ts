@@ -178,8 +178,7 @@ export function bundledPackages(
       const marker = "/node_modules/";
       const at = file.lastIndexOf(marker);
       if (at === -1) continue;
-      const parts = file.slice(at + marker.length).split("/");
-      const dir = `${file.slice(0, at + marker.length)}${parts.slice(0, parts[0].startsWith("@") ? 2 : 1).join("/")}`;
+      const dir = `${file.slice(0, at + marker.length)}${packageOf(file.slice(at + marker.length))}`;
       const manifest = JSON.parse(
          fs.readFileSync(`${dir}/package.json`, "utf8"),
       ) as { name?: unknown; version?: unknown };

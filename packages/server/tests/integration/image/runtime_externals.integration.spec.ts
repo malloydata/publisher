@@ -759,6 +759,27 @@ describe("pruneNodeModules", () => {
       expect(fs.existsSync(path.join(other, "node_modules/z"))).toBe(true);
    });
 
+   it("throws on a kept package whose node_modules is a link", () => {
+      const root = tmp();
+      pkg(root, "a");
+      const outside = tmp();
+      pkg(outside, "z");
+      fs.symlinkSync(
+         path.join(outside, "node_modules"),
+         path.join(root, "node_modules/a/node_modules"),
+         "junction",
+      );
+      expect(() =>
+         pruneNodeModules({
+            from: root,
+            nodeModules: path.join(root, "node_modules"),
+            roots: ["a"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/is a link, not a directory/);
+      expect(fs.existsSync(path.join(outside, "node_modules/z"))).toBe(true);
+   });
+
    it("throws on a scope that is a link", () => {
       const root = tmp();
       pkg(root, "a");
