@@ -1283,7 +1283,7 @@ query: swapped_extract is pg.table('main.src_orders') -> { select: id }
 });
 
 describe("a connection an extract reads that gives it no address", () => {
-   it("fails its readers to compile, and never hashes the missing identity", async () => {
+   it("reads a connection whose lookup throws as an origin that cannot be reached, never a configuration it lacks, and never hashes it", async () => {
       const binder = new ExtractBinder(
          {
             packageName: "noaddr",
@@ -1302,9 +1302,42 @@ query: n_extract is gone.table('main.t') -> { select: * }
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const { errors } = await bound.fetchSchemaForTables({ t: "n" }, {});
       expect(errors.t).toContain(
-         "extract-connection-identity-incomplete: n_extract reads gone",
+         "extract-origin-unreachable: gone could not describe n_extract: no connection gone",
       );
-      expect(errors.t).toContain("it does not resolve");
+   });
+
+   it("keeps serving a bound generation when its origin cannot be looked up later (settled 29), at the address it last had here", async () => {
+      let reachable = true;
+      const dir = writePackage("flaky", {
+         "f.malloy": `#(extract) into="credible.flaky"
+query: flaky_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = new ExtractBinder(
+         { packageName: "flaky", packagePath: dir },
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (!reachable) throw new Error("the origin is down");
+            return origin;
+         },
+      );
+      const manifest = manifestOf(binder);
+      const first = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const address = [...first.addresses][0];
+      await generation(address, 1, "SELECT 1::INTEGER AS id");
+      manifest.push(entryOf("credible.flaky", address, 1));
+      reachable = false;
+      await binder.adopt(await binder.scan());
+      const later = (await binder.lookup("credible")) as ExtractBoundConnection;
+      expect([...later.addresses]).toEqual([address]);
+      expect(
+         (await later.runSQL(`SELECT id FROM credible.extracts.${address}`))
+            .rows,
+      ).toEqual([{ id: 1 }]);
+      expect(binder.noticeWarnings().map((w) => w.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
    });
 });
 

@@ -81,6 +81,32 @@ export type ConnectionIdentity =
 export const MOTHERDUCK_UNSUPPORTED =
    "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
 
+/**
+ * A `publisher` proxy's remote, from its `connectionUri`: the base URL (its
+ * origin and the path before `/environments/`), the remote environment and
+ * the remote connection; undefined when the URI does not name them.
+ */
+export function remoteOfPublisherUri(
+   uri: string | undefined,
+): { base: string; environment: string; connection: string } | undefined {
+   if (!uri) return undefined;
+   let url: URL;
+   try {
+      url = new URL(uri);
+   } catch {
+      return undefined;
+   }
+   const match = /^(.*?)\/environments\/([^/]+)\/connections\/([^/]+)\/?$/.exec(
+      url.pathname,
+   );
+   if (!match) return undefined;
+   return {
+      base: `${url.protocol}//${url.host.toLowerCase()}${match[1]}`,
+      environment: decodeURIComponent(match[2]),
+      connection: decodeURIComponent(match[3]),
+   };
+}
+
 /** `url` with no userinfo, query or fragment: where it points, never how it signs in. */
 export function withoutCredentials(url: string): string {
    try {
@@ -493,14 +519,21 @@ function locatingFields(
             },
          };
       }
-      case "publisher":
-         return {
-            fields: {
-               uri: config.publisherConnection?.connectionUri
-                  ? withoutCredentials(config.publisherConnection.connectionUri)
-                  : undefined,
-            },
-         };
+      case "publisher": {
+         // The remote's dataset, as its connection config names it: the
+         // remote's base URL and its environment and connection names (no
+         // userinfo, query or token), with no network call at load.
+         const remote = remoteOfPublisherUri(
+            config.publisherConnection?.connectionUri,
+         );
+         return remote
+            ? { fields: remote }
+            : {
+                 missing: [
+                    "connectionUri (…/environments/<environment>/connections/<connection>)",
+                 ],
+              };
+      }
       default: {
          // A type this map does not know: its whole configuration, as the
          // API would show it (no secret field), less what changes on any

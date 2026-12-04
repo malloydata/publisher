@@ -175,6 +175,12 @@ interface BoundTarget {
    unaddressable?: ExtractRefusal;
    /** Its content address, lower case: what its readers compile to. */
    address: string;
+   /**
+    * A finding of the origin's state its address outlived (an origin that
+    * could not be reached at this compile, whose address is the one it last
+    * had here): it serves a bound generation, warned, or is refused.
+    */
+   originState?: ExtractRefusal;
    /** `<destination>.<schema>.<address>`. */
    qualified: string;
 }
@@ -1012,7 +1018,7 @@ export class ExtractBoundConnection implements Connection {
          this.predictions.delete(target.address);
          // A refused extract whose query cannot even be described says why
          // it is refused, the cause its compile failure most often shares.
-         const refusal = target.unaddressable;
+         const refusal = target.unaddressable ?? target.originState;
          return {
             error: refusal
                ? `${target.declared}: ${refusal.code}: ${refusal.message}${refusal.why ? ` (${refusal.why})` : ""}`
@@ -1216,7 +1222,9 @@ export class ExtractBoundConnection implements Connection {
       }[] = [];
       for (const target of targets) {
          const refusal =
-            target.unaddressable ?? this.refusals.get(target.address);
+            target.unaddressable ??
+            target.originState ??
+            this.refusals.get(target.address);
          // A finding from the origin's state, on an extract with a
          // generation bound, leaves it serving that generation; any other
          // refuses whatever is bound.
@@ -1718,6 +1726,9 @@ export class ExtractBinder {
       );
    }
 
+   /** The address each declaration last had here, by its file and query text. */
+   private readonly lastAddresses = new Map<string, string>();
+
    /** Each declaration's describe notices, by its file and line. */
    private readonly noticed = new Map<
       string,
@@ -2060,6 +2071,8 @@ export class ExtractBinder {
             string,
             { config?: ApiConnection } | undefined
          >();
+         /** A connection whose lookup threw: why, an origin that cannot be reached. */
+         let unreachable: ExtractRefusal | undefined;
          for (const c of d.readsConnections) {
             configs.set(
                c,
@@ -2069,7 +2082,13 @@ export class ExtractBinder {
                         | ApiConnection
                         | undefined,
                   }),
-                  () => undefined,
+                  (error: unknown) => {
+                     unreachable ??= {
+                        code: "extract-origin-unreachable",
+                        message: `${c} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+                     };
+                     return undefined;
+                  },
                ),
             );
          }
@@ -2087,6 +2106,26 @@ export class ExtractBinder {
                });
                break;
             }
+         }
+         // A connection that cannot be looked up is an origin that cannot be
+         // reached: a finding of the origin's state, never of the author's
+         // configuration. With the address this declaration last had here,
+         // a bound generation outlasts it (settled 29).
+         const lastAddress = this.lastAddresses.get(
+            `${d.modelPath}\u0000${d.queryText}`,
+         );
+         if (refusals.length === 0 && unreachable) {
+            if (lastAddress) {
+               targets.set(d.target.toLowerCase(), {
+                  declaration: d,
+                  declared: `${name}.${d.target}`,
+                  address: lastAddress,
+                  qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${lastAddress}`,
+                  originState: unreachable,
+               });
+               continue;
+            }
+            refusals.push(unreachable);
          }
          // Built for no caller: a query that reads a given or a gated
          // source is refused before its identity is asked.
@@ -2152,6 +2191,12 @@ export class ExtractBinder {
                     connectionIdentities: identities,
                     files,
                  });
+         if (refusals.length === 0) {
+            this.lastAddresses.set(
+               `${d.modelPath}\u0000${d.queryText}`,
+               address,
+            );
+         }
          targets.set(d.target.toLowerCase(), {
             declaration: d,
             declared: `${name}.${d.target}`,
@@ -2164,7 +2209,12 @@ export class ExtractBinder {
          destination?.name ?? null,
          destination?.schema ?? null,
          [...targets.values()]
-            .map((t) => [t.declaration.target.toLowerCase(), t.address])
+            .map((t) => [
+               t.declaration.target.toLowerCase(),
+               t.address,
+               // A binding outliving an origin-state finding is another binding.
+               t.originState?.message ?? "",
+            ])
             .sort(),
       ]);
       let byKey = this.bound.get(managed);
