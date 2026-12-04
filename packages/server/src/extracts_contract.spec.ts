@@ -2342,6 +2342,35 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("the reader programming model: build on the target; .table() supported, not primary", () => {
+      const d = flat(docs);
+      const opening = docs.slice(
+         0,
+         docs.indexOf("## Readers are bound at load"),
+      );
+      expect(opening).toContain(
+         "source: orders is orders_extract extend { measure: revenue is amount.sum() }",
+      );
+      expect(opening).not.toContain(
+         "source: orders is credible.table('orders') extend",
+      );
+      for (const phrase of [
+         "The target answers from its copy, so anything built on it reads the copy, and is never live.",
+         "a rename or a typo in `orders_extract` fails to compile, and the reader's field types come from the query.",
+         "One declaration can be both the extract and its reader: `#(extract)` on a query-shaped source that is itself extended.",
+         "The query part is copied, and the extension runs over the copy.",
+         "The copy can also be read by its table name, `<connection>.table('<name>')` (`credible.table('orders')` above), the form raw SQL and outside tools use. It is supported, with the rules below, but it is not the primary model",
+         "## Readers are bound at load `credible.table('orders')` in a package that declares the extract compiles to that package's own table",
+         "- **Potential future work, not in this release.** - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's managed connection.",
+         "A load warning, with a new code that needs sign-off, when a package that declares extracts reads `<connection>.table('<name>')` and `<name>` matches no declared `into=`, catching a typo in the string form.",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(opening).toMatch(
+         /source: orders is pg\.table\('public\.orders'\) -> \{[^`]*\} extend \{ measure: revenue is amount\.sum\(\) \}/,
+      );
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),

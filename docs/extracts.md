@@ -7,7 +7,8 @@
 > implementation matches them, and drops a marker only for what it actually emits.
 
 An extract is a copy of a query-shaped target's rows (a named query, a view, or a query-shaped
-source) in a managed DuckLake database, read in place of the origin and never answered live:
+source) in a managed DuckLake database, read in place of the origin and never answered live.
+Readers build on the target:
 
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
@@ -17,8 +18,31 @@ query: orders_extract is pg.table('public.orders') -> {
   select: name
 }
 
-source: orders is credible.table('orders') extend { measure: revenue is amount.sum() }
+source: orders is orders_extract extend { measure: revenue is amount.sum() }
 ```
+
+The target answers from its copy, so anything built on it reads the copy, and is never live. The
+reference is checked by the compiler: a rename or a typo in `orders_extract` fails to compile, and
+the reader's field types come from the query.
+
+One declaration can be both the extract and its reader: `#(extract)` on a query-shaped source that
+is itself extended.
+
+```malloy
+#(extract) into="credible.orders" freshness.max="1d"
+source: orders is pg.table('public.orders') -> {
+  select: id, account_id, amount
+  #(column) compare="exact"
+  select: name
+} extend { measure: revenue is amount.sum() }
+```
+
+The query part is copied, and the extension runs over the copy.
+
+The copy can also be read by its table name, `<connection>.table('<name>')`
+(`credible.table('orders')` above), the form raw SQL and outside tools use. It is supported, with
+the rules below, but it is not the primary model: nothing checks the string against a declared
+`into=`, so a typo is not reported as one.
 
 ## Readers are bound at load
 
@@ -924,3 +948,9 @@ item is owed by the PR or step named.
   described as the `storage=` axis; the `storage` tier and the `storage_source_unsupported` text in
   `RefusedSource`; the `ManifestReference` storage fields; and the `delete-storage-destination-table`
   route.
+- **Potential future work, not in this release.**
+  - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's
+    managed connection.
+  - A load warning, with a new code that needs sign-off, when a package that declares extracts
+    reads `<connection>.table('<name>')` and `<name>` matches no declared `into=`, catching a typo
+    in the string form.
