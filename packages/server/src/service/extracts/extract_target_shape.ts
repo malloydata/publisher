@@ -378,6 +378,7 @@ function headLabel(query: Node, head: Node | undefined): string {
    if (head?.type === "table" && typeof head.tablePath === "string") {
       const connection =
          typeof head.connection === "string" ? head.connection : "";
+      // malloy-text: a message naming the author's own head, never compiled
       return `${connection}.table('${head.tablePath}')`;
    }
    return typeof head?.name === "string" ? head.name : "its source";

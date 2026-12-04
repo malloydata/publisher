@@ -39,7 +39,7 @@ import { extractQueryShape } from "./extract_target_shape";
 
 /** The extract queries, as the author wrote them over the origin. */
 const ORIGINAL = `
-source: s is pg.table('t') extend {
+source: s is pg.table('qc_t') extend {
   measure: total is amount.sum()
   dimension: dbl is amount * 2
   dimension: d_month is ts.month
@@ -59,14 +59,14 @@ query: z is s -> { select: id, name, ts, d_month, c is ts::date }
 
 /** The served model: each target re-rooted on its copy. */
 const SERVED_URL = testFileURL("pkg", "m.malloy");
-const SERVED = `source: base is credible.table('base_copy')
-query: q is credible.table('q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r }
-query: z is credible.table('z_copy') -> { select: id, name, ts, d_month, c }
-query: __publisher_x_by_name is credible.table('v_copy') -> { select: name, d, total }
+const SERVED = `source: base is credible.table('qc_base_copy')
+query: q is credible.table('qc_q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r }
+query: z is credible.table('qc_z_copy') -> { select: id, name, ts, d_month, c }
+query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: name, d, total }
 source: reader is z extend {
   dimension: m2 is d_month
 }
-source: joined is credible.table('base_copy') extend {
+source: joined is credible.table('qc_base_copy') extend {
   join_many: zz is z on zz.id = id
 }
 `;
@@ -80,13 +80,13 @@ beforeAll(async () => {
    const credible = new DuckDBConnection("credible", ":memory:");
    connections.push(pg, credible);
    await pg.runSQL(
-      "CREATE TABLE t AS SELECT 1 AS id, 7 AS account_id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, DATE '2024-01-01' AS dt, 5.0 AS amount",
+      "CREATE OR REPLACE TABLE qc_t AS SELECT 1 AS id, 7 AS account_id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, DATE '2024-01-01' AS dt, 5.0 AS amount",
    );
    await credible.runSQL(
-      "CREATE TABLE base_copy AS SELECT 1 AS id; " +
-         "CREATE TABLE q_copy AS SELECT 'a' AS name, 7 AS account_id, 10.0 AS dbl, 'a' AS renamed, DATE '2024-01-01' AS dt_month, 5.0 AS total, 1 AS n, 1 AS r; " +
-         "CREATE TABLE z_copy AS SELECT 1 AS id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, TIMESTAMP '2024-01-01' AS d_month, DATE '2024-01-01' AS c; " +
-         "CREATE TABLE v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total",
+      "CREATE OR REPLACE TABLE qc_base_copy AS SELECT 1 AS id; " +
+         "CREATE OR REPLACE TABLE qc_q_copy AS SELECT 'a' AS name, 7 AS account_id, 10.0 AS dbl, 'a' AS renamed, DATE '2024-01-01' AS dt_month, 5.0 AS total, 1 AS n, 1 AS r; " +
+         "CREATE OR REPLACE TABLE qc_z_copy AS SELECT 1 AS id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, TIMESTAMP '2024-01-01' AS d_month, DATE '2024-01-01' AS c; " +
+         "CREATE OR REPLACE TABLE qc_v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total",
    );
    runtime = new Runtime({
       urlReader: new InMemoryURLReader(new Map([[SERVED_URL, SERVED]])),
@@ -109,37 +109,37 @@ beforeAll(async () => {
    targets = [
       {
          declaredBy: {
-            target: "credible.q_copy",
+            target: "credible.qc_q_copy",
             queryName: "q",
             modelPath: "m.malloy",
          },
          connection: "credible",
-         table: "q_copy",
+         table: "qc_q_copy",
          kind: "query",
          queryAt: { url: SERVED_URL, line: 1 },
          shape: shapeOf(original, "q"),
       },
       {
          declaredBy: {
-            target: "credible.z_copy",
+            target: "credible.qc_z_copy",
             queryName: "z",
             modelPath: "m.malloy",
          },
          connection: "credible",
-         table: "z_copy",
+         table: "qc_z_copy",
          kind: "query",
          queryAt: { url: SERVED_URL, line: 2 },
          shape: shapeOf(original, "z"),
       },
       {
          declaredBy: {
-            target: "credible.v_copy",
+            target: "credible.qc_v_copy",
             sourceName: "s",
             viewName: "by_name",
             modelPath: "m.malloy",
          },
          connection: "credible",
-         table: "v_copy",
+         table: "qc_v_copy",
          kind: "view",
          generatedQuery: "__publisher_x_by_name",
          shape: shapeOf(view, "vq"),
@@ -261,14 +261,14 @@ describe("a refinement's where: on a target's call", () => {
          assertRefinementWhere,
       )) as ExtractRefinementRefusedError;
       expect(refusal.message).toBe(
-         "EXTRACT_REFINEMENT_REFUSED: the extract into credible.q_copy (query q in m.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names total, which q outputs as something other than s's total (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters s's rows; filter in a later stage (q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+         "EXTRACT_REFINEMENT_REFUSED: the extract into credible.qc_q_copy (query q in m.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names total, which q outputs as something other than s's total (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters s's rows; filter in a later stage (q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
       );
       const answer = internalErrorToHttpError(refusal, { log: false });
       expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
          400,
          "EXTRACT_REFINEMENT_REFUSED",
          {
-            target: "credible.q_copy",
+            target: "credible.qc_q_copy",
             queryName: "q",
             modelPath: "m.malloy",
          },
@@ -279,7 +279,7 @@ describe("a refinement's where: on a target's call", () => {
       )) as ExtractRefinementRefusedError;
       expect(view.message).toContain("(view s.by_name in m.malloy)");
       expect(view.details()).toEqual({
-         target: "credible.v_copy",
+         target: "credible.qc_v_copy",
          sourceName: "s",
          viewName: "by_name",
          modelPath: "m.malloy",
@@ -301,7 +301,7 @@ describe("a refinement's where: on a target's call", () => {
       // A query of the same output names over the same copy, not the target.
       expect(
          await refusalOf(
-            "run: credible.table('q_copy') -> { select: name, total; where: total > 1 }",
+            "run: credible.table('qc_q_copy') -> { select: name, total; where: total > 1 }",
             assertRefinementWhere,
          ),
       ).toBeUndefined();
@@ -352,14 +352,14 @@ describe("a timezone: query over a stored truncation", () => {
          assertTimezoneReads,
       )) as ExtractTimezoneRefusedError;
       expect(refusal.message).toBe(
-         "EXTRACT_TIMEZONE_REFUSED: the extract into credible.z_copy (query z in m.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (c). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+         "EXTRACT_TIMEZONE_REFUSED: the extract into credible.qc_z_copy (query z in m.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (c). Its readers are answered only from its own table, never from its origin or from another table of credible.",
       );
       const answer = internalErrorToHttpError(refusal, { log: false });
       expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
          400,
          "EXTRACT_TIMEZONE_REFUSED",
          {
-            target: "credible.z_copy",
+            target: "credible.qc_z_copy",
             queryName: "z",
             modelPath: "m.malloy",
             field: "c",
