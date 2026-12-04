@@ -60,6 +60,7 @@ describe("a package's extracts in its build plan", () => {
          sourceID: "orders_extract@a.malloy",
          connectionName: "pg",
          dialect: "postgres",
+         neverLive: true,
          origin: "query",
          sourceEntityId: "orders__x0123456789abcdef",
          sql: "SELECT id FROM orders",
@@ -76,10 +77,8 @@ describe("a package's extracts in its build plan", () => {
             exactCompare: ["name"],
          },
       });
-      // neverLive is held off until phases 3 and 4 both land.
-      expect("neverLive" in plan.sources["orders_extract@a.malloy"]).toBe(
-         false,
-      );
+      // Phases 3 and 4 have both landed: an extract's entry is never live.
+      expect(plan.sources["orders_extract@a.malloy"].neverLive).toBe(true);
       expect(EMPTY.sources).toEqual({});
    });
 
@@ -96,6 +95,8 @@ describe("a package's extracts in its build plan", () => {
       ]);
       expect(plan.sources).toEqual({});
       expect(plan.refusedSources?.["tagged_extract@a.malloy"]).toMatchObject({
+         // Refused, it is still never live: its readers fail EXTRACT_REFUSED.
+         neverLive: true,
          reason: "extract_finding",
          tier: "storage",
          origin: "query",
