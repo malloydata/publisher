@@ -95,8 +95,12 @@ class FakeEval:
             d.mkdir(parents=True, exist_ok=True)
             # query_replay's argparse keeps the last --package; no flag is the set's [model] package.
             pkg = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--package"]
+            ver = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--target-version"]
             (d / "run.json").write_text(json.dumps({"status": "complete", "phase": "query-replay",
-                                                    "package": pkg[-1] if pkg else TARGET}))
+                                                    "package": pkg[-1] if pkg else TARGET,
+                                                    "publisher": "https://host.example:443", "environment": "stg",
+                                                    "packageVersion": {"id": ver[-1] if ver else None,
+                                                                       "baseVersion": "0.2.4"}}))
             (d / "results.jsonl").write_text("".join(json.dumps(
                 {"qid": f"w{i}", "source": "s", "median_ms": 100.0 * (i + 1), "max_ms": 120.0,
                  "min_ms": 90.0, "query": "run: s -> v", "count": 4,
@@ -1410,6 +1414,10 @@ class LatencyTest(Base):
         self.assertEqual((last(base, "--repeats")[0], last(conf, "--repeats")[0]), ("5", "5"))
         pkgs = {r["run_id"]: r["package"] for r in self.rows("opt_measurement__")}
         self.assertEqual((pkgs[last(base, "--label")[0]], pkgs[last(conf, "--label")[0]]), (TARGET, test_pkg))
+        # Where each ran, and whether its version was published (a version pinned by id is).
+        got = {r["run_id"]: (r["host"], r["environment"], r["published"]) for r in self.rows("opt_measurement__")}
+        self.assertEqual(got[last(conf, "--label")[0]], ("host.example:443", "stg", "true"))
+        self.assertEqual(got[last(base, "--label")[0]], ("host.example:443", "stg", "false"))
 
     def confirm(self, compare, status="complete", served=None, summary=None):
         """A candidate published, then its confirm replay, whose comparison
@@ -2281,6 +2289,40 @@ class LatencyEffectTest(unittest.TestCase):
                             f"from ({body})"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "l-3,l-3b,measured,2100.0,300.0")
+
+
+class MeasurementLabelTest(unittest.TestCase):
+    """What a measurement is called: a test package by its name, a local
+    package as not published, an older row without saying published."""
+
+    def test_labels(self):
+        import shutil as sh
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wf, cid = "t_2612040721", "t_2612040721_c1"
+        rows = [("l-1", "baseline", "", "t", "0.2.4", "false"),
+                ("l-2", "confirm", cid, "t_test", "0.2.5", "true"),
+                ("l-3", "confirm", cid, "t", "0.2.5", "true"),
+                ("l-4", "baseline", "", "", "0.2.4", "")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "workflow", wf, [{"workflow_run_id": wf, "target": "t", "origin": "local"}])
+            for rid, role, c, pkg, ver, pub in rows:
+                record.write(d, "measurement", rid, [{
+                    "run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1, "kind": "latency", "role": role,
+                    "candidate_id": c, "base_version": ver, "package": pkg, "published": pub}])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, "t")["measurement_labelled"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label from ({body}) order by run_id"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "local 0.2.4, not published (before any edit) · replay",
+            "candidate 1, published as test package t_test 0.2.5 · replay",
+            "candidate 1, published 0.2.5 · replay",
+            "version 0.2.4 (before any edit) · replay"])
 
 
 class HistoryModelTest(unittest.TestCase):

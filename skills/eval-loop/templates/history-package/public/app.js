@@ -728,6 +728,9 @@ function candidatePage(s) {
     ),
   ]
 }
+// Where a replay ran: this machine, or a host and its environment. A replay recorded before the host was says so.
+const hostWords = (t) => (!t.measured_host ? 'Not recorded' : /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(t.measured_host) ? `This machine${t.measured_environment ? ` (${t.measured_environment})` : ''}`
+  : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
 const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Rejected', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
   pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Refused: the replay of the published version changed an answer',
@@ -1223,8 +1226,8 @@ function queryPage(s) {
       }),
       block({
         kicker: 'Its time in every replay', period: false, allowEmpty: true, reserve: 140, headline: null, queries: () => [Q.query(id)],
-        what: 'The query’s median time, noise band and bytes read in each replay that ran it, oldest first. A later time inside an earlier band is noise, not a change.',
-        draw: ([rows], body) => (rows.length ? put(body, plainTable(rows, [{ label: 'Replay', cell: (t) => stamp(t.measured_at, t.measurement_label) || t.run_id }, { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true }, { label: 'Noise band', cell: (t) => secsRange(t.min_ms, t.max_ms) ?? '' },
+        what: 'The query’s median time, noise band and bytes read in each replay that ran it, oldest first, and where each ran: a replay on this machine and one on a host read different data and hardware, so compare like with like. A later time inside an earlier band is noise, not a change.',
+        draw: ([rows], body) => (rows.length ? put(body, plainTable(rows, [{ label: 'Replay', cell: (t) => stamp(t.measured_at, t.measurement_label) || t.run_id }, { label: 'Where it ran', cell: hostWords }, { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true }, { label: 'Noise band', cell: (t) => secsRange(t.min_ms, t.max_ms) ?? '' },
           { label: 'Share of that replay’s time', cell: (t) => (t.share == null ? '' : pct(t.share)), num: true }, { label: 'Bytes read, one run', cell: (t) => bytes(t.bytes) ?? NO_BYTES }, { label: 'Answered by', cell: answeredBy }, { label: 'Error', optional: true, cell: (t) => errorText(t.error) }], { open: (t) => ['measurement', t.run_id] })) : hide(body)),
       }),
     ),

@@ -303,7 +303,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("ended_at", "timestamp", V), ("cost_usd", "double", V),
         # The package it ran against, as the run recorded it: a confirm
         # replay of a test package and its baseline name different ones.
-        ("package", "varchar", V)]),
+        ("package", "varchar", V),
+        # Where it ran: the Publisher's host and environment, and whether the
+        # version it measured was published (a local package served from its
+        # folder is not). Empty on a row written before these were recorded.
+        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -1591,6 +1595,12 @@ def served(v) -> str:
     return ",".join(map(str, v)) if isinstance(v, list) else (v or "")
 
 
+def host_of(url: str | None) -> str | None:
+    """The host a run's Publisher answered on, `localhost:4000` or a hostname."""
+    import urllib.parse
+    return urllib.parse.urlparse(url).netloc or None if url else None
+
+
 def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, role: str,
                        cand: int | None, cid: str, check_n: int | None = None, side: str = "",
                        slice_: str | None = None, rerun: int | None = None, selection: str = "",
@@ -1614,7 +1624,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "answerer_model": meta.get("answererModel"), "judge_model": meta.get("judgeModel"),
         "max_turns": meta.get("maxTurns"), "ended_at": meta.get("ended") or file_time(run / "run.json"),
         "cost_usd": total(meta.get("answererCostUsd"), meta.get("judgeCostUsd")),
-        "package": meta.get("package")}])
+        "package": meta.get("package"), "host": host_of(meta.get("publisher")),
+        "environment": meta.get("environment"),
+        "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
         q = quality_summary(run, a.set_dir)

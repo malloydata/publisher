@@ -474,14 +474,16 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
               'every kept edit (through candidate ' || string_split(m.candidate_id, '_c')[-1] || ') on every question'
             when m.role = 'candidate' then
               'with candidate ' || string_split(m.candidate_id, '_c')[-1] || coalesce(': ' || nullif(k.title, ''), '')
+            -- a candidate served as a package of its own, beside the untouched one
+            when m.role = 'confirm' and nullif(m.package, '') is not null and m.package <> m.target then
+              'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', published as test package '
+              || m.package || coalesce(' ' || nullif(m.base_version, ''), '')
             when m.role = 'confirm' then
-              'published ' || coalesce(nullif(m.base_version, ''), 'version') || ' (after candidate '
-              || string_split(m.candidate_id, '_c')[-1] || ' was merged)'
+              'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', ' || {version_words}
             when m.rerun is not null then
               'the model candidate ' || string_split(m.candidate_id, '_c')[-1] || ' started from'
-            when m.role = 'baseline' then
-              'published ' || coalesce(nullif(m.base_version, ''), 'model') || ' (before any edit)'
-            else 'published ' || coalesce(nullif(m.base_version, ''), 'model') end)
+            when m.role = 'baseline' then {version_words} || ' (before any edit)'
+            else {version_words} end)
       || (case when m.kind = 'latency' then ' · replay'
                when m.rerun is not null then ' · rerun of chosen questions, round ' || m.rerun
                when m.side = 'a' then ' · try 1 of ' || (1 + max(case when m.side = 'b' then 1 else 0 end)
@@ -496,8 +498,19 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       date_diff('second', m.started_at, m.ended_at) as seconds
     from ({measurement}) m
     left join ({candidate}) k on k.candidate_id = m.candidate_id
+    left join (select workflow_run_id, origin as workflow_origin from ({workflow})) w
+      on w.workflow_run_id = m.workflow_run_id
     left join (select distinct run_id as confirm_run_id from ({candidate_run}) where role = 'confirm') cf
       on cf.confirm_run_id = m.run_id and m.role = 'candidate'"""
+
+# The version a measurement ran on, in words: published, or a local package
+# served from its folder (not published). A row from before `published` was
+# recorded says only "version", unless its workflow ran hosted.
+VERSION_WORDS = """(case when m.published = false
+                then 'local ' || coalesce(nullif(m.base_version, ''), 'model') || ', not published'
+           when m.published or w.workflow_origin = 'hosted'
+                then 'published ' || coalesce(nullif(m.base_version, ''), 'model')
+           else coalesce('version ' || nullif(m.base_version, ''), 'the model') end)"""
 
 # A measurement with its numbers. A try that measured the set in parts also
 # carries the whole try: `try_passed` of `try_questions`, over its parts.
@@ -882,6 +895,7 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
       case when nullif(t.served_from, '') is null or t.served_from = 'none' then null else t.served_from end
         as stored_table,
       m.started_at as measured_at, m.label as measurement_label,
+      m.host as measured_host, m.environment as measured_environment,
       -- the newest replay: what the Latency page opens on
       (m.started_at is not distinct from max(m.started_at) over ()) as in_latest_replay
     from ({timing}) t
@@ -1124,7 +1138,8 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
   // One query in every replay that ran it, filtered by query_id.
   view: query_history is {{
     select: run_id, workflow_run_id, query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable,
-      error, times_run, weighted_ms, share, `bytes`, weighted_bytes, query_text, measured_at, measurement_label
+      error, times_run, weighted_ms, share, `bytes`, weighted_bytes, query_text, measured_at, measurement_label,
+      measured_host, measured_environment
     order_by: measured_at, run_id
     limit: 2000
   }}
@@ -1671,8 +1686,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("question_status", QUESTION_STATUS, "case golden review answer case_ask",
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
-    part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run",
-         kind_label=label("'measure_' || m.kind", KIND_LABEL),
+    part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
+         kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
          selection_label=label("coalesce(nullif(m.selection, ''), 'all')", SELECTION_LABEL),
          reason_label=label("nullif(regexp_extract(m.selection_params, '\"reason\": \"([a-z_]+)\"', 1), '')",
                             FALLBACK_LABEL))

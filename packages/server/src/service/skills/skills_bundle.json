@@ -391,8 +391,8 @@
                "size": 5901
             },
             "scripts/history_model.py": {
-               "digest": "sha256:382936d3877c21a2d8d17cf575fd9763487d2f5f3e61a1f41a8fbc87dc43cac1",
-               "size": 116148
+               "digest": "sha256:5404af76abe6c012704fbf6ba3d73d11a4be53e0ead1c42b942b1512754f4d02",
+               "size": 117214
             },
             "scripts/hosted_history.py": {
                "digest": "sha256:f6ba0de0bebc4b391dcbf3d4d8e318b6b271276baa33a4d8a89e3e7f122e8a0b",
@@ -451,8 +451,8 @@
                "size": 66789
             },
             "scripts/record.py": {
-               "digest": "sha256:635083c0e0577a82e044d42cf1f050a6008147882d73ff5bc44a0a41d18fba72",
-               "size": 190929
+               "digest": "sha256:b934e73dc98bb7bcdee9d5074b82a5873f0b13f3b1ae5e773674ddb10ff4bec5",
+               "size": 191662
             },
             "scripts/retrieval_replay.py": {
                "digest": "sha256:4f810770e4d93c50246bf8e0373f3713b01ec0646a5c943315baafd3092eae38",
@@ -535,16 +535,16 @@
                "size": 10607
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:09bd5c9f8feb624fde1ecbf95edbe9aa3fe18ed475ad157a326b34c8877b12dd",
-               "size": 138365
+               "digest": "sha256:ba3784f68e489099d7fdcd1e83b942080c73baea0d8ec48cc4e9863f5870fefb",
+               "size": 138941
             },
             "templates/history-package/public/index.html": {
                "digest": "sha256:f756ac724011f296be2c284fdae60f7fc9c7bddfb59154ce8329d6bb6f371eda",
                "size": 1102
             },
             "templates/history-package/public/words.js": {
-               "digest": "sha256:a34141ff503d4ad17cad7ba33cc0c5ef5b9aaff152f0ec877bdf0696754a9ba6",
-               "size": 34785
+               "digest": "sha256:25e6f86f303e522a2cbd04a3ae0ee9bd2fee43ca158dc1ccd7db1e727e2921fa",
+               "size": 34860
             },
             "templates/history-package/public/words.test.mjs": {
                "digest": "sha256:0445faf73a874f9a16fbdfe9c97c7911889259a3c783a92a07fa4335e0332b41",
