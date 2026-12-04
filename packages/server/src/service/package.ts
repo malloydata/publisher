@@ -2224,6 +2224,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.forgetKeyUniqueness(sourceEntityIds);
    }
 
+   /**
+    * The extract targets this package declares into `connectionName`, lower
+    * case, or "every" when its declarations cannot be read: what a run's
+    * `storage=` build is refused over (run/storage_build_strategy.ts).
+    */
+   public async extractTargetsOf(
+      connectionName: string,
+   ): Promise<ReadonlySet<string> | "every"> {
+      return (
+         (await extractBinderOf(this.malloyConfig)?.targetsOf(
+            connectionName,
+         )) ?? new Set()
+      );
+   }
+
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();

@@ -214,6 +214,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    boundTableNames?(): string[];
    /**
+    * The extract targets this package declares into `connectionName`, lower
+    * case, or "every" when its declarations cannot be read: a run's
+    * `storage=` build is refused over them (run/storage_build_strategy.ts).
+    */
+   extractTargetsOf?(
+      connectionName: string,
+   ): Promise<ReadonlySet<string> | "every">;
+   /**
     * The tables in storage destination `destination` (every destination
     * when absent) this copy is bound to
     * now, a `storage=` table's or an extract generation's, by bare name: a
