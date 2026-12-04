@@ -168,6 +168,10 @@ describe("the wait for a session, apart from the run", () => {
             );
          }),
       );
+      // Uncontended, the gate grants at once: the body has begun by the next
+      // turn of the event loop, long before its own 40 ms timer fires.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(bodyStart).toBeGreaterThan(0);
       await result;
       const duration = performance.now() - timing.startedAt;
       const fields = timingFields(timing, duration)!;
