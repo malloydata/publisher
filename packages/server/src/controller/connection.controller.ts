@@ -69,7 +69,7 @@ import {
 } from "../service/extracts/describe_extract";
 import { extractDescribeRequestOf } from "../service/extracts/describe_request";
 import {
-   refusedDuckdbOrigin,
+   duckdbOriginRefusal,
    relayedForProxy,
    shapesReadBy,
 } from "../service/extracts/proxy_route";
@@ -1106,15 +1106,14 @@ export class ConnectionController {
       // A DuckDB-family origin is refused before anything binds: DuckDB
       // reads files at bind, and the environment's instance is locked with
       // its setup's paths allowed (service/extracts/proxy_route.ts).
-      if (malloyConnection.dialectName === "duckdb") {
-         throw new ExtractDescribeOriginRefusedError(
-            await refusedDuckdbOrigin(
-               connectionName,
-               this.getApiConnectionForLookup(environment, connectionName)
-                  ?.type,
-               request.sql,
-            ),
-         );
+      const refused = await duckdbOriginRefusal(
+         malloyConnection,
+         connectionName,
+         this.getApiConnectionForLookup(environment, connectionName)?.type,
+         request.sql,
+      );
+      if (refused !== undefined) {
+         throw new ExtractDescribeOriginRefusedError(refused);
       }
       const described = await describeExtractColumns(
          malloyConnection,

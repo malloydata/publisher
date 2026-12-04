@@ -11,7 +11,7 @@
  *   environment's DuckDB instance keeps the paths its setup reads allowed:
  *   it is locked after its setup, so the route cannot turn that off for one
  *   describe. The route never needs a file, so it describes no DuckDB, DuckLake
- *   or MotherDuck connection ({@link refusedDuckdbOrigin}).
+ *   or MotherDuck connection ({@link duckdbOriginRefusal}).
  * - **Only the tables the SQL reads are read in the catalog.** A projection
  *   or an operand the caller names is kept only when the parse of the SQL
  *   reads its table ({@link shapesReadBy}): on Postgres, DuckDB's parse
@@ -23,6 +23,7 @@
  *   driver's text is logged here, never relayed.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import type {
    ExtractColumnRef,
@@ -162,15 +163,18 @@ export function shownPath(path: string): string {
 }
 
 /**
- * Why the route refuses an origin on a DuckDB-family connection of
- * `connectionType`, naming the first file its SQL reads when the parse finds
- * one.
+ * Why the route refuses `connection` as an origin, or undefined when it is
+ * not of the DuckDB family (DuckDB, DuckLake and MotherDuck all speak the
+ * `duckdb` dialect). The reason names the first file its SQL reads when
+ * the parse finds one, and otherwise the connection's `connectionType`.
  */
-export async function refusedDuckdbOrigin(
+export async function duckdbOriginRefusal(
+   connection: Connection,
    connectionName: string,
    connectionType: string | undefined,
    sql: string,
-): Promise<string> {
+): Promise<string | undefined> {
+   if (connection.dialectName !== "duckdb") return undefined;
    let file: string | undefined;
    try {
       file = await duckdbFileReadIn(sql);

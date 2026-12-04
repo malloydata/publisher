@@ -6,17 +6,33 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import type { Connection } from "@malloydata/malloy";
 import { duckdbFileReadIn, namesFile } from "./duckdb_describe";
 import {
    ORIGIN_REFUSED_MESSAGE,
    ORIGIN_TIMEOUT_MESSAGE,
-   refusedDuckdbOrigin,
+   duckdbOriginRefusal,
    shownPath,
    relayedForProxy,
    shapesReadBy,
 } from "./proxy_route";
 
 describe("the describe route's DuckDB refusal", () => {
+   const duck = { dialectName: "duckdb" } as unknown as Connection;
+   const refusedDuckdbOrigin = (name: string, type: string, sql: string) =>
+      duckdbOriginRefusal(duck, name, type, sql);
+
+   it("refuses nothing on a connection of another dialect", async () => {
+      expect(
+         await duckdbOriginRefusal(
+            { dialectName: "postgres" } as unknown as Connection,
+            "pg",
+            "postgres",
+            "SELECT * FROM read_csv('/x.csv')",
+         ),
+      ).toBeUndefined();
+   });
+
    it("refuses every DuckDB-family origin, naming the file the SQL reads when it reads one", async () => {
       expect(
          await refusedDuckdbOrigin("lake", "ducklake", "SELECT id FROM main.t"),
