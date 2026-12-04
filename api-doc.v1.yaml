@@ -171,8 +171,8 @@ info:
     - A data app's page and the files it loads are not API content. `DataApp.url` names them on Publisher's static
     route, `/environments/{environmentName}/packages/{packageName}/versions/{versionId}/public/{path}` at the server's
     root, outside the API base, which serves only a version's `public/` files, each with its own media type: `private,
-    max-age=31536000, immutable` under a stored version id, whose files never change, and `private, no-cache` through
-    `latest` or `live`. v0's `/environments/{environmentName}/packages/{packageName}/{path}` stays as the latest
+    no-cache` with an `ETag`, under every version id (a deleted id can be published again with other content, so no
+    response is `immutable`). v0's `/environments/{environmentName}/packages/{packageName}/{path}` stays as the latest
     version's short form. Nothing outside `public/` is served, so the static route reaches no model or data file around
     the query controls. The SQL operations (`run-sql`, `run-sql-in-version`) are not under those controls: they name a
     connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a

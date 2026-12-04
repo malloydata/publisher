@@ -14,7 +14,7 @@ let draw = () => {}
 export function init(s, render) {
   state = s
   draw = render
-  history.replaceState(null, '', S.toHash(state))
+  history.replaceState(history.state, '', S.toHash(state))
   window.addEventListener('popstate', () => {
     state = S.fromHash(location.hash)
     draw({ toTop: true })
@@ -26,7 +26,7 @@ export function go(next, { push = false, toTop = push } = {}) {
   if (state && state.id === null) cameFrom = state.page
   state = next
   const hash = S.toHash(state)
-  if (hash !== location.hash) history[push ? 'pushState' : 'replaceState'](null, '', hash)
+  if (hash !== location.hash) history[push ? 'pushState' : 'replaceState'](history.state, '', hash)
   draw({ toTop })
 }
 const patch = (p) => go({ ...state, ...p })

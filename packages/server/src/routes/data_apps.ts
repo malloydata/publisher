@@ -8,18 +8,36 @@
  * the Vite proxy.
  */
 
+import { createHash } from "crypto";
 import type express from "express";
-import type { Dirent } from "fs";
+import type { Dirent, Stats } from "fs";
 import * as fsp from "fs/promises";
 import * as path from "path";
-import { internalErrorToHttpError } from "../errors";
+import { API_PREFIX } from "../constants";
+import { BadRequestError, internalErrorToHttpError } from "../errors";
+import {
+   droppedFrameAncestorSources,
+   frameAncestorHostOrigins,
+} from "../frame_ancestors";
 import { logger } from "../logger";
 import { safeJoinUnderRoot, stepsOutside } from "../path_safety";
 import { confinedPackagePath } from "../utils";
 import { pathToFileURL } from "url";
 import type { PackageLookup } from "../service/environment_ports";
 import { versionRefOf } from "../route_params";
+import { LATEST_VERSION_ALIAS } from "../service/versions/version_service";
+import {
+   injectionOffset,
+   MAX_INJECTABLE_HTML_BYTES,
+   openTagEnd,
+} from "./html_inject";
 import { apiRoute } from "./json_route";
+import {
+   PAGE_CONTEXT_HEADER,
+   pageContextScript,
+   parsePageContextHeader,
+   type PageContext,
+} from "./page_context";
 import {
    parseEnvironmentName,
    parsePackageName,
@@ -34,6 +52,21 @@ export const DATA_APPS_ROUTE =
 // (a trailing slash serves that directory's index.html). The route owns its
 // prefix and never falls through to the SPA, which would mask 404s.
 //
+// The short URL and `/versions/latest/public/<file>` serve the latest version
+// directly, so a bookmark keeps following latest. `?versionId=` on the short
+// URL serves that version's file instead, but the page's relative URLs still
+// resolve against the short URL and load from latest: only
+// `/environments/<env>/packages/<pkg>/versions/<id>/public/<file>` keeps a page
+// and its assets on one version. A package with no versions (a watch-mode
+// mount) has no versioned URL, `latest` included: that route answers it with
+// the static 404, and only the short URL serves it. Every response, versioned
+// or not, is `Cache-Control: private, no-cache` with a validator: a deleted
+// version's id can be published again with other content, so nothing may be
+// reused without revalidating. HTML loaded as a document or frame is served
+// with a page context spliced in (see page_context.ts) whose `versionId` names
+// the version served, which pins the page's queries; every other file, and
+// HTML fetched by script, is sent as it is.
+//
 // Only `public/` is web-served: models, data and publisher.json live outside
 // it, so nothing can be downloaded around #(authorize) and the query controls.
 
@@ -45,51 +78,150 @@ const PACKAGE_FILE_NOT_FOUND_HTML = `<!doctype html><meta charset="utf-8">
 <style>body{font:14px/1.4 -apple-system,system-ui,sans-serif;margin:40px;max-width:720px;color:#222}code{background:#f4f4f5;padding:1px 4px;border-radius:3px}</style>
 <h1>Not found</h1>
 <p>This package does not serve that file. Only files inside the package's
-<code>public/</code> directory are web-served, at
-<code>/environments/&lt;env&gt;/packages/&lt;pkg&gt;/&lt;file&gt;</code>, where <code>&lt;file&gt;</code> is
-relative to <code>public/</code> and does not include it.</p>
+<code>public/</code> directory are web-served, where <code>&lt;file&gt;</code> is
+relative to <code>public/</code> and does not include it. Two URL forms reach it: the
+latest version at <code>/environments/&lt;env&gt;/packages/&lt;pkg&gt;/&lt;file&gt;</code>, and
+one published version at
+<code>/environments/&lt;env&gt;/packages/&lt;pkg&gt;/versions/&lt;version&gt;/public/&lt;file&gt;</code>.</p>
 <p>Models and notebooks are not served here; they open in the web UI at
 <code>/&lt;env&gt;/&lt;pkg&gt;/&lt;file&gt;.malloy</code>. <a href="/">Publisher home</a> lists what
 this server has.</p>`;
 
+/** What the static routes need beyond the store: the context every page is served with. */
+interface StaticFileDeps {
+   environmentStore: PackageLookup;
+   /** The host patterns injected into pages, from `frameAncestors`. */
+   hostOrigins: string[];
+   trustPageContextHeader: boolean;
+}
+
+function sendNotFound(res: express.Response): void {
+   if (!res.headersSent) {
+      res.status(404).type("text/html").send(PACKAGE_FILE_NOT_FOUND_HTML);
+   }
+}
+
+// Bump when what an HTML response is built from changes, so a cached 304 never outlives the old rules.
+const ETAG_FORMAT = 2;
+
+// `Sec-Fetch-Dest` says what a page is for: a document or frame gets the page context, anything else
+// (`fetch("./card.html")` says `empty`) is a file read and is sent as it is. Absent is treated as a document.
+const FETCH_DEST_HEADER = "Sec-Fetch-Dest";
+const PAGE_DESTINATIONS = new Set(["document", "iframe", "frame"]);
+
+const NO_CACHE = "private, no-cache";
+
+function isPageDestination(req: express.Request): boolean {
+   const dest = req.get(FETCH_DEST_HEADER);
+   return dest === undefined || PAGE_DESTINATIONS.has(dest);
+}
+
+const isHtmlFile = (file: string) => /\.html?$/i.test(file);
+
+// Containment is lexical, so it answers the same before the package's real public/ is known.
+const LEXICAL_PUBLIC_ROOT = path.join(path.sep, "public");
+
+/**
+ * The request's path under `public/`, normalized and confined to it (400 on a
+ * step outside, including `..` segments that climb above `public/` and walk
+ * back in); empty for `public/` itself, with a trailing slash kept.
+ */
+function containedSubPath(raw: string): string {
+   if (stepsOutside(path.normalize(raw))) {
+      throw new BadRequestError("Path is outside of public/");
+   }
+   const joined = safeJoinUnderRoot(LEXICAL_PUBLIC_ROOT, raw);
+   const rel = path
+      .relative(LEXICAL_PUBLIC_ROOT, joined)
+      .split(path.sep)
+      .join("/");
+   return rel !== "" && raw.endsWith("/") ? `${rel}/` : rel;
+}
+
+/** The versioned static URL of `subPath` (from `containedSubPath`) under `public/`. */
+function versionedPublicUrl(
+   environmentName: string,
+   packageName: string,
+   versionId: string,
+   subPath: string,
+): string {
+   return (
+      `/environments/${encodeURIComponent(environmentName)}` +
+      `/packages/${encodeURIComponent(packageName)}` +
+      `/versions/${encodeURIComponent(versionId)}/public/` +
+      subPath.split("/").map(encodeURIComponent).join("/")
+   );
+}
+
+/**
+ * Serves one file of a package's `public/`. `versionInPath` is set by the
+ * versioned route and wins over `?versionId=`: a proxy appends its own
+ * resolved `versionId` to every request, and the path is what names the
+ * version there.
+ */
 async function serveFromPackage(
-   environmentStore: PackageLookup,
+   deps: StaticFileDeps,
    req: express.Request,
    res: express.Response,
+   versionInPath?: string,
 ): Promise<void> {
-   const subPathRaw = (req.params as Record<string, string>)["0"] ?? "";
    try {
-      const environment = await environmentStore.getEnvironment(
+      // Before any version lookup or disk read: a path outside public/ is refused.
+      const subPath = containedSubPath(
+         (req.params as Record<string, string>)["0"] ?? "",
+      );
+      const environment = await deps.environmentStore.getEnvironment(
          parseEnvironmentName(req.params.environmentName),
          false,
       );
-      // A page is served from the version its URL names (`?versionId=`), and
-      // from `latest` when it names none. Only a version the package has pins
-      // the page: a proxy may forward a page's query string unchanged, with a
-      // `versionId` of its own that is no version here, and that page still
-      // opens (from `latest`) rather than 404ing. The version comes from the
-      // URL only.
-      const staticVersionId = await environment
-         .getVersionService()
-         ?.pinnableVersion(req.params.packageName, req.query.versionId);
-      const pkg = await environment.getPackage(
-         parsePackageName(req.params.packageName),
-         false,
-         {
-            versionId: VersionRef.parse(staticVersionId),
-         },
-      );
+      const packageName = parsePackageName(req.params.packageName);
+      const versions = environment.getVersionService();
+      // A page is served from the version its URL names (`?versionId=`, or the
+      // path of the versioned route), and from `latest` when it names none.
+      // Only a version the package has pins the page: a proxy may forward a
+      // page's query string unchanged, with a `versionId` of its own that is
+      // no version here, and that page still opens (from `latest`) rather
+      // than 404ing. The versioned route is strict instead: its path names a
+      // version that must exist, and a package with no versions has none.
+      let staticVersionId: string | undefined;
+      // Refused from memory: the registry keeps nothing for a package with no versions, so asking would re-read it under the storage lock on every request.
+      const loaded = environment.peekPackage(packageName);
+      if (
+         versionInPath !== undefined &&
+         loaded &&
+         loaded.getVersionId() === undefined
+      ) {
+         return sendNotFound(res);
+      }
+      if (versionInPath === undefined) {
+         staticVersionId = await versions?.pinnableVersion(
+            packageName,
+            req.query.versionId,
+         );
+      } else if (versionInPath === LATEST_VERSION_ALIAS) {
+         staticVersionId = (await versions?.latestOf(packageName)) ?? undefined;
+         if (staticVersionId === undefined) return sendNotFound(res);
+      } else {
+         staticVersionId = await versions?.pinnableVersion(
+            packageName,
+            versionInPath,
+         );
+         if (staticVersionId === undefined) return sendNotFound(res);
+      }
+      const pkg = await environment.getPackage(packageName, false, {
+         versionId: VersionRef.parse(staticVersionId),
+      });
       // This directory boundary is the whole access control for static files.
       const publicRoot = path.join(pkg.getPackagePath(), "public");
 
-      let subPath = subPathRaw;
-      if (subPath === "" || subPath.endsWith("/")) {
-         subPath = subPath + "index.html";
-      }
-
-      // Lexical containment first (400 on `..` or encoded traversal), before
-      // touching the disk.
-      const fullPath = safeJoinUnderRoot(publicRoot, subPath);
+      // The directory form serves its index.html. The join re-checks
+      // containment at the sink, before touching the disk.
+      const fullPath = safeJoinUnderRoot(
+         publicRoot,
+         subPath === "" || subPath.endsWith("/")
+            ? `${subPath}index.html`
+            : subPath,
+      );
 
       // Then containment by the package's own walk, which never looks
       // outside the package. public/ itself is resolved against the package
@@ -100,12 +232,7 @@ async function serveFromPackage(
       // mode's in-place mount) is tolerated. A package with no public/
       // directory answers 404 here, and a missing file 404s when it is sent.
       const served = await servedPublic(publicRoot);
-      if (served.kind === "none") {
-         if (!res.headersSent) {
-            res.status(404).type("text/html").send(PACKAGE_FILE_NOT_FOUND_HTML);
-         }
-         return;
-      }
+      if (served.kind === "none") return sendNotFound(res);
       if (served.kind === "outside") {
          res.status(403).end();
          return;
@@ -122,23 +249,110 @@ async function serveFromPackage(
 
       // The framing policy comes from `frameAncestorsMiddleware`, not here.
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.sendFile(realFullPath, (err) => {
-         if (err) {
-            if (!res.headersSent) {
-               res.status(404)
-                  .type("text/html")
-                  .send(PACKAGE_FILE_NOT_FOUND_HTML);
-            }
+      const versionId = pkg.getVersionId() ?? null;
+      if (isHtmlFile(realFullPath)) {
+         const stat = await fsp.stat(realFullPath).catch(() => undefined);
+         // A dotfile is not served, as `sendFile` does for any other type.
+         if (!stat?.isFile() || path.basename(realFullPath).startsWith(".")) {
+            return sendNotFound(res);
          }
+         res.vary(FETCH_DEST_HEADER);
+         if (stat.size <= MAX_INJECTABLE_HTML_BYTES && isPageDestination(req)) {
+            await sendHtmlWithContext(
+               deps,
+               req,
+               res,
+               realFullPath,
+               stat,
+               versionId,
+            );
+            return;
+         }
+      }
+      // `sendFile` leaves a header already set, so it never gets its cacheable default.
+      res.setHeader("Cache-Control", NO_CACHE);
+      res.sendFile(realFullPath, (err) => {
+         if (err) sendNotFound(res);
       });
    } catch (e) {
       // Service-layer failures keep their real status (400 bad name, 503
-      // back-pressure); a missing file was already answered 404 above.
+      // back-pressure, 410 archived version); a missing file was already
+      // answered 404 above.
       if (!res.headersSent) {
          const { json, status } = internalErrorToHttpError(e as Error);
          res.status(status).json(json);
       }
    }
+}
+
+/**
+ * An HTML page with its context spliced in, written as the file's head, the
+ * snippet and its tail, so the page is never copied into one buffer. A range
+ * request gets the whole page, because byte offsets into a rewritten body would
+ * mean nothing. The ETag is weak because a gzip proxy strips strong ones, and is
+ * derived from the file's stat and the context alone, so a conditional request
+ * that matches costs one `stat`: no read, no scan. The page is revalidated every
+ * time because the context it carries can differ per request under
+ * `trustPageContextHeader`.
+ */
+async function sendHtmlWithContext(
+   deps: StaticFileDeps,
+   req: express.Request,
+   res: express.Response,
+   file: string,
+   stat: Stats,
+   versionId: string | null,
+): Promise<void> {
+   let override = {};
+   if (deps.trustPageContextHeader) {
+      res.vary(PAGE_CONTEXT_HEADER);
+      const header = parsePageContextHeader(req.get(PAGE_CONTEXT_HEADER));
+      if (header && "invalid" in header) {
+         logger.warn("Ignoring an invalid page-context header", {
+            reason: header.invalid,
+         });
+      } else if (header) {
+         override = header.override;
+      }
+   }
+   const context: PageContext = {
+      v: 1,
+      environment: req.params.environmentName,
+      package: req.params.packageName,
+      versionId,
+      apiBase: API_PREFIX,
+      hostOrigins: deps.hostOrigins,
+      ...override,
+   };
+   const snippet = pageContextScript(context);
+   res.setHeader(
+      "ETag",
+      `W/"${createHash("sha256")
+         .update(`${ETAG_FORMAT}:${stat.size}:${stat.mtimeMs}:${snippet}`)
+         .digest("hex")}"`,
+   );
+   res.setHeader("Cache-Control", NO_CACHE);
+   res.type(path.extname(file));
+   if (req.fresh) {
+      res.status(304).end();
+      return;
+   }
+   const bytes = await fsp.readFile(file).catch(() => undefined);
+   if (bytes === undefined) {
+      res.removeHeader("ETag");
+      return sendNotFound(res);
+   }
+   const at = injectionOffset(bytes);
+   if (at === undefined) {
+      res.send(bytes);
+      return;
+   }
+   const snippetBytes = Buffer.from(snippet, "latin1");
+   res.setHeader("Content-Length", bytes.length + snippetBytes.length);
+   // Node drops the body of a HEAD response, so the writes need no method check.
+   res.write(bytes.subarray(0, at));
+   res.write(snippetBytes);
+   res.end(bytes.subarray(at));
 }
 
 /**
@@ -162,13 +376,27 @@ export function withRequestQuery(req: express.Request, target: string): string {
 
 /**
  * `/sdk/publisher.js`, the redirect from a bare package URL to its trailing-
- * slash form, and the files under each package's `public/` directory.
+ * slash form, and the files under each package's `public/` directory, at the
+ * latest version's URL and at one version's.
  */
 export function registerDataAppStaticRoutes(
    app: express.Express,
    environmentStore: PackageLookup,
    runtimePath: string,
+   options: { frameAncestors?: string; trustPageContextHeader: boolean },
 ): void {
+   const unusable = droppedFrameAncestorSources(options.frameAncestors);
+   if (unusable.length > 0) {
+      logger.warn(
+         "frameAncestors sources that cannot be data-app host bus origins (the CSP still applies them)",
+         { sources: unusable },
+      );
+   }
+   const deps: StaticFileDeps = {
+      environmentStore,
+      hostOrigins: frameAncestorHostOrigins(options.frameAncestors),
+      trustPageContextHeader: options.trustPageContextHeader,
+   };
    app.get("/sdk/publisher.js", (_req, res) => {
       res.type("application/javascript");
       // Short cache so local-dev edits show up; stable per release otherwise.
@@ -196,9 +424,32 @@ export function registerDataAppStaticRoutes(
       },
    );
 
+   // Both before the catch-all below, which would read `versions/<v>/public/...`
+   // as a file of `public/`. The slashless form also matches the slash form.
+   const versionedRoot =
+      "/environments/:environmentName/packages/:packageName/versions/:versionId/public";
+   app.get(versionedRoot, (req, res, next) => {
+      if (req.path.endsWith("/")) return next();
+      res.redirect(
+         308,
+         withRequestQuery(
+            req,
+            versionedPublicUrl(
+               req.params.environmentName,
+               req.params.packageName,
+               req.params.versionId,
+               "",
+            ),
+         ),
+      );
+   });
+   app.get(`${versionedRoot}/*`, (req, res) =>
+      serveFromPackage(deps, req, res, req.params.versionId),
+   );
+
    app.get(
       "/environments/:environmentName/packages/:packageName/*",
-      (req, res) => serveFromPackage(environmentStore, req, res),
+      (req, res) => serveFromPackage(deps, req, res),
    );
 }
 
@@ -245,22 +496,73 @@ type DataAppItem = {
    fit?: "viewport";
 };
 
-// Where a "<meta ...>" literal is not a live tag: HTML comments (terminated or
-// not) and raw-text elements. One alternation, so the fixpoint loop below is a
-// single self-referential replace, the shape CodeQL recognizes as complete.
-const NON_TAG_TEXT_PATTERN =
-   /<!--[\s\S]*?-->|<!--[\s\S]*$|<(script|style|title|textarea)\b[\s\S]*?<\/\1\s*>/gi;
+// Elements whose content is text, never markup.
+const RAW_TEXT_ELEMENTS = [
+   "script",
+   "style",
+   "title",
+   "textarea",
+   "noscript",
+   "noembed",
+   "noframes",
+   "iframe",
+   "xmp",
+];
+const RAW_TEXT_OPEN = new RegExp(
+   `<(${RAW_TEXT_ELEMENTS.join("|")}|plaintext)(?=[\\s/>])`,
+   "iy",
+);
+const RAW_TEXT_CLOSE = new Map(
+   RAW_TEXT_ELEMENTS.map((name) => [
+      name,
+      new RegExp(`</${name}(?=[\\s/>])[^>]{0,1024}>`, "gi"),
+   ]),
+);
 
-// Repeated to a fixpoint because one removal can splice a new match together
-// (CWE-116). Each pass only deletes, so the loop terminates.
-function stripNonTagText(input: string): string {
-   let current = input;
-   let previous: string;
-   do {
-      previous = current;
-      current = current.replace(NON_TAG_TEXT_PATTERN, "");
-   } while (current !== previous);
-   return current;
+/**
+ * Where the text that is not markup, starting at the `<` at `at`, ends: an HTML
+ * comment, or a script, style, title, textarea, noscript, noembed, noframes,
+ * iframe or xmp element through its closing tag, or a plaintext element to the end. One that
+ * is never closed runs to the end of `text`. Undefined when `at`
+ * starts neither. A forward-only scan, so a caller that continues from the
+ * returned index never reads a character twice.
+ */
+function nonTagTextEnd(text: string, at: number): number | undefined {
+   if (text.startsWith("<!--", at)) {
+      const close = text.indexOf("-->", at + 2);
+      return close === -1 ? text.length : close + 3;
+   }
+   RAW_TEXT_OPEN.lastIndex = at;
+   const open = RAW_TEXT_OPEN.exec(text);
+   if (!open) return undefined;
+   const closer = RAW_TEXT_CLOSE.get(open[1].toLowerCase());
+   if (!closer) return text.length;
+   closer.lastIndex = at + open[0].length;
+   const close = closer.exec(text);
+   return close ? close.index + close[0].length : text.length;
+}
+
+// `input` without the comments and raw-text elements, where a "<meta ...>" literal is not a live tag.
+export function stripNonTagText(input: string): string {
+   let kept = "";
+   let copied = 0;
+   for (let i = input.indexOf("<"); i !== -1; ) {
+      const end = nonTagTextEnd(input, i);
+      if (end === undefined) {
+         const tag = openTagEnd(input, i);
+         if (tag?.closed) {
+            // Brackets inside attribute values are blanked, so they read as neither a tag nor a boundary.
+            kept += `${input.slice(copied, i)}<${input.slice(i + 1, tag.end - 1).replace(/[<>]/g, " ")}>`;
+            copied = tag.end;
+         }
+         i = input.indexOf("<", tag?.end ?? i + 1);
+         continue;
+      }
+      kept += input.slice(copied, i);
+      copied = end;
+      i = input.indexOf("<", end);
+   }
+   return kept + input.slice(copied);
 }
 
 /**
@@ -346,10 +648,7 @@ async function listPackageDataApps(
          if (real === undefined) continue;
          if (entry.isDirectory()) {
             await walk(full, real, depth + 1);
-         } else if (
-            entry.isFile() &&
-            (entry.name.endsWith(".html") || entry.name.endsWith(".htm"))
-         ) {
+         } else if (entry.isFile() && isHtmlFile(entry.name)) {
             const rel = path.relative(publicRoot, full).replace(/\\/g, "/");
             // Metadata comes from the first 4KB only.
             let title = rel;
@@ -388,13 +687,16 @@ async function listPackageDataApps(
                // The relative path stays the title.
             }
             out.push({
-               // A published version's page keeps opening that version after
-               // `latest` moves: the static route reads the version from the URL.
-               resource:
-                  `/environments/${environmentName}/packages/${packageName}/${rel}` +
-                  (versionId
-                     ? `?versionId=${encodeURIComponent(versionId)}`
-                     : ""),
+               // A published version's page keeps opening that version after `latest` moves, and
+               // its relative asset URLs stay inside it, because the path names the version.
+               resource: versionId
+                  ? versionedPublicUrl(
+                       environmentName,
+                       packageName,
+                       versionId,
+                       rel,
+                    )
+                  : `/environments/${environmentName}/packages/${packageName}/${rel}`,
                packageName,
                ...(versionId ? { versionId } : {}),
                path: rel,

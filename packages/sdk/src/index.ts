@@ -27,4 +27,24 @@ export {
    PUBLISHER_COLOR_SCHEME_REQUEST_MESSAGE_TYPE,
    type PublisherColorScheme,
 } from "./utils/dataAppEmbed";
+// The host side of the data-app event bus, for hosts that own their iframe.
+export {
+   createDataAppBridge,
+   createDataAppNonce,
+   PublisherBridgeError,
+   type DataAppBridge,
+   type DataAppBridgeOptions,
+   type HandlesPayload,
+   type PublisherEnvelope,
+   type PublisherErrorCode,
+   type PublisherEventType,
+   type PublisherGivensPayload,
+   type PublisherHandler,
+   type PublisherMessageMeta,
+   type PublisherPayload,
+   type PublisherPayloads,
+   type PublisherQueryRan,
+   type PublisherReply,
+   withDataAppNonce,
+} from "./utils/dataAppBridge";
 export * from "./constants/docLinks";
