@@ -123,6 +123,7 @@ import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
    extractTargetTableOf,
+   persistNoteSpans,
    formatExtractFindings,
    scanExtracts,
    type ExtractDeclaration,
@@ -1730,12 +1731,25 @@ const whatIf = new AsyncLocalStorage<{
 }>();
 
 /**
- * `text` with each `#@` note to the end of its line replaced by spaces, as
- * a variant blanks a source-level one (persist_blanking.ts): every
- * position kept, so two texts that differ only there compare equal.
+ * Whether `text` is `rerooted` with some of its `#@` notes blanked, as a
+ * variant blanks a source-level one (persist_blanking.ts): every position
+ * byte-equal, but where `rerooted` has a `#@` note (an ANNOTATION token, so
+ * never a `#@` inside a string) and `text` has a space. One direction only.
  */
-function withPersistNotesBlanked(text: string): string {
-   return text.replace(/#@[^\n]*/g, (note) => " ".repeat(note.length));
+function sameButBlankedNotes(text: string, rerooted: string): boolean {
+   if (text.length !== rerooted.length) return false;
+   if (text === rerooted) return true;
+   const spans = persistNoteSpans(rerooted);
+   if (!spans) return false;
+   let span = 0;
+   for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === rerooted.charCodeAt(i)) continue;
+      while (span < spans.length && spans[span][1] <= i) span++;
+      const inNote =
+         span < spans.length && spans[span][0] <= i && i < spans[span][1];
+      if (!inNote || text[i] !== " ") return false;
+   }
+   return true;
 }
 
 /** Text that declares an extract, in any spelling of the tag. */
@@ -1973,11 +1987,7 @@ export class ExtractBinder {
       const scanned = scan?.texts?.get(modelPath);
       if (scan && scanned !== undefined) {
          const rerooted = await this.rerootedOnce(scan, modelPath, scanned);
-         if (
-            withPersistNotesBlanked(text) === withPersistNotesBlanked(rerooted)
-         ) {
-            return text;
-         }
+         if (sameButBlankedNotes(text, rerooted)) return text;
       }
       throw new ExtractRerootTextChangedError(modelPath);
    }
