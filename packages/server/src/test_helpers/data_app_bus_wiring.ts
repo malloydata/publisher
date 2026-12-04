@@ -49,7 +49,11 @@ const openWindows = new Set<Json>();
 export async function closeWindows() {
    const wins = [...openWindows];
    openWindows.clear();
-   await Promise.all(wins.map((w) => w.happyDOM.close()));
+   const settled = await Promise.allSettled(
+      wins.map((w) => w.happyDOM.close()),
+   );
+   const failed = settled.find((r) => r.status === "rejected");
+   if (failed) throw (failed as PromiseRejectedResult).reason;
 }
 
 export interface Posted {

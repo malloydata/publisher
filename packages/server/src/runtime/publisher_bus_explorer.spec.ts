@@ -1625,6 +1625,8 @@ describe("the data-app bus, under every order of the browser's task sources", ()
             } else {
                result = await explore(run, CAP, SAMPLES, SEED);
             }
+            // A scenario that explores nothing proves nothing, and reads as green.
+            expect(result.explored).toBeGreaterThanOrEqual(1);
             stats.push(
                `${scenario.id} | ${kind.id} | explored ${result.explored}${result.exhausted ? " (all)" : ""} | sampled ${result.sampled} | ${Math.round(performance.now() - t0)} ms | ${result.reds.length} red`,
             );
