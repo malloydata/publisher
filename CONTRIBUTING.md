@@ -40,6 +40,15 @@ use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests.
 
+## Pull Request Titles and Release Notes
+
+Give your pull request a [conventional commit](https://www.conventionalcommits.org)
+title, such as `fix(server): answer 400 for a refused statement`. The title
+becomes the commit on `main` and your change's line in the release notes; a `!`
+before the colon marks a breaking change. A change that deserves more than a line
+can add a changeset, a short note in `.changeset/`. [RELEASING.md](RELEASING.md)
+explains both, and how a merged change reaches a release.
+
 ## Code of Conduct
 
 This project follows
