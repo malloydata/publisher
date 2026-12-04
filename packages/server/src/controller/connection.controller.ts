@@ -1106,14 +1106,23 @@ export class ConnectionController {
       // its setup's paths allowed (service/extracts/proxy_route.ts).
       if (malloyConnection.dialectName === "duckdb") {
          throw new ExtractDescribeOriginRefusedError(
-            await refusedDuckdbOrigin(connectionName, request.sql),
+            await refusedDuckdbOrigin(
+               connectionName,
+               this.getApiConnectionForLookup(environment, connectionName)
+                  ?.type,
+               request.sql,
+            ),
          );
       }
       const described = await describeExtractColumns(
          malloyConnection,
          {
             sql: request.sql,
-            columns: shapesReadBy(request.sql, request.columns),
+            columns: await shapesReadBy(
+               request.sql,
+               malloyConnection.dialectName,
+               request.columns,
+            ),
          },
          {
             ...(request.target !== undefined ? { target: request.target } : {}),
@@ -1124,7 +1133,7 @@ export class ConnectionController {
                : {}),
          },
       );
-      return relayedForProxy(described);
+      return relayedForProxy(connectionName, described);
    }
 
    /**

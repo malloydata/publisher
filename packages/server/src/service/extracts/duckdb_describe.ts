@@ -430,15 +430,54 @@ export async function duckdbFileReadIn(
    sql: string,
    isCatalogEntry?: (parts: readonly string[]) => Promise<boolean>,
 ): Promise<string | undefined> {
+   const { reads, ctes } = await readsIn(sql);
+   const tables: string[][] = [];
+   for (const r of reads) {
+      if (r.kind === "function") return `the table function ${r.name}`;
+      if (r.parts.some(nameIsFile) || nameIsFile(r.parts.join("."))) {
+         return r.parts.join(".");
+      }
+      tables.push(r.parts);
+   }
+   if (!isCatalogEntry) return undefined;
+   for (const parts of tables) {
+      if (parts.length === 1 && ctes.has(parts[0].toLowerCase())) continue;
+      if (!(await isCatalogEntry(parts))) return parts.join(".");
+   }
+   return undefined;
+}
+
+/**
+ * Every table `sql` reads, each by its parts as written, by DuckDB's parse
+ * (whose grammar is Postgres's): none of the query's own `WITH` names, and
+ * no table function. Throws when the SQL does not parse or nests deeper
+ * than the walk reads.
+ */
+export async function tablesReadIn(sql: string): Promise<string[][]> {
+   const { reads, ctes } = await readsIn(sql);
+   return reads.flatMap((r) =>
+      r.kind === "table" &&
+      !(r.parts.length === 1 && ctes.has(r.parts[0].toLowerCase()))
+         ? [r.parts]
+         : [],
+   );
+}
+
+type ParsedRead =
+   | { readonly kind: "function"; readonly name: string }
+   | { readonly kind: "table"; readonly parts: string[] };
+
+/** What `sql` reads, in its parse's order, and its `WITH` names (lowercased). */
+async function readsIn(
+   sql: string,
+): Promise<{ reads: ParsedRead[]; ctes: Set<string> }> {
    const parsed = await serializeSQL(sql);
    if (parsed.error || parsed.statements === undefined) {
       throw new Error(parsed.errorMessage ?? "the SQL does not parse");
    }
    const ctes = new Set<string>();
-   const tables: string[][] = [];
-   let found: string | undefined;
+   const reads: ParsedRead[] = [];
    const walk = (node: unknown, depth: number): void => {
-      if (found !== undefined) return;
       if (depth > 10_000) {
          throw new Error("the SQL nests deeper than its check reads");
       }
@@ -458,28 +497,19 @@ export async function duckdbFileReadIn(
       if (n.type === "TABLE_FUNCTION") {
          const fn = (n.function as { function_name?: unknown } | undefined)
             ?.function_name;
-         found = `the table function ${String(fn)}`;
-         return;
-      }
-      if (n.type === "BASE_TABLE") {
-         const parts = [n.catalog_name, n.schema_name, n.table_name].filter(
-            (x): x is string => typeof x === "string" && x !== "",
-         );
-         if (parts.some(nameIsFile) || nameIsFile(parts.join("."))) {
-            found = parts.join(".");
-            return;
-         }
-         tables.push(parts);
+         reads.push({ kind: "function", name: String(fn) });
+      } else if (n.type === "BASE_TABLE") {
+         reads.push({
+            kind: "table",
+            parts: [n.catalog_name, n.schema_name, n.table_name].filter(
+               (x): x is string => typeof x === "string" && x !== "",
+            ),
+         });
       }
       for (const v of Object.values(n)) walk(v, depth + 1);
    };
    walk(parsed.statements, 0);
-   if (found !== undefined || !isCatalogEntry) return found;
-   for (const parts of tables) {
-      if (parts.length === 1 && ctes.has(parts[0].toLowerCase())) continue;
-      if (!(await isCatalogEntry(parts))) return parts.join(".");
-   }
-   return undefined;
+   return { reads, ctes };
 }
 
 /** A SQL string literal. */

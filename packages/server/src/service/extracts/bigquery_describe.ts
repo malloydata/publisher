@@ -296,8 +296,26 @@ export async function describeBigQueryColumns(
       }
    }
 
+   // A projection's table is read only when the dry run (BigQuery's own
+   // parse) lists it among the tables the query reads: a caller's shape
+   // never names a table to read that the query does not.
+   const referenced = dryRunResult(statistics);
+   const readByQuery = (segments: readonly string[]) =>
+      typeof referenced !== "string" &&
+      referenced.tables.some((t) =>
+         segments.length === 3
+            ? segments[0] === t.project &&
+              segments[1] === t.dataset &&
+              segments[2] === t.table
+            : segments.length === 2 &&
+              segments[0] === t.dataset &&
+              segments[1] === t.table,
+      );
    const tables = new Map<string, Promise<BigQueryTableResource | undefined>>();
    const projectionTable = (tablePath: string) => {
+      if (!readByQuery(bqPathSegments(tablePath))) {
+         return Promise.resolve(undefined);
+      }
       let t = tables.get(tablePath);
       if (!t) {
          t = tableGet(bqPathSegments(tablePath)).catch(

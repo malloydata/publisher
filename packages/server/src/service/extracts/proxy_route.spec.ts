@@ -8,8 +8,8 @@ import * as os from "os";
 import * as path from "path";
 import { duckdbFileReadIn, namesFile } from "./duckdb_describe";
 import {
-   genericDatabaseMessage,
-   readsTable,
+   ORIGIN_REFUSED_MESSAGE,
+   ORIGIN_TIMEOUT_MESSAGE,
    refusedDuckdbOrigin,
    relayedForProxy,
    shapesReadBy,
@@ -18,10 +18,19 @@ import {
 describe("the describe route's DuckDB refusal", () => {
    it("refuses every DuckDB-family origin, naming the file the SQL reads when it reads one", async () => {
       expect(
-         await refusedDuckdbOrigin("lake", "SELECT id FROM main.t"),
-      ).toContain("is never a DuckDB, DuckLake or MotherDuck connection");
+         await refusedDuckdbOrigin("lake", "ducklake", "SELECT id FROM main.t"),
+      ).toBe(
+         "'lake' is a DuckLake connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+      );
       expect(
-         await refusedDuckdbOrigin("lake", "SELECT * FROM read_csv('/x.csv')"),
+         await refusedDuckdbOrigin("md", "motherduck", "SELECT 1"),
+      ).toContain("'md' is a MotherDuck connection");
+      expect(
+         await refusedDuckdbOrigin(
+            "lake",
+            "duckdb",
+            "SELECT * FROM read_csv('/x.csv')",
+         ),
       ).toContain("the table function read_csv reads a file");
    });
 });
@@ -85,13 +94,62 @@ describe("duckdbFileReadIn: every form DuckDB reads as a file", () => {
 });
 
 describe("the describe route's reads and relay", () => {
-   it("keeps only the table references the SQL reads", () => {
-      const sql = "SELECT base.a FROM public.orders as base";
-      expect(readsTable(sql, "public.orders")).toBe(true);
-      expect(readsTable(sql, "public.secret")).toBe(false);
-      expect(readsTable("SELECT 1 FROM `p.d.t` AS b", "p.d.t")).toBe(true);
+   const shapes = [
+      {
+         name: "a",
+         projection: {
+            kind: "table" as const,
+            tablePath: "public.orders",
+            column: "a",
+         },
+      },
+      {
+         name: "b",
+         aggregate: {
+            fn: "sum",
+            operand: {
+               kind: "table" as const,
+               tablePath: "public.secret",
+               column: "x",
+            },
+         },
+      },
+   ];
+
+   it("keeps only the table references the parse of the SQL reads, never one its text merely names", async () => {
+      // public.secret is in a string literal and a comment, never read.
+      const sql =
+         "SELECT base.a, 'public.secret' AS s FROM public.orders as base -- public.secret";
+      expect(await shapesReadBy(sql, "postgres", shapes)).toEqual([
+         shapes[0],
+         { name: "b", aggregate: { fn: "sum" } },
+      ]);
       expect(
-         shapesReadBy(sql, [
+         await shapesReadBy(
+            'WITH secret AS (SELECT 1) SELECT * FROM public.orders JOIN "public"."secret" ON true',
+            "postgres",
+            shapes,
+         ),
+      ).toEqual(shapes);
+      // A SQL the parse cannot read, or a dialect with no parse, reads none.
+      expect(await shapesReadBy("SELECT FROM (", "postgres", shapes)).toEqual([
+         { name: "a" },
+         { name: "b", aggregate: { fn: "sum" } },
+      ]);
+      expect(await shapesReadBy(sql, "snowflake", shapes)).toEqual([
+         { name: "a" },
+         { name: "b", aggregate: { fn: "sum" } },
+      ]);
+      // BigQuery's describe checks each projection against its dry run.
+      expect(
+         await shapesReadBy("SELECT 1 FROM `p.d.t`", "standardsql", shapes),
+      ).toEqual(shapes);
+   });
+
+   it("drops an operand whose table the SQL does not read", async () => {
+      const sql = "SELECT base.a FROM public.orders as base";
+      expect(
+         await shapesReadBy(sql, "postgres", [
             {
                name: "a",
                projection: {
@@ -125,37 +183,30 @@ describe("the describe route's reads and relay", () => {
       ]);
    });
 
-   it("relays a database's error with its folded values and suggestions taken out", () => {
-      expect(
-         genericDatabaseMessage(
-            "pg could not describe q: Conversion Error: Could not convert string 's3cr3t' to INT32\nLINE 1: SELECT ...",
-         ),
-      ).toBe(
-         "pg could not describe q: Conversion Error: Could not convert string '…' to INT32",
-      );
-      expect(
-         genericDatabaseMessage(
-            'duck could not describe q: Binder Error: Referenced column "nme" not found. Did you mean "name"?',
-         ),
-      ).toBe(
-         'duck could not describe q: Binder Error: Referenced column "nme" not found.',
-      );
-      const d = relayedForProxy({
+   it("relays a database's error as a fixed message for its class, never the driver's text", () => {
+      const unreachable = (message: string) => ({
+         code: "extract-origin-unreachable" as const,
+         severity: "error" as const,
+         location: {},
+         message,
+         why: "w",
+         fix: [],
+      });
+      const d = relayedForProxy("pg", {
          columns: [],
          notices: [],
          findings: [
-            {
-               code: "extract-origin-unreachable",
-               severity: "error",
-               location: {},
-               message: "pg could not describe q: invalid input 'top secret'",
-               why: "w",
-               fix: [],
-            },
+            unreachable(
+               'pg could not describe q: Binder Error: column "nme" not found. Did you mean "name"? \'s3cr3t\'',
+            ),
+            unreachable(
+               "pg could not describe q: the describe did not answer within the describe's 500 ms timeout",
+            ),
          ],
       });
-      expect(d.findings[0].message).toBe(
-         "pg could not describe q: invalid input '…'",
-      );
+      expect(d.findings.map((f) => f.message)).toEqual([
+         ORIGIN_REFUSED_MESSAGE,
+         ORIGIN_TIMEOUT_MESSAGE,
+      ]);
    });
 });

@@ -286,6 +286,43 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
       });
    });
 
+   it("never reads a projection's table the dry run does not list", async () => {
+      let read = false;
+      const connection = standIn({
+         fields: [STRING],
+         referenced: [{ table: "t", type: "TABLE", collated: true }],
+      });
+      const bq = (connection as unknown as { bigQuery: { dataset: unknown } })
+         .bigQuery;
+      bq.dataset = () => ({
+         table: (name: string) => ({
+            async getMetadata() {
+               if (name === "secret") read = true;
+               throw new Error("Not found");
+            },
+         }),
+      });
+      const d = await describeExtractColumns(
+         connection,
+         {
+            sql: "SELECT s FROM d.t",
+            columns: [
+               {
+                  name: "s",
+                  projection: {
+                     kind: "table",
+                     tablePath: "p.d.secret",
+                     column: "s",
+                  },
+               },
+            ],
+         },
+         { target: { queryName: "q" } },
+      );
+      expect(read).toBe(false);
+      expect(d.columns[0].strings[0].comparison.kind).toBe("unknown");
+   });
+
    it("refuses SQL the dry run reads as anything but one SELECT", async () => {
       for (const statementType of ["SCRIPT", "DELETE", "CREATE_TABLE"]) {
          const { d } = await kindOf({ fields: [STRING], statementType });

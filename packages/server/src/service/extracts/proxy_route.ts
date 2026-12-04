@@ -13,36 +13,56 @@
  *   describe. The route never needs a file, so it describes no DuckDB, DuckLake
  *   or MotherDuck connection ({@link refusedDuckdbOrigin}).
  * - **Only the tables the SQL reads are read in the catalog.** A projection
- *   or an operand the caller names is kept only when the SQL reads its table
- *   ({@link shapesReadBy}).
- * - **A database's error is relayed generically.** An unreachable origin's
- *   message keeps its first line, with every quoted literal and any "Did you
- *   mean" suggestion taken out ({@link relayedForProxy}), so a value the
- *   database folded into its error, or a name it suggests, is not relayed.
+ *   or an operand the caller names is kept only when the parse of the SQL
+ *   reads its table ({@link shapesReadBy}): on Postgres, DuckDB's parse
+ *   (Postgres's grammar); on BigQuery, the dry run's own referenced tables,
+ *   which the BigQuery describe checks each projection's table against.
+ * - **A database's error is relayed as a fixed message.** An unreachable
+ *   origin's finding says only that the origin refused the SQL or could not
+ *   be reached, or did not answer in time ({@link relayedForProxy}); the
+ *   driver's text is logged here, never relayed.
  */
 
+import { logger } from "../../logger";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
-import { duckdbFileReadIn } from "./duckdb_describe";
+import { duckdbFileReadIn, tableParts, tablesReadIn } from "./duckdb_describe";
 import type { ExtractDescription } from "./extract_types";
 
-/** Whether `sql` names `tablePath` as a table, as Malloy's SQL writes one. */
-export function readsTable(sql: string, tablePath: string): boolean {
-   const escaped = tablePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`(^|[\\s(,\`"])${escaped}($|[\\s),\`"])`).test(sql);
+/**
+ * Whether a table reference may be read, for SQL on a `dialect` origin: on
+ * Postgres when the parse of the SQL reads that table, by its parts as
+ * written; on BigQuery always (its describe reads a projection's table only
+ * when the dry run lists it); on any other dialect, never. A SQL that does
+ * not parse reads none.
+ */
+async function tableReadTest(
+   sql: string,
+   dialect: string,
+): Promise<(tablePath: string) => boolean> {
+   if (dialect === "standardsql") return () => true;
+   if (dialect !== "postgres") return () => false;
+   let read: string[][];
+   try {
+      read = await tablesReadIn(sql);
+   } catch {
+      return () => false;
+   }
+   const keys = new Set(read.map((parts) => JSON.stringify(parts)));
+   return (tablePath) => keys.has(JSON.stringify(tableParts(tablePath)));
 }
 
-/** `columns` with every table reference the SQL does not read dropped. */
-export function shapesReadBy(
+/** `columns` with every table reference the SQL's parse does not read dropped. */
+export async function shapesReadBy(
    sql: string,
+   dialect: string,
    columns: readonly ExtractDescribeColumn[],
-): ExtractDescribeColumn[] {
+): Promise<ExtractDescribeColumn[]> {
+   const reads = await tableReadTest(sql, dialect);
    const read = (ref: ExtractColumnRef | undefined) =>
-      ref !== undefined &&
-      ref.kind === "table" &&
-      readsTable(sql, ref.tablePath);
+      ref !== undefined && ref.kind === "table" && reads(ref.tablePath);
    return columns.map((c) => {
       const projection = read(c.projection) ? c.projection : undefined;
       const operand = read(c.aggregate?.operand)
@@ -64,12 +84,21 @@ export function shapesReadBy(
    });
 }
 
+/** How the route's refusal names a DuckDB-family connection type. */
+const DUCKDB_FAMILY: Readonly<Record<string, string>> = {
+   duckdb: "DuckDB",
+   ducklake: "DuckLake",
+   motherduck: "MotherDuck",
+};
+
 /**
- * Why the route refuses an origin on a DuckDB-family connection, naming the
- * first file its SQL reads when the parse finds one.
+ * Why the route refuses an origin on a DuckDB-family connection of
+ * `connectionType`, naming the first file its SQL reads when the parse finds
+ * one.
  */
 export async function refusedDuckdbOrigin(
    connectionName: string,
+   connectionType: string | undefined,
    sql: string,
 ): Promise<string> {
    let file: string | undefined;
@@ -80,26 +109,40 @@ export async function refusedDuckdbOrigin(
    }
    return file !== undefined
       ? `${file} reads a file: an extract's origin is never a file read through a publisher proxy`
-      : `'${connectionName}' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`;
+      : `'${connectionName}' is a ${DUCKDB_FAMILY[connectionType ?? ""] ?? "DuckDB"} connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`;
 }
 
-/** A database's error, as the route relays it: its first line, values and suggestions out. */
-export function genericDatabaseMessage(message: string): string {
-   const [first] = message.split("\n");
-   return first
-      .replace(/\s*Did you mean[^]*$/i, "")
-      .replace(/'(?:[^']|'')*'/g, "'…'")
-      .trim();
-}
+/** The fixed message an unreachable origin's finding is relayed with. */
+export const ORIGIN_REFUSED_MESSAGE =
+   "the origin refused the extract query's describe or could not be reached; the remote's log has the detail";
+/** The fixed message a describe that ran out of time is relayed with. */
+export const ORIGIN_TIMEOUT_MESSAGE =
+   "the origin did not answer within the describe's timeout";
 
-/** `d` with each unreachable origin's message relayed generically. */
-export function relayedForProxy(d: ExtractDescription): ExtractDescription {
+/**
+ * `d` with each unreachable origin's message replaced by a fixed one for its
+ * class, the database's own text logged here.
+ */
+export function relayedForProxy(
+   connectionName: string,
+   d: ExtractDescription,
+): ExtractDescription {
    return {
       ...d,
-      findings: d.findings.map((f) =>
-         f.code === "extract-origin-unreachable"
-            ? { ...f, message: genericDatabaseMessage(f.message) }
-            : f,
-      ),
+      findings: d.findings.map((f) => {
+         if (f.code !== "extract-origin-unreachable") return f;
+         logger.warn("extract describe for a publisher proxy failed", {
+            connection: connectionName,
+            error: f.message,
+         });
+         return {
+            ...f,
+            message: /did not answer within the describe's \d+ ms timeout/.test(
+               f.message,
+            )
+               ? ORIGIN_TIMEOUT_MESSAGE
+               : ORIGIN_REFUSED_MESSAGE,
+         };
+      }),
    };
 }

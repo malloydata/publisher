@@ -38,8 +38,12 @@ function controllerOver(type: string): {
 }
 
 describe("the extract describe route", () => {
-   for (const type of ["duckdb", "ducklake", "motherduck"]) {
-      it(`refuses a ${type} connection with EXTRACT_DESCRIBE_ORIGIN_REFUSED, before anything binds`, async () => {
+   for (const [type, label] of [
+      ["duckdb", "DuckDB"],
+      ["ducklake", "DuckLake"],
+      ["motherduck", "MotherDuck"],
+   ]) {
+      it(`refuses a ${type} connection with EXTRACT_DESCRIBE_ORIGIN_REFUSED, naming its type, before anything binds`, async () => {
          const { controller, runSQL } = controllerOver(type);
          let thrown: unknown;
          try {
@@ -51,6 +55,9 @@ describe("the extract describe route", () => {
             thrown = err;
          }
          expect(thrown).toBeInstanceOf(ExtractDescribeOriginRefusedError);
+         expect((thrown as Error).message).toContain(
+            `'c' is a ${label} connection`,
+         );
          const http = internalErrorToHttpError(thrown as Error, { log: false });
          expect(JSON.stringify(http)).toContain(
             '"reason":"EXTRACT_DESCRIBE_ORIGIN_REFUSED"',
