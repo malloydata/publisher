@@ -24,7 +24,7 @@
       {
         "name": "rec",
         "originType": "STRUCT<a INT64, Label STRING>",
-        "duckdbType": "STRUCT(a BIGINT, \"Label\" VARCHAR)",
+        "duckdbType": "STRUCT(\"a\" BIGINT, \"Label\" VARCHAR)",
         "strings": [
           {
             "path": "rec.Label",
@@ -431,7 +431,7 @@
       {
         "name": "rec",
         "originType": "STRUCT<a INT64, Label STRING>",
-        "duckdbType": "STRUCT(a BIGINT, \"Label\" VARCHAR)",
+        "duckdbType": "STRUCT(\"a\" BIGINT, \"Label\" VARCHAR)",
         "strings": [
           {
             "path": "rec.Label",
@@ -811,7 +811,7 @@
       {
         "name": "items",
         "originType": "ARRAY<STRUCT<order STRING, Qty INT64>>",
-        "duckdbType": "STRUCT(order VARCHAR, \"Qty\" BIGINT)[]",
+        "duckdbType": "STRUCT(\"order\" VARCHAR, \"Qty\" BIGINT)[]",
         "strings": [
           {
             "path": "items[].order",

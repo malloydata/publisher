@@ -18,6 +18,7 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
+import { quoteIdentifier } from "../quoting";
 import {
    castAndCompareFix,
    castFix,
@@ -155,13 +156,6 @@ export interface OriginColumn {
    readonly code?: string;
 }
 
-/** A DuckDB identifier, quoted unless it is a plain lower-case name. */
-function duckdbName(name: string): string {
-   return /^[a-z_][a-z0-9_]*$/.test(name)
-      ? name
-      : `"${name.replace(/"/g, '""')}"`;
-}
-
 /** The DuckDB type of `t`, or undefined when any part of it is unmapped. */
 export function duckdbTypeOf(t: OriginType): string | undefined {
    switch (t.kind) {
@@ -176,7 +170,8 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
          for (const f of t.fields) {
             const m = duckdbTypeOf(f.type);
             if (m === undefined) return undefined;
-            members.push(`${duckdbName(f.name)} ${m}`);
+            // Always quoted: a bare `order` or `select` does not parse.
+            members.push(`${quoteIdentifier(f.name, "duckdb")} ${m}`);
          }
          return `STRUCT(${members.join(", ")})`;
       }

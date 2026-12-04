@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { DuckDBInstance } from "@duckdb/node-api";
 import { describe, expect, it } from "bun:test";
 import {
    type OriginColumn,
@@ -34,7 +35,7 @@ const text = (
 });
 
 describe("duckdbTypeOf", () => {
-   it("writes lists and structs as DuckDB does, quoting a member name only when it must", () => {
+   it("writes lists and structs as DuckDB does, quoting every member name", () => {
       expect(
          duckdbTypeOf({
             kind: "list",
@@ -51,7 +52,45 @@ describe("duckdbTypeOf", () => {
                ],
             },
          }),
-      ).toBe('STRUCT(zip VARCHAR, "Line One" BIGINT)[]');
+      ).toBe('STRUCT("zip" VARCHAR, "Line One" BIGINT)[]');
+   });
+
+   it("writes a struct whose members are reserved words or mixed case as DDL DuckDB reads back", async () => {
+      const type = duckdbTypeOf({
+         kind: "struct",
+         origin: "rec",
+         fields: [
+            {
+               name: "order",
+               type: { kind: "scalar", origin: "int8", duckdb: "BIGINT" },
+            },
+            { name: "select", type: text("bytewise") },
+            {
+               name: "Mixed",
+               type: { kind: "scalar", origin: "bool", duckdb: "BOOLEAN" },
+            },
+         ],
+      });
+      expect(type).toBe(
+         'STRUCT("order" BIGINT, "select" VARCHAR, "Mixed" BOOLEAN)',
+      );
+      const instance = await DuckDBInstance.create(":memory:");
+      const c = await instance.connect();
+      try {
+         await c.run(`CREATE TABLE t (r ${type})`);
+         await c.run(
+            `INSERT INTO t VALUES ({'order': 1, 'select': 'a', 'Mixed': true})`,
+         );
+         const row = await c.runAndReadAll(
+            "SELECT to_json(r)::VARCHAR AS j FROM t",
+         );
+         expect(row.getRowObjectsJson()[0].j).toBe(
+            '{"order":1,"select":"a","Mixed":true}',
+         );
+      } finally {
+         c.closeSync();
+         instance.closeSync();
+      }
    });
 
    it("has no type when any member is unmapped", () => {

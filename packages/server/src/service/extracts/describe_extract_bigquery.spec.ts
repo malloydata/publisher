@@ -125,7 +125,7 @@ describe.skipIf(!PROJECT)(
             ci: undefined,
             st: undefined,
             arr: "VARCHAR[]",
-            arr_st: "STRUCT(w VARCHAR)[]",
+            arr_st: 'STRUCT("w" VARCHAR)[]',
             dt: "TIMESTAMP",
          });
          const at = (column: string) =>
@@ -166,7 +166,9 @@ describe.skipIf(!PROJECT)(
          expect(d.findings.map((f) => f.code).sort()).toEqual([
             "extract-type-unmapped",
          ]);
-         expect(typesOf(d).st).toBe("STRUCT(w VARCHAR, c BIGINT, cc VARCHAR)");
+         expect(typesOf(d).st).toBe(
+            'STRUCT("w" VARCHAR, "c" BIGINT, "cc" VARCHAR)',
+         );
       });
    },
 );
