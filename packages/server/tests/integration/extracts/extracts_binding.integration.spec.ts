@@ -1688,6 +1688,39 @@ source: live_orders is pg.table('public.orders') extend {
          });
       });
 
+      it("refuses without includeSql what the query route refuses, in the query route's words", async () => {
+         for (const source of [
+            "query: aq_named is abase -> a_acct\nrun: aq_named",
+            "run: abase -> a_acct + { group_by: name }",
+            "query: other_q is abase -> { group_by: name }\n  run: abase -> a_acct + { group_by: name }",
+            "source: x is abase extend {}\nrun: x -> a_acct",
+            "run: abase -> { nest: a_acct }",
+         ]) {
+            const served = await run("astral", "astral.malloy", source);
+            const checked = await compile("astral", "astral.malloy", {
+               source,
+               scope: "append",
+               includeSql: false,
+            });
+            expect([source, served.status, served.body.reason]).toEqual([
+               source,
+               400,
+               "EXTRACT_REFINEMENT_REFUSED",
+            ]);
+            expect([
+               source,
+               checked.status,
+               checked.body.reason,
+               checked.body.message,
+            ]).toEqual([
+               source,
+               served.status,
+               served.body.reason,
+               served.body.message,
+            ]);
+         }
+      });
+
       it("indexes no generated name, and slices a view's code from the text the IR was built from", async () => {
          const entities = await fetch(
             `${server!.baseUrl}/api/v0/environments/${ENV}/packages/astral/entities?includeHiddenFilesAndSources=true`,

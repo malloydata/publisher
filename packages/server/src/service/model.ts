@@ -3759,9 +3759,10 @@ export class Model {
    /**
     * `request` re-rooted when it calls one of the package's view targets
     * declared on the source this model compiles under that name, else
-    * undefined.
+    * undefined; throws the query route's refusal. compile_model at scope
+    * "append" asks it too, so it refuses in the same words.
     */
-   private rerootExtractViewCall(
+   public rerootExtractViewCall(
       request: QueryRequest,
    ): ReturnType<typeof rerootViewCall> {
       const targets =
