@@ -102,8 +102,8 @@ export type StorageReadField = "bytesFetched" | "cacheBytesMissed" | "coldRead";
  * (the instance's log is off: turning it on failed, or the instance was
  * locked before it could be), or `no_session_hold` (the statement gate
  * recorded no session, so there is no span to read), or `log_emptied` (the
- * log was emptied while the query held a session, under the row cap, so
- * some of its rows may be gone).
+ * log was emptied while the query held a session, past the row cap or after
+ * another read failed to read it, so some of its rows may be gone).
  */
 export type StorageReadUnavailable =
    | "log_read_failed"
@@ -254,6 +254,12 @@ interface Measured {
    failed: boolean;
    /** A truncation ran while one of the holds was held. */
    emptied: boolean;
+   /**
+    * Holds that ended before their instance's log was on: the run's own
+    * lookup may open the instance and turn its log on, in a hold of its own.
+    * They wrote no rows to read.
+    */
+   unlogged: Set<SessionHold>;
 }
 
 /** A read in flight on a destination. */
@@ -304,13 +310,17 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
       read: new Set(),
       failed: false,
       emptied: false,
+      unlogged: new Set(),
    };
    const reads: Promise<void>[] = [];
    const readHold = async (
       hold: SessionHold,
       inHold: <T>(fn: () => Promise<T>) => Promise<T>,
    ): Promise<void> => {
-      if (!isStorageReadLogged(hold.connection)) return;
+      if (!isStorageReadLogged(hold.connection)) {
+         measured.unlogged.add(hold);
+         return;
+      }
       const session = hold.connection as RunsDuckDBQuery;
       const instance = duckDBInstanceOf(session);
       let logRows = 0;
@@ -505,7 +515,9 @@ function outcomeOf(
 ): StorageReadOutcome {
    const held = timing.holds ?? [];
    if (held.length === 0) return { storageReadUnavailable: "no_session_hold" };
-   const logged = held.filter((h) => isStorageReadLogged(h.connection));
+   const logged = held.filter(
+      (h) => !measured.unlogged.has(h) && isStorageReadLogged(h.connection),
+   );
    if (logged.length === 0) return { storageReadUnavailable: "not_logged" };
    if (measured.failed || logged.some((h) => !measured.read.has(h))) {
       return { storageReadUnavailable: "log_read_failed" };

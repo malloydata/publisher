@@ -461,6 +461,33 @@ describe("a storage read's numbers", () => {
       expect(outcome).toEqual({ storageReadUnavailable: "log_emptied" });
    });
 
+   it("are read for a run whose own statements turn the log on", async () => {
+      // The run's lookup may open the destination's instance, and so turn
+      // its log on, inside the run's timing. That hold ends before the log
+      // is on and wrote nothing to read: it must not count as a failed read.
+      const session = ownDuckDB("lake-opening", randomUUID());
+      await session.runSQL("INSTALL httpfs");
+      await session.runSQL("LOAD httpfs");
+      const ticket = await beginStorageRead();
+      try {
+         const { timing, result } = withStatementTiming(async () => {
+            ticket.watch();
+            expect(await enableStorageReadLogging(session, "lake")).toBe(true);
+            return session.runSQL(
+               `SELECT sum(i) FROM '${url("b.parquet")}?q=${randomUUID()}'`,
+            );
+         });
+         await result;
+         await ticket.settled();
+         expect(timing.holds?.length).toBe(2);
+         expect(ticket.outcome(timing)).toMatchObject({
+            storageRead: { rowGroupsRead: 20, filesRead: 1 },
+         });
+      } finally {
+         ticket.end();
+      }
+   });
+
    it("are whole for a read that begins while the log is being emptied", async () => {
       const { sessions } = await destination(2);
       // A lone read empties the log inside its hold, as it ends. Catch that
