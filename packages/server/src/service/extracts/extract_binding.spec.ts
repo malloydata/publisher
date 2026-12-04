@@ -1646,11 +1646,18 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
                   path.join(dir, "data/evil.csv"),
                ),
          ],
-         [
-            "fifo",
-            (dir: string) =>
-               execFileSync("mkfifo", [path.join(dir, "data/pipe.csv")]),
-         ],
+         // Windows has no named pipe in the file system to plant.
+         ...(process.platform === "win32"
+            ? []
+            : [
+                 [
+                    "fifo",
+                    (dir: string) =>
+                       execFileSync("mkfifo", [
+                          path.join(dir, "data/pipe.csv"),
+                       ]),
+                 ] as const,
+              ]),
       ] as const) {
          const dir = writePackage(`planted_${name}`, {
             "q.malloy": `#(extract) into="credible.q"
