@@ -1017,6 +1017,37 @@ function referencesOf(
 export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
+/**
+ * Whether `def` stores a table: a `#(materialize)` or `#(rollup)` source, or
+ * one a `#@ persist` or `#@ preaggregate` line annotates.
+ */
+function storesATable(file: ParsedFile, def: Definition): boolean {
+   const note = (n: { text: string; line: number }) => ({
+      text: n.text,
+      at: {
+         url: file.url,
+         range: {
+            start: { line: n.line, character: 0 },
+            end: { line: n.line, character: 0 },
+         },
+      },
+   });
+   const annotations = new Annotations({
+      blockNotes: def.blockNotes.map(note),
+      notes: def.notes.map(note),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+   if (
+      ["materialize", "rollup"].some(
+         (route) => annotations.forRoute(route).length > 0,
+      )
+   ) {
+      return true;
+   }
+   return [...def.blockNotes, ...def.notes].some((n) =>
+      /^#@\s*(persist|preaggregate)\b/.test(n.text),
+   );
+}
+
 /** `source` as a caller-dependent read names it: gated by a `kind` gate. */
 function gatedWhat(source: string, kind: string): string {
    return `${source}, which is protected by an #(${kind}) gate (its own, a joined source's, or inherited from a source it derives from)`;
@@ -1621,6 +1652,68 @@ function declarationsOf(
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
+   }
+
+   // A stored table over an extract's reader (a #(materialize), a rollup, a
+   // #@ persist or #@ preaggregate source that builds on, derives from or
+   // joins a definition reading an extract's target): an extract's refresh
+   // would not rebuild it, so it fails the load (extract-reader-stored),
+   // decided from the text, before anything reads a catalog.
+   const targetOfDef = new Map<string, ExtractDeclaration>();
+   for (const d of declarations) {
+      if (d.targetKind === "view") continue;
+      targetOfDef.set(`${d.modelPath}\u0000${d.queryName}`, d);
+   }
+   const tableTarget = (r: SourceRead) => {
+      if (r.method !== "table" || !bound.has(r.connection)) return undefined;
+      const named = (r.path ?? "").toLowerCase();
+      return declarations.find(
+         (u) =>
+            u.connection === r.connection &&
+            (named === u.target.toLowerCase() ||
+               named === `main.${u.target.toLowerCase()}`),
+      );
+   };
+   /** The definition `def` reads that reads an extract's target, and the target. */
+   const readerOf = (
+      def: Definition,
+      file: FileStatements,
+      seen: Set<Definition>,
+   ): { reader: string; target: ExtractDeclaration } | undefined => {
+      const refs = referencesOf(file.file, def.node);
+      for (const r of refs.reads) {
+         const target = tableTarget(r);
+         if (target) return { reader: def.name, target };
+      }
+      const visible = scopeOf(file, byUrl);
+      for (const name of refs.names) {
+         const found = visible.get(name);
+         if (!found || found.def === def || seen.has(found.def)) continue;
+         seen.add(found.def);
+         const target = targetOfDef.get(
+            `${found.file.file.modelPath}\u0000${found.def.name}`,
+         );
+         if (target) return { reader: found.def.name, target };
+         const deeper = readerOf(found.def, found.file, seen);
+         if (deeper) return { reader: found.def.name, target: deeper.target };
+      }
+      return undefined;
+   };
+   for (const file of files) {
+      for (const def of file.definitions) {
+         if (def.kind === "view" || !storesATable(file.file, def)) continue;
+         if (targetOfDef.has(`${file.file.modelPath}\u0000${def.name}`)) {
+            continue;
+         }
+         const read = readerOf(def, file, new Set([def]));
+         if (!read) continue;
+         findings.push({
+            code: "extract-reader-stored",
+            modelPath: file.file.modelPath,
+            line: (def.node.start?.line ?? 1) - 1,
+            message: `${def.name} stores a table over ${read.reader}, which reads the extract into ${read.target.connection}.${read.target.target}: an extract's refresh would not rebuild it. Read ${read.reader} live, or store over the extract query's own source`,
+         });
+      }
    }
 
    // A chained extract copies its upstream's copy for no caller, so the

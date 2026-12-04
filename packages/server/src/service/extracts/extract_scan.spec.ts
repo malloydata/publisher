@@ -754,6 +754,41 @@ query: down_open is credible.table('open') -> { select: id }
       });
    });
 
+   it("fails a stored table over an extract's reader, by its model names, and nothing else stored", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "a.malloy": `#(extract) into="credible.st_q"
+query: st_q is pg.table('public.orders') -> { select: id, account_id, name }
+source: st_reader is st_q extend { measure: n is count() }
+`,
+            "b.malloy": `##! experimental.persistence
+import "a.malloy"
+#(materialize) storage="credible"
+source: over is st_reader extend { primary_key: id }
+#(materialize) storage="credible"
+source: by_table is credible.table('st_q') extend { primary_key: id }
+#(materialize) storage="credible"
+source: joins is credible.table('customers') extend {
+  primary_key: id
+  join_many: o is st_reader on id = o.account_id
+}
+#(materialize) storage="credible"
+source: plain is credible.table('customers') extend { primary_key: id }
+source: not_stored is st_reader extend { measure: m is count() }
+`,
+         }),
+      });
+      const message = (name: string, reader: string) =>
+         `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`;
+      expect(
+         scan.findings.map((f) => [f.code, f.modelPath, f.message]),
+      ).toEqual([
+         ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
+         ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],
+         ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
+      ]);
+   });
+
    it("decides a gate as Malloy routes it: every spelling Publisher enforces, on the source or the model", async () => {
       for (const route of ["authorize", "access_filter"]) {
          for (const spelling of [

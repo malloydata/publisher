@@ -1528,25 +1528,12 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             ]);
          });
 
-         // A stored source over a reader is phase 4's (extract-reader-stored):
-         // today the plan builds no table for it, and its queries answer
-         // from the copy through the bound model, never the origin.
-         it("builds no table for a stored source over an extract's reader, and answers it from the copy", async () => {
-            const call = "run: st_over -> { group_by: name; order_by: name }";
-            const before = await materialize("stored_over");
-            expect([before.status, before.error, before.built]).toEqual([
-               "MANIFEST_FILE_READY",
-               undefined,
-               0,
-            ]);
-            await allNotBuilt("stored_over", "b.malloy", [call]);
-            const table = generationTable("stored_over", "credible.st_q", 1);
-            await asBuild(table, ORDERS_SQL(table));
-            await bindGeneration("stored_over", "credible.st_q", 1);
-            expect(await answered("stored_over", "b.malloy", call)).toEqual([
-               { name: "COPY" },
-               { name: "COPY2" },
-            ]);
+         it("fails the load of a stored source over an extract's reader (extract-reader-stored), before any build", async () => {
+            const errors = JSON.stringify(await loadErrorsOf("stored_over"));
+            expect(errors).toContain("extract-reader-stored");
+            expect(errors).toContain(
+               "st_over stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source",
+            );
          });
 
          /** `call` on gated.malloy with `givens`. */
