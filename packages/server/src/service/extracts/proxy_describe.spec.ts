@@ -21,6 +21,7 @@ import * as path from "path";
 import { logger } from "../../logger";
 import { recordConnectionType } from "../connection_type";
 import {
+   describerCastTypes,
    describeExtractColumns,
    type ExtractQuery,
    extractQueryOf,
@@ -32,6 +33,13 @@ import {
    PROXY_FAILURE,
    relayedDescription,
 } from "./proxy_describe";
+
+/** {@link matchingRequest} with the cast types this server's describers write. */
+const matching = (
+   d: Parameters<typeof matchingRequest>[0],
+   r: Parameters<typeof matchingRequest>[1],
+   castTypes = describerCastTypes(),
+) => matchingRequest(d, r, castTypes);
 
 type Mode =
    | "describe"
@@ -622,14 +630,14 @@ describe("describeExtractColumns through a publisher proxy", () => {
          ],
       });
       expect(() =>
-         matchingRequest(under("extract-collation-unacknowledged"), request),
+         matching(under("extract-collation-unacknowledged"), request),
       ).not.toThrow();
       for (const code of [
          "extract-watermark-unsupported",
          "extract-numeric-unconstrained",
          "extract-type-unmapped",
       ]) {
-         expect(() => matchingRequest(under(code), request), code).toThrow(
+         expect(() => matching(under(code), request), code).toThrow(
             /compare="exact" is not one/,
          );
       }
@@ -642,7 +650,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
          expression: 'm::"VARCHAR"',
       };
       expect(() =>
-         matchingRequest(
+         matching(
             {
                columns: [],
                notices: [],
@@ -692,11 +700,11 @@ describe("describeExtractColumns through a publisher proxy", () => {
             },
          ],
       });
-      expect(() => matchingRequest(at("a.x", "a"), request)).not.toThrow();
-      expect(() => matchingRequest(at("a", "b"), request)).toThrow(
+      expect(() => matching(at("a.x", "a"), request)).not.toThrow();
+      expect(() => matching(at("a", "b"), request)).toThrow(
          /not the root of its finding's column/,
       );
-      expect(() => matchingRequest(at(undefined, "a"), request)).toThrow(
+      expect(() => matching(at(undefined, "a"), request)).toThrow(
          /not the root of its finding's column/,
       );
    });
@@ -737,7 +745,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
       };
       const admits = (column: string, expression: string) => {
          try {
-            matchingRequest(answer(column, expression), request);
+            matching(answer(column, expression), request);
             return true;
          } catch {
             return false;
@@ -754,7 +762,9 @@ describe("describeExtractColumns through a publisher proxy", () => {
       for (const t of ["text", "STRING", "NUMERIC", "VARCHAR"]) {
          expect(admits("m", `m::"${t}"`), t).toBe(true);
       }
-      expect(admits("m", 'm::"DECIMAL(38,2)"')).toBe(true);
+      // No describer writes a DECIMAL cast, so none is relayed.
+      expect(admits("m", 'm::"DECIMAL(38,2)"')).toBe(false);
+      expect(admits("m", 'm::"numeric(38,2)"')).toBe(true);
       expect(admits("m", 'm::"numeric(39,2)"')).toBe(false);
       expect(admits("m", 'm::"numeric(10,11)"')).toBe(false);
       expect(admits("m", 'm::"VARCHAR) AS c, (SELECT 42"')).toBe(false);
@@ -762,7 +772,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
       expect(admits("m", 'm::"INTEGER"')).toBe(false);
       // A path under an asked column is a location; never an edit's column.
       expect(() =>
-         matchingRequest(
+         matching(
             {
                columns: [],
                notices: [],
@@ -777,7 +787,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
          ),
       ).not.toThrow();
       expect(() =>
-         matchingRequest(
+         matching(
             {
                columns: [],
                notices: [],
@@ -818,7 +828,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
       });
       const request = { sql: "SELECT 1", columns: [{ name: "m", code: "m" }] };
       const relay = (f: object, originType = "x") =>
-         matchingRequest(
+         matching(
             relayedDescription({
                columns: [{ name: "m", originType, strings: [] }],
                findings: [f],
@@ -958,20 +968,24 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
    });
    const relayed = (answer: object) => {
       try {
-         return matchingRequest(relayedDescription(answer), request);
+         return matching(relayedDescription(answer), request);
       } catch (err) {
          return (err as Error).message;
       }
    };
 
-   it("relays the -pi refusal, its comparison, a template cast and a NUMBER cast", () => {
-      expect(
-         relayed({
-            columns: [],
-            notices: [],
-            findings: [finding("extract-collation-unsupported", "pi")],
+   it("relays the -pi refusal and its comparison", () => {
+      const refusal = relayed({
+         columns: [],
+         notices: [],
+         findings: [finding("extract-collation-unsupported", "pi")],
+      });
+      expect(typeof refusal === "string" ? refusal : refusal.findings).toEqual([
+         expect.objectContaining({
+            code: "extract-collation-unsupported",
+            fix: [],
          }),
-      ).toBe("a finding with an unknown code");
+      ]);
       const pi = relayed({
          columns: [
             {
@@ -991,32 +1005,58 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
       });
       expect(
          typeof pi === "string" ? pi : pi.columns[0].strings[0].comparison,
-      ).toEqual({
-         kind: "unknown",
-         reason: "the remote reports a comparison this server does not know",
+      ).toEqual({ kind: "unsupported", collation: "en-pi" });
+   });
+
+   it("relays a template cast and a NUMBER cast only once a describer declares them", () => {
+      const template = {
+         columns: [{ name: "geo", originType: "GEOGRAPHY", strings: [] }],
+         notices: [],
+         findings: [
+            finding("extract-type-unmapped", "geo", "st_aswkt!string(geo)"),
+         ],
+      };
+      const number = {
+         columns: [{ name: "n", originType: "NUMBER", strings: [] }],
+         notices: [],
+         findings: [
+            finding("extract-numeric-unconstrained", "n", 'n::"NUMBER(38,9)"'),
+         ],
+      };
+      // This server's describers write neither.
+      expect(relayed(template)).toBe(
+         "an edit's expression is not this server's cast of geo",
+      );
+      expect(relayed(number)).toBe(
+         "an edit's expression is not this server's cast of n",
+      );
+      // A Snowflake describer's table declares both.
+      const snowflake = {
+         ...describerCastTypes(),
+         "st_aswkt!string({})": "text" as const,
+         "NUMBER(p,s)": "numeric" as const,
+      };
+      const withSnowflake = (answer: object) =>
+         matchingRequest(relayedDescription(answer), request, snowflake);
+      expect(withSnowflake(template).findings[0].fix[0].edits[0]).toMatchObject(
+         { expression: "st_aswkt!string(geo)" },
+      );
+      expect(withSnowflake(number).findings[0].fix[0]).toMatchObject({
+         requiresConfirmation: true,
+         edits: [{ expression: 'n::"NUMBER(38,9)"' }],
       });
-      expect(
-         relayed({
-            columns: [{ name: "geo", originType: "GEOGRAPHY", strings: [] }],
-            notices: [],
-            findings: [
-               finding("extract-type-unmapped", "geo", "st_aswkt!string(geo)"),
-            ],
-         }),
-      ).toBe("an edit's expression is not this server's cast of geo");
-      expect(
-         relayed({
-            columns: [{ name: "n", originType: "NUMBER", strings: [] }],
-            notices: [],
+      expect(() =>
+         withSnowflake({
+            ...number,
             findings: [
                finding(
                   "extract-numeric-unconstrained",
                   "n",
-                  'n::"NUMBER(38,9)"',
+                  'n::"NUMBER(39,9)"',
                ),
             ],
          }),
-      ).toBe("an edit's expression is not this server's cast of n");
+      ).toThrow("not this server's cast of n");
    });
 });
 

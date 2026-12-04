@@ -12,10 +12,12 @@
  * hand this server a finding, edit or type it would not produce itself:
  *
  * - only the columns this server asked about, and paths under them;
- * - an edit's expression only as this server writes a cast of that column
- *   (its head, then one of the closed set of cast types its own describe
- *   writes), and every relayed fix needs confirmation, whatever the remote
- *   says;
+ * - an edit's expression only as this server writes a cast of that column:
+ *   its head, then a cast type one of this server's describers declares
+ *   (`OriginDescriber.castTypes`), or a describer's template; every relayed
+ *   fix needs confirmation, whatever the remote says;
+ * - a finding of a code this server's describe reports
+ *   ({@link EXTRACT_FINDING_CODES});
  * - every location, edit and notice names the target and file this server
  *   sent;
  * - at most {@link ANSWER_MAX_BYTES} of answer read, and no redirect
@@ -27,13 +29,10 @@
  * On a host the proxy is the remote connection itself, so a local plan
  * that describes through it describes exactly as the host does.
  *
- * TODO(extracts P1): the proxy's dataset identity is still the hash of its
- * `connectionUri` (P1's `extract_connection_identity.ts`). The design (§7,
- * Q-N) wants the remote connection's own identity, as the remote's
- * `connectionIdentityOf` computes it from its full configuration: once P1
- * merges, carry that identity in this route's answer (or a sibling route)
- * and hash it in place of the URI, so a local plan's address equals the
- * host's.
+ * The proxy's dataset identity is the hash of its `connectionUri`
+ * (`extract_connection_identity.ts`), not the remote connection's own
+ * identity, so a local plan's address does not equal the host's: carrying
+ * the remote's identity in this route's answer is owed.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -51,8 +50,16 @@ import {
    parseDuckdbType,
    TO_VARCHAR,
 } from "./duckdb_describe";
-import { castHead, duckdbTypeOf as serializedType } from "./extract_types";
-import { COMPARE_EXACT_NOTE, targetFields } from "./extract_findings";
+import {
+   type CastFamily,
+   castHead,
+   duckdbTypeOf as serializedType,
+} from "./extract_types";
+import {
+   COMPARE_EXACT_NOTE,
+   EXTRACT_FINDING_CODES,
+   targetFields,
+} from "./extract_findings";
 import type {
    ExtractEdit,
    ExtractFinding,
@@ -75,15 +82,10 @@ const ANSWER_MAX_BYTES = 4_000_000;
 const MAX_ITEMS = 10_000;
 const MAX_STRING = 4_000;
 
-const FINDING_CODES = new Set<ExtractFindingCode>([
-   "extract-type-unmapped",
-   "extract-numeric-unconstrained",
-   "extract-collation-unacknowledged",
-   "extract-origin-unreachable",
-   "extract-origin-unsupported",
-   "extract-table-unqualified",
-   "extract-file-outside-package",
-]);
+/** The codes a relayed finding may carry: every describe's, never a build's. */
+const FINDING_CODES = new Set<string>(
+   EXTRACT_FINDING_CODES.filter((c) => c !== "extract-precision-lost"),
+);
 
 class BadAnswer extends Error {}
 
@@ -124,6 +126,11 @@ function comparison(v: unknown): TextComparison {
       case "equality":
       case "unknown":
          return { kind: c.kind, reason: str(c.reason, "a reason") };
+      case "unsupported":
+         return {
+            kind: "unsupported",
+            collation: str(c.collation, "a collation"),
+         };
       default:
          // An open set: a kind this server does not know reads as unknown.
          return {
@@ -296,7 +303,7 @@ function fix(v: unknown): ExtractFix {
 
 function finding(v: unknown): ExtractFinding {
    const f = obj(v, "a finding");
-   if (!FINDING_CODES.has(f.code as ExtractFindingCode)) {
+   if (typeof f.code !== "string" || !FINDING_CODES.has(f.code)) {
       throw new BadAnswer("a finding with an unknown code");
    }
    if (f.severity !== "error") throw new BadAnswer("a finding not an error");
@@ -391,29 +398,48 @@ function isUnder(path: string, name: string): boolean {
    );
 }
 
+/** The cast types this server's describers write, by family (`OriginDescriber.castTypes`). */
+export type CastTypes = Readonly<Record<string, CastFamily>>;
+
 /**
- * The cast types a describe on this server writes, a closed set: `text`,
- * `float8` and `numeric(p,s)` (Postgres), `STRING` and `NUMERIC` (BigQuery),
- * `VARCHAR` (DuckDB), and `DECIMAL(p,s)`, each `p` at most 38 and `s` at
- * most `p`.
+ * Whether cast type `type` is declared key `key`: the same text, or, for a
+ * key ending `(p,s)`, its name with a precision of 1 to 38 and a scale of
+ * at most that precision (`numeric(38,9)` for `numeric(p,s)`).
  */
-export function isServerCastType(type: string): boolean {
-   if (["text", "float8", "STRING", "NUMERIC", "VARCHAR"].includes(type)) {
-      return true;
-   }
-   const m = /^(?:numeric|DECIMAL)\(([1-9]\d?),(0|[1-9]\d?)\)$/.exec(type);
+function castTypeIs(key: string, type: string): boolean {
+   if (!key.endsWith("(p,s)")) return key === type;
+   const name = key.slice(0, -"(p,s)".length);
+   if (!type.startsWith(`${name}(`)) return false;
+   const m = /^\(([1-9]\d?),(0|[1-9]\d?)\)$/.exec(type.slice(name.length));
    return !!m && Number(m[1]) <= 38 && Number(m[2]) <= Number(m[1]);
 }
 
-type CastFamily = "text" | "numeric" | "float";
-
-/** The family of a cast type of {@link isServerCastType}'s set. */
-function castFamily(type: string): CastFamily | undefined {
-   if (!isServerCastType(type)) return undefined;
-   if (type === "text" || type === "STRING" || type === "VARCHAR") {
-      return "text";
+/**
+ * The cast `expression` writes on Malloy `code`, as one of `castTypes`
+ * declares it: a template key (`st_aswkt!string({})`, `{}` the code) whose
+ * text it is, or the code's head ({@link castHead}), `::`, and a quoted
+ * type a key declares. Undefined when it is neither.
+ */
+function castOf(
+   expression: string,
+   code: string,
+   castTypes: CastTypes,
+): { type: string; family: CastFamily } | undefined {
+   const keys = Object.entries(castTypes);
+   for (const [key, family] of keys) {
+      if (key.includes("{}") && expression === key.replace("{}", code)) {
+         return { type: key, family };
+      }
    }
-   return type === "float8" ? "float" : "numeric";
+   const head = `${castHead(code)}::"`;
+   if (!expression.startsWith(head) || !expression.endsWith('"')) {
+      return undefined;
+   }
+   const type = expression.slice(head.length, -1);
+   const declared = keys.find(
+      ([key]) => !key.includes("{}") && castTypeIs(key, type),
+   );
+   return declared ? { type, family: declared[1] } : undefined;
 }
 
 /**
@@ -429,6 +455,9 @@ function castFits(
    originType: string | undefined,
 ): boolean {
    switch (code) {
+      // No declaration acknowledges a punctuation-insensitive leaf: no fix.
+      case "extract-collation-unsupported":
+         return false;
       case "extract-type-unmapped":
          return family !== "float" || /^(real|float4)$/i.test(originType ?? "");
       case "extract-numeric-unconstrained":
@@ -469,8 +498,9 @@ function castNote(
  * location's column and notice's path is one of those or a path under one,
  * every edit names an asked column exactly, and every expression an edit
  * sets is exactly what this server writes to cast that column: its head
- * ({@link castHead} of the code it sent), `::`, and a quoted type of
- * {@link isServerCastType}'s closed set, of a family the finding's code
+ * ({@link castHead} of the code it sent), `::`, and a quoted type one of
+ * `castTypes` declares, or a declared template ({@link castOf}), of a
+ * family the finding's code
  * admits ({@link castFits}). An edit's column is the root of its finding's
  * column; a fix sets at most one query column; a `set_column_compare` comes
  * only under {@link COMPARE_CODES}, and a cast beside it is a text cast.
@@ -482,6 +512,7 @@ function castNote(
 export function matchingRequest(
    d: ExtractDescription,
    request: ExtractDescribeRequest,
+   castTypes: CastTypes,
 ): ExtractDescription {
    const asked = new Map(request.columns.map((c) => [c.name, c]));
    // The asked names by their first segment, so a path is checked only
@@ -548,25 +579,18 @@ export function matchingRequest(
             if (cast !== undefined) {
                throw new BadAnswer("a fix that sets a query column twice");
             }
-            const head = `${castHead(col.code ?? col.name)}::"`;
-            const type = e.expression.startsWith(head)
-               ? e.expression.slice(head.length, -1)
-               : undefined;
-            const family =
-               type !== undefined && e.expression.endsWith('"')
-                  ? castFamily(type)
-                  : undefined;
-            if (family === undefined) {
+            const found = castOf(e.expression, col.code ?? col.name, castTypes);
+            if (found === undefined) {
                throw new BadAnswer(
                   `an edit's expression is not this server's cast of ${clipped(e.column)}`,
                );
             }
-            if (!castFits(f.code, family, originTypes.get(e.column))) {
+            if (!castFits(f.code, found.family, originTypes.get(e.column))) {
                throw new BadAnswer(
-                  `a ${family} cast of ${clipped(e.column)} is not one ${f.code} offers`,
+                  `a ${found.family} cast of ${clipped(e.column)} is not one ${f.code} offers`,
                );
             }
-            cast = { type: type as string, family };
+            cast = found;
          }
          if (compare && cast !== undefined && cast.family !== "text") {
             throw new BadAnswer(
@@ -714,6 +738,7 @@ export async function describeThroughProxy(
    connection: Connection,
    request: ExtractDescribeRequest,
    deadline: DescribeDeadline,
+   castTypes: CastTypes,
 ): Promise<ExtractDescription> {
    const publisher = proxyConfigOf(connection);
    if (!publisher?.connectionUri) {
@@ -779,7 +804,11 @@ export async function describeThroughProxy(
       }
       try {
          return pinnedTo(
-            matchingRequest(relayedDescription(JSON.parse(text)), request),
+            matchingRequest(
+               relayedDescription(JSON.parse(text)),
+               request,
+               castTypes,
+            ),
             request,
          );
       } catch (err) {

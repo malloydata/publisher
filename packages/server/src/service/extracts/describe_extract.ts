@@ -110,6 +110,14 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
    },
 };
 
+/** The type of every cast any describer writes, by family: what a proxy may relay. */
+export function describerCastTypes(): Readonly<Record<string, CastFamily>> {
+   return Object.assign(
+      {},
+      ...Object.values(ORIGIN_DESCRIBERS).map((d) => d.castTypes),
+   );
+}
+
 /** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
 const MOTHERDUCK_UNSUPPORTED =
    "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
@@ -212,6 +220,7 @@ export async function describeExtractColumns(
                timeoutMs: deadline.ms,
             },
             deadline,
+            describerCastTypes(),
          );
       } catch (err) {
          return err instanceof ProxyOriginRefused
