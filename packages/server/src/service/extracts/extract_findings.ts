@@ -102,7 +102,7 @@ export interface ExtractFix {
 }
 
 /** Where a finding is: model names only. */
-export interface ExtractFindingLocation {
+interface ExtractFindingLocation {
    readonly file?: string;
    /** 0-based line of the extract query's declaration, when known (the describe does not know it). */
    readonly line?: number;

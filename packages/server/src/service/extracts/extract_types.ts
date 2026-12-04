@@ -172,6 +172,52 @@ export interface OriginColumn {
    readonly code?: string;
 }
 
+/** Output column `name` of type `type`, with the Malloy text its shape records. */
+export function originColumn(
+   name: string,
+   type: OriginType,
+   shape: { readonly code?: string } | undefined,
+): OriginColumn {
+   return {
+      name,
+      type,
+      ...(shape?.code !== undefined ? { code: shape.code } : {}),
+   };
+}
+
+/** What a cast does to a value: keeps it as text, as a decimal, or as a double. */
+export type CastFamily = "text" | "numeric" | "float";
+
+/** Widest DECIMAL DuckDB holds. */
+export const DUCKDB_MAX_PRECISION = 38;
+
+/** DuckDB's `DECIMAL(p,s)`, or undefined when DuckDB cannot hold it. */
+export function decimalType(p: number, s: number): string | undefined {
+   return Number.isInteger(p) &&
+      Number.isInteger(s) &&
+      p >= 1 &&
+      p <= DUCKDB_MAX_PRECISION &&
+      s >= 0 &&
+      s <= p
+      ? `DECIMAL(${p},${s})`
+      : undefined;
+}
+
+/** The fix that casts a value to the origin's text type `type`. */
+export function textCastFix(type: string, note?: string): OriginCast {
+   return {
+      cast: `::"${type}"`,
+      changesValues: true,
+      note:
+         note ?? "the extract holds the cast's values, not the original type",
+   };
+}
+
+/** The error a describe throws for SQL its origin reads as more, or other, than one SELECT. */
+export function notOneSelect(detail: string): Error {
+   return new Error(`the extract query is not one SELECT: ${detail}`);
+}
+
 /** The DuckDB type of `t`, or undefined when any part of it is unmapped. */
 export function duckdbTypeOf(t: OriginType): string | undefined {
    switch (t.kind) {
