@@ -1,8 +1,8 @@
 diff --git a/dist/module/index.mjs b/dist/module/index.mjs
-index 0c66cc7e8e3dc9eee45dd52b478fab7f9bafb5c6..36c99371a3afe558a2b2735b9cc493b4f5219e0b 100644
+index 49846e3d3c35071795a28faa233155addf2f2697..9005dceecc1c4c72948ff5778f85f56aeb6c9d1f 100644
 --- a/dist/module/index.mjs
 +++ b/dist/module/index.mjs
-@@ -150444,11 +150444,14 @@ const LRt = `/*
+@@ -150517,11 +150517,14 @@ const LRt = `/*
  `;
  var IRt = /* @__PURE__ */ It("<div class=malloy-tooltip>");
  function MRt(e) {
@@ -19,7 +19,7 @@ index 0c66cc7e8e3dc9eee45dd52b478fab7f9bafb5c6..36c99371a3afe558a2b2735b9cc493b4
    let u;
    return Nu(() => {
 diff --git a/dist/module/index.umd.js b/dist/module/index.umd.js
-index 4099336282f8d1c44834fe792de74d3c1a4b042d..598fd3f16ee3c1007b277a62f9fc1f185ebc6724 100644
+index 04f7a51211402bd4492fef077ba3797e38b44376..d7b070b2900dd85d0cef130cc30e2859b9073362 100644
 --- a/dist/module/index.umd.js
 +++ b/dist/module/index.umd.js
 @@ -2334,7 +2334,7 @@ ${n.map(i=>`    ${i}`).join(`,

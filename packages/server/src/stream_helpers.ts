@@ -13,6 +13,7 @@ import type {
    Connection,
    MalloyQueryData,
    QueryRecord,
+   QueryRunStats,
    RunSQLOptions,
    StreamingConnection,
 } from "@malloydata/malloy";
@@ -56,6 +57,10 @@ export class UnreadableRowError extends Error {
  * The row cap uses the `cap + 1` sentinel: the controller has clamped
  * `rowLimit` to `cap + 1`, so receiving that many rows means overflow, the
  * same detection the non-streaming path uses.
+ *
+ * The answer carries the query's `runStats` when the driver reported them,
+ * as `runSQL`'s does, so the bytes a query scanned reach the caller: a
+ * `publisher` proxy's caller reads them from this answer.
  */
 export async function streamSqlWithBudget(
    connection: StreamingConnection,
@@ -78,11 +83,16 @@ export async function streamSqlWithBudget(
          ? AbortSignal.any([externalSignal, capAc.signal])
          : capAc.signal;
 
+   let runStats: QueryRunStats | undefined;
+   const streamOptions: RunSQLOptions = {
+      ...runSQLOptions,
+      abortSignal: composedSignal,
+      onRunStats: (stats) => {
+         runStats = stats;
+      },
+   };
    try {
-      for await (const row of connection.runSQLStream(sql, {
-         ...runSQLOptions,
-         abortSignal: composedSignal,
-      })) {
+      for await (const row of connection.runSQLStream(sql, streamOptions)) {
          // A driver that hands back a row it could not read (Malloy's Postgres
          // driver, for a statement whose rows have no `row` column) yields
          // undefined; it is refused by name rather than failing the byte count.
@@ -121,5 +131,5 @@ export async function streamSqlWithBudget(
    // A quiet end can't be told from an abort cut, so a stream that finished as the timer fired also gets the 504, despite runWithQueryTimeout's "a completed query beats a 504".
    externalSignal?.throwIfAborted();
 
-   return { rows, totalRows: rows.length };
+   return { rows, totalRows: rows.length, ...(runStats ? { runStats } : {}) };
 }
