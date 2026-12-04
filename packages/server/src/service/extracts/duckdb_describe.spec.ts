@@ -21,11 +21,7 @@ import {
    type ExtractDescription,
    extractQueryOf,
 } from "./describe_extract";
-import {
-   columnCollationIn,
-   duckdbFileReadIn,
-   parseDuckdbType,
-} from "./duckdb_describe";
+import { duckdbFileReadIn, parseDuckdbType } from "./duckdb_describe";
 
 describe("parseDuckdbType", () => {
    it("reads nested, parameterized and multi-word types", () => {
@@ -126,14 +122,6 @@ describe("parseDuckdbType", () => {
       expect(settled).toBe(true);
       expect(interrupted).toBe(false);
    });
-
-   it("finds a column's COLLATE in its table's definition", () => {
-      const sql =
-         'CREATE TABLE t(id INTEGER, "Name" VARCHAR COLLATE NOCASE, note VARCHAR, d DECIMAL(3,1));';
-      expect(columnCollationIn(sql, "Name")).toBe("NOCASE");
-      expect(columnCollationIn(sql, "note")).toBeUndefined();
-      expect(columnCollationIn(sql, "d")).toBeUndefined();
-   });
 });
 
 const MODEL = (dir: string) => `
@@ -218,7 +206,7 @@ describe("describeExtractColumns on DuckDB", () => {
             comparison: {
                kind: "equality",
                reason:
-                  "compares under the collation NOCASE, which ignores case",
+                  "compares under the collation nocase, which ignores case",
             },
             acknowledged: true,
          },
@@ -230,7 +218,7 @@ describe("describeExtractColumns on DuckDB", () => {
          ["extract-collation-unacknowledged", "name"],
       ]);
       expect(refused.findings[0].message).toBe(
-         `kept.name compares under the collation NOCASE, which ignores case on duckdb, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
+         `kept.name compares under the collation nocase, which ignores case on duckdb, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
       );
    });
 
@@ -474,27 +462,29 @@ describe("a DuckDB column's collation, read from its table's definition", () => 
          d.columns.map((c) => [c.name, c.strings[0]?.comparison]),
       );
 
-   it("reads a COLLATE inside a DEFAULT", async () => {
+   it("fails closed on a COLLATE inside a DEFAULT, which no column can be given", async () => {
       const d = await describeOn(
          duck,
          "source: t is duckdb.table('main.dflt')\nquery: q is t -> { select: name, note }",
          "q",
       );
-      expect(comparisons(d)).toEqual({
-         name: {
-            kind: "equality",
-            reason: "compares under the collation nocase, which ignores case",
-         },
-         note: { kind: "bytewise" },
-      });
+      const unplaced = {
+         kind: "unknown" as const,
+         reason:
+            "its table's definition holds a COLLATE that cannot be placed on one column",
+      };
+      expect(comparisons(d)).toEqual({ name: unplaced, note: unplaced });
    });
 
-   it("reads a table whose name differs in case from the path", async () => {
+   it("finds a table whose name differs in case from the path, as DuckDB does", async () => {
       const d = await describeOn(
          duck,
          "source: t is duckdb.table('main.mixed')\nquery: q is t -> { select: s }",
          "q",
       );
-      expect(comparisons(d).s?.kind).toBe("unknown");
+      expect(comparisons(d).s).toEqual({
+         kind: "equality",
+         reason: "compares under the collation nocase, which ignores case",
+      });
    });
 });

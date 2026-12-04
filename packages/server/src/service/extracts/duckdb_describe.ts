@@ -27,7 +27,14 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
-import { DUCKDB_COLLATE_DEFINITIONS } from "../materialization/domain/collation";
+import {
+   BINARY_COLLATION,
+   collationOf,
+   DUCKDB_COLLATE_DEFINITIONS,
+   duckdbDefaultCollation,
+   duckdbTableCollations,
+} from "../materialization/domain/collation";
+import { tablePathParts } from "../quoting";
 import { runAsInternalStatement } from "../duckdb_lockdown";
 import { assertSingleSelect, serializeSQL } from "../single_select";
 import {
@@ -237,46 +244,27 @@ export function duckdbOriginType(
    }
 }
 
-/** The collation a `COLLATE` names in column `column`'s definition, from a CREATE TABLE. */
-export function columnCollationIn(
-   createSql: string,
-   column: string,
-): string | undefined {
-   const body = createSql.slice(createSql.indexOf("(") + 1);
-   // Each column definition starts after a top-level comma.
-   let depth = 0;
-   let quote: string | undefined;
-   let piece = "";
-   const pieces: string[] = [];
-   for (const c of body) {
-      if (quote) {
-         if (c === quote) quote = undefined;
-      } else if (c === "'" || c === '"') quote = c;
-      else if (c === "(") depth++;
-      else if (c === ")") {
-         if (depth === 0) {
-            pieces.push(piece);
-            break;
-         }
-         depth--;
-      } else if (c === "," && depth === 0) {
-         pieces.push(piece);
-         piece = "";
-         continue;
-      }
-      piece += c;
+/**
+ * How a column compares, from its collation identity as
+ * `materialization/domain/collation.ts` reads one: `binary` (or a declared
+ * `COLLATE binary`) byte for byte; `duckdb:unplaced`, a `COLLATE` in the
+ * table's definition no column can be given, unknown; any other
+ * `duckdb:<name>` changes equality, as {@link collationReason} says.
+ */
+function comparisonOf(identity: string | null): TextComparison {
+   const name =
+      identity === null ? "unplaced" : identity.replace(/^duckdb:/, "");
+   if (identity === BINARY_COLLATION || name === "binary") {
+      return { kind: "bytewise" };
    }
-   for (const p of pieces) {
-      const m = /^\s*("(?:[^"]|"")*"|[^\s"]+)/.exec(p);
-      if (!m) continue;
-      const name = m[1].startsWith('"')
-         ? m[1].slice(1, -1).replace(/""/g, '"')
-         : m[1];
-      if (name.toLowerCase() !== column.toLowerCase()) continue;
-      const c = /\bCOLLATE\s+("(?:[^"]|"")*"|[A-Za-z0-9_.]+)/i.exec(p);
-      return c ? c[1].replace(/^"|"$/g, "") : undefined;
+   if (name === "unplaced") {
+      return {
+         kind: "unknown",
+         reason:
+            "its table's definition holds a COLLATE that cannot be placed on one column",
+      };
    }
-   return undefined;
+   return { kind: "equality", reason: collationReason(name) };
 }
 
 /**
@@ -284,7 +272,7 @@ export function columnCollationIn(
  * `nocase` ignores case, `noaccent` accents, and any other (an ICU locale,
  * `nfc`) compares under rules the copy's exact comparison does not keep.
  */
-export function collationReason(collation: string): string {
+function collationReason(collation: string): string {
    const parts = collation.toLowerCase().split(".");
    const ignores = [
       ...(parts.includes("nocase") ? ["case"] : []),
@@ -527,7 +515,7 @@ export async function describeDuckdbColumns(
       "the collation read",
       rows(connection, "SELECT current_setting('default_collation') AS c"),
    );
-   const instanceDefault = String(setting?.c ?? "").trim();
+   const instanceDefault = duckdbDefaultCollation(setting?.c);
    const [defs] = await deadline.bound(
       "the collation read",
       rows(connection, DUCKDB_COLLATE_DEFINITIONS),
@@ -537,20 +525,20 @@ export async function describeDuckdbColumns(
       /\bcollate\b/i.test(sql) || Number(defs?.n ?? 1) !== 0;
 
    const tableSql = new Map<string, Promise<string | undefined>>();
+   // A table's definition by its parts, matched case-blind as DuckDB
+   // resolves a name; undefined unless exactly one table answers.
    const definitionOf = (path: string) => {
       let p = tableSql.get(path);
       if (!p) {
-         const parts = tableParts(path);
-         const name = parts[parts.length - 1];
-         const where = [
-            `table_name = ${literal(name)}`,
-            ...(parts.length >= 2
-               ? [`schema_name = ${literal(parts[parts.length - 2])}`]
-               : []),
-            ...(parts.length >= 3
-               ? [`database_name = ${literal(parts[parts.length - 3])}`]
-               : []),
-         ].join(" AND ");
+         const parts = tablePathParts(path, "duckdb", { strict: true });
+         if (parts === undefined) return Promise.resolve(undefined);
+         const where = ["table_name", "schema_name", "database_name"]
+            .slice(0, parts.length)
+            .map(
+               (column, i) =>
+                  `lower(${column}) = lower(${literal(parts[parts.length - 1 - i])})`,
+            )
+            .join(" AND ");
          p = rows(connection, `SELECT sql FROM duckdb_tables() WHERE ${where}`)
             .then((r) =>
                r.length === 1 && typeof r[0].sql === "string"
@@ -562,10 +550,6 @@ export async function describeDuckdbColumns(
       }
       return p;
    };
-   const under = (collation: string): TextComparison =>
-      /^(binary)?$/i.test(collation)
-         ? { kind: "bytewise" }
-         : { kind: "equality", reason: collationReason(collation) };
 
    const out: OriginColumn[] = [];
    for (const row of described) {
@@ -584,10 +568,15 @@ export async function describeDuckdbColumns(
             : undefined;
       if (projection && namesFile(projection.tablePath)) {
          // A file's columns carry no COLLATE: the instance's default applies.
-         comparison = under(instanceDefault);
+         comparison = comparisonOf(instanceDefault);
       } else if (definition !== undefined && projection) {
-         comparison = under(
-            columnCollationIn(definition, projection.column) ?? instanceDefault,
+         // A column with no COLLATE of its own compares under the default.
+         const declared = collationOf(
+            duckdbTableCollations(definition),
+            projection.column,
+         );
+         comparison = comparisonOf(
+            declared === BINARY_COLLATION ? instanceDefault : declared,
          );
       } else if (collateReachable) {
          comparison = {
@@ -596,7 +585,7 @@ export async function describeDuckdbColumns(
                "a COLLATE in the query or in a table it may read could apply, and the column is not a plain projection of a table",
          };
       } else {
-         comparison = under(instanceDefault);
+         comparison = comparisonOf(instanceDefault);
       }
       out.push({
          name,
