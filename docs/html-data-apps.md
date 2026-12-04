@@ -235,7 +235,14 @@ sets `opts.package` to another package gets that package's `latest`, and
 `opts.versionId` pins a single query. A page whose HTML predates the injected
 context (a cached copy, or one served through a proxy that rewrites it away)
 falls back to `?versionId=` in its URL: the runtime reads the package at that
-version once, and pins only if the package has it.
+version once, and pins only if the package has it. A `4xx` answer other than `401`
+is remembered as "no"; a `401`, a `5xx` or no answer is not, so a later call asks
+again, and that call runs unpinned.
+
+A query takes its options when it is called, not when it goes out: a page that
+reuses one `opts` object and changes it while the query waits for the bind sends
+what `opts` held at the call. The held givens are the exception, read once the
+wait is over, since the wait is how the host's givens ride the first query.
 
 **Givens and the page's store.** A page that holds filter state can keep it in
 the runtime: `Publisher.setGivens({ region: "EMEA" })` merges into a store that
@@ -521,7 +528,7 @@ Options:
 
 | Option | Type | Effect |
 |---|---|---|
-| `src` | string (required) | URL of the page to embed |
+| `src` | string or `URL` (required) | URL of the page to embed; a blank one is refused |
 | `getToken` | `() => string \| Promise<string>` | The page's bearer token, sent in the bind reply and again when the page asks. Called each time a token is needed, so it may mint a fresh one. One that has not settled in 10 seconds is dropped: the bind goes without a token and a late result is ignored. Preferred over `token` |
 | `token` | string | **Deprecated, removed at 1.0.0.** Appended to `src` as an `embed_token` query parameter for the embedded page to read |
 | `height` | number or string | Fixed height (`number` is treated as pixels). Omit it to auto-size. |
@@ -738,7 +745,7 @@ call that names anything else throws a `TypeError`:
 | `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. The host's `send` refuses givens that are not JSON with a `TypeError`. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
 | `givens.changed` | page → host | `{ givens }` | The whole store, once the page has set it, when it differs from what the link was last told (the bind's givens are the baseline); never for a store the page has not set |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
-| `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`. The query still rejects as usual |
+| `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`; sent again if the queued one was dropped before a host heard it. The query still rejects as usual |
 | `auth.token.request` | page → host | none | Request, posted only on a bound link: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds |
 | `app.*` | either | yours | Custom types a host and its pages agree on |
 

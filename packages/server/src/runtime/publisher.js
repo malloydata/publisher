@@ -240,6 +240,14 @@
                encodeURIComponent(pageVersion),
          )
             .then(function (res) {
+               // A 4xx other than 401 is an answer (the page's version is not one the package has), remembered as one.
+               if (
+                  res.status >= 400 &&
+                  res.status < 500 &&
+                  res.status !== 401
+               ) {
+                  return null;
+               }
                if (!res.ok) throw new Error("version check " + res.status);
                return res.json();
             })
@@ -248,7 +256,7 @@
                   ? pageVersion
                   : undefined;
             }));
-         // A check that failed is not remembered: this query runs unpinned and the next one asks again.
+         // A check that failed (a 401, a 5xx, no answer) is not remembered: this query runs unpinned and the next one asks again.
          probe.catch(function () {
             if (pagePin === probe) pagePin = null;
          });
@@ -341,9 +349,9 @@
    var outbox = []; // { type, payload } events held, in order, until a link binds
    var proofReleased = false;
    var bound = false; // a link has bound
-   var boundPromise = null; // resolves true at the first bind
+   var boundPromise = null; // resolves true at the first bind, false when BIND_WAIT_MS after runtime start pass without one
    var resolveBound = null;
-   var bindExpiry = null; // resolves false BIND_WAIT_MS after runtime start; null when no host could bind
+   var bindWaits = false; // a host could bind, so queries wait for it
    var bindExpired = false;
    var bindExpiryTimer = null;
    var handlers = new Map();
@@ -530,7 +538,7 @@
    // is off, no host answered in time, the queue is full) or its payload cannot be cloned.
    function sendEvent(type, payload) {
       if (link && link.bound) return portPost(link.port, type, payload);
-      if (link ? link.lost : !bindExpiry || bindExpired) return false;
+      if (link ? link.lost : !bindWaits || bindExpired) return false;
       if (outbox.length >= OUTBOX_LIMIT) return false;
       try {
          // A snapshot, as a post would take; older browsers have no structuredClone, so their bad payloads fail at the post.
@@ -545,6 +553,17 @@
       } catch (_e) {
          return false;
       }
+   }
+   // A queued version.unavailable that is dropped never reached the host, so the next one may go.
+   function dropOutbox() {
+      if (
+         outbox.some(function (e) {
+            return e.type === "version.unavailable";
+         })
+      ) {
+         versionUnavailableSent = false;
+      }
+      outbox.length = 0;
    }
    function flushOutbox() {
       outbox.splice(0).forEach(function (e) {
@@ -799,9 +818,9 @@
    }
    // Resolves true once the host has bound, false BIND_WAIT_MS after runtime start, at once where no host could; a query also releases the held proof.
    function awaitBind() {
-      if (bound || !bindExpiry) return Promise.resolve(bound);
+      if (bound || !bindWaits) return Promise.resolve(bound);
       releaseProof();
-      return Promise.race([boundPromise, bindExpiry]);
+      return boundPromise;
    }
    // Resolves true when a token arrives (as the reply), false on an error reply or TOKEN_WAIT_MS after the request is posted.
    // Concurrent callers share one wait. Only a bound link can be asked.
@@ -899,7 +918,7 @@
       // A host that never answers must not hold the page's events for good.
       proved.timer = setTimeout(function () {
          proved.lost = true;
-         outbox.length = 0;
+         dropOutbox();
          // A token request carried over a replacement has no link left to answer it.
          if (tokenSettle) tokenSettle(false);
          proved.settle(false);
@@ -1009,13 +1028,12 @@
       var parent = parentOrigin();
       // A parent that matches no pattern can never bind, so queries do not wait for it.
       if (parent === null || originAllowed(parent)) {
-         bindExpiry = new Promise(function (resolve) {
-            bindExpiryTimer = setTimeout(function () {
-               bindExpired = true;
-               if (!link) outbox.length = 0;
-               resolve(false);
-            }, BIND_WAIT_MS);
-         });
+         bindWaits = true;
+         bindExpiryTimer = setTimeout(function () {
+            bindExpired = true;
+            if (!link) dropOutbox();
+            resolveBound(false);
+         }, BIND_WAIT_MS);
       }
       if (document.readyState === "loading") {
          document.addEventListener("DOMContentLoaded", releaseProof);
@@ -1063,28 +1081,32 @@
          // encoded-slash handling.
          encodeURIComponent(modelPath) +
          "/query";
-      // The host's token, and its givens when the page takes them by now, ride this query, not a 401 and a retry.
-      await awaitBind();
+      // The options are read now: a caller may reuse and change its opts while the call waits.
       var body = { compactJson: compactJson };
       if (malloyQuery) body.query = malloyQuery;
       if (opts.sourceName) body.sourceName = opts.sourceName;
       if (opts.queryName) body.queryName = opts.queryName;
       if (opts.filterParams) body.filterParams = opts.filterParams;
       if (opts.bypassFilters) body.bypassFilters = true;
+      var ownGivens = opts.givens;
+      var requestedVersion = opts.versionId;
+      var meta = opts.meta;
+      // The host's token, and its givens when the page takes them by now, ride this query, not a 401 and a retry.
+      await awaitBind();
       // The page's own version and held givens apply only to its own package: a
       // query aimed elsewhere gets that package's latest, and only the givens it names.
       var isOwnPackage =
          target.env === ctx.environment && target.pkg === ctx.package;
       var heldGivens = isOwnPackage && Object.keys(givensStore).length > 0;
-      if (opts.givens || heldGivens) {
+      if (ownGivens || heldGivens) {
          body.givens = Object.assign(
             {},
             heldGivens ? givensStore : null,
-            opts.givens,
+            ownGivens,
          );
       }
       var versionId =
-         opts.versionId || (isOwnPackage ? await pinnedVersion() : undefined);
+         requestedVersion || (isOwnPackage ? await pinnedVersion() : undefined);
       if (versionId) body.versionId = versionId;
 
       var started = Date.now();
@@ -1122,13 +1144,12 @@
          }
          throw err;
       }
-      if (opts.meta && typeof opts.meta === "object") {
-         opts.meta.servedFrom =
-            json.servedFrom == null ? null : json.servedFrom;
-         opts.meta.path = json.path == null ? null : json.path;
-         opts.meta.executionTimeMs =
+      if (meta && typeof meta === "object") {
+         meta.servedFrom = json.servedFrom == null ? null : json.servedFrom;
+         meta.path = json.path == null ? null : json.path;
+         meta.executionTimeMs =
             json.executionTimeMs == null ? null : json.executionTimeMs;
-         opts.meta.versionId = body.versionId || null;
+         meta.versionId = body.versionId || null;
       }
       // The server's QueryResult always has `result` as a JSON-encoded string.
       // Parse it before handing it back so callers see real JS values.
@@ -1143,8 +1164,8 @@
             rowCount: rowCountOf(result),
             elapsedMs: Date.now() - started,
          };
-         if (opts.sourceName) ran.sourceName = opts.sourceName;
-         if (opts.queryName) ran.queryName = opts.queryName;
+         if (body.sourceName) ran.sourceName = body.sourceName;
+         if (body.queryName) ran.queryName = body.queryName;
          if (isString(malloyQuery)) {
             ran.query = malloyQuery.slice(0, QUERY_TEXT_LIMIT);
          }
@@ -1173,17 +1194,19 @@
          encodeURIComponent(target.pkg) +
          "/" +
          sub;
+      // Read now, as rawQuery's options are.
+      var requestedVersion = opts.versionId;
+      var limit = opts.limit;
       await awaitBind();
       var versionId =
-         opts.versionId ||
+         requestedVersion ||
          (target.env === ctx.environment && target.pkg === ctx.package
             ? await pinnedVersion()
             : undefined);
       var params = [];
       if (versionId) params.push("versionId=" + encodeURIComponent(versionId));
       // A list (the package's runs) reads its newest `limit` entries.
-      if (opts.limit > 0 && Number.isInteger(opts.limit))
-         params.push("limit=" + opts.limit);
+      if (limit > 0 && Number.isInteger(limit)) params.push("limit=" + limit);
       if (params.length) url += "?" + params.join("&");
       var res = await authedFetch(url);
       if (!res.ok) {
@@ -1335,19 +1358,23 @@
       if (!host) {
          throw new Error("Publisher.embed: selector did not match an element");
       }
-      // A blank src would resolve against the host's own URL, whose origin the embed would then trust.
-      if (!isString(options.src) || options.src.trim() === "") {
+      // A URL object is taken as its href. A blank src would resolve against the host's own URL, whose origin the embed would then trust.
+      var src =
+         options.src && isString(options.src.href)
+            ? options.src.href
+            : options.src;
+      if (!isString(src) || src.trim() === "") {
          throw new Error(
             "Publisher.embed: opts.src is required, and not blank",
          );
       }
       var nonce = randomId();
-      var pageOrigin = new URL(options.src, document.baseURI).origin;
+      var pageOrigin = new URL(src, document.baseURI).origin;
       if (pageOrigin === "null") {
          throw new Error("Publisher.embed: opts.src needs an http(s) origin");
       }
       var iframe = document.createElement("iframe");
-      iframe.src = embedUrl(options.src, options.token, nonce);
+      iframe.src = embedUrl(src, options.token, nonce);
       iframe.style.border = "0";
       iframe.style.width = "100%";
       iframe.style.display = "block";
@@ -1712,7 +1739,8 @@
                      payload,
                      { id: id },
                      function (err) {
-                        takePending(id).reject(err);
+                        var waiting = takePending(id);
+                        if (waiting) waiting.reject(err);
                      },
                   );
                }

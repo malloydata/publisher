@@ -219,6 +219,51 @@ describe("page context", () => {
       expect(JSON.parse(failing.fetched[3].init.body).versionId).toBe("2.0.0");
    });
 
+   it("asks about the ?versionId= once when the answer is a 4xx other than 401, however many calls follow", async () => {
+      const url = `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0`;
+      for (const status of [400, 403, 404, 410]) {
+         const page = bootPlain({
+            url,
+            context: null,
+            fetchReplies: [{ status, body: { message: "no" } }],
+         });
+         await page.Publisher.query("m.malloy", "run: x");
+         await page.Publisher.queryFull("m.malloy", "run: x");
+         await page.Publisher.model("m.malloy");
+         await page.Publisher.packageResource("build-plan");
+         const probes = page.fetched.filter((f) =>
+            f.url.includes("/packages/pkg1?versionId="),
+         );
+         expect([status, probes.length]).toEqual([status, 1]);
+         expect(
+            JSON.parse(page.fetched[1].init.body).versionId,
+         ).toBeUndefined();
+      }
+   });
+
+   it("asks again after a 401 or a 5xx, which a later token or a recovered server can answer", async () => {
+      const url = `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0`;
+      for (const status of [401, 500, 503]) {
+         const page = bootPlain({
+            url,
+            context: null,
+            fetchReplies: [
+               { status, body: { message: "no" } },
+               rowsResult(1),
+               { body: { versionId: "2.0.0" } },
+               rowsResult(1),
+            ],
+         });
+         await page.Publisher.query("m.malloy", "run: x");
+         await page.Publisher.query("m.malloy", "run: x");
+         const probes = page.fetched.filter((f) =>
+            f.url.includes("/packages/pkg1?versionId="),
+         );
+         expect([status, probes.length]).toEqual([status, 2]);
+         expect(JSON.parse(page.fetched[3].init.body).versionId).toBe("2.0.0");
+      }
+   });
+
    it("sends the ?versionId= probe through the 401 path, so a bound page's expired token is renewed for it", async () => {
       const page = boot({
          url: `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0#publisher-nonce=${NONCE}`,
@@ -1452,7 +1497,9 @@ describe("bind", () => {
          await page.bind(h, { token: "tok-1", givens: bad });
          await query;
          expect(page.fetched).toHaveLength(1);
-         expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-1");
+         expect(page.fetched[0].init.headers.Authorization).toBe(
+            "Bearer tok-1",
+         );
          expect(JSON.parse(page.fetched[0].init.body).givens).toBeUndefined();
          expect(plain(page.Publisher.givens)).toEqual({});
          expect(logged).toHaveBeenCalledTimes(1);
@@ -2251,6 +2298,87 @@ describe("query wire format", () => {
    });
 });
 
+describe("request options", () => {
+   const original = () => ({
+      sourceName: "orders",
+      queryName: "by_region",
+      filterParams: { region: "EMEA" },
+      bypassFilters: true,
+      givens: { year: 2024 },
+      versionId: "1.0.1",
+      meta: {} as Json,
+   });
+   const reuse = (opts: Json) => {
+      opts.sourceName = "other";
+      opts.queryName = "other";
+      opts.filterParams = { region: "APAC" };
+      opts.bypassFilters = false;
+      opts.givens = { year: 1999 };
+      opts.versionId = "9.9.9";
+      opts.meta = {};
+   };
+
+   for (const [name, make] of [
+      ["no bus to wait for", () => bootPlain()],
+      ["a bus whose bind has not come", () => boot()],
+   ] as const) {
+      it(`are read when the call is made, not after the wait for the bind: ${name}`, async () => {
+         const page = make();
+         const h = name.startsWith("a bus") ? page.hello() : null;
+         const opts = original();
+         const first = opts.meta;
+         const done = page.Publisher.query("m.malloy", "run: x", opts);
+         reuse(opts);
+         if (h) await page.bind(h);
+         await done;
+         expect(JSON.parse(page.fetched.at(-1)!.init.body)).toEqual({
+            compactJson: true,
+            query: "run: x",
+            sourceName: "orders",
+            queryName: "by_region",
+            filterParams: { region: "EMEA" },
+            bypassFilters: true,
+            givens: { year: 2024 },
+            versionId: "1.0.1",
+         });
+         expect(first.versionId).toBe("1.0.1");
+         expect(opts.meta).toEqual({});
+      });
+   }
+
+   it("are read when a package read is made too: the version and the limit of model() and packageResource()", async () => {
+      const page = boot();
+      const h = page.hello();
+      const opts: Json = { versionId: "1.0.1", limit: 5 };
+      const model = page.Publisher.model("m.malloy", opts);
+      const resource = page.Publisher.packageResource("build-plan", opts);
+      opts.versionId = "9.9.9";
+      opts.limit = 99;
+      await page.bind(h);
+      await Promise.all([model, resource]);
+      expect(
+         page.fetched.map((f) => f.url.replace(/^.*\/packages\/pkg1\//, "")),
+      ).toEqual([
+         "models/m.malloy?versionId=1.0.1&limit=5",
+         "build-plan?versionId=1.0.1&limit=5",
+      ]);
+   });
+});
+
+describe("queries on a page whose host never binds", () => {
+   it("hold nothing per query: they share one wait instead of racing two promises each", async () => {
+      const page = boot();
+      const race = spyOn(page.win.Promise, "race");
+      const queries = Array.from({ length: 20 }, () =>
+         page.Publisher.query("m.malloy", "run: x"),
+      );
+      await page.clock.advance(5000);
+      await Promise.all(queries);
+      expect(page.fetched).toHaveLength(20);
+      expect(race).not.toHaveBeenCalled();
+   });
+});
+
 describe("held givens", () => {
    it("ride only a query on the page's own package, and opts.givens always do", async () => {
       const page = bootPlain();
@@ -2822,6 +2950,24 @@ describe("version.unavailable", () => {
       expect(page.postedOfType("version.unavailable")).toHaveLength(1);
    });
 
+   it("sends the once again when the queued one was dropped with the link's wait, and a later bind brings a query that hits it", async () => {
+      const page = boot();
+      const gone = {
+         status: 404,
+         body: { message: "gone", reason: "VERSION_NOT_FOUND" },
+      };
+      page.replies.push(gone, gone);
+      const h = page.hello();
+      const first = page.Publisher.query("m.malloy", "run: x").catch(() => {});
+      await page.clock.advance(5000);
+      await first; // the event is queued behind the link's bind
+      await page.clock.advance(10000); // the link's 15 s run out: the queue is dropped
+      await page.bind(h, {}); // a late bind still binds
+      expect(page.postedOfType("version.unavailable")).toEqual([]);
+      await page.Publisher.query("m.malloy", "run: x").catch(() => {});
+      expect(page.postedOfType("version.unavailable")).toHaveLength(1);
+   });
+
    it("throws as before, and sends nothing, on a page with no context (bus off)", async () => {
       const page = boot({
          context: null,
@@ -3179,6 +3325,23 @@ describe("Publisher.embed (host side)", () => {
          );
       }
       expect(page.win.document.querySelector("#slot iframe")).toBeNull();
+   });
+
+   it("takes a URL object for src as it did before, and still refuses what is neither a string nor a URL", () => {
+      const page = bootHost();
+      const handle = page.Publisher.embed("#slot", {
+         src: new URL(`${SRC}?x=1#route`),
+         token: "t k",
+      });
+      expect(handle.iframe.src).toMatch(
+         /^https:\/\/app\.example\.com\/environments\/e\/packages\/p\/index\.html\?x=1&embed_token=t%20k#route&publisher-nonce=[0-9a-f]{32}$/,
+      );
+      handle.destroy();
+      for (const src of [null, {}, 5]) {
+         expect(() => page.Publisher.embed("#slot", { src })).toThrow(
+            "opts.src is required, and not blank",
+         );
+      }
    });
 
    describe("shared fixture with the SDK's createDataAppBridge", () => {
