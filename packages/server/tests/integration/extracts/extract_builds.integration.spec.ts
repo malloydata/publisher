@@ -34,6 +34,12 @@ import {
    checkExtractInstructions,
    type PlannedExtract,
 } from "../../../src/service/materialization/domain/extract_generation";
+import {
+   claimHeadSql,
+   EXTRACT_HEADS_TABLE,
+   headsTableSql,
+   seedHeadSql,
+} from "../../../src/service/materialization/domain/extract_snapshots";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
 import {
    buildExtracts,
@@ -294,11 +300,14 @@ describe.skipIf(!url)("extract builds", () => {
    });
 
    describe("DuckLake's commits onto one table, on the pinned engine", () => {
-      it("commits both of two appends from one head, and one of two that also write the table's comment", async () => {
+      it("commits both of two appends from one head, and one of two that also rewrite the address's heads row", async () => {
+         const heads = `credible.extracts.${EXTRACT_HEADS_TABLE}`;
          await lake([
             "CREATE TABLE credible.extracts.pin_plain AS SELECT 1 AS i",
             "CREATE TABLE credible.extracts.pin_marked AS SELECT 1 AS i",
             "CREATE TABLE credible.extracts.pin_range AS SELECT * FROM range(3) r(i)",
+            headsTableSql(heads),
+            seedHeadSql(heads, "pin_marked"),
          ]);
          const { a, b, close } = await sessions();
          const race = async (statements: (n: number) => string[]) => {
@@ -322,7 +331,7 @@ describe.skipIf(!url)("extract builds", () => {
             expect(
                await race((n) => [
                   `INSERT INTO credible.extracts.pin_marked VALUES (${n})`,
-                  `COMMENT ON TABLE credible.extracts.pin_marked IS 'g${n}'`,
+                  claimHeadSql(heads, "pin_marked", n),
                ]),
             ).toEqual(["committed", "refused"]);
             // A range replace of the same rows conflicts on its own.
@@ -360,7 +369,8 @@ describe.skipIf(!url)("extract builds", () => {
             generation: 1,
          },
       });
-      expect(first.entry.extract?.snapshot).toBeUndefined();
+      // A full generation names its snapshot too: the tagged commit.
+      expect(typeof first.entry.extract?.snapshot).toBe("number");
       expect(Date.parse(first.entry.dataAsOf!)).not.toBeNaN();
       expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
       // Every column, at the snapshot its build tagged, as its readers pin it.

@@ -38,8 +38,16 @@ import {
    tempDir,
    type SpawnedServer,
 } from "../../harness/spawn_server";
+import {
+   snapshotTag,
+   tagCommitSql,
+} from "../../../src/service/materialization/domain/extract_snapshots";
 
 setDefaultTimeout(180_000);
+
+/** A statement that creates a generation table: its name, address and generation. */
+const GENERATION_CREATE =
+   /CREATE (?:OR REPLACE )?TABLE (\S*?(\w+__x[0-9a-f]{16})__g(\d+))\b/i;
 
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e";
@@ -174,11 +182,41 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
          );
          let rows: Record<string, unknown>[] = [];
-         for (const sql of statements) {
+         const runOne = async (sql: string) => {
             rows = (await (await w.run(sql)).getRowObjectsJson()) as Record<
                string,
                unknown
             >[];
+         };
+         // A generation table is written as a build writes it: its CREATE
+         // and the statements after it that name it, in one transaction
+         // tagged with its address and generation, so a manifest entry can
+         // name the snapshot.
+         for (let i = 0; i < statements.length; i++) {
+            const made = GENERATION_CREATE.exec(statements[i]);
+            if (!made) {
+               await runOne(statements[i]);
+               continue;
+            }
+            const [, table, address, generation] = made;
+            await w.run("BEGIN TRANSACTION");
+            try {
+               await runOne(statements[i]);
+               while (
+                  i + 1 < statements.length &&
+                  !GENERATION_CREATE.test(statements[i + 1]) &&
+                  statements[i + 1].includes(table)
+               ) {
+                  await runOne(statements[++i]);
+               }
+               await w.run(
+                  tagCommitSql("credible", address, Number(generation)),
+               );
+               await w.run("COMMIT");
+            } catch (error) {
+               await w.run("ROLLBACK");
+               throw error;
+            }
          }
          return rows;
       } finally {
@@ -267,13 +305,22 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       dataAsOf: string | null = new Date().toISOString(),
    ): Promise<void> {
       const address = boundTable(pkg, target).split(".")[2];
+      // The snapshot its build tagged; one never built names one no
+      // snapshot is, so the binding reports it not built.
+      const [tagged] = await asHost([
+         `SELECT max(snapshot_id)::BIGINT AS s FROM credible.snapshots() WHERE commit_extra_info = '${snapshotTag(address, generation)}'`,
+      ]);
+      const snapshot =
+         tagged?.s === null || tagged?.s === undefined
+            ? 999_999_999
+            : Number(tagged.s);
       manifests[pkg] ??= {};
       manifests[pkg][`extract-${target}`] = {
          sourceEntityId: `extract-${target}`,
          physicalTableName: `${address}__g${generation}`,
          storageDestinationName: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
-         extract: { target, address, generation },
+         extract: { target, address, generation, snapshot },
       };
       const file = path.join(dirs[pkg], `manifest-${Date.now()}.json`);
       fs.writeFileSync(
