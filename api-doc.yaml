@@ -13365,6 +13365,7 @@ components:
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
+              extract_reader_stored,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -13372,8 +13373,17 @@ components:
 
             `extract_finding` (in development; not yet emitted by any
             release): an extract (`#(extract) into=`) refused by a load
-            finding, which `extractFinding` carries; its readers fail
-            `EXTRACT_REFUSED`, never live.
+            finding, which `extractFinding` carries; its readers fail `EXTRACT_REFUSED`, never live.
+
+
+            `extract_reader_stored` (in development; not yet emitted by any
+            release): a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`,
+            `#@ preaggregate`) that builds on, derives from or joins a definition
+            reading an extract's target, whose table an extract's refresh would
+            not rebuild. Only that source is refused, never the package's load;
+            the package also gets a `warn` load warning
+            `[extract-reader-stored]` with the same message, and a query on the
+            source runs over the extract's copy, never the origin.
 
 
             On every mechanism: `free_parameter` (the source declares a
