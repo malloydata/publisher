@@ -128,6 +128,31 @@ describe("duckdbReadIdentity", () => {
       }
    });
 
+   it("refuses userinfo on a scheme other than http(s), and a dot segment or escape in an object key", async () => {
+      for (const [url, refused] of [
+         [
+            "abfss://container@account.dfs.core.windows.net/x.parquet",
+            "url_userinfo",
+         ],
+         ["s3://key:secret@bucket/x.parquet", "url_userinfo"],
+         ["s3://bucket/a/../x.parquet", "url_unnormalized"],
+         ["s3://bucket/./x.parquet", "url_unnormalized"],
+         ["gs://bucket/a%2Fb.parquet", "url_unnormalized"],
+         ["hf://datasets/x/%2e%2e/y.parquet", "url_unnormalized"],
+      ]) {
+         const r = await duckdbReadIdentity(url, root);
+         expect((r as DuckdbReadRefusal).refused, url).toBe(refused);
+         expect(
+            duckdbReadFinding(url, r as DuckdbReadRefusal, {
+               connectionName: "duckdb",
+            }).code,
+         ).toBe("extract-origin-unsupported");
+      }
+      expect(await duckdbReadIdentity("s3://bucket/a/x.parquet", root)).toEqual(
+         { kind: "url", url: "s3://bucket/a/x.parquet" },
+      );
+   });
+
    it("names a URL in its normalized form, and refuses one that does not parse", async () => {
       expect(
          await duckdbReadIdentity("HTTPS://Example.COM/a b.parquet", root),

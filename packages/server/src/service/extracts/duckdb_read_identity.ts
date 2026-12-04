@@ -70,6 +70,8 @@ export interface DuckdbReadRefusal {
       | "no_file"
       | "url_query"
       | "url_unreadable"
+      | "url_userinfo"
+      | "url_unnormalized"
       | "unqualified_table";
    /** What the read leaves unnamed, for `extract-table-unqualified`. */
    readonly part: string;
@@ -236,8 +238,18 @@ export async function duckdbReadIdentity(
 }
 
 /**
- * A URL's identity: the URL with any userinfo stripped, or a refusal when
- * it carries a query string (or a fragment, which no reader sends).
+ * A URL's identity, or why it has none:
+ *
+ * - refused when `new URL()` cannot parse it, or it carries a query string
+ *   or a fragment;
+ * - `http`/`https`: the normalized `toString()` form with any userinfo (a
+ *   credential, never part of the address) cleared;
+ * - any other scheme (`s3`, `gs`, `az`, `abfss`, `hf`, …): refused when it
+ *   carries userinfo, which may be part of the address (`abfss://container@
+ *   account`) or a credential, so it is neither kept nor cleared; refused
+ *   when its text has a dot segment (`.`/`..`) or a percent-escape, which
+ *   the parser would rewrite into another object's key; otherwise its
+ *   `toString()` form.
  */
 function urlIdentity(
    tablePath: string,
@@ -251,9 +263,21 @@ function urlIdentity(
    if (u.search !== "" || u.hash !== "" || /[?#]/.test(tablePath)) {
       return { refused: "url_query", part: "URL without a query string" };
    }
-   u.username = "";
-   u.password = "";
-   // The normalized form, so one address has one identity.
+   if (u.protocol === "http:" || u.protocol === "https:") {
+      u.username = "";
+      u.password = "";
+      return { kind: "url", url: u.toString() };
+   }
+   if (u.username !== "" || u.password !== "") {
+      return { refused: "url_userinfo", part: "URL without userinfo" };
+   }
+   const rest = tablePath.replace(URL_SCHEME, "");
+   if (
+      rest.includes("%") ||
+      rest.split("/").some((s) => s === "." || s === "..")
+   ) {
+      return { refused: "url_unnormalized", part: "URL as its object's key" };
+   }
    return { kind: "url", url: u.toString() };
 }
 
@@ -299,6 +323,24 @@ export function duckdbReadFinding(
       ...targetFields(ctx.target),
    };
    switch (refusal.refused) {
+      case "url_userinfo":
+         return {
+            code: "extract-origin-unsupported",
+            severity: "error",
+            location,
+            message: `${q} reads ${shownPath(tablePath)} on ${conn} by a URL with userinfo: an extract reads a URL of this scheme without one, and ${conn} carries the credentials`,
+            why: "an extract's table name hashes a URL as its address; on this scheme the userinfo can be part of the address (an abfss container) or a credential, which cannot be told apart, so it is neither hashed nor dropped",
+            fix: [],
+         };
+      case "url_unnormalized":
+         return {
+            code: "extract-origin-unsupported",
+            severity: "error",
+            location,
+            message: `${q} reads ${shownPath(tablePath)} on ${conn} by a URL with a dot segment or a percent-escape: name the object by its key as written`,
+            why: "an extract's table name hashes a URL as its address; a dot segment or an escape would be rewritten into another object's key, so two objects could share one name",
+            fix: [],
+         };
       case "url_unreadable":
          return {
             code: "extract-origin-unsupported",
