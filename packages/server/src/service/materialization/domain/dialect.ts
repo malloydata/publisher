@@ -100,6 +100,13 @@ export interface Capabilities {
     */
    caseBlindColumnNames: boolean;
    /**
+    * Of two column names that differ only by case, the table keeps the
+    * second under another name (DuckDB: `name_1`) rather than refusing it,
+    * so the build succeeds and reading `name` reads the first column. Only
+    * meaningful with {@link caseBlindColumnNames}.
+    */
+   renamesCaseFoldedColumn: boolean;
+   /**
     * A stored table can hold nested (array and record) columns that Malloy
     * reads back as it built them.
     */
@@ -268,6 +275,7 @@ const NONE: Capabilities = Object.freeze({
    tableOwnership: false,
    needsQualifiedTable: false,
    caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -293,6 +301,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    duckdb: Object.freeze({
       ...NONE,
       caseBlindColumnNames: true,
+      renamesCaseFoldedColumn: true,
       incrementalTargetDml: true,
       merge: true,
       pairDelta: true,

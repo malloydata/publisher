@@ -45,6 +45,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    tableOwnership: false,
    needsQualifiedTable: false,
    caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -92,6 +93,9 @@ export const EVIDENCE: Readonly<
 > = {
    duckdb: {
       caseBlindColumnNames: duck(
+         "caseBlindColumnNames: a table renames a column named like another but for case",
+      ),
+      renamesCaseFoldedColumn: duck(
          "caseBlindColumnNames: a table renames a column named like another but for case",
       ),
       incrementalTargetDml: duck(

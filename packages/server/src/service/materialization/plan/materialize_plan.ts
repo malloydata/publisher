@@ -574,8 +574,15 @@ function caseFoldedInheritedDecline(
       const dimension = storableDimension(field);
       if (dimension !== undefined) fieldOf.set(dimension, field);
    }
+   // A table that renames the second name keeps both columns; reading the
+   // dimension's name then reads the column, which is right only when the
+   // dimension is that column under another case.
+   const renames =
+      persist.storage === undefined &&
+      capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
    for (const c of columns) {
-      if (!c.computed) continue;
+      // An inlined join's columns are the joined source's, not inherited.
+      if (!c.computed || c.join !== undefined) continue;
       const field = fieldOf.get(c.dimension);
       if (field === undefined || writesOwn(field)) continue;
       const folded = c.column.toLowerCase();
@@ -583,6 +590,7 @@ function caseFoldedInheritedDecline(
          (d) => d !== c && d.column.toLowerCase() === folded,
       );
       if (!other) continue;
+      if (renames && isBareReferenceTo(field, other.column)) continue;
       const where =
          persist.storage !== undefined
             ? `storage destination "${persist.storage}"`
@@ -598,6 +606,17 @@ function caseFoldedInheritedDecline(
       );
    }
    return undefined;
+}
+
+/** Whether `field` is `column` itself under another name (`x is COLUMN`). */
+function isBareReferenceTo(field: FieldLike, column: string): boolean {
+   const e = (field as { e?: { node?: unknown; path?: unknown } }).e;
+   return (
+      e?.node === "field" &&
+      Array.isArray(e.path) &&
+      e.path.length === 1 &&
+      e.path[0] === column
+   );
 }
 
 /**

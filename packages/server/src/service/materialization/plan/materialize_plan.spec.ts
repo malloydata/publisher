@@ -131,6 +131,14 @@ source: inherited is named extend { primary_key: id }
 
 #(materialize)
 source: inherited_in_duckdb is named extend { primary_key: id }
+
+source: renamed_only is orders_raw extend { dimension: AMOUNT is amount }
+
+#(materialize)
+source: alias_in_duckdb is renamed_only extend { primary_key: id }
+
+#(materialize) storage="lake"
+source: alias_in_lake is renamed_only extend { primary_key: id }
 `);
          const columnsOf = (name: string) =>
             generatedPlans(c)
@@ -151,8 +159,19 @@ source: inherited_in_duckdb is named extend { primary_key: id }
             (f) => f.code === "materialize-invalid",
          );
          expect(findings.map((f) => f.subject).sort()).toEqual([
+            "alias_in_lake",
             "inherited",
             "inherited_in_duckdb",
+         ]);
+         // A DuckDB table keeps the second name as `amount_1`, so a dimension
+         // that is the column under another case reads the right values:
+         // it builds as on main. A storage= table refuses the pair.
+         expect(columnsOf("alias_in_duckdb")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "AMOUNT",
          ]);
          expect(
             findings.find((f) => f.subject === "inherited_in_duckdb")?.message,

@@ -123,6 +123,21 @@ source: extended is own_upper extend {
 `,
 };
 
+/**
+ * An inherited dimension that is its column under another case. A DuckDB
+ * table keeps the second name as `name_1`, so reading the dimension reads
+ * the column, which is right: it builds there as on main. A storage= table
+ * cannot hold both, so there it fails the publish.
+ */
+const ALIAS_SHAPE = (m: string, tax: string) => `
+source: taxonomy_alias is ${tax} extend {
+  dimension: scientific_name is SCIENTIFIC_NAME
+}
+
+${m}
+source: inherited_alias is taxonomy_alias extend { primary_key: SPECIES_CODE }
+`;
+
 const MODEL = (schema: string, storage: string, foldsCase: boolean) => {
    const tax = `warehouse.table('${schema}.cf_taxonomy')`;
    const obs = `warehouse.table('${schema}.cf_observations')`;
@@ -176,6 +191,7 @@ source: timeframe is ${obs} extend {
 }
 
 ${foldsCase ? "" : PARENT_SHAPES.inherited(m, tax)}
+${storage ? "" : ALIAS_SHAPE(m, tax)}
 ${foldsCase ? "" : PARENT_SHAPES.inherited_import(m, tax)}
 
 ${m}
@@ -230,6 +246,8 @@ const QUERIES: Record<string, string> = {
       "run: hidden -> { group_by: SPECIES_CODE, sci_upper, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
    timeframe:
       "run: timeframe -> { group_by: id, observed_at, OBSERVED_AT; order_by: id }",
+   inherited_alias:
+      "run: inherited_alias -> { group_by: SPECIES_CODE, scientific_name, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
    inherited:
       "run: inherited -> { group_by: SPECIES_CODE, scientific_name, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
    inherited_import:
@@ -373,7 +391,8 @@ for (const tier of tiers) {
       // the model the other shapes are queried from.
       const foldsCase = tier.key !== "postgres";
       const queried = (name: string) =>
-         !(foldsCase && Object.hasOwn(PARENT_SHAPES, name));
+         !(foldsCase && Object.hasOwn(PARENT_SHAPES, name)) &&
+         !(tier.storage && name === "inherited_alias");
       let restore: () => void;
       let root: string;
       let env: Environment;
@@ -497,18 +516,22 @@ for (const tier of tiers) {
          await freshLoadPool();
       });
 
-      if (foldsCase) {
-         for (const shape of Object.keys(
-            PARENT_SHAPES,
-         ) as (keyof typeof PARENT_SHAPES)[]) {
-            it(`${shape}: fails the publish, saying how to rename the dimension`, async () => {
-               const tax = `warehouse.table('${tier.schema}.cf_taxonomy')`;
-               const m = `#(materialize)${tier.storage}`;
-               const name = `pkg_${shape}`;
-               writePackageFiles(
-                  path.join(root, "env", name),
-                  {
-                     "m.malloy": `##! experimental { persistence }
+      // Each shape that fails the publish on this tier, with its text.
+      const failing: [string, (m: string, tax: string) => string][] = [
+         ...(foldsCase ? Object.entries(PARENT_SHAPES) : []),
+         ...(tier.storage
+            ? [["inherited_alias", ALIAS_SHAPE] as [string, typeof ALIAS_SHAPE]]
+            : []),
+      ];
+      for (const [shape, textOf] of failing) {
+         it(`${shape}: fails the publish, saying how to rename the dimension`, async () => {
+            const tax = `warehouse.table('${tier.schema}.cf_taxonomy')`;
+            const m = `#(materialize)${tier.storage}`;
+            const name = `pkg_${shape}`;
+            writePackageFiles(
+               path.join(root, "env", name),
+               {
+                  "m.malloy": `##! experimental { persistence }
 import "base.malloy"
 
 source: taxonomy is ${tax} extend {
@@ -521,23 +544,22 @@ source: own_alias is ${tax} extend {
   dimension: scientific_name is SCIENTIFIC_NAME
 }
 
-${PARENT_SHAPES[shape](m, tax)}`,
-                     "base.malloy": BASE_FILE(tier.schema),
-                  },
-                  { manifest: { name, description: "fixture" } },
-               );
-               const failed = await env.addPackage(name).then(
-                  () => undefined,
-                  (e: Error) => e,
-               );
-               expect(failed?.message).toContain(
-                  `#(materialize) on source "${shape}" is invalid: it inherits dimension "scientific_name" from a source it extends, and its stored table would also hold column "SCIENTIFIC_NAME"`,
-               );
-               expect(failed?.message).toContain(
-                  "`rename: scientific_name is SCIENTIFIC_NAME`",
-               );
-            });
-         }
+${textOf(m, tax)}`,
+                  "base.malloy": BASE_FILE(tier.schema),
+               },
+               { manifest: { name, description: "fixture" } },
+            );
+            const failed = await env.addPackage(name).then(
+               () => undefined,
+               (e: Error) => e,
+            );
+            expect(failed?.message).toContain(
+               `#(materialize) on source "${shape}" is invalid: it inherits dimension "scientific_name" from a source it extends, and its stored table would also hold column "SCIENTIFIC_NAME"`,
+            );
+            expect(failed?.message).toContain(
+               "`rename: scientific_name is SCIENTIFIC_NAME`",
+            );
+         });
       }
 
       for (const [name, query] of Object.entries(QUERIES)) {

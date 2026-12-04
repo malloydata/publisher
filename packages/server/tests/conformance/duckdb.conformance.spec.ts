@@ -261,6 +261,7 @@ describe("DuckDB conformance", () => {
       );
       expect(await rows(`SELECT a AS got FROM cb`)).toEqual([{ got: "upper" }]);
       expect(CAN.caseBlindColumnNames).toBe(true);
+      expect(CAN.renamesCaseFoldedColumn).toBe(true);
    });
 
    it("castsToIntegerType: CAST AS BIGINT", async () => {

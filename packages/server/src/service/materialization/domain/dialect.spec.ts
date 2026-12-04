@@ -59,6 +59,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "standardsql",
       "trino",
    ],
+   renamesCaseFoldedColumn: ["duckdb"],
    nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
    liveRoundsBigIntegersMeasured: ["postgres"],
