@@ -450,3 +450,51 @@ describe("describeExtractColumns on DuckDB", () => {
       }
    });
 });
+
+describe("a DuckDB column's collation, read from its table's definition", () => {
+   let dir: string;
+   let duck: DuckDBConnection;
+
+   beforeAll(async () => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "extract-collate-"));
+      duck = new DuckDBConnection("duckdb", path.join(dir, "c.duckdb"));
+      await duck.runSQL(
+         "CREATE TABLE dflt (name VARCHAR DEFAULT('a, b COLLATE nocase'), note VARCHAR)",
+      );
+      await duck.runSQL('CREATE TABLE "Mixed" (s VARCHAR COLLATE nocase)');
+   });
+
+   afterAll(async () => {
+      await duck.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   const comparisons = (d: ExtractDescription) =>
+      Object.fromEntries(
+         d.columns.map((c) => [c.name, c.strings[0]?.comparison]),
+      );
+
+   it("reads a COLLATE inside a DEFAULT", async () => {
+      const d = await describeOn(
+         duck,
+         "source: t is duckdb.table('main.dflt')\nquery: q is t -> { select: name, note }",
+         "q",
+      );
+      expect(comparisons(d)).toEqual({
+         name: {
+            kind: "equality",
+            reason: "compares under the collation nocase, which ignores case",
+         },
+         note: { kind: "bytewise" },
+      });
+   });
+
+   it("reads a table whose name differs in case from the path", async () => {
+      const d = await describeOn(
+         duck,
+         "source: t is duckdb.table('main.mixed')\nquery: q is t -> { select: s }",
+         "q",
+      );
+      expect(comparisons(d).s?.kind).toBe("unknown");
+   });
+});

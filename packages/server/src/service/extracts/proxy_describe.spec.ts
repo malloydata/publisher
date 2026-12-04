@@ -931,6 +931,95 @@ describe("describeExtractColumns through a publisher proxy", () => {
    });
 });
 
+describe("what the relay admits of a Snowflake remote's answer", () => {
+   const request = {
+      sql: "SELECT 1",
+      columns: [
+         { name: "geo", code: "geo" },
+         { name: "n", code: "n" },
+         { name: "pi", code: "pi" },
+      ],
+   };
+   const finding = (code: string, column: string, expression?: string) => ({
+      code,
+      severity: "error",
+      location: { column },
+      message: "m",
+      why: "w",
+      fix:
+         expression === undefined
+            ? []
+            : [
+                 {
+                    requiresConfirmation: true,
+                    edits: [{ kind: "set_query_column", column, expression }],
+                 },
+              ],
+   });
+   const relayed = (answer: object) => {
+      try {
+         return matchingRequest(relayedDescription(answer), request);
+      } catch (err) {
+         return (err as Error).message;
+      }
+   };
+
+   it("relays the -pi refusal, its comparison, a template cast and a NUMBER cast", () => {
+      expect(
+         relayed({
+            columns: [],
+            notices: [],
+            findings: [finding("extract-collation-unsupported", "pi")],
+         }),
+      ).toBe("a finding with an unknown code");
+      const pi = relayed({
+         columns: [
+            {
+               name: "pi",
+               originType: "VARCHAR",
+               strings: [
+                  {
+                     path: "pi",
+                     comparison: { kind: "unsupported", collation: "en-pi" },
+                     acknowledged: false,
+                  },
+               ],
+            },
+         ],
+         findings: [],
+         notices: [],
+      });
+      expect(
+         typeof pi === "string" ? pi : pi.columns[0].strings[0].comparison,
+      ).toEqual({
+         kind: "unknown",
+         reason: "the remote reports a comparison this server does not know",
+      });
+      expect(
+         relayed({
+            columns: [{ name: "geo", originType: "GEOGRAPHY", strings: [] }],
+            notices: [],
+            findings: [
+               finding("extract-type-unmapped", "geo", "st_aswkt!string(geo)"),
+            ],
+         }),
+      ).toBe("an edit's expression is not this server's cast of geo");
+      expect(
+         relayed({
+            columns: [{ name: "n", originType: "NUMBER", strings: [] }],
+            notices: [],
+            findings: [
+               finding(
+                  "extract-numeric-unconstrained",
+                  "n",
+                  'n::"NUMBER(38,9)"',
+               ),
+            ],
+         }),
+      ).toBe("an edit's expression is not this server's cast of n");
+   });
+});
+
 describe("extractDescribeRequestOf", () => {
    it("keeps a table column's shape and drops a SQL source's, or a table path that is not a name", () => {
       const r = extractDescribeRequestOf({
