@@ -304,9 +304,19 @@ export function persistNoteSpans(
    const file = parseFile("internal://notes.malloy", "notes.malloy", text);
    if (!file) return undefined;
    const out: [number, number][] = [];
+   let depth = 0;
    for (const token of file.tokens) {
-      if (file.symbol(token) !== "ANNOTATION") continue;
-      const note = (token.text ?? "").replace(/\r?\n$/, "");
+      const symbol = file.symbol(token);
+      if ((token.channel ?? 0) === 0) {
+         if (symbol === "OCURLY") depth++;
+         else if (symbol === "CCURLY") depth--;
+      }
+      // Source-level notes only, the ones a variant blanks: outside every
+      // block, never a view's or a field's.
+      if (symbol !== "ANNOTATION" || depth !== 0) continue;
+      // Up to the line break; a CRLF's \r is the note's, as the
+      // compiler's span (which a variant blanks) has it.
+      const note = (token.text ?? "").replace(/\n$/, "");
       if (!note.startsWith("#@")) continue;
       const from = file.at(token.start);
       out.push([from, from + note.length]);
@@ -1101,14 +1111,26 @@ function* parseNodesOf(node: ParseNode | undefined): Generator<ParseNode> {
  * itself), and of each argument of a `compose(…)`, read from the parse
  * tree. A dimension, a measure or a join's alias is none of these.
  */
-function sourceRefNamesOf(file: ParsedFile, def: Definition): Set<string> {
+function sourceRefNamesOf(
+   file: ParsedFile,
+   def: Definition,
+   /** Leave out what this node holds (a query-shaped source's copied query). */
+   outside?: ParseNode,
+): Set<string> {
    const out = new Set<string>();
-   if (def.head) out.add(def.head);
+   const from = outside?.start?.tokenIndex ?? -1;
+   const to = outside?.stop?.tokenIndex ?? -1;
+   const within = (node: ParseNode) => {
+      const at = node.start?.tokenIndex ?? -1;
+      return outside !== undefined && at >= from && at <= to;
+   };
+   if (def.head && !outside) out.add(def.head);
    const headsOf = (expr: ParseNode | undefined) => {
       const head = headOf(file, expr).head;
       if (head) out.add(head);
    };
    for (const node of parseNodesOf(def.node)) {
+      if (within(node)) continue;
       if (call(node, "COMPOSE")) {
          for (const argument of callList(node, "sqExpr")) headsOf(argument);
          continue;
@@ -1564,6 +1586,33 @@ function declarationsOf(
    /** What each declaration's query and ancestors read. */
    const readsOf = new Map<ExtractDeclaration, SourceRead[]>();
    /**
+    * Why a target's extension filters its rows per caller through a source
+    * it reads there (a join, a compose argument): a given that source, or
+    * any it reads in turn, reads anywhere. Fails closed.
+    */
+   const joinedGivenOf = (
+      names: Iterable<string>,
+      from: FileStatements,
+      seen: Set<string>,
+      target: string,
+   ): string | undefined => {
+      const visible = scopeOf(from, byUrl);
+      for (const name of names) {
+         const found = visible.get(name);
+         if (!found) continue;
+         const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
+         if (seen.has(id)) continue;
+         seen.add(id);
+         const refs = referencesOf(found.file.file, found.def.node);
+         if (refs.givens.size > 0) {
+            return `the given $${[...refs.givens].sort()[0]}, which ${found.def.name} reads, read in ${target}'s extension (any given a source its extension reads reads counts)`;
+         }
+         const deeper = joinedGivenOf(refs.names, found.file, seen, target);
+         if (deeper) return deeper;
+      }
+      return undefined;
+   };
+   /**
     * Why each declaration's rows depend on the caller, as a downstream
     * extract reading its target through `.table()` sees them: its copied
     * query's reason, else its target source's own gates and its extension's
@@ -1704,11 +1753,17 @@ function declarationsOf(
             const extensionGivens = [
                ...givensOutsideCopiedQuery(file.file, def),
             ].sort();
+            const countsAll = `any given ${def.name}'s definition reads outside its copied query part counts, a dimension no where: reads included, but in a view or a measure`;
             perCaller = kinds.length
                ? gatedWhat(def.name, kinds[0])
                : extensionGivens.length
-                 ? `the given $${extensionGivens[0]}`
-                 : undefined;
+                 ? `the given $${extensionGivens[0]}, which ${def.name}'s definition reads (${countsAll})`
+                 : joinedGivenOf(
+                      sourceRefNamesOf(file.file, def, def.queryNode),
+                      file,
+                      new Set([`${file.file.modelPath}\u0000${def.name}`]),
+                      def.name,
+                   );
          }
          const declaration: ExtractDeclaration = {
             modelPath: file.file.modelPath,

@@ -1741,15 +1741,23 @@ function sameButBlankedNotes(text: string, rerooted: string): boolean {
    if (text === rerooted) return true;
    const spans = persistNoteSpans(rerooted);
    if (!spans) return false;
-   let span = 0;
-   for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === rerooted.charCodeAt(i)) continue;
-      while (span < spans.length && spans[span][1] <= i) span++;
-      const inNote =
-         span < spans.length && spans[span][0] <= i && i < spans[span][1];
-      if (!inNote || text[i] !== " ") return false;
+   let at = 0;
+   for (const [from, to] of spans) {
+      if (text.slice(at, from) !== rerooted.slice(at, from)) return false;
+      // Each note whole: unchanged, or blank (a CRLF's \r blank or kept).
+      const note = rerooted.slice(from, to);
+      const held = text.slice(from, to);
+      const blank = " ".repeat(note.length);
+      if (
+         held !== note &&
+         held !== blank &&
+         !(note.endsWith("\r") && held === `${blank.slice(1)}\r`)
+      ) {
+         return false;
+      }
+      at = to;
    }
-   return true;
+   return text.slice(at) === rerooted.slice(at);
 }
 
 /** Text that declares an extract, in any spelling of the tag. */

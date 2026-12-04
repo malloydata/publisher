@@ -773,6 +773,37 @@ source: up_join is pg.table('public.t') -> { select: id, org } extend {
 }
 #(extract) into="credible.down_join"
 query: down_join is credible.table('up_join') -> { select: id }
+import "j.malloy"
+source: owned is pg.table('public.orgs') extend { where: owner = $ORG }
+#(extract) into="credible.up_join_def"
+source: up_join_def is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is owned on org = o.org
+  where: o.org is not null
+}
+#(extract) into="credible.down_join_def"
+query: down_join_def is credible.table('up_join_def') -> { select: id }
+#(extract) into="credible.up_imported"
+source: up_imported is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is owned_far on org = o.org
+  where: o.org is not null
+}
+#(extract) into="credible.down_imported"
+query: down_imported is credible.table('up_imported') -> { select: id }
+source: mid_src is pg.table('public.mid') extend {
+  join_one: w is owned on org = w.org
+}
+#(extract) into="credible.up_chain"
+source: up_chain is pg.table('public.t') -> { select: id, org } extend {
+  join_one: m is mid_src on org = m.org
+  where: m.w.org is not null
+}
+#(extract) into="credible.down_chain"
+query: down_chain is credible.table('up_chain') -> { select: id }
+`,
+            "j.malloy": `##! experimental.givens
+given:
+  ORG :: string
+source: owned_far is pg.table('public.orgs') extend { where: owner = $ORG }
 `,
          }),
       });
@@ -782,6 +813,10 @@ query: down_join is credible.table('up_join') -> { select: id }
       );
       const refused = (q: string, up: string, what: string) =>
          `${q} reads ${up}, an extract whose copy is gated per caller (it reads ${what}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read ${up} through a gated source, outside the copied query part, rather than copying it`;
+      const ownGiven = (up: string) =>
+         `the given $ORG, which ${up}'s definition reads (any given ${up}'s definition reads outside its copied query part counts, a dimension no where: reads included, but in a view or a measure)`;
+      const joinedGiven = (source: string, up: string) =>
+         `the given $ORG, which ${source} reads, read in ${up}'s extension (any given a source its extension reads reads counts)`;
       const upGate =
          "up, which is protected by an #(authorize) gate (its own, a joined source's, or inherited from a source it derives from)";
       expect(why).toEqual({
@@ -794,7 +829,7 @@ query: down_join is credible.table('up_join') -> { select: id }
          deeper: `deeper reads down, which copies up, an extract whose copy is gated per caller (it reads ${upGate}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read up through a gated source, outside the copied query part, rather than copying it`,
          down_conn: refused("down_conn", "up", upGate),
          down_full: refused("down_full", "up", upGate),
-         down_where: refused("down_where", "up_where", "the given $ORG"),
+         down_where: refused("down_where", "up_where", ownGiven("up_where")),
          down_open: undefined,
          // A given in a view's or a measure's own filter filters no row of
          // the copy: copying it again copies nothing gated.
@@ -806,10 +841,30 @@ query: down_join is credible.table('up_join') -> { select: id }
          up_twice: undefined,
          up_inner: undefined,
          up_join: undefined,
-         down_dim: refused("down_dim", "up_dim", "the given $ORG"),
-         down_twice: refused("down_twice", "up_twice", "the given $ORG"),
-         down_inner: refused("down_inner", "up_inner", "the given $ORG"),
-         down_join: refused("down_join", "up_join", "the given $ORG"),
+         down_dim: refused("down_dim", "up_dim", ownGiven("up_dim")),
+         down_twice: refused("down_twice", "up_twice", ownGiven("up_twice")),
+         down_inner: refused("down_inner", "up_inner", ownGiven("up_inner")),
+         down_join: refused("down_join", "up_join", ownGiven("up_join")),
+         // A given a source its extension joins reads, imported or two
+         // joins deep: the copy's rows are filtered per caller all the same.
+         up_join_def: undefined,
+         up_imported: undefined,
+         up_chain: undefined,
+         down_join_def: refused(
+            "down_join_def",
+            "up_join_def",
+            joinedGiven("owned", "up_join_def"),
+         ),
+         down_imported: refused(
+            "down_imported",
+            "up_imported",
+            joinedGiven("owned_far", "up_imported"),
+         ),
+         down_chain: refused(
+            "down_chain",
+            "up_chain",
+            joinedGiven("owned", "up_chain"),
+         ),
       });
    });
 

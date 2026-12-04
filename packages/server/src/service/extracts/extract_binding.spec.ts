@@ -1846,6 +1846,28 @@ describe("a declaring file's text a compile on this thread reads", () => {
          );
       }
 
+      // A CRLF file: the compiler's blanking of a note covers its \r.
+      const crlf = persisted.replace(/\n/g, "\r\n");
+      const crlfDir = writePackage("stale_crlf", { "s.malloy": crlf });
+      const crlfBinder = binderFor("stale_crlf", crlfDir);
+      crlfBinder.register(new MalloyConfig({ connections: {} }));
+      const crlfOnce = await crlfBinder.rerootedText("s.malloy", crlf);
+      expect(crlfOnce).toContain("orders_extract is credible.table(");
+      for (const blank of [
+         crlfOnce.replace(/#@[^\n]*\r/, (n) => " ".repeat(n.length)),
+         crlfOnce.replace(/#@[^\r\n]*/, (n) => " ".repeat(n.length)),
+      ]) {
+         expect(blank).not.toBe(crlfOnce);
+         expect(await crlfBinder.rerootedText("s.malloy", blank)).toBe(blank);
+      }
+      // A note half blanked is neither the note nor its blanking.
+      await expect(
+         crlfBinder.rerootedText(
+            "s.malloy",
+            crlfOnce.replace("#@ persist", "          "),
+         ),
+      ).rejects.toThrow(ExtractRerootTextChangedError);
+
       // Watch mode: an edit on disk its scan has not read.
       const edited = `${text}\nsource: extra is orders extend {}\n`;
       await expect(binder.rerootedText("s.malloy", edited)).rejects.toThrow(
