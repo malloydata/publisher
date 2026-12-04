@@ -2097,6 +2097,14 @@ function declarationsOf(
    // Case-insensitively: an address lower-cases the target's name.
    for (const declared of byTarget.values()) {
       if (declared.length < 2) continue;
+      // By file and line: files are read concurrently, in no fixed order.
+      declared.sort((a, b) =>
+         a.modelPath === b.modelPath
+            ? a.at.line - b.at.line
+            : a.modelPath < b.modelPath
+              ? -1
+              : 1,
+      );
       for (const d of declared) {
          findings.push({
             code: "extract-target-duplicate",
