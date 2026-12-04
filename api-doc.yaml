@@ -1037,8 +1037,31 @@ paths:
         name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`,
         `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p.
 
+        Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
+        numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p)
+        or float (`float8` only). A finding may relay a cast only of a family its code
+        admits, as the client's own describe would offer one: `extract-type-unmapped` a text
+        or numeric cast, and `float8` only when the relayed column's `originType` is `real`
+        or `float4`; `extract-numeric-unconstrained` a numeric cast only;
+        `extract-collation-unacknowledged` a text cast only; any other code no
+        `set_query_column` at all. A cast that does not fit fails the whole describe as
+        `extract-origin-unreachable`.
+
         Confirmation. Every relayed fix is `requiresConfirmation: true`, whatever the remote
         says: whether an edit changes answers is the client's call, never the remote's.
+
+        Notes. A relayed cast fix's `note` is always the client's own, never the remote's:
+        for a cast with `set_column_compare`, `casts to text and declares the column
+        compare="exact": the copy compares the stored values exactly, which can answer
+        differently from the origin's comparison`; otherwise for `VARCHAR`, `the extract
+        holds the value's text, which a reader cannot compare or aggregate as the original
+        type`; for `float8`, `widens to float8: the extract holds the double nearest each
+        value, so 0.1 reads 0.10000000149011612`; and by family for any other type, text
+        `the extract holds the value's text, not the original type: a reader cannot compare
+        or aggregate it as the original type`, numeric `the extract holds the value at the
+        cast's precision and scale: digits past the scale are rounded at the origin, and a
+        value past the precision cannot be held`. A fix that only declares `compare="exact"`
+        keeps the remote's note as it is, and every relayed fix needs confirmation.
 
         Fixed messages. A failure reaches the caller as one of six fixed messages, in
         `extract-origin-unreachable`'s `<conn> could not describe <q>: <message>`: `could
@@ -16038,9 +16061,7 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. A table column an
-        output column reads. Only `kind` `table` with a
-        name-only `tablePath` is used; any other reference is dropped, and the
-        column reads as unknown.
+        output column reads. Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown. A projection or an operand is read only when the SQL reads its table: on Postgres when its parts, folded as Postgres folds them (a plain identifier lower-cased, a quoted one as written), equal a table the SQL's parse reads, folded the same way, and a `tablePath` segment that is neither a plain nor a quoted identifier is refused; on BigQuery when the dry run lists its table, a two-part path matching only in the connection's resolved project (none while the project is a `{{projectId}}` placeholder); on any other dialect never.
       required: [kind]
       properties:
         kind:

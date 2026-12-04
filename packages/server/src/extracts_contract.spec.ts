@@ -996,7 +996,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "An extract reads from every connection type but MotherDuck",
          "DuckLake is an origin only for a chained extract",
-         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL alone with any userinfo stripped",
+         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL alone in its normalized form",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
          "| `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |",
          "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
@@ -1919,7 +1919,7 @@ describe("the extracts contract", () => {
       // 7: a URL's identity drops userinfo and refuses a query or fragment.
       const d = flat(docs);
       expect(d).toContain(
-         "a file read by URL, by the URL alone with any userinfo stripped, as a warehouse table is by its name, and a URL with a query string or a fragment refused (`extract-origin-unsupported`)",
+         "a file read by URL, by the URL alone in its normalized form (scheme and host lower-cased, characters percent-encoded) with any userinfo stripped, as a warehouse table is by its name, and a URL that does not parse, or one with a query string or a fragment, refused (`extract-origin-unsupported`)",
       );
       expect(d).not.toContain("by the URL only");
       const unsupported = flat(
@@ -1934,7 +1934,64 @@ describe("the extracts contract", () => {
          "Retrying fails the same; extract from the data's own warehouse, or on the remote itself",
       );
       expect(d).toContain(
-         "a DuckDB file read by URL identified by the URL alone, its userinfo stripped and a query string or fragment refused as `extract-origin-unsupported`",
+         "a DuckDB file read by URL identified by the URL alone in its normalized form, its userinfo stripped, and a URL that does not parse, or one with a query string or fragment, refused as `extract-origin-unsupported`",
+      );
+   });
+
+   it("the cast families, relayed notes, table references, URL parsing and the DuckDB budget (#2218 at d46d4a2ee)", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const texts = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+         d,
+      ];
+      for (const text of texts) {
+         for (const rule of [
+            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p) or float (`float8` only).",
+            "`extract-type-unmapped` a text or numeric cast, and `float8` only when the relayed column's `originType` is `real` or `float4`; `extract-numeric-unconstrained` a numeric cast only; `extract-collation-unacknowledged` a text cast only; any other code no `set_query_column` at all.",
+            "A cast that does not fit fails the whole describe as `extract-origin-unreachable`.",
+            "A relayed cast fix's `note` is always the client's own, never the remote's",
+            "`widens to float8: the extract holds the double nearest each value, so 0.1 reads 0.10000000149011612`",
+            "`the extract holds the value at the cast's precision and scale: digits past the scale are rounded at the origin, and a value past the precision cannot be held`",
+            'A fix that only declares `compare="exact"` keeps the remote\'s note as it is, and every relayed fix needs confirmation.',
+         ]) {
+            expect(text).toContain(flat(rule));
+         }
+      }
+      const refs =
+         "on Postgres when its parts, folded as Postgres folds them (a plain identifier lower-cased, a quoted one as written), equal a table the SQL's parse reads, folded the same way";
+      const bigquery =
+         "a two-part path matching only in the connection's resolved project (none while the project is a `{{projectId}}` placeholder)";
+      for (const schemas of [v0, v1]) {
+         const text = flat(schemas.ExtractColumnRef.description);
+         expect(text).toContain(refs);
+         expect(text).toContain(bigquery);
+         expect(text).toContain("on any other dialect never.");
+      }
+      expect(d).toContain(refs);
+      expect(d).toContain(bigquery);
+      expect(d).toContain(
+         "A describe past its budget (`timeoutMs`) waits for the statement to finish, then reports the timeout; it is never interrupted, since the shared connection may be running another caller's statement.",
+      );
+      expect(
+         flat(
+            docs
+               .split("\n")
+               .find((l) => l.startsWith("| `extract-origin-unsupported`")),
+         ),
+      ).toContain(
+         "`<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`",
       );
    });
 
