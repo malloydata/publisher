@@ -375,11 +375,13 @@ function rootOf(path: string): string {
    return path.split(/[.[]/)[0];
 }
 
-/** The finding codes whose fix may declare a column `compare="exact"`. */
-const COMPARE_CODES = new Set<string>([
-   "extract-collation-unacknowledged",
-   "extract-watermark-unsupported",
-]);
+/**
+ * The finding codes whose relayed fix may declare a column
+ * `compare="exact"`: a describe offers one only for an unacknowledged
+ * collation (`extract-watermark-unsupported` is a load-time check a describe
+ * never produces, so it never crosses the proxy).
+ */
+const COMPARE_CODES = new Set<string>(["extract-collation-unacknowledged"]);
 
 /** Whether `path` is column `name` or a path under it (`name.field`, `name[]`). */
 function isUnder(path: string, name: string): boolean {

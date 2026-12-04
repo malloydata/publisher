@@ -568,6 +568,47 @@ describe("describeExtractColumns through a publisher proxy", () => {
       }
    });
 
+   it("admits a compare only under an unacknowledged collation, never under any other code", () => {
+      const request = { sql: "SELECT 1", columns: [{ name: "a" }] };
+      const under = (code: string) => ({
+         columns: [],
+         notices: [],
+         findings: [
+            {
+               code: code as "extract-collation-unacknowledged",
+               severity: "error" as const,
+               location: { column: "a" },
+               message: "m",
+               why: "w",
+               fix: [
+                  {
+                     requiresConfirmation: true,
+                     edits: [
+                        {
+                           kind: "set_column_compare" as const,
+                           column: "a",
+                           value: "exact" as const,
+                        },
+                     ],
+                  },
+               ],
+            },
+         ],
+      });
+      expect(() =>
+         matchingRequest(under("extract-collation-unacknowledged"), request),
+      ).not.toThrow();
+      for (const code of [
+         "extract-watermark-unsupported",
+         "extract-numeric-unconstrained",
+         "extract-type-unmapped",
+      ]) {
+         expect(() => matchingRequest(under(code), request), code).toThrow(
+            /compare="exact" is not one/,
+         );
+      }
+   });
+
    it("requires an edit's column to be the root of its finding's column", () => {
       const request = {
          sql: "SELECT 1",
