@@ -132,12 +132,11 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 COPY scripts/set-version.mjs ./scripts/
 RUN bun scripts/set-version.mjs 0.0.0 packages/*/package.json
 
-# Production node_modules, from the dependency manifests alone. Its own stage,
-# on the plain bun base rather than base-deps, so its build cache is keyed on
-# bun.lock, patches/, the prepared manifests, externals.ts and the prune script:
-# the final stage copies the
-# result with COPY --link, so the tree keeps its layer digest from one release
-# to the next until a dependency changes. An install in the final stage would
+# Production node_modules. Its own stage, on the plain bun base rather than
+# base-deps, so its build cache is keyed on bun.lock, patches/, the prepared
+# manifests, externals.ts and the prune script: the final stage copies the result
+# with COPY --link, so the tree keeps its layer digest from one release to the
+# next until one of those changes. An install in the final stage would
 # sit after the dist/ copies and on top of base-deps (which APT_REFRESH rebuilds
 # daily), so it would rerun, and its layer re-ship, on every release. The final
 # stage ships the real package.json files from the builder.
@@ -170,10 +169,10 @@ RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
 # stage is built FROM prod-deps, so it loads node-api from the pruned tree. Keyed
 # on prod-deps' inputs and the bake script, so like prod-deps it ships as a layer
 # that keeps its digest until a production dependency, externals.ts or the prune
-# script changes; a bake in the
-# server build would rerun, with new file timestamps, on every release. The bake is strict
-# here: with this cache key a bake that skipped an extension would be reused by
-# every later build, so any extension that fails to install fails the stage.
+# script changes; a bake in the server build would rerun, with new file
+# timestamps, on every release. The bake is strict here: with this cache key a
+# bake that skipped an extension would be reused by every later build, so any
+# extension that fails to install fails the stage.
 FROM prod-deps AS duckdb-extensions
 # The bake downloads from extensions.duckdb.org over TLS, and bun:slim ships no
 # CA certificates.

@@ -743,6 +743,22 @@ describe("pruneNodeModules", () => {
       ).toThrow(/the prune removed k, which the closure keeps/);
    });
 
+   it("refuses a node_modules that from does not resolve into", () => {
+      const from = tmp();
+      pkg(from, "a");
+      const other = tmp();
+      pkg(other, "z");
+      expect(() =>
+         pruneNodeModules({
+            from,
+            nodeModules: path.join(other, "node_modules"),
+            roots: ["a"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/is not where .* resolves its packages/);
+      expect(fs.existsSync(path.join(other, "node_modules/z"))).toBe(true);
+   });
+
    it("throws on a scope that is a link", () => {
       const root = tmp();
       pkg(root, "a");

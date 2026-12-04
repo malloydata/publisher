@@ -193,6 +193,19 @@ export function pruneNodeModules(opts: {
 }): { kept: number; removed: string[] } {
    const closure = dependencyClosure(opts);
    const realNodeModules = fs.realpathSync(opts.nodeModules);
+   // A target outside `from`'s Node lookup would be emptied while the post-condition still held.
+   const lookup: string[] = [];
+   for (let dir = path.resolve(opts.from); ; dir = path.dirname(dir)) {
+      const candidate = path.join(dir, "node_modules");
+      if (path.basename(dir) !== "node_modules" && fs.existsSync(candidate))
+         lookup.push(fs.realpathSync(candidate));
+      if (path.dirname(dir) === dir) break;
+   }
+   if (!lookup.includes(realNodeModules)) {
+      throw new Error(
+         `${opts.nodeModules} is not where ${opts.from} resolves its packages`,
+      );
+   }
    const removed: string[] = [];
    const record = (entry: string): void => {
       removed.push(
