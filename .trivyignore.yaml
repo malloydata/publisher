@@ -23,9 +23,10 @@
 #   vulnerabilities:
 #     - id: CVE-YYYY-NNNNN
 #       paths: ["bun.lock"]
-#       # A package in the image's node_modules, or compiled into the server bundle or the
-#       # Console, also takes "Node.js" in paths (alone, if no lockfile lists it) and
-#       # `purls: ["pkg:npm/<name>@<version>"]`, one per version accepted.
+#       # A package compiled into the server bundle or the Console also takes "Node.js" in
+#       # paths (alone, when the bun.lock scan does not report it: it skips nested copies)
+#       # and `purls: ["pkg:npm/<name>@<version>"]`, one per version accepted. A
+#       # node_modules path still matches an installed copy.
 #       expired_at: YYYY-MM-DD
 #       statement: >
 #         Package and version, how it is reached, why the vulnerable path is not
