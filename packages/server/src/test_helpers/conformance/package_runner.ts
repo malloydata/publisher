@@ -38,6 +38,10 @@ import {
    runKeyCheck,
 } from "../../service/materialization/run/inline_uniqueness";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   hardCloseOutcome,
+   hardCloseWhenIdle,
+} from "../../service/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
 import {
    FixedConnectionMap,
@@ -521,7 +525,7 @@ export async function loadFixture(
       if (format !== "duckdb") {
          throw new Error("only a duckdb fixture's destination is reopened");
       }
-      await lake.close();
+      await releaseLakeFile(lake);
       lake = new DuckDBConnection({
          name: LAKE,
          databasePath: lakePath,
@@ -740,6 +744,33 @@ export async function loadFixture(
          };
       },
    };
+}
+
+/**
+ * Close `connection` and release its database file before this returns.
+ * db-duckdb's `close()` only drops a refcount: the native connection keeps
+ * the instance, and with it the file, open until a GC. POSIX locks are per
+ * process, so a reopen of the same file in this process works anyway; on
+ * Windows the open handle refuses it ("The process cannot access the file
+ * because it is being used by another process"), and the reopened
+ * destination fails every read. So the handle is disconnected
+ * (duckdb_hard_close.ts), as Publisher retires its own connections, and a
+ * close that cannot release it fails here, on every platform.
+ */
+async function releaseLakeFile(connection: DuckDBConnection): Promise<void> {
+   await connection.close();
+   hardCloseWhenIdle(connection);
+   const deadline = Date.now() + 10_000;
+   while (hardCloseOutcome(connection) === "deferred") {
+      if (Date.now() > deadline) break;
+      await Bun.sleep(10);
+   }
+   const outcome = hardCloseOutcome(connection);
+   if (outcome !== "disconnected") {
+      throw new Error(
+         `the lake's DuckDB file was not released before its reopen (hard close: ${outcome})`,
+      );
+   }
 }
 
 /**
