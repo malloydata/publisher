@@ -10,10 +10,14 @@
 // behaves identically across the migration: lifecycle, parameterized CRUD with
 // `?` placeholders, row-shape parity, and error wrapping.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { DuckDBInstance } from "@duckdb/node-api";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { DuckDBInstanceUnrecoverableError } from "../../errors";
+import { isStoreUnrecoverable, resetLivenessForTests } from "../../liveness";
+import { logger } from "../../logger";
 import { DuckDBConnection } from "./DuckDBConnection";
 
 describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
@@ -51,6 +55,26 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
       it("isInitialized becomes true once the environments table exists", async () => {
          await conn.run("CREATE TABLE environments (id VARCHAR PRIMARY KEY)");
          expect(await conn.isInitialized()).toBe(true);
+      });
+
+      it("a failed opening check closes the connection as well as the instance", async () => {
+         const closed = { connection: 0, instance: 0 };
+         const create = spyOn(DuckDBInstance, "create").mockResolvedValueOnce({
+            connect: async () => ({
+               run: async () => {
+                  throw new Error("check failed");
+               },
+               closeSync: () => closed.connection++,
+            }),
+            closeSync: () => closed.instance++,
+         } as never);
+         try {
+            const failing = new DuckDBConnection(path.join(dbDir, "check.db"));
+            await expect(failing.initialize()).rejects.toThrow("check failed");
+            expect(closed).toEqual({ connection: 1, instance: 1 });
+         } finally {
+            create.mockRestore();
+         }
       });
 
       it("close() is idempotent and a second close does not throw", async () => {
@@ -205,6 +229,229 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
          const rows = await second.all<{ v: string }>("SELECT v FROM k");
          await second.close();
          expect(rows.map((r) => r.v)).toEqual(["kept"]);
+      });
+   });
+
+   describe("a fatal DuckDB error", () => {
+      type Native = {
+         run: (...args: unknown[]) => Promise<unknown>;
+         runAndReadAll: (...args: unknown[]) => Promise<unknown>;
+      };
+      const internals = () =>
+         conn as unknown as {
+            instance: unknown;
+            connection: Native;
+            unrecoverable: boolean;
+         };
+      const fatal = () => new Error("INTERNAL Error: simulated invalidation");
+
+      beforeEach(async () => {
+         await conn.run("CREATE TABLE k (v VARCHAR)");
+         await conn.run("INSERT INTO k VALUES ('committed')");
+      });
+
+      it("keeps its message, adds its cause, and the next call runs on a fresh instance with the data", async () => {
+         const before = internals().instance;
+         const native = fatal();
+         spyOn(internals().connection, "runAndReadAll").mockRejectedValueOnce(
+            native,
+         );
+
+         const failed = await conn.all("SELECT v FROM k").catch((e) => e);
+         expect(failed.message).toBe(
+            `Query execution failed: ${native.message}\nQuery: SELECT v FROM k`,
+         );
+         expect(failed.cause).toBe(native);
+
+         expect(internals().instance).not.toBe(before);
+         const rows = await conn.all<{ v: string }>("SELECT v FROM k");
+         expect(rows.map((r) => r.v)).toEqual(["committed"]);
+      });
+
+      it("leaves a non-fatal error without a cause and keeps the instance", async () => {
+         const before = internals().instance;
+         const failed = await conn.run("SELECT * FROM missing").catch((e) => e);
+         expect(failed.cause).toBeUndefined();
+         expect(internals().instance).toBe(before);
+      });
+
+      it("a queued call during the failure runs on the fresh instance", async () => {
+         const before = internals().instance;
+         spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+         const failing = conn.run("INSERT INTO k VALUES ('lost')");
+         const queued = conn.all<{ v: string }>("SELECT v FROM k");
+         await expect(failing).rejects.toThrow("INTERNAL Error");
+         expect((await queued).map((r) => r.v)).toEqual(["committed"]);
+         expect(internals().instance).not.toBe(before);
+      });
+
+      it("two failed reopens mark liveness", async () => {
+         resetLivenessForTests();
+         const create = spyOn(DuckDBInstance, "create");
+         try {
+            create.mockRejectedValue(new Error("cannot open"));
+            spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(isStoreUnrecoverable()).toBe(false);
+            await expect(conn.all("SELECT 1")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            expect(isStoreUnrecoverable()).toBe(true);
+            expect(create).toHaveBeenCalledTimes(2);
+         } finally {
+            create.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
+      it("a failed close of the dead instance marks liveness and never reopens the file", async () => {
+         resetLivenessForTests();
+         const create = spyOn(DuckDBInstance, "create");
+         const native = internals().connection as unknown as {
+            closeSync(): void;
+         };
+         const close = spyOn(native, "closeSync").mockImplementation(() => {
+            throw new Error("close failed");
+         });
+         try {
+            spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(isStoreUnrecoverable()).toBe(true);
+            expect(create).not.toHaveBeenCalled();
+         } finally {
+            close.mockRestore();
+            create.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
+      it("once the store has marked itself unrecoverable, a statement answers the 503 refusal and runs nothing", async () => {
+         resetLivenessForTests();
+         const native = internals().connection as unknown as {
+            closeSync(): void;
+         };
+         const close = spyOn(native, "closeSync").mockImplementation(() => {
+            throw new Error("close failed");
+         });
+         const run = spyOn(internals().connection, "run");
+         const read = spyOn(internals().connection, "runAndReadAll");
+         try {
+            run.mockRejectedValueOnce(fatal());
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(isStoreUnrecoverable()).toBe(true);
+
+            const ran = run.mock.calls.length;
+            await expect(conn.run("SELECT 2")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            await expect(conn.all("SELECT 3")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            await expect(
+               conn.transaction(async (tx) => tx.run("SELECT 4")),
+            ).rejects.toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+            expect(run.mock.calls.length).toBe(ran);
+            expect(read).not.toHaveBeenCalled();
+         } finally {
+            close.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
+      it("a replacement whose cleanup throws gives up and never schedules a reopen", async () => {
+         resetLivenessForTests();
+         const create = spyOn(DuckDBInstance, "create");
+         try {
+            // A half-opened instance whose own close fails: its native state is unknown.
+            create.mockResolvedValueOnce({
+               connect: () => Promise.reject(new Error("cannot connect")),
+               closeSync: () => {
+                  throw new Error("close failed");
+               },
+            } as unknown as DuckDBInstance);
+            spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(isStoreUnrecoverable()).toBe(true);
+            expect(internals().unrecoverable).toBe(true);
+            await expect(conn.all("SELECT 2")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            expect(create).toHaveBeenCalledTimes(1);
+         } finally {
+            create.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
+      it("a failed reopen is retried by the next call, which then succeeds", async () => {
+         const create = spyOn(DuckDBInstance, "create");
+         try {
+            create.mockRejectedValueOnce(new Error("cannot open"));
+            spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            const rows = await conn.all<{ v: string }>("SELECT v FROM k");
+            expect(rows.map((r) => r.v)).toEqual(["committed"]);
+            expect(create).toHaveBeenCalledTimes(2);
+            expect(isStoreUnrecoverable()).toBe(false);
+         } finally {
+            create.mockRestore();
+         }
+      });
+
+      it("inside transaction() rolls back what it can and the next call sees only committed data", async () => {
+         const before = internals().instance;
+         const native = internals().connection;
+         const run = native.run.bind(native);
+         spyOn(native, "run").mockImplementation((query, ...rest) =>
+            /^ROLLBACK/.test(String(query))
+               ? Promise.reject(new Error("FATAL Error: rollback refused"))
+               : run(query, ...rest),
+         );
+         spyOn(native, "runAndReadAll").mockRejectedValueOnce(fatal());
+
+         const failed = await conn
+            .transaction(async (tx) => {
+               await tx.run("INSERT INTO k VALUES ('uncommitted')");
+               return tx.all("SELECT v FROM k");
+            })
+            .catch((e) => e);
+         expect(failed.message).toContain("INTERNAL Error");
+         expect(internals().instance).not.toBe(before);
+
+         const rows = await conn.all<{ v: string }>("SELECT v FROM k");
+         expect(rows.map((r) => r.v)).toEqual(["committed"]);
+      });
+
+      it("inside transaction() logs the first fatal type, not the rollback's", async () => {
+         const native = internals().connection;
+         const run = native.run.bind(native);
+         spyOn(native, "run").mockImplementation((query, ...rest) =>
+            /^ROLLBACK/.test(String(query))
+               ? Promise.reject(new Error("FATAL Error: rollback refused"))
+               : run(query, ...rest),
+         );
+         spyOn(native, "runAndReadAll").mockRejectedValueOnce(fatal());
+         const error = spyOn(logger, "error").mockImplementation(() => logger);
+         try {
+            await conn
+               .transaction(async (tx) => tx.all("SELECT v FROM k"))
+               .catch(() => {});
+            await conn.all("SELECT v FROM k");
+
+            const logged = (error.mock.calls as unknown[][]).find(
+               ([, fields]) =>
+                  (fields as { code?: string })?.code ===
+                  "duckdb_store_invalidated",
+            )?.[1] as { fatalType: string };
+            expect(logged.fatalType).toBe("INTERNAL");
+         } finally {
+            error.mockRestore();
+         }
       });
    });
 });

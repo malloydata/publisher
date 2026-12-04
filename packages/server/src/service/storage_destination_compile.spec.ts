@@ -212,11 +212,12 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
 
       const why = await whyItFails(environment, "names_destination.malloy");
 
-      // A `table()` reference dies in the schema fetch, which reports the
-      // unresolvable connection as an import-reference failure rather than
-      // repeating Malloy's config message — so this one pins the refusal and the
-      // line it refused, and the `sql()` form below pins the reason.
-      expect(why).toContain("import reference failure");
+      // A `table()` reference reports the lookup's own refusal at the line it
+      // refused, and the connections it lists are the tenant's, not the
+      // destination.
+      expect(why).toContain(
+         `No connection named "${DESTINATION_NAME}" found in config; the connections configured here are "${SHARED_NAME}", and each package's own "duckdb"`,
+      );
       expect(why).toContain(
          `${DESTINATION_NAME}.table('org_abc.orders__g000')`,
       );
@@ -380,12 +381,18 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
          // until the package reloaded.
          const copy = shapes.mock.contexts[0] as ServedCopyServe;
          expect(copy.problems().length).toBeGreaterThan(0);
+         expect(copy.isStale()).toBe(false);
          environment.setStorageDestinations([
             ducklakeDestination(DESTINATION_NAME),
             ducklakeDestination(SHARED_NAME),
             ducklakeDestination("added_later"),
          ]);
-         expect(copy.problems()).toEqual([]);
+         // Dropped: no query reuses it, and the package compiles it again.
+         // What it judged stays readable until then, so a verdict never
+         // reads a copy that has not judged.
+         expect(copy.isCurrent()).toBe(false);
+         expect(copy.isStale()).toBe(true);
+         expect(copy.problems().length).toBeGreaterThan(0);
 
          // A reload rebuilds every model, so it has to re-apply the wiring — or
          // serve routing would quietly stop at the first reload.

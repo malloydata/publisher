@@ -173,7 +173,11 @@ source: dup is ${ROWS} -> { select: id }
       loaded.pkg.noteRunOutcome([], { [address!]: { reason: "boom" } });
       mz.bind({
          database: {
-            [address!]: { tableName: "staging_t", contract: contractFor() },
+            [address!]: {
+               tableName: "staging_t",
+               connectionName: "duckdb",
+               contract: contractFor(),
+            },
          },
       });
       const staging = () =>

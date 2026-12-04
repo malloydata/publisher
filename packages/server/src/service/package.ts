@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   ALL_PEERS,
+   type DigestPeers,
+   digestSharedConnections,
+   inheritDigestConnections,
+   recordDigestConnections,
+} from "./connection_digest_peers";
+import {
    bigqueryBuildCompareBinary,
    chainBuildStringReads,
    planChainBuildText,
@@ -27,6 +34,10 @@ import {
    readUpstreamSchemas,
    type UpstreamReadFailure,
    withNameProblems,
+   withheldKeysOf,
+   connectionMismatch,
+   connectionsByAddress,
+   withoutWithheldKeys,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -50,7 +61,6 @@ import { findingSeverity } from "./annotation_reader";
 import {
    Connection,
    ConnectionRuntime,
-   contextOverlay,
    EmptyURLReader,
    FixedConnectionMap,
    MalloyConfig,
@@ -98,18 +108,38 @@ import {
    BadRequestError,
    BuildPlanRefreshingError,
    DatabaseBusyError,
+   isDuckDBRefusal,
+   type LoadRefusal,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
+   ConnectionSetupCrashedError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
    SkillSetsUnavailableError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
-import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
-import { withDuckDBIsolationScope } from "./duckdb_instance_sharing";
+import {
+   authorSqlRefusals,
+   duckDBInstanceId,
+   sandboxedDuckDBOptions,
+} from "./duckdb_lockdown";
+import {
+   closeMalloyConfig,
+   retireEvictedDuckDBConnection,
+   invalidatedInstanceOf,
+   isDuckDBConnectionClosed,
+   ownDuckDBConnection,
+} from "./duckdb_hard_close";
+import { fatalErrorType, watchDuckDBKillers } from "./duckdb_fatal";
+import {
+   logSetupCrash,
+   mustEvictDuckDBConnection,
+   withDuckDBIsolationScope,
+} from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -119,7 +149,10 @@ import {
    type ReportDiscoveryDuring,
    type ReportFileStatus,
 } from "../report_metrics";
-import { recordManifestBindDegraded } from "../materialization_metrics";
+import {
+   recordManifestBindDegraded,
+   recordSourceDeclined,
+} from "../materialization_metrics";
 import {
    LOAD_DURATION_BUCKETS_MS,
    recordEntitiesFindings,
@@ -195,6 +228,7 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "./deprecated/lints";
+import { filterNoteWarnings } from "./filter_note_warnings";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
@@ -265,7 +299,10 @@ import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
 } from "./transient_retry";
-import { isTransientDatabaseError } from "../transient_database_errors";
+import {
+   isTransientDatabaseError,
+   refuseTransientlyUnread,
+} from "../transient_database_errors";
 import { redactPgSecrets } from "../pg_helpers";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
@@ -291,6 +328,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { plansProxiesAsHost } from "./simulation";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -489,7 +527,7 @@ type PackageConnectionInput =
  * The failure `status` label shared by the load-duration histogram and the
  * per-phase load metrics, so both slice failures identically.
  */
-function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
+export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    if (error instanceof ModelCompilationError || error instanceof MalloyError) {
       return "compilation_error";
    }
@@ -501,6 +539,12 @@ function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    }
    if (error instanceof DatabaseBusyError) {
       return "database_busy";
+   }
+   // Before the 503 below: a replacement is one too, but no pool is short.
+   if (isDuckDBRefusal(error)) {
+      return error instanceof DuckDBInstanceUnrecoverableError
+         ? "connection_unrecoverable"
+         : "connection_replacing";
    }
    if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";
@@ -537,6 +581,20 @@ const JOIN_BYPASS_NOTE =
    "Each gate governs only the source a query enters through, so exposing these rows to every " +
    "caller this entry admits is the author's choice, and a compliance review flags it; " +
    "otherwise apply the fix above.";
+
+/**
+ * A package's in-memory DuckDB sandbox. Caller SQL and model text reach it, so
+ * it runs under Malloy's sandboxed policy: no network, its filesystem confined
+ * to the package directory (duckdb_lockdown.ts). Takes the options Malloy's
+ * `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ */
+export function buildPackageSandbox(packagePath: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name: "duckdb",
+      databasePath: ":memory:",
+      ...sandboxedDuckDBOptions(packagePath),
+   });
+}
 
 /**
  * How long a {@link Package.replanIfContainersAppeared} check is reused: a
@@ -774,6 +832,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       { buckets: LOAD_DURATION_BUCKETS_MS },
    );
 
+   /**
+    * A config with no connections of its own (a package constructed without
+    * one): none of its connections can share a digest, which it records so a
+    * bind does not read it as unknown.
+    */
+   private static bareMalloyConfig(): MalloyConfig {
+      const config = new MalloyConfig({ connections: {} });
+      recordDigestConnections(config, []);
+      return config;
+   }
+
    /** The `#@ persist name=` mistakes the raw text of its models shows. */
    private persistNameProblems: PersistNameProblem[] = [];
 
@@ -784,7 +853,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageMetadata: ApiPackage,
       databases: ApiDatabase[],
       models: Map<string, Model>,
-      malloyConfig: MalloyConfig = new MalloyConfig({ connections: {} }),
+      malloyConfig: MalloyConfig = Package.bareMalloyConfig(),
       /**
        * The policy `models` were hydrated with. Omitted only where `models`
        * are not this package's own hydrations (spec doubles, an empty map).
@@ -1851,13 +1920,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      ? outcome.buildPlan.packagePlan.plan
                      : null,
                ),
+               withheldKeysOf(
+                  outcome.buildPlan?.ok
+                     ? outcome.buildPlan.packagePlan.addresses
+                     : undefined,
+               ),
+               await digestSharedConnections(malloyConfig),
             ),
          };
       }
       // As Malloy reads it: each entry also under its compiler key.
+      // Never a key sources on two connections share: Malloy would
+      // substitute it for both.
       const buildManifest = compiledFor
          ? underCompilerKeys(
-              { entries: toTableNameManifest(compiledFor.quoted) },
+              {
+                 entries: withoutWithheldKeys(
+                    toTableNameManifest(compiledFor.quoted),
+                    withheldKeysOf(
+                       outcome.buildPlan?.ok
+                          ? outcome.buildPlan.packagePlan.addresses
+                          : undefined,
+                    ),
+                 ),
+              },
               outcome.buildPlan?.ok
                  ? outcome.buildPlan.packagePlan.compilerKeys
                  : undefined,
@@ -2036,6 +2122,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.plansProxiesAsHost`. */
+   public plansProxiesAsHost(): boolean {
+      return plansProxiesAsHost({
+         publishedVersion: this.getVersionId() !== undefined,
+      });
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */
@@ -2617,6 +2710,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
+         ...filterNoteWarnings(this.models),
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
@@ -3747,7 +3841,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * dialect cannot read or quote is left out (logged at ERROR, that entry
     * alone), so its source answers live: no name is inlined as given.
     */
-   private quoteBoundTableNames(
+   private async quoteBoundTableNames(
       entries: FreshnessManifest,
    ): Promise<FreshnessManifest> {
       return Package.quoteTableNames(
@@ -3755,20 +3849,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
          Package.planConnectionsOf(this.buildPlan),
+         this.mz.plan.withheldKeys,
+         await digestSharedConnections(this.malloyConfig),
       );
    }
 
-   /** Each planned source's connection, by its content address. */
+   /** The planned sources' connections, by content address. */
    private static planConnectionsOf(
       plan: BuildPlan | null | undefined,
-   ): Map<string, string> {
-      const out = new Map<string, string>();
-      for (const source of Object.values(plan?.sources ?? {})) {
-         if (source.sourceEntityId && source.connectionName) {
-            out.set(source.sourceEntityId, source.connectionName);
-         }
-      }
-      return out;
+   ): Map<string, Set<string>> {
+      return connectionsByAddress(Object.values(plan?.sources ?? {}));
    }
 
    /** {@link quoteBoundTableNames} for a package not constructed yet. */
@@ -3776,14 +3866,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageName: string,
       lookupConnection: (connectionName: string) => Promise<Connection>,
       entries: FreshnessManifest,
-      planConnections: ReadonlyMap<string, string> = new Map(),
+      planConnections: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+      /** Keys sources on two connections share (`withheldKeysOf`). */
+      withheld: ReadonlySet<string> = new Set(),
+      /** Connections that may share a digest (connection_digest_peers.ts). */
+      digestShared: DigestPeers = ALL_PEERS,
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
+         const planned = planConnections.get(sourceEntityId);
          // The entry's own connection, else its plan source's, as the
          // column read finds it (readDatabaseColumns).
          const connectionName =
-            entry.connectionName ?? planConnections.get(sourceEntityId);
+            entry.connectionName ??
+            (planned?.size === 1 ? [...planned][0] : undefined);
          // Never inlined as given: a name with no dialect to quote it in, or
          // one its dialect cannot read or quote, is not bound, and its
          // source answers live.
@@ -3800,6 +3896,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                },
             );
          };
+         // Built on another connection than its address's planned sources
+         // are on, or at an address sources on two connections share: no
+         // source here may read it, and Malloy would substitute it by its key
+         // alone. Every manifest a package compiles or serves over is quoted
+         // here first, so none holds it.
+         // With no planned source at its address (no plan, or none there),
+         // nothing says which connection built it: one whose digest another
+         // configured connection may share is never trusted.
+         const mismatch = withheld.has(sourceEntityId)
+            ? "sources on more than one connection share its content address"
+            : planned
+              ? connectionMismatch(entry.connectionName, planned, {
+                   digestShared,
+                })
+              : entry.connectionName !== undefined &&
+                  digestShared.has(entry.connectionName)
+                ? "no planned source is at its address, and another " +
+                  "configured connection may share its connection's digest"
+                : undefined;
+         if (mismatch !== undefined) {
+            recordSourceDeclined("connection_mismatch");
+            leaveOut(`is not this package's table: ${mismatch}`);
+            continue;
+         }
          if (!connectionName) {
             leaveOut(
                "names no connection, and the build plan has no source at its " +
@@ -3916,7 +4036,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
-      options: { ifChanged?: boolean } = {},
+      options: {
+         ifChanged?: boolean;
+         /**
+          * A manifest bind over a binding that serves: a table at an address
+          * served from a stored table now whose read failed on a transient
+          * database error stops the reload before it changes anything
+          * (TransientTableReadError), so the tables bound before keep
+          * serving instead of answering live.
+          */
+         refuseTransientlyUnread?: ReadonlySet<string>;
+      } = {},
    ): Promise<boolean> {
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
@@ -3946,12 +4076,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             last.quotedFrom === requested
                ? last.quoted
                : await this.quoteBoundTableNames(entries);
+         // Each table's columns as its warehouse holds them now.
+         const observed = await this.mz.readDatabaseColumns(quoted);
+         if (options.refuseTransientlyUnread) {
+            refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+         }
          await this.rereadWithdrawnUpstreams();
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
-            // Each table's columns as its warehouse holds them now.
-            observed: await this.mz.readDatabaseColumns(quoted),
+            observed,
             // The first bind over a load's models publishes to them, as the
             // reload it stands in for would have.
             ...(last.bound === undefined ? { models: "installed" } : {}),
@@ -3970,9 +4104,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
       const observed = await this.mz.readDatabaseColumns(entries);
+      if (options.refuseTransientlyUnread) {
+         refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+      }
       // As Malloy reads it: each entry also under its compiler key.
       const buildManifest = underCompilerKeys(
-         { entries: toTableNameManifest(entries) },
+         {
+            entries: withoutWithheldKeys(
+               toTableNameManifest(entries),
+               this.mz.plan.withheldKeys,
+            ),
+         },
          this.mz.plan.compilerKeys,
       ).entries;
       const modelPaths = Array.from(this.models.keys());
@@ -3997,9 +4139,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             }),
          );
       } catch (error) {
+         // Only a busy database or a DuckDB refusal keeps the models; any other 503 (a failed worker pool) is the caller's to retry.
          if (
-            error instanceof DatabaseBusyError &&
-            (await this.keepModelsThroughBusyReload(error, entries, observed))
+            (error instanceof DatabaseBusyError || isDuckDBRefusal(error)) &&
+            (await this.keepModelsThroughRefusedReload(
+               error,
+               entries,
+               observed,
+            ))
          ) {
             return false;
          }
@@ -4180,8 +4327,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * A reload whose database was busy compiled nothing, but this package
-    * serves: keep serving its models, as a reload whose every file failed
+    * A reload the database (busy) or its DuckDB instance (being replaced or
+    * lost) refused compiled nothing, but this package serves: a lookup has
+    * already waited out a replacement before refusing, so the caller's own
+    * retries would only take the version out of service. Keep serving its
+    * models, as a reload whose every file failed
     * to compile keeps them ({@link keepLastGoodModels}). Each model that
     * compiled is kept, with `error` as its compile error; its sources whose
     * upstream changed stop serving their stored tables and answer live
@@ -4192,10 +4342,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Only when no file a kept model read changed on disk since it compiled:
     * an author's edit is never served from the model before it. Returns
     * false, keeping nothing, otherwise or when no model compiled; the
-    * caller then answers the busy database as a load would.
+    * caller then answers the refusal as a load would.
     */
-   private async keepModelsThroughBusyReload(
-      error: DatabaseBusyError,
+   private async keepModelsThroughRefusedReload(
+      error: LoadRefusal,
       entries: FreshnessManifest,
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
@@ -4228,8 +4378,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             .sort(),
       }));
       logger.warn(
-         "The database was busy during a reload; serving the models compiled before it",
-         { packageName: this.packageName, modelCount: kept.length },
+         "A reload was refused; serving the models compiled before it",
+         {
+            packageName: this.packageName,
+            modelCount: kept.length,
+            refusal: error.kind,
+         },
       );
       // Busy is a refresh that could not read: an upstream it cannot read
       // keeps its stored tables serving (keepUnread), so the busy database
@@ -5409,44 +5563,96 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
    ): MalloyConfig {
-      const malloyConfig = new MalloyConfig(
-         {
-            connections: {
-               // Caller SQL and model text reach the sandbox, so it runs
-               // under Malloy's sandboxed policy: no network, its filesystem
-               // confined to the package directory (duckdb_lockdown.ts).
-               duckdb: {
-                  is: "duckdb",
-                  databasePath: ":memory:",
-                  ...sandboxedDuckDBOptions(packagePath),
+      const malloyConfig = new MalloyConfig({ connections: {} });
+      // One sandbox per package config, built on its first lookup.
+      let sandbox: DuckDBConnection | undefined;
+      // Set when the sandbox's own session setup crashes its engine: a fresh one would crash the same way, so no lookup of this package load builds another.
+      let setupCrash: ConnectionSetupCrashedError | undefined;
+      const crashed = (killer?: Error) => {
+         if (killer && !setupCrash) {
+            setupCrash = new ConnectionSetupCrashedError(
+               fatalErrorType(killer),
+            );
+            logSetupCrash(
+               {
+                  owner: "package",
+                  root: packagePath,
+                  connection: "duckdb",
+                  kind: "sandbox",
                },
-            },
-         },
-         {
-            config: contextOverlay({ rootDirectory: packagePath }),
-         },
-      );
+               setupCrash.fatalType,
+            );
+         }
+         return setupCrash;
+      };
 
-      malloyConfig.wrapConnections((base) => ({
+      // Its environment's connections: those that may share a digest.
+      inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
+      malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               // Built in this package's isolation scope, by its configured
-               // path: two packages never share a sandbox instance, even
-               // when their directories resolve to one (symlinks).
-               const connection = await withDuckDBIsolationScope(
-                  { owner: "package", root: packagePath, kind: "sandbox" },
-                  () => base.lookupConnection(name),
-               );
-               // The package's own sandbox: releasing the package frees it.
-               ownDuckDBConnection(malloyConfig, connection);
-               // Pin the sandbox against implicit auto-install too, or
-               // EXTENSION_FETCH_POLICY local-only would have a network hole.
-               if (connection instanceof DuckDBConnection) {
-                  await applyExtensionSessionSettings(connection);
+               for (let attempt = 0; ; attempt++) {
+                  if (setupCrash) throw setupCrash;
+                  // A sandbox whose instance died is disowned, closed and
+                  // replaced, as the environment's cache evicts one.
+                  if (sandbox && mustEvictDuckDBConnection(sandbox)) {
+                     const dead = sandbox;
+                     sandbox = undefined;
+                     const diedInstance = invalidatedInstanceOf(dead)?.instance;
+                     await retireEvictedDuckDBConnection(malloyConfig, dead, {
+                        connection: "duckdb",
+                        origin: "package-sandbox",
+                        reason: diedInstance ? "invalidated" : "draining",
+                        instance: diedInstance
+                           ? duckDBInstanceId(dead, diedInstance)
+                           : undefined,
+                     });
+                  }
+                  // A closed sandbox (a model still holding a released package)
+                  // is rebuilt, as Malloy's managed lookup did after its close.
+                  if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
+                     sandbox = withDuckDBIsolationScope(
+                        {
+                           owner: "package",
+                           root: packagePath,
+                           kind: "sandbox",
+                        },
+                        () => buildPackageSandbox(packagePath),
+                     );
+                     // The package's own sandbox: releasing the package frees it.
+                     ownDuckDBConnection(malloyConfig, sandbox);
+                  }
+                  const connection = sandbox;
+                  // Pin the sandbox against implicit auto-install too, or
+                  // EXTENSION_FETCH_POLICY local-only would have a network hole.
+                  const step = watchDuckDBKillers(
+                     () => applyExtensionSessionSettings(connection),
+                     // Latched the moment the killer is marked, ahead of any concurrent lookup.
+                     (killer) => crashed(killer),
+                  );
+                  try {
+                     await step.done;
+                  } catch (error) {
+                     // A killer is not retried: the step would rerun it on the fresh sandbox.
+                     const latched = crashed(step.killer());
+                     if (latched) throw latched;
+                     if (!mustEvictDuckDBConnection(connection)) throw error;
+                  }
+                  // A killer the step swallowed counts too.
+                  const swallowed = crashed(step.killer());
+                  if (swallowed) throw swallowed;
+                  // A death inside the step, one it swallowed too, replaces the sandbox once.
+                  if (mustEvictDuckDBConnection(connection)) {
+                     if (attempt > 0) {
+                        throw new DuckDBInstanceReplacingError();
+                     }
+                     continue;
+                  }
+                  // The sandbox is a DuckDB connection the package owns, which a
+                  // `storage=` build cannot read (materialization eligibility).
+                  return recordConnectionType(connection, "duckdb");
                }
-               // The sandbox is a DuckDB connection the package owns, which a
-               // `storage=` build cannot read (materialization eligibility).
-               return recordConnectionType(connection, "duckdb");
             }
             // The *current* environment config, so a connection swap needs no reload.
             return getEnvironmentMalloyConfig().connections.lookupConnection(

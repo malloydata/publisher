@@ -750,7 +750,7 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
       assert.strictEqual(filtersEntry.filters![0].name, "Region");
    });
 
-   test("a malformed filter annotation leaves the source with no filters, as the query path reads it", () => {
+   test("a malformed filter annotation is dropped alone: the well-formed one beside it is listed, as the query path applies it", () => {
       const explore = {
          name: "orders",
          location: { url: tmpUrl("orders.malloy") },
@@ -770,9 +770,11 @@ describe("sourceExtraction.extractMetadataFromExplores", () => {
          "orders.malloy",
       );
 
-      assert.strictEqual(
-         metadata.find((m) => m.metadataType === "FILTERS"),
-         undefined,
+      const filtersEntry = metadata.find((m) => m.metadataType === "FILTERS");
+      assert.ok(filtersEntry);
+      assert.deepStrictEqual(
+         filtersEntry.filters!.map((f) => f.name),
+         ["Region"],
       );
    });
 

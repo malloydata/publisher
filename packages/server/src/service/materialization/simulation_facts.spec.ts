@@ -8,8 +8,9 @@
  * rows, `count()` against `count(distinct key)`, so a NULL key fails.
  */
 
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { testFilePath, testSourceID } from "../../test_helpers/test_file_url";
+import { recordConnectionType } from "../connection_type";
 import * as addressing from "./plan/addressing";
 import type { RunPlan } from "./run/run_plan";
 import * as metadata from "./run/table_metadata_read";
@@ -546,5 +547,98 @@ describe("a base table's stats read", () => {
             expect(calls).toBe(2);
          },
       );
+   });
+});
+
+describe("a base table's stats over a publisher proxy", () => {
+   const realFetch = globalThis.fetch;
+   afterEach(() => {
+      globalThis.fetch = realFetch;
+   });
+
+   /** The URLs fetched, and TABLE's rowCount fact over `table` on a proxy to a `remoteType` host. */
+   async function rowCountOver(table: string, remoteType: string) {
+      const urls: string[] = [];
+      globalThis.fetch = (async (url: unknown) => {
+         urls.push(String(url));
+         return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+               status: "answered",
+               resource: table,
+               method: "catalog",
+               asOf: "2026-11-29T00:00:00.000Z",
+               rowCount: 7,
+            }),
+            text: async () => "",
+         } as Response;
+      }) as typeof fetch;
+      const proxy = recordConnectionType(
+         { dialectName: "duckdb", runSQL: async () => ({ rows: [] }) },
+         "publisher",
+         {
+            remoteType,
+            config: {
+               name: "warehouse",
+               type: "publisher",
+               publisherConnection: {
+                  connectionUri:
+                     "https://host.example.com/api/v0/environments/e/connections/warehouse",
+                  accessToken: "t",
+               },
+            },
+         },
+      );
+      const reads = spyOn(addressing, "upstreamTablesOf").mockReturnValue([
+         { connectionName: "warehouse", table },
+      ] as never);
+      const local = spyOn(metadata, "readTableStats").mockResolvedValue({
+         status: "answered",
+         resource: table,
+         asOf: "2026-11-29T00:00:00.000Z",
+         method: "catalog",
+         rowCount: 3,
+      } as unknown as metadata.TableStats);
+      try {
+         const facts = await simulationFacts(TABLE, {} as never, [], {
+            runPlan: runPlan(proxy),
+            cache: new SimulationCache(),
+            note: () => {},
+            budget: new ReadBudget(60_000, 15_000),
+         });
+         return {
+            urls,
+            localReads: local.mock.calls.length,
+            rowCount: facts.find((f) => f.fact === "rowCount"),
+         };
+      } finally {
+         reads.mockRestore();
+         local.mockRestore();
+      }
+   }
+
+   it("forwards a bare name to a DuckLake host, the name as its schema", async () => {
+      const out = await rowCountOver("orders", "ducklake");
+      expect(out.urls).toEqual([
+         "https://host.example.com/api/v0/environments/e/connections/warehouse/schemas/orders/tables/orders/stats",
+      ]);
+      expect(out.localReads).toBe(0);
+      expect(out.rowCount).toMatchObject({ value: "7" });
+   });
+
+   it("reads a bare name through the proxy on any other host, forwarding nothing", async () => {
+      const out = await rowCountOver("orders", "postgres");
+      expect(out.urls).toEqual([]);
+      expect(out.localReads).toBe(1);
+      expect(out.rowCount).toMatchObject({ value: "3" });
+   });
+
+   it("forwards a qualified name on any host, under its schema", async () => {
+      const out = await rowCountOver("sales.orders", "postgres");
+      expect(out.urls).toEqual([
+         "https://host.example.com/api/v0/environments/e/connections/warehouse/schemas/sales/tables/sales.orders/stats",
+      ]);
+      expect(out.localReads).toBe(0);
    });
 });

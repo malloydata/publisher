@@ -34,7 +34,11 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
-import { quoteIdentifier } from "../quoting";
+import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
+import { forwardedTableStats } from "../db_utils";
+import { DUCKLAKE } from "../dialects/ducklake";
+import { PUBLISHER } from "../dialects/publisher";
+import { quoteIdentifier, tablePathParts } from "../quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
@@ -52,6 +56,8 @@ import type { PredictedColumn, PredictionMethod } from "./simulated_columns";
 import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
+
+type ApiConnection = components["schemas"]["Connection"];
 
 type Fact = components["schemas"]["MaterializationFact"];
 
@@ -457,6 +463,56 @@ export async function predictKeys(
    return out;
 }
 
+/**
+ * One upstream table's stats. A `publisher` proxy's are the host's, through
+ * its stats forward (`method: "host"`), as the host would read them. A table
+ * named by one part is forwarded only to a DuckLake host, which reads it in
+ * its catalog's default schema; any other host would qualify the bare name by
+ * the schema the route names, which this side does not know, so it is read
+ * here, through the proxy, as the host's connection type reads it. A direct
+ * connection's are read here.
+ */
+async function upstreamTableStats(
+   connection: MalloyConnection,
+   tablePath: string,
+   signal: AbortSignal,
+): Promise<TableStats> {
+   const config = connectionConfigOf(connection) as ApiConnection | undefined;
+   if (config?.type === PUBLISHER.type) {
+      const parts = tablePathParts(tablePath, connection.dialectName);
+      // The route's schema is the part before the table, or, for a bare
+      // name, the path itself: a DuckLake host reads a schema equal to the
+      // path as its catalog's default schema (connection.controller.ts,
+      // catalogTablePath).
+      const schemaName =
+         parts && parts.length > 1
+            ? parts[parts.length - 2]
+            : parts && remoteConnectionTypeOf(connection) === DUCKLAKE.type
+              ? tablePath
+              : undefined;
+      if (schemaName !== undefined) {
+         // The budget's abort ends the request when the read loses its
+         // race, rather than holding it open to the introspection timeout.
+         const forwarded = await forwardedTableStats(
+            config,
+            schemaName,
+            tablePath,
+            signal,
+         );
+         if (forwarded) return forwarded;
+      }
+   }
+   return readTableStats({
+      connection,
+      tablePath,
+      countRows: true,
+      signal,
+      ...(config?.type === PUBLISHER.type
+         ? { connectionType: remoteConnectionTypeOf(connection) }
+         : {}),
+   });
+}
+
 /** Each base table's stats, or why they cannot be read. */
 async function baseTableStats(
    table: PredictedTable,
@@ -486,12 +542,7 @@ async function baseTableStats(
          async () => {
             try {
                const bounded = await budget.run((signal) =>
-                  readTableStats({
-                     connection,
-                     tablePath: read.table,
-                     countRows: true,
-                     signal,
-                  }),
+                  upstreamTableStats(connection, read.table, signal),
                );
                if ("timedOut" in bounded) {
                   note({

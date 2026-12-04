@@ -51,6 +51,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "order_summary",
             "tableId": "4ab942004fa34a997237fa2e6b732c6b53cf7454f079c4345dea24a95d653bc6"
           }
         ],

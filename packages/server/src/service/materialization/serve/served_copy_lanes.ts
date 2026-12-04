@@ -9,7 +9,9 @@
  * not read, joins a compile in flight for the same tables, or starts one.
  * Each request has a turn, so an older request's compile, finishing last,
  * never replaces the copy a newer one kept; an invalidation starts a new
- * generation, so a compile it overtook is never kept. A freshness edge
+ * generation, so a compile it overtook is never kept, while what the
+ * invalidated copy judged stays readable ({@link judged}) until a copy of the
+ * new generation replaces it. A freshness edge
  * orders copies before turns do: a copy over a table that had stopped being
  * read at the kept copy's pin never replaces it, and a kept copy over a
  * table that has stopped being read at a newer copy's pin is always
@@ -142,6 +144,17 @@ function reboundTo<C extends LaneCompiled>(
 /** The compiled copy each lane keeps, and the compiles in flight. */
 export class CompiledCopyLanes<C extends LaneCompiled> {
    private compiled = new Map<number, C>();
+   /**
+    * Each lane's copy as an invalidation found it: no request reuses it, but
+    * what it judged is read ({@link judged}) until a newer copy is kept.
+    */
+   private invalidated = new Map<number, C>();
+   /**
+    * The lanes an invalidation overtook a compile on before any copy was
+    * kept: nothing has judged there, but a compile was asked for, so one is
+    * owed ({@link stale}) until a copy is kept.
+    */
+   private owed = new Set<number>();
    private inFlight = new Map<
       number,
       { key: string; generation: number; promise: Promise<C> }
@@ -163,6 +176,31 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
    }
 
    /**
+    * What `lane`'s copy last judged: the copy it keeps, or, after an
+    * invalidation and until a copy compiled since is kept, the copy that
+    * invalidation dropped. A serve verdict and a warning read this, so an
+    * invalidation never turns a source the copy declined into one it was
+    * never asked about; no request is answered from it.
+    */
+   judged(lane: number): C | undefined {
+      return this.compiled.get(lane) ?? this.invalidated.get(lane);
+   }
+
+   /**
+    * Whether `lane` has judged at least once, or had a compile overtaken by
+    * an invalidation before it ever kept one, and its kept copy is not the
+    * one a request over `bindings` reads now: an invalidation dropped it (or
+    * the compile it was waiting for), or the bindings moved since. Such a
+    * copy is compiled again (`BindingLifecycle.recompileServedCopies`).
+    */
+   stale(lane: number, bindings: readonly Binding[]): boolean {
+      return (
+         (!!this.judged(lane) || this.owed.has(lane)) &&
+         !this.keepsFor(lane, bindings)
+      );
+   }
+
+   /**
     * Whether `lane`'s kept copy is the one a request over `bindings` reads
     * now ({@link ensure}'s reuse rule): compiled under this generation over
     * the same bindings, or over ones that read alike. A copy compiled over a
@@ -179,9 +217,18 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
       );
    }
 
-   /** Drop every kept copy and every compile in flight. */
+   /**
+    * Drop every kept copy and every compile in flight; what each kept copy
+    * judged stays readable ({@link judged}).
+    */
    invalidate(): void {
       this.generation++;
+      for (const [lane, compiled] of this.compiled) {
+         this.invalidated.set(lane, compiled);
+      }
+      for (const lane of this.inFlight.keys()) {
+         if (!this.judged(lane)) this.owed.add(lane);
+      }
       this.compiled.clear();
       this.inFlight.clear();
    }
@@ -206,6 +253,8 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
          }
          this.keptBy.set(lane, { turn, asOfMs });
          this.compiled.set(lane, compiled);
+         this.invalidated.delete(lane);
+         this.owed.delete(lane);
       };
       const generation = this.generation;
       const current = this.compiled.get(lane);

@@ -84,7 +84,7 @@ docker run -d \
 
 The first request after a fresh start clones sample packages from GitHub — a named volume turns that one-time cost into a one-time cost across all container lifecycles.
 
-For the same pattern as a complete Compose file (with a healthcheck against `/api/v0/status` and both ports mapped), see [`docker-compose.example.yml`](../../docker-compose.example.yml) at the repo root.
+For the same pattern as a complete Compose file (with a healthcheck against `/health/liveness?strict=true` and `/api/v0/status` and both ports mapped), see [`docker-compose.example.yml`](../../docker-compose.example.yml) at the repo root.
 
 ## The server runs as a non-root user
 

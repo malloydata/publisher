@@ -68,6 +68,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "orders_wide",
             "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
           }
         ],
@@ -154,6 +155,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "orders_wide",
             "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
           }
         ],
@@ -244,6 +246,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "orders_wide",
             "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
           }
         ],
@@ -331,6 +334,7 @@
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders_wide",
             "tableId": "e21cb38810563b21fbe28f4348e65671976629e516095208d031f9f3263acbf1"
           }
         ],
@@ -409,6 +413,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "orders_wide_local",
             "tableId": "af106e366ef6b6a3cc9c6879b9ee78042dd3107bb9cbc7a746ad4a9f07863223"
           }
         ],

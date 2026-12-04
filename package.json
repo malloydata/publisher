@@ -79,7 +79,7 @@
     "@types/react-dom": "^19.1.6",
     "@types/ssh2": "^1.15.5",
     "eslint": "^8.50.0",
-    "@malloydata/malloy-filter": "^0.0.441",
+    "@malloydata/malloy-filter": "^0.0.442",
     "esbuild": "0.25.9",
     "happy-dom": "^21.0.4",
     "prettier": "^3.0.0",
@@ -98,11 +98,11 @@
     "pg": "8.23.1",
     "mysql2": "3.25.0",
     "esbuild": "0.25.9",
-    "@malloydata/malloy-interfaces": "^0.0.441",
+    "@malloydata/malloy-interfaces": "^0.0.442",
     "@malloydata/malloy-explorer": "0.0.338-dev260215172810",
-    "@malloydata/malloy-query-builder": "^0.0.441",
-    "@malloydata/malloy-filter": "^0.0.441",
-    "@malloydata/malloy-tag": "^0.0.441",
+    "@malloydata/malloy-query-builder": "^0.0.442",
+    "@malloydata/malloy-filter": "^0.0.442",
+    "@malloydata/malloy-tag": "^0.0.442",
     "basic-ftp": "^5.3.1",
     "protobufjs": "^7.5.5",
     "concurrently": "^10.0.6",
@@ -115,6 +115,6 @@
     "seroval-plugins": "^1.6.3"
   },
   "patchedDependencies": {
-    "@malloydata/render@0.0.441": "patches/@malloydata%2Frender@0.0.441.patch"
+    "@malloydata/render@0.0.442": "patches/@malloydata%2Frender@0.0.442.patch"
   }
 }

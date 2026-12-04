@@ -68,6 +68,8 @@ function model(placement: string): string {
   measure: padded_miles is sum(miles + 1)
   #(rollup) grain=["flight_id"]${placement}
   measure: floor_longest is max(coalesce(miles, 0))
+  #(rollup) grain=["flight_id", "kind"]${placement}
+  measure: kinds is count(kind)
 }
 
 source: crew is duckdb.table('crew_raw') extend {
@@ -252,6 +254,11 @@ const LIVE = [
    [
       "a max of a value that is not NULL on a childless parent",
       "run: flights -> { group_by: carrier; aggregate: segments.floor_longest }",
+      "COUNT_SEMANTICS",
+   ],
+   [
+      "a distinct count, which a rollup answers only on its own source",
+      "run: flights -> { group_by: carrier; aggregate: segments.kinds }",
       "COUNT_SEMANTICS",
    ],
 ] as const;

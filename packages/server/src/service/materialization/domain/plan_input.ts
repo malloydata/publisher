@@ -62,6 +62,13 @@ export interface BuildPlanPackage {
     */
    getVersionId(): string | undefined;
    /**
+    * Whether this package's plan plans each `publisher` proxy as the host
+    * connection it stands for (`CompiledBuildPlan.proxiedConnections`):
+    * true under simulated materialization for an unversioned package.
+    * Absent (a spec's package): false.
+    */
+   plansProxiesAsHost?(): boolean;
+   /**
     * The native column types of `tables` (the tables its persist sources
     * read), for the plan's addresses to fold in. `load`: as this load reads
     * them (again, under an explicit reload or publish). `run`: as the plan

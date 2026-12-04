@@ -16,6 +16,8 @@
  * in run/target_container_load.spec.ts.
  */
 
+import { MalloyConfig } from "@malloydata/malloy";
+import { recordDigestConnections } from "../connection_digest_peers";
 import { describe, expect, it } from "bun:test";
 import type { Model } from "../model";
 import { Package } from "../package";
@@ -79,7 +81,7 @@ async function facade(plan: BuildPlan) {
       models: () => new Map([["m.malloy", model]]),
       modelPolicy: () => ({ setServingResolvers: () => {} }) as never,
       packagePath: () => "/pkg",
-      malloyConfig: () => ({}) as never,
+      malloyConfig: () => NO_CONNECTIONS,
       connection: async () => {
          throw new Error("no connection");
       },
@@ -139,6 +141,10 @@ async function replan(
    );
    return { derived, result };
 }
+
+/** A config that holds no connections, so none can share a digest. */
+const NO_CONNECTIONS = new MalloyConfig({ connections: {} });
+recordDigestConnections(NO_CONNECTIONS, []);
 
 const RUN_ENTRY = { [ADDRESS]: { tableName: "analytics.orders_tbl" } };
 

@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { SimulationNote } from "./simulation_facts";
-import { withoutRefusedBuilds } from "./simulated_build";
+import { destinationFact, withoutRefusedBuilds } from "./simulated_build";
 
 type Fixture = {
    sourceID: string;
@@ -258,5 +258,51 @@ describe("withoutRefusedBuilds", () => {
          },
       ]);
       expect(kept).toEqual(["r", "j"]);
+   });
+});
+
+describe("a table whose destination cannot hold it locally", () => {
+   it("on a proxy planned as the host, names the host's destination as not knowable here", () => {
+      for (const absence of ["not_declared", "proxy"] as const) {
+         const fact = destinationFact("host_lake", absence, true);
+         expect(fact.basis).toBe("not_knowable_locally");
+         expect(fact.value).toContain("it is the host's");
+      }
+      expect(
+         destinationFact("host_lake", "not_declared", true).value,
+      ).toContain(
+         'storage destination "host_lake" is not declared on this server',
+      );
+   });
+
+   it("on a connection of this server, an undeclared destination is a configuration error, with the fix", () => {
+      const fact = destinationFact("lakee", "not_declared", false);
+      expect(fact.basis).toBe("exact");
+      expect(fact.value).toContain(
+         'storage destination "lakee" is not declared on this server',
+      );
+      expect(fact.value).toContain(
+         'Configure a storage destination named "lakee" on the environment, or fix the name.',
+      );
+      expect(fact.value).not.toContain("host's");
+   });
+
+   it("a declared proxy destination is never called undeclared", () => {
+      for (const proxied of [true, false]) {
+         const fact = destinationFact("host_lake", "proxy", proxied);
+         expect(fact.value).toContain(
+            'storage destination "host_lake" is a proxy to another server\'s destination',
+         );
+         expect(fact.value).not.toContain("not declared");
+      }
+      expect(destinationFact("host_lake", "proxy", false).basis).toBe("exact");
+   });
+
+   it("a destination whose catalog is not created yet may serve once it is", () => {
+      const fact = destinationFact("lake", "catalog_missing", false);
+      expect(fact.basis).toBe("not_knowable_locally");
+      expect(fact.value).toContain(
+         'no catalog of storage destination "lake" exists locally',
+      );
    });
 });

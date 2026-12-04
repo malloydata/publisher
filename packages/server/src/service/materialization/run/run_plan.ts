@@ -55,6 +55,7 @@ export type RunPlan = Pick<PackagePlan, "builds" | "connectionDigests"> &
       Pick<
          PackagePlan,
          | "connectionTypes"
+         | "proxiedConnections"
          | "managedConnections"
          | "versionScoped"
          | "tableFolds"
@@ -109,6 +110,9 @@ export async function compileRunPlan(
          builds: packagePlan.builds,
          connectionDigests: packagePlan.connectionDigests,
          connectionTypes: packagePlan.connectionTypes,
+         ...(packagePlan.proxiedConnections
+            ? { proxiedConnections: packagePlan.proxiedConnections }
+            : {}),
          managedConnections: packagePlan.managedConnections,
          versionScoped: packagePlan.versionScoped,
          tableFolds: packagePlan.tableFolds,
@@ -164,7 +168,10 @@ export function projectToStoredColumns(
 export {
    buildSQLOf,
    plannedAddressOf,
+   type PlanAddresses,
    upstreamSchemasOfSource,
+   withheldKeysOf,
+   withoutWithheldKeys,
 } from "../plan/addressing";
 export {
    addressSQL,

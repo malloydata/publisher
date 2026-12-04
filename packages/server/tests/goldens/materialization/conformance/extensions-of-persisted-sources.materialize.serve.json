@@ -64,6 +64,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "base_daily",
             "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
           }
         ],
@@ -140,6 +141,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "base_daily",
             "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
           }
         ],
@@ -216,6 +218,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "base_daily",
             "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
           }
         ],
@@ -297,6 +300,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "base_daily",
             "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
           }
         ],
@@ -377,6 +381,7 @@
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "CROSS_CONNECTION",
+            "sourceName": "base_daily",
             "tableId": "4a41560a6c4c879c97bca95b66a0e8edfe51021df18c872c73e362b154c0828f"
           }
         ],

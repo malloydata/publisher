@@ -169,10 +169,11 @@ and Malloy-typed bindings move into this mode, and it closes.
 
 ### 1. Load and plan, predicting the host
 
-Only a proxy connection plans differently. Today a `storage=` source on one fails the first
-eligibility check (`assertStorageBuildReadsConnection`, `mat/plan/materialization_eligibility.ts`)
+Only a proxy connection plans differently. Before the source side shipped, a `storage=` source on
+one failed the first eligibility check (`assertStorageBuildReadsConnection`, `mat/plan/materialization_eligibility.ts`)
 with `storage_source_unsupported`, so the later checks (parameters, givens, merge keys, gates, the
-served copy) never run and every reason the host would refuse is hidden.
+served copy) never ran and every reason the host would refuse was hidden. A published version, or a
+server not simulating, still does.
 
 Under simulation it is planned as the host would plan it: from the remote connection **type**, which
 `connection_type.ts` records for every proxy from `getConnection`, never from the dialect, and from the
@@ -183,6 +184,15 @@ refuses author SQL only for `ducklake`, so a DuckLake source and a DuckDB one pl
 the same dialect. With no lake proxy,
 or none matching the destination `storage=` names, the verdicts that need the destination are
 `not_knowable_locally` and the rest is still predicted.
+
+**Shipped (source side).** When its caller asks it to plan proxies as the host, the plan records each
+proxy's remote type in `connectionTypes` in place of `publisher`, and lists it in `proxiedConnections`
+for the messages. The caller is the package load pool, for every load that plans (publish, reload,
+package-scope compile, a connection edit's re-derivation): under simulation, for an unversioned
+package, decided on the main thread and sent to the load worker, since `plan/` reads no setting. A proxy's simulated stats go through its stats forward
+(`method: "host"`), except a bare table name on a host other than DuckLake, which the host would
+qualify by a schema this side does not know, so its catalog is read through the proxy. A destination `storage=` names that this server does not declare is reported in a
+`destination` fact, and the table's queries are answered live. Reading the lake proxy is still to come.
 
 **Same-catalog and managed verdicts** (`sameCatalogTablesReadable`, `managedTablePathRefusal`,
 `isSameCatalog`, `managedConnections`) compare connection configs this server cannot see, so they are
@@ -653,7 +663,9 @@ stats API (#2086, #2107, #2125) ─────────────┘      
 
 - **Shipped:** everything left of Credible's arrow, plus the dry-run summary (#2113), the CLI and
   `not_rerooted` (#2099), and the scaffolded simulate default (#2121).
-- **Next:** Credible's forwarding and lake proxy, which need nothing more from Publisher.
+- **Next:** Credible's forwarding and lake proxy. Publisher still owes reading the lake proxy: the
+  planner does not read a `publisher` destination entry yet, so a host's destination is reported as
+  not declared here, or as a proxy when one is declared.
 - **After:** `compare`, `estimate-sql` and build-cost calibration; the draft rung needs DuckLake
   branches and an answer for the database tier.
 
