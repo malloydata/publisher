@@ -14,8 +14,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { recordAuthorizeGuardRejection } from "../authorize_metrics";
-import { MalloySQLStatementType } from "@malloydata/malloy-sql";
 import { parseMalloynb } from "./deprecated/malloynb";
+import { compileNotebookCells } from "./model_notebook_cell";
 import { NOTEBOOK_FILE_SUFFIX } from "../constants";
 import {
    AccessDeniedError,
@@ -407,8 +407,8 @@ function assertValidCompileRequest({
          throw err;
       }
    }
-   // A notebook (.malloynb) is markdown + cells. Text appended to it is
-   // compiled against its code cells, the model /query runs it in; it has no
+   // A notebook (.malloynb) is markdown + cells. Text appended to it extends
+   // the model its cells compile to, the one /query runs it in; it has no
    // file text to replace.
    if (
       modelName.endsWith(NOTEBOOK_FILE_SUFFIX) &&
@@ -470,22 +470,12 @@ async function openCompileContext(
    const substitute = scope !== "package" || source !== undefined;
    const overlaid = overlayByUrl(packagePath, overlay);
    const diskReader = packageURLReader(packagePath);
-   // A notebook is read as its code cells wherever the append compiles it.
-   const notebookUri = modelName.endsWith(NOTEBOOK_FILE_SUFFIX)
-      ? pathToFileURL(modelPath).toString()
-      : undefined;
    const interceptingReader = {
       readURL: async (url: URL) => {
          if (substitute && url.toString() === virtualUri) {
             return fullSource;
          }
-         const text =
-            overlaid.get(overlayKey(url)) ?? (await diskReader.readURL(url));
-         if (url.toString() !== notebookUri) return text;
-         return notebookMalloyText(
-            typeof text === "string" ? text : text.contents,
-            modelName,
-         );
+         return overlaid.get(overlayKey(url)) ?? diskReader.readURL(url);
       },
    };
 
@@ -608,7 +598,9 @@ async function openCompileContext(
 
 /**
  * The append-scope virtual file: the saved model with the caller's text
- * after it, and where that text starts.
+ * after it, and where that text starts. For a notebook it is the caller's
+ * text alone: it extends the model the notebook's cells compile to
+ * (`loadAppendBase`), so its lines are the caller's own.
  */
 async function appendToSavedModel(
    packagePath: string,
@@ -620,11 +612,14 @@ async function appendToSavedModel(
    let modelContent = "";
    try {
       // Confined: a saved model that links out of the package is not read.
-      const saved = await readPackageURL(packagePath, pathToFileURL(modelPath));
-      modelContent = notebook ? notebookMalloyText(saved, modelPath) : saved;
+      if (!notebook) {
+         modelContent = await readPackageURL(
+            packagePath,
+            pathToFileURL(modelPath),
+         );
+      }
    } catch {
-      // Empty content; a missing model (or an unparseable notebook) is
-      // refused by `loadAppendBase`.
+      // Empty content; a missing model is refused by `loadAppendBase`.
    }
    const fullSource = modelContent
       ? `${modelContent}\n${source}`
@@ -648,23 +643,11 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
-      // A notebook's cells do not sit where they do in its file.
-      ...(modelContent && !notebook
+      ...(modelContent
          ? { savedUrl: pathToFileURL(modelPath).toString() }
          : {}),
    };
    return { fullSource, callerRegion };
-}
-
-/**
- * A notebook's code cells, in order, as one model's text: the model the
- * notebook's cells compile to, one cell extending the last.
- */
-function notebookMalloyText(fileText: string, modelPath: string): string {
-   return parseMalloynb(fileText, modelPath)
-      .statements.filter((s) => s.type === MalloySQLStatementType.MALLOY)
-      .map((s) => s.text)
-      .join("\n");
 }
 
 /**
@@ -947,7 +930,12 @@ async function compileAppend(
       await ctx.runEarlyGate();
    }
 
-   return compileVirtualFile(ctx);
+   // A notebook's virtual file holds only the caller's text, so it extends
+   // the notebook's model rather than loading as a model of its own.
+   return compileVirtualFile(
+      ctx,
+      ctx.modelName.endsWith(NOTEBOOK_FILE_SUFFIX) ? appendBase : undefined,
+   );
 }
 
 /**
@@ -966,7 +954,9 @@ async function loadAppendBase(
    // resolves and the construct is never classified. So a base model that
    // will not load fails the request rather than lowering the gate.
    try {
-      const appendBase = runtime.loadModel(pathToFileURL(modelPath));
+      const appendBase = modelName.endsWith(NOTEBOOK_FILE_SUFFIX)
+         ? await loadNotebookBase(ctx)
+         : runtime.loadModel(pathToFileURL(modelPath));
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
@@ -1006,6 +996,30 @@ async function loadAppendBase(
             `"${modelName}" could not be loaded to check it against.`,
       );
    }
+}
+
+/**
+ * The model a notebook's cells compile to, built as /query builds it: each
+ * Malloy cell extends the one before (`compileNotebookCells`). A notebook
+ * with no Malloy cells is an empty model.
+ */
+async function loadNotebookBase(
+   ctx: CompileContext,
+): Promise<ModelMaterializer> {
+   const { runtime, modelPath, modelName } = ctx;
+   const modelUrl = pathToFileURL(modelPath);
+   // Through the compile's reader: confined to the package, overlay first.
+   const text = await ctx.readText(modelUrl.toString());
+   if (text === undefined) {
+      throw new Error(`Could not read notebook ${modelName}`);
+   }
+   const importBaseURL = new URL(".", modelUrl);
+   const { materializer } = await compileNotebookCells(
+      runtime,
+      importBaseURL,
+      parseMalloynb(text, modelName).statements,
+   );
+   return materializer ?? runtime.loadModel("", { importBaseURL });
 }
 
 // Only a refusal is counted; anything else the gate rethrows is an infrastructure failure.
@@ -1155,6 +1169,8 @@ async function compileAppendDocument(
  */
 async function compileVirtualFile(
    ctx: CompileContext,
+   /** A notebook's model: the virtual file extends it rather than loading alone. */
+   base?: ModelMaterializer,
 ): Promise<CompileSourceResult> {
    const {
       runtime,
@@ -1169,7 +1185,9 @@ async function compileVirtualFile(
       tagProblems,
    } = ctx;
    try {
-      const modelMaterializer = runtime.loadModel(virtualUrl);
+      const modelMaterializer = base
+         ? base.extendModel(virtualUrl)
+         : runtime.loadModel(virtualUrl);
       const model = await modelMaterializer.getModel();
 
       // Resolve the final query's materializer once (if there is one).

@@ -264,32 +264,42 @@ export type ApiTableStats = components["schemas"]["TableStats"];
  * What a table route's relation is, as a table read with
  * `include=collations` reports it in `relationKind`. On BigQuery `table`
  * covers a base table, a snapshot and a clone, whose columns carry their own
- * collations; `relation` is a kind the catalog names but this list does not.
+ * collations, and `foreign_table` is an external table; `relation` is a
+ * kind the catalog names but this list does not.
  */
 export const RELATION_KINDS = [
    "table",
-   "partitioned table",
-   "materialized view",
+   "partitioned_table",
+   "materialized_view",
    "view",
-   "foreign table",
+   "foreign_table",
    "index",
-   "partitioned index",
+   "partitioned_index",
    "sequence",
-   "TOAST table",
-   "composite type",
+   "toast_table",
+   "composite_type",
    "relation",
 ] as const;
 
 /** One of {@link RELATION_KINDS}. */
 export type RelationKind = (typeof RELATION_KINDS)[number];
 
+/** A relation kind in words, for a message: `materialized view`, `TOAST table`. */
+export function relationKindWords(kind: RelationKind): string {
+   return kind === "toast_table" ? "TOAST table" : kind.replace(/_/g, " ");
+}
+
 /**
  * Where a BigQuery table read with `include=collations` read its collations,
- * in `collationRead`: `catalog`, the dataset's `INFORMATION_SCHEMA`, which a
- * build reads too; `tables.get`, the table's own metadata, which a build
- * does not read.
+ * in `collationRead`: `information_schema`, the dataset's
+ * `INFORMATION_SCHEMA`, which a build reads too; `table_metadata`, the
+ * table's own metadata (BigQuery's `tables.get`), which a build does not
+ * read.
  */
-export const COLLATION_READS = ["catalog", "tables.get"] as const;
+export const COLLATION_READS = [
+   "information_schema",
+   "table_metadata",
+] as const;
 
 /** One of {@link COLLATION_READS}. */
 export type CollationRead = (typeof COLLATION_READS)[number];

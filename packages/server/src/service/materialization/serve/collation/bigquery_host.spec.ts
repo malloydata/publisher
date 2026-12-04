@@ -18,14 +18,20 @@ import {
    recordStringCapabilities,
 } from "../source_capability";
 import { hostCollated, type HostTableCollations } from "./bigquery";
-import { bigqueryBuildCompareBinary } from "./bigquery_build";
+import {
+   bigqueryBuildCompareBinary,
+   HOST_READ_CONCURRENCY,
+} from "./bigquery_build";
 import type { BigQueryBuildUnread } from "../../domain/collation";
 import type { GateReads } from "../../reads/gate_reads_types";
 
 const LIVE = "a query that reads a string under a collation";
 
 /** What a host on this release says of a table it read from its catalog. */
-const TABLE = { relationKind: "table", collationRead: "catalog" } as const;
+const TABLE = {
+   relationKind: "table",
+   collationRead: "information_schema",
+} as const;
 
 const STRING_READS: GateReads = {
    names: new Set(["region"]),
@@ -182,10 +188,10 @@ describe("a BigQuery source on a publisher proxy", () => {
       const columns = [binary("id", "INT64"), binary("region")];
       for (const answer of [
          { columns },
-         { relationKind: "view", collationRead: "catalog", columns },
+         { relationKind: "view", collationRead: "information_schema", columns },
          { relationKind: "table", columns },
-         { relationKind: "table", collationRead: "tables.get", columns },
-      ]) {
+         { relationKind: "table", collationRead: "table_metadata", columns },
+      ] as HostTableCollations[]) {
          const read = await decline("proj.d.t", answer);
          expect(read.refusal).toContain(LIVE);
          expect(read.sql).toEqual([]);
@@ -205,8 +211,8 @@ describe("a BigQuery source on a publisher proxy", () => {
             columns,
          },
          // Its collations read, its kind did not (a tables.get that timed out).
-         { collationRead: "catalog", columns },
-      ]) {
+         { collationRead: "information_schema", columns },
+      ] as HostTableCollations[]) {
          const read = await decline("proj.d.t", answer);
          expect(read.refusal).toContain(LIVE);
          expect(read.unread).toMatchObject([
@@ -442,7 +448,7 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
    it("is not binary, to be read again, when the host answers that its own read failed", async () => {
       expect(
          await buildBinary({
-            collationRead: "catalog",
+            collationRead: "information_schema",
             columns: plain.columns,
          }),
       ).toMatchObject({
@@ -472,5 +478,77 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
          binary: false,
          unread: [{ reason: "collate_in_sql" }],
       });
+   });
+
+   /** A query source reading every one of `tables`, and its SQL. */
+   async function sourceOver(connection: Connection, tables: string[]) {
+      const [first, ...rest] = tables;
+      const joins = rest
+         .map((t, i) => `join_one: j${i} is bq.table('${t}') on id = j${i}.id`)
+         .join("\n");
+      const picked = ["id", ...rest.map((_, i) => `j${i}_id is j${i}.id`)];
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         `source: b is bq.table('${first}') extend { ${joins} }
+          source: s is b -> { select: ${picked.join(", ")} }`,
+      );
+      const { sql } = await model
+         .loadQuery("run: s -> { select: * }")
+         .getPreparedResult();
+      const def = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, unknown> };
+         }
+      )._modelDef.contents.s;
+      return {
+         source: { connectionName: "bq", _sourceDef: def } as never,
+         sql,
+      };
+   }
+
+   it("asks the host once for a table two builds of one simulation read", async () => {
+      const { connection } = proxyBigQuery("proj");
+      const { source, sql } = await sourceOver(connection, ["proj.d.t"]);
+      const asked: string[] = [];
+      const reads = new Map<string, Promise<unknown>>();
+      const build = () =>
+         bigqueryBuildCompareBinary({
+            connection,
+            source,
+            sql,
+            reads,
+            host: async (path) => {
+               asked.push(path);
+               return plain;
+            },
+         });
+      expect([await build(), await build()]).toEqual([true, true]);
+      expect(asked).toEqual(["proj.d.t"]);
+   });
+
+   it("asks the host for at most HOST_READ_CONCURRENCY tables at once", async () => {
+      const { connection } = proxyBigQuery("proj");
+      const tables = Array.from(
+         { length: HOST_READ_CONCURRENCY * 2 + 1 },
+         (_, i) => `proj.d.t${i}`,
+      );
+      const { source, sql } = await sourceOver(connection, tables);
+      const asked: string[] = [];
+      let open = 0;
+      let most = 0;
+      const binary = await bigqueryBuildCompareBinary({
+         connection,
+         source,
+         sql,
+         host: async (path) => {
+            asked.push(path);
+            most = Math.max(most, ++open);
+            await new Promise((r) => setTimeout(r, 1));
+            open--;
+            return plain;
+         },
+      });
+      expect(binary).toBe(true);
+      expect(asked.toSorted()).toEqual(tables.toSorted());
+      expect(most).toBe(HOST_READ_CONCURRENCY);
    });
 });

@@ -2419,8 +2419,8 @@ host does not answer for (`host_unreachable`), or answers that a read of its own
 (`host_read_failed`), is read again on the next save; one it answers for without proving each
 string's collation (`host_table_unread`, settled until a reload) is not. Either way the table is
 unread, and its string reads answer live. The answer proves a table only when it says `relationKind: "table"` and
-`collationRead: "catalog"`: a BigQuery view's columns can read as binary over a collated column, a
-table the host could read only through `tables.get` is one its own build cannot read, and a host on
+`collationRead: "information_schema"`: a BigQuery view's columns can read as binary over a collated column, a
+table the host could read only from its own metadata (`table_metadata`) is one its own build cannot read, and a host on
 an earlier release says neither. So until the host runs the release that added these fields, every
 BigQuery table behind a proxy answers live. A `STRUCT` column, or an array of one, is proved by its
 fields: the host lists each by dotted path with its own collation, and the table is proved only when

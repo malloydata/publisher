@@ -16,6 +16,7 @@
  * that bind serves; nothing expires on a clock. This module keeps none.
  */
 
+import type { ForwardedCollations } from "../../../dialects/types";
 import { quoteIdentifier } from "../../../quoting";
 import {
    BINARY_COLLATION,
@@ -130,30 +131,27 @@ export interface DatasetTable {
 
 /**
  * A table's columns as the host a `publisher` proxy forwards to reports them
- * with `include=collations`: each column's collation identity, null for a
- * column that is not a string, each field below a `STRUCT` by dotted path,
- * what the host read the relation as, and where it read the collations.
+ * with `include=collations`, as the proxy relays them: each column's
+ * collation identity, null for a column that is not a string, each field
+ * below a `STRUCT` by dotted path, what the host read the relation as, and
+ * where it read the collations.
  */
-export interface HostTableCollations {
-   readonly relationKind?: string;
-   readonly collationRead?: string;
-   readonly columns?: readonly {
-      readonly name: string;
-      readonly nativeType?: string;
-      readonly collation?: string | null;
-   }[];
-   readonly collationUnsupported?: string;
-}
+export type HostTableCollations = Readonly<
+   Pick<
+      ForwardedCollations,
+      "relationKind" | "collationRead" | "collationUnsupported" | "columns"
+   >
+>;
 
 /**
  * A table's collated columns and fields, by path, as a build's catalog read
  * records them ({@link DatasetTable}) (the collation's BigQuery name), from
  * a host's answer; undefined when the answer cannot prove every string's
  * collation. It proves nothing unless it says the relation is a table, read
- * from the catalog a build reads (`collationRead: "catalog"`): a view's
- * columns may read binary over a collated column, a table the host read
- * through `tables.get` is one its own build cannot read, and a host on an
- * older release says neither. A `STRING` or an `ARRAY<STRING>` is judged by
+ * from the catalog a build reads (`collationRead: "information_schema"`): a
+ * view's columns may read binary over a collated column, a table the host
+ * read from its own metadata (`table_metadata`) is one its own build cannot
+ * read, and a host on an older release says neither. A `STRING` or an `ARRAY<STRING>` is judged by
  * its own collation; a `STRUCT` (or an array of one) carries none, so it is
  * judged by its fields, and only when the answer lists a string field for
  * every `STRING` its type holds, at any depth.
@@ -163,12 +161,12 @@ export function hostCollated(
 ): ReadonlyMap<string, string> | undefined {
    if (!answer || answer.collationUnsupported !== undefined) return undefined;
    if (answer.relationKind !== "table") return undefined;
-   if (answer.collationRead !== "catalog") return undefined;
+   if (answer.collationRead !== "information_schema") return undefined;
    const columns = answer.columns;
    if (!columns || columns.length === 0) return undefined;
    const collated = new Map<string, string>();
    for (const c of columns) {
-      const nativeType = c.nativeType ?? "";
+      const { nativeType } = c;
       if (nativeType.trim() === "") return undefined;
       if (bigqueryHoldsOwnCollation(nativeType)) {
          const { collation } = c;
@@ -184,7 +182,7 @@ export function hostCollated(
       const listed = columns.filter(
          (m) =>
             m.name.startsWith(prefix) &&
-            bigqueryHoldsOwnCollation(m.nativeType ?? ""),
+            bigqueryHoldsOwnCollation(m.nativeType),
       ).length;
       if (listed < strings) return undefined;
    }

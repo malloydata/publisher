@@ -90,7 +90,7 @@ function host(): { urls: string[]; signals: (AbortSignal | undefined)[] } {
             resource: "d.t",
             asOf: "2026-12-03T00:00:00.000Z",
             relationKind: "table",
-            collationRead: "catalog",
+            collationRead: "information_schema",
             defaultCollation: "binary",
             columns: [
                { name: "region", nativeType: "STRING", collation: "binary" },

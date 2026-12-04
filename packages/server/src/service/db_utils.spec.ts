@@ -1302,6 +1302,9 @@ describe("publisher proxy introspection", () => {
       for (const [sent, relayed] of [
          ["table", "table"],
          ["view", "view"],
+         ["materialized_view", "materialized_view"],
+         // A spelling no release shipped is not a kind.
+         ["materialized view", undefined],
          ["a-row-value", undefined],
          [7, undefined],
       ] as const) {
@@ -1318,8 +1321,11 @@ describe("publisher proxy introspection", () => {
 
    it("relays the remote's collationRead only when it is a documented one", async () => {
       for (const [sent, relayed] of [
-         ["catalog", "catalog"],
-         ["tables.get", "tables.get"],
+         ["information_schema", "information_schema"],
+         ["table_metadata", "table_metadata"],
+         // A spelling no release shipped is not a read.
+         ["catalog", undefined],
+         ["tables.get", undefined],
          ["a-row-value", undefined],
       ] as const) {
          stubFetch({

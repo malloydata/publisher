@@ -2760,12 +2760,13 @@ paths:
         The submitted source is appended to the full model content, giving it
         access to all sources, imports, and queries defined in the model.
         Relative imports resolve correctly against sibling model files.
-        A notebook (`.malloynb`) path is accepted at scope `append`, where the source is
-        appended to the notebook's code cells, in order, the model `/query`
-        runs text against on that path, and at scope `package` with no source.
-        Scope `file`, and scope `package` with a source, refuse it. On a
-        notebook a problem's line counts the code cells joined in order, one
-        after the other, not the notebook file's lines.
+        A notebook (`.malloynb`) path is accepted at scope `append`, where the
+        source extends the model the notebook's code cells compile to, each
+        cell extending the one before: the model `/query` runs text against on
+        that path. A problem in the source is placed at its line in the
+        source, counted from 0. A notebook whose cells do not compile is
+        refused with a 400. It is also accepted at scope `package` with no
+        source. Scope `file`, and scope `package` with a source, refuse it.
         Returns compilation status and any problems (errors or warnings) found.
 
         When the submitted source (scope `append`) carries a model-level
@@ -11492,7 +11493,7 @@ components:
             that follows an `array` column belongs to a repeated record: it
             has one value per element of the array, not one per row. A member
             whose name is not a plain identifier (`a.b`, `two words`) is not
-            listed, nor anything under it.
+            listed, nor anything under it, except as below.
 
             Types: a member always has Malloy's type name (`string`,
             `number`, `record`, `array`). A top-level column has the type the
@@ -11502,6 +11503,18 @@ components:
             `struct<city:string>`), and
             Malloy's type name in a BigQuery listing and from the single-table
             route.
+
+            With `include=collations`, on a BigQuery table (`relationKind`
+            `table`): every field below a `STRUCT` column, or an array of
+            one, is listed by dotted path (`hits.page.pagePath`; an array
+            adds no segment), with its `nativeType` and its `collation`. A
+            field the listing above leaves out is listed too: a name that is
+            not a plain identifier, so a dot in a path does not always
+            separate two names, or a field nested deeper than the listing
+            goes. Such a field has no `type`, and follows its record and the
+            members listed under it. When the fields could not be read, a
+            table that has a `STRUCT` column answers `collationUnsupported`
+            rather than reporting it without them.
           type: array
           items:
             $ref: "#/components/schemas/Column"
@@ -11530,49 +11543,44 @@ components:
           type: string
           enum:
             - table
-            - partitioned table
-            - materialized view
+            - partitioned_table
+            - materialized_view
             - view
-            - foreign table
+            - foreign_table
             - index
-            - partitioned index
+            - partitioned_index
             - sequence
-            - TOAST table
-            - composite type
+            - toast_table
+            - composite_type
             - relation
           description: |
             With `include=collations`: what the catalog says the relation is.
-            On BigQuery, read with `tables.get`, `table` is a base table, a
-            snapshot or a clone, the only relations whose columns carry their
-            own collation. A view, a materialized view or an external table
-            answers `collationUnsupported` with its columns still typed.
+            On BigQuery, read from the table's own metadata, `table` is a base
+            table, a snapshot or a clone, the only relations whose columns
+            carry their own collation, and `foreign_table` is an external
+            table. A view, a materialized view or an external table answers
+            `collationUnsupported` with its columns typed (`nativeType`) and
+            no `collation`.
             `relation` is a kind the catalog names that this list does not; it
             answers `collationUnsupported` with no columns.
             Absent when it was not read: a dialect whose catalog is not asked,
-            or a BigQuery `tables.get` that failed. A caller that must know a
-            column's collation is the column's own, such as a `publisher`
-            proxy's simulated materialization, treats an absent kind as
-            unproven.
-
-            On a BigQuery table every field below a `STRUCT` column (or an
-            array of one) is listed too, by dotted path (`hits.page.pagePath`;
-            an array adds no segment), with its `nativeType` and, for a
-            `STRING` or an `ARRAY<STRING>`, its own `collation`. A `STRUCT`
-            carries no collation of its own. When the fields could not be
-            read, a table that has a `STRUCT` or `ARRAY` column answers
-            `collationUnsupported` rather than reporting it without them.
+            or a BigQuery table whose own metadata did not read or named no
+            type. A caller that must know a column's collation is the
+            column's own, such as a `publisher` proxy's simulated
+            materialization, treats an absent kind as unproven.
         collationRead:
           type: string
           enum:
-            - catalog
-            - tables.get
+            - information_schema
+            - table_metadata
           description: |
             With `include=collations`, BigQuery only: where the collations
-            were read. `catalog`: the dataset's `INFORMATION_SCHEMA`, which a
-            materialization build reads too. `tables.get`: the table's own
-            metadata, read when the account is refused the catalog; a build
-            does not read it, so a caller predicting a build, such as a
-            `publisher` proxy's simulated materialization, does not trust it.
+            were read. `information_schema`: the dataset's
+            `INFORMATION_SCHEMA`, which a materialization build reads too.
+            `table_metadata`: the table's own metadata, read when the account
+            is refused the dataset's `INFORMATION_SCHEMA`; a build does not
+            read it, so a caller predicting a build, such as a `publisher`
+            proxy's simulated materialization, does not trust it.
         defaultCollation:
           type: ["string", "null"]
           description: |
@@ -12050,7 +12058,8 @@ components:
             `bigquery:und:ci`, `duckdb:nocase`). Null for a column that is not
             a string. A record's members carry neither field, except on a
             BigQuery table, where each field below a `STRUCT` column is listed
-            by dotted path with both (see `relationKind`).
+            by dotted path with both (see the table's `columns`). A `STRUCT`
+            carries no collation of its own: null.
         storedAsDouble:
           type: boolean
           description: With `include=collations`, present and true on a DuckLake 128-bit integer column, whose files hold it as a DOUBLE.

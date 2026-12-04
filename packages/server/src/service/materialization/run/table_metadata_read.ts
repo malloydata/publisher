@@ -45,6 +45,7 @@ import { logger } from "../../../logger";
 import {
    bigqueryRelationKind,
    bigqueryTableGet,
+   type BigQueryTableResource,
 } from "../../bigquery_table_get";
 import { connectionConfigOf, connectionTypeOf } from "../../connection_type";
 import {
@@ -60,7 +61,11 @@ import {
    collationOf,
    type TableCollations,
 } from "../domain/collation";
-import type { CollationRead } from "../../dialects/types";
+import {
+   type CollationRead,
+   type RelationKind,
+   relationKindWords,
+} from "../../dialects/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
@@ -76,7 +81,6 @@ import {
    readsTableMetadata,
    readsThroughDuckDBGate,
    relationKindRead,
-   type RelationKind,
    sqlString,
    type StatsNumbers,
    tableStatsRead,
@@ -104,10 +108,10 @@ export interface ColumnCollations {
    /** What the relation is, where the catalog was asked; absent otherwise. */
    relationKind?: RelationKind;
    /**
-    * BigQuery: where the collations were read. `catalog` is the dataset's
-    * `INFORMATION_SCHEMA`, which a build reads too; `tables.get` is the
-    * table's own metadata, read when the catalog is refused, which a build
-    * does not read.
+    * BigQuery: where the collations were read. `information_schema` is the
+    * dataset's `INFORMATION_SCHEMA`, which a build reads too;
+    * `table_metadata` is the table's own metadata (`tables.get`), read when
+    * the catalog is refused, which a build does not read.
     */
    collationRead?: CollationRead;
    columns?: ColumnNativeMetadata[];
@@ -138,15 +142,20 @@ interface TableMetadataRequest {
 /** The relations whose columns are answered. */
 const COLUMN_KINDS: ReadonlySet<RelationKind> = new Set([
    "table",
-   "partitioned table",
-   "materialized view",
+   "partitioned_table",
+   "materialized_view",
    "view",
-   "foreign table",
+   "foreign_table",
 ]);
 
 /** `noun` after its indefinite article: `a view`, `an index`. */
 function withArticle(noun: string): string {
    return `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
+}
+
+/** Why the collations of a relation of `kind` are not read. */
+function notReadFor(kind: RelationKind): string {
+   return `Collations are not read for ${withArticle(relationKindWords(kind))}`;
 }
 
 /** When the answer is read, as `asOf` carries it. */
@@ -275,29 +284,36 @@ export async function readColumnCollations(
       return collationsOf(request, undefined);
    }
    const { parts } = resolvedTable(request);
+   // BigQuery: the table's own metadata, read once for the whole answer. Its
+   // `type` says what the relation is; its schema answers when the dataset's
+   // INFORMATION_SCHEMA is refused.
+   const tableGet = readsPerDataset(request.connection.dialectName)
+      ? await bigqueryTableGetOf(request, parts)
+      : undefined;
+   // A `tables.get` that failed, or that names no `type`, leaves the kind
+   // unread: the answer then carries no `relationKind`, so a caller that must
+   // know the columns carry their own collation (a proxy's simulated build)
+   // has no proof. The stats route reads a missing `type` as a table instead
+   // (bigqueryTableGetStats).
    const kind =
       (await relationKindOf(request, parts)) ??
-      (readsPerDataset(request.connection.dialectName)
-         ? await bigqueryKindOf(request, parts)
-         : undefined);
-   const read = await collationsOf(request, kind);
+      bigqueryRelationKind(tableGet?.type);
+   const read = await collationsOf(request, kind, tableGet);
    return kind !== undefined ? { ...read, relationKind: kind } : read;
 }
 
 /**
- * What a BigQuery relation is, from its `tables.get` `type`; undefined when
- * that call fails, so the answer says nothing of it. A caller that must know
- * the relation's columns carry their own collation then has no proof.
+ * BigQuery's `tables.get` of the table `parts` names, or undefined when the
+ * call fails.
  */
-async function bigqueryKindOf(
+async function bigqueryTableGetOf(
    request: TableMetadataRequest,
    parts: readonly string[],
-): Promise<RelationKind | undefined> {
+): Promise<BigQueryTableResource | undefined> {
    try {
-      return bigqueryRelationKind(
-         (await bigqueryTableGet(request.connection, parts)).type,
-      );
-   } catch {
+      return await bigqueryTableGet(request.connection, parts);
+   } catch (err) {
+      logger.warn("tables.get did not read", { code: errorCodeOf(err) });
       return undefined;
    }
 }
@@ -307,13 +323,16 @@ async function bigqueryKindOf(
  * BigQuery only a table's columns carry their own collation: a view's (or a
  * materialized view's, an external table's) are not documented to carry the
  * collation of what it reads, so its columns are reported with their types
- * and no collation. A table's fields below its columns are reported too, by
- * dotted path, each with its own collation: a `STRUCT` column carries none
- * of its own.
+ * and no collation, typed from `tableGet` when the catalog is refused. A
+ * table's fields below its columns are reported too, by dotted path, each
+ * with its own collation: a `STRUCT` column carries none of its own.
+ * `tableGet` is the table's `tables.get`, already read, or undefined; it is
+ * never read again here.
  */
 async function collationsOf(
    request: TableMetadataRequest,
    kind: RelationKind | undefined,
+   tableGet?: BigQueryTableResource,
 ): Promise<ColumnCollations> {
    const { connection } = request;
    const dialect = connection.dialectName;
@@ -328,34 +347,35 @@ async function collationsOf(
    }
    const { parts, path } = resolvedTable(request);
    if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
-      return without(`Collations are not read for ${withArticle(kind)}`);
+      return without(notReadFor(kind));
    }
    const bigquery = readsPerDataset(dialect);
    const { columns: read, collations } = await readOneTable(connection, path);
    if (bigquery && kind !== undefined && kind !== "table") {
-      // Its columns' types, and no collation: see above.
-      if ("unread" in read) {
-         return without(`Collations are not read for ${withArticle(kind)}`);
-      }
+      // Its columns' types, and no collation: see above. An account refused
+      // the catalog is answered from the table's own metadata.
+      const columns =
+         "unread" in read
+            ? tableGet
+               ? bigqueryTableGetColumns(tableGet).columns
+               : []
+            : read.columns;
+      if (columns.length === 0) return without(notReadFor(kind));
       return {
          method: "catalog",
          asOf,
-         columns: typedColumns(read.columns),
-         collationUnsupported: `Collations are not read for ${withArticle(kind)}`,
+         columns: typedColumns(columns),
+         collationUnsupported: notReadFor(kind),
       };
    }
    const catalogFailed =
       "unread" in read
          ? read.unread !== "not_found" && read.unread !== "unparseable"
          : !collations;
-   if (readsPerDataset(dialect) && catalogFailed) {
+   if (bigquery && catalogFailed && tableGet) {
       // An account scoped to a dataset with data access only is refused its
       // INFORMATION_SCHEMA, and may still read the table's own metadata.
-      const viaTableGet = await bigqueryTableGetCollations(
-         request,
-         parts,
-         asOf,
-      );
+      const viaTableGet = bigqueryTableGetCollations(dialect, tableGet, asOf);
       if (viaTableGet) return viaTableGet;
    }
    if ("unread" in read) {
@@ -392,15 +412,13 @@ async function collationsOf(
          ),
       };
    }
-   const members = await bigqueryFieldPathsOf(connection, parts);
-   if (
-      !members &&
-      typed.some(
-         (c) =>
-            !bigqueryHoldsOwnCollation(c.nativeType) &&
-            /^\s*(STRUCT|RECORD|ARRAY)\b/i.test(c.nativeType),
-      )
-   ) {
+   // Only a record (or an array of one) has fields below it, so only a
+   // table with one reads them: each read is an INFORMATION_SCHEMA job,
+   // billed at least 10 MB.
+   const members = typed.some((c) => holdsFields(c.nativeType))
+      ? await bigqueryFieldPathsOf(connection, parts)
+      : [];
+   if (!members) {
       // A record's fields are where its strings are; unread, the answer
       // would report the table without them.
       return {
@@ -413,10 +431,19 @@ async function collationsOf(
    return {
       method: "catalog",
       asOf,
-      collationRead: "catalog",
-      columns: withMembers(columns, members ?? []),
+      collationRead: "information_schema",
+      columns: withMembers(columns, members),
       defaultCollation: await defaultCollationOf(connection, parts, collations),
    };
+}
+
+/**
+ * Whether a BigQuery column of `nativeType` has fields below it: a `STRUCT`
+ * (a `RECORD`), or an array of one. A type names `STRUCT` only for a record,
+ * or in a field name inside one.
+ */
+function holdsFields(nativeType: string): boolean {
+   return /\b(STRUCT|RECORD)\b/i.test(nativeType);
 }
 
 /** A read's columns with their native types, collations not yet read. */
@@ -492,35 +519,27 @@ async function bigqueryFieldPathsOf(
 }
 
 /**
- * BigQuery's columns and collations from `tables.get`, read with the
- * catalog read's identities (`bigqueryTableGetColumns`), or undefined when
- * that call fails too.
+ * BigQuery's columns and collations from a `tables.get` answer, read with
+ * the catalog read's identities (`bigqueryTableGetColumns`), or undefined
+ * when it lists no column.
  */
-async function bigqueryTableGetCollations(
-   request: TableMetadataRequest,
-   parts: readonly string[],
+function bigqueryTableGetCollations(
+   dialect: string,
+   tableGet: BigQueryTableResource,
    asOf: string,
-): Promise<ColumnCollations | undefined> {
-   const dialect = request.connection.dialectName;
-   try {
-      const read = bigqueryTableGetColumns(
-         await bigqueryTableGet(request.connection, parts),
-      );
-      if (read.columns.length === 0) return undefined;
-      return {
-         method: "catalog",
-         asOf,
-         collationRead: "tables.get",
-         columns: withMembers(
-            read.columns.map((c) => withCollation(c, read.collations, dialect)),
-            read.members,
-         ),
-         defaultCollation: read.defaultCollation,
-      };
-   } catch (err) {
-      logger.warn("tables.get did not read", { code: errorCodeOf(err) });
-      return undefined;
-   }
+): ColumnCollations | undefined {
+   const read = bigqueryTableGetColumns(tableGet);
+   if (read.columns.length === 0) return undefined;
+   return {
+      method: "catalog",
+      asOf,
+      collationRead: "table_metadata",
+      columns: withMembers(
+         read.columns.map((c) => withCollation(c, read.collations, dialect)),
+         read.members,
+      ),
+      defaultCollation: read.defaultCollation,
+   };
 }
 
 /** `column` with its collation identity, null for a column that is not a string. */
@@ -609,7 +628,7 @@ export async function readTableStats(
    if (kind !== undefined && kind !== "table" && read.method === "counted") {
       return unsupported(
          request,
-         `Stats are not read for ${withArticle(kind)}`,
+         `Stats are not read for ${withArticle(relationKindWords(kind))}`,
       );
    }
    if (read.method === "counted" && request.countRows === false) {
@@ -697,7 +716,7 @@ async function duckLakeStats(
    if (kind !== undefined && kind !== "table") {
       return unsupported(
          request,
-         `Stats are not read for ${withArticle(kind)}`,
+         `Stats are not read for ${withArticle(relationKindWords(kind))}`,
       );
    }
    const found = await readDuckLakeTableStats(
@@ -732,9 +751,6 @@ function recordedMetadataSchema(
    return config?.ducklakeConnection?.catalog?.metadataSchema;
 }
 
-/** The `tables.get` types whose row counts are their own. */
-const BIGQUERY_STORED_TYPES = new Set(["TABLE", "SNAPSHOT", "CLONE"]);
-
 /**
  * BigQuery's stats from `tables.get`, or undefined when that call fails: a
  * view's or an external table's are not its own.
@@ -745,10 +761,13 @@ async function bigqueryTableGetStats(
 ): Promise<StatsNumbers | { notATable: string } | undefined> {
    try {
       const table = await bigqueryTableGet(connection, parts);
-      const type = String(table.type ?? "TABLE");
-      if (!BIGQUERY_STORED_TYPES.has(type)) {
-         return { notATable: type.toLowerCase().replace(/_/g, " ") };
-      }
+      // BigQuery names a `type` on every relation it answers. One with none
+      // is read as a table here: a stats answer is a size a person reads,
+      // and a relation that keeps no size has no `numRows` to report. A
+      // collation read leaves it unread instead (readColumnCollations), as a
+      // proxy decides from it whether a build's collations are proven.
+      const kind = bigqueryRelationKind(table.type) ?? "table";
+      if (kind !== "table") return { notATable: relationKindWords(kind) };
       return {
          rowCount: catalogNumber(table.numRows),
          bytes: catalogNumber(table.numBytes),

@@ -418,23 +418,26 @@ only one, and any other value, or a repeated parameter, is a 400.
 - **On a BigQuery table**, every field below a `STRUCT` column, or an array of
   one, is listed too, by dotted path (`hits.page.pagePath`), with its
   `nativeType` and, for a string, its own `collation`. A `STRUCT` carries no
-  collation of its own. A field the listing left out is added after the
-  columns.
+  collation of its own. A field the plain listing leaves out is listed too: a
+  name that is not a plain identifier, or a field nested deeper than the
+  listing goes. It has no `type`, and it follows its record and the members
+  listed under it.
 - **`relationKind`** says what the catalog says the relation is (`table`,
-  `view`, ...). On BigQuery only a `table` reports collations; a view, a
-  materialized view or an external table answers `collationUnsupported` with
-  its columns still typed.
+  `view`, `materialized_view`, `foreign_table`, ...). On BigQuery only a
+  `table` reports collations; a view, a materialized view or an external table
+  (`foreign_table`) answers `collationUnsupported` with its columns typed.
 - **`collationRead`**, on BigQuery only, says where the collations were read:
-  `catalog` (the dataset's `INFORMATION_SCHEMA`, which a build reads) or
-  `tables.get` (the table's own metadata, for an account refused the catalog).
-  A `publisher` proxy trusts a host's answer only when it says
-  `relationKind: "table"` and `collationRead: "catalog"`.
+  `information_schema` (the dataset's `INFORMATION_SCHEMA`, which a build
+  reads) or `table_metadata` (the table's own metadata, for an account refused
+  the dataset's `INFORMATION_SCHEMA`). A `publisher` proxy trusts a host's
+  answer only when it says `relationKind: "table"` and
+  `collationRead: "information_schema"`.
 - **`collationUnsupported`** with a reason replaces `defaultCollation` when
   collations are not reported: the connection has no collation reader
   (Snowflake reports `nativeType` and this), the relation is not one the
   catalog lists (a DuckDB file path, a view), or the read failed, including a
-  BigQuery table with a `STRUCT` or `ARRAY` column whose fields could not be
-  read. The rest of the table read still answers.
+  BigQuery table with a `STRUCT` column, or an array of one, whose fields
+  could not be read. The rest of the table read still answers.
 
 The collation read runs after the table itself was read, on the same path, and
 is held to what the connection's own reads allow: a `managed` DuckLake

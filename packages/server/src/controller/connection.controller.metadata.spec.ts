@@ -381,7 +381,7 @@ describe("ConnectionController metadata operations", () => {
                   ? {
                        asOf: "2026-11-28T00:00:00.000Z",
                        relationKind: "table",
-                       collationRead: "catalog",
+                       collationRead: "information_schema",
                        defaultCollation: "binary",
                        columns: [
                           {
@@ -447,13 +447,102 @@ describe("ConnectionController metadata operations", () => {
       expect(table).toMatchObject({
          method: "host",
          relationKind: "table",
-         collationRead: "catalog",
+         collationRead: "information_schema",
       });
       expect(
          table.columns?.map((c) => [c.name, c.nativeType, c.collation]),
       ).toEqual([
          ["req", "STRUCT<url STRING>", null],
          ["req.url", "STRING", "bigquery:und:ci"],
+      ]);
+   });
+
+   it("places a field its listing leaves out after its record, with no type", async () => {
+      globalThis.fetch = (async (_url: unknown) =>
+         new Response(
+            JSON.stringify({
+               resource: "s.t",
+               source: '{"fields":[]}',
+               asOf: "2026-11-28T00:00:00.000Z",
+               relationKind: "table",
+               collationRead: "information_schema",
+               defaultCollation: "binary",
+               columns: [
+                  {
+                     name: "req",
+                     nativeType:
+                        "STRUCT<url STRING, `two words` STRUCT<x STRING>>",
+                     collation: null,
+                  },
+                  { name: "id", nativeType: "INT64", collation: null },
+                  // Deeper first: it still lands under the field it extends.
+                  {
+                     name: "req.two words.x",
+                     nativeType: "STRING",
+                     collation: "binary",
+                  },
+                  {
+                     name: "req.url",
+                     nativeType: "STRING",
+                     collation: "bigquery:und:ci",
+                  },
+                  {
+                     name: "req.two words",
+                     nativeType: "STRUCT<x STRING>",
+                     collation: null,
+                  },
+               ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+         )) as typeof fetch;
+      // The proxy's own listing names the record and a column after it.
+      const malloy = {
+         name: "lake",
+         dialectName: "standardsql",
+         fetchTableSchema: async (name: string, tablePath: string) => ({
+            type: "table",
+            name,
+            tablePath,
+            connection: "lake",
+            dialect: "standardsql",
+            fields: [
+               {
+                  type: "record",
+                  name: "req",
+                  join: "one",
+                  dialect: "standardsql",
+                  fields: [],
+               },
+               { type: "number", name: "id" },
+            ],
+         }),
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://host.example/api/v0/projects/p/connections/lake",
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "s",
+         "s.t",
+         undefined,
+         undefined,
+         COLLATIONS,
+      );
+      expect(table.columns?.map((c) => [c.name, c.type, c.collation])).toEqual([
+         ["req", "record", null],
+         ["req.url", undefined, "bigquery:und:ci"],
+         ["req.two words", undefined, null],
+         ["req.two words.x", undefined, "binary"],
+         ["id", "number", null],
       ]);
    });
 
@@ -465,7 +554,7 @@ describe("ConnectionController metadata operations", () => {
                source: '{"fields":[]}',
                asOf: "2026-11-28T00:00:00.000Z",
                relationKind: "table",
-               collationRead: "catalog",
+               collationRead: "information_schema",
                defaultCollation: "binary",
                columns: [
                   { name: "region", nativeType: "STRING", collation: "binary" },

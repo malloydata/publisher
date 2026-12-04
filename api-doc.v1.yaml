@@ -9145,7 +9145,16 @@ components:
           properties:
             columns:
               type: array
-              description: The table's columns, always present on a table's own read.
+              description: |
+                The table's columns, always present on a table's own read.
+
+                With `include=collations`, on a BigQuery table (`relationKind`
+                `table`): every field below a `STRUCT` column, or an array of
+                one, follows its record, named by dotted path
+                (`hits.page.pagePath`; an array adds no segment), with its
+                `nativeType` and its `collation`. A field whose name is not a
+                plain identifier is listed too, so a dot in a path does not
+                always separate two names.
               items:
                 $ref: "#/components/schemas/Column"
             rowCount:
@@ -9158,6 +9167,46 @@ components:
               type: string
               format: date-time
               description: With `include=collations`, when the collations were read.
+            relationKind:
+              type: string
+              enum:
+                - table
+                - partitioned_table
+                - materialized_view
+                - view
+                - foreign_table
+                - index
+                - partitioned_index
+                - sequence
+                - toast_table
+                - composite_type
+                - relation
+              description: |
+                With `include=collations`: what the catalog says the relation
+                is. On BigQuery, read from the table's own metadata, `table` is
+                a base table, a snapshot or a clone, the only relations whose
+                columns carry their own collation, and `foreign_table` is an
+                external table. A view, a materialized view or an external
+                table answers `collationUnsupported` with its columns typed and
+                no `collation`. `relation` is a kind the catalog names that
+                this list does not; it answers `collationUnsupported` with no
+                columns. Absent when it was not read. A caller that must know a
+                column's collation is the column's own, such as a `publisher`
+                proxy's simulated materialization, treats an absent kind as
+                unproven.
+            collationRead:
+              type: string
+              enum:
+                - information_schema
+                - table_metadata
+              description: |
+                With `include=collations`, BigQuery only: where the collations
+                were read. `information_schema`: the dataset's
+                `INFORMATION_SCHEMA`, which a materialization build reads too.
+                `table_metadata`: the table's own metadata, read when the
+                account is refused the dataset's `INFORMATION_SCHEMA`; a build
+                does not read it, so a caller predicting a build does not trust
+                it.
             defaultCollation:
               type: ["string", "null"]
               description: With `include=collations`, the collation a string compares under when its column declares none;

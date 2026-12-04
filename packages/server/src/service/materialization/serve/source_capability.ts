@@ -91,6 +91,7 @@ import {
    TABLE_TYPES,
    withJobContext,
 } from "./collation/bigquery";
+import { eachLimited, HOST_READ_CONCURRENCY } from "./collation/bigquery_build";
 import {
    type CatalogIO,
    CatalogReadReleasedError,
@@ -775,21 +776,6 @@ const MAX_DRY_RUNS = 100;
  */
 const DRY_RUN_CONCURRENCY = 8;
 
-/** `fn` over `items`, at most `limit` at a time. */
-async function eachLimited<T>(
-   items: readonly T[],
-   limit: number,
-   fn: (item: T) => Promise<void>,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < items.length) await fn(items[next++]);
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, items.length) }, worker),
-   );
-}
-
 /**
  * What `catalog` reads for every table `structs` read, through every join
  * (author SQL is read field by field instead, `bigqueryAuthorFields`):
@@ -946,7 +932,7 @@ async function recordHostBigQuery(
       }
    }
    const datasets = new Map<string, Map<string, DatasetTable>>();
-   await eachLimited([...placed.values()], DRY_RUN_CONCURRENCY, async (p) => {
+   await eachLimited([...placed.values()], HOST_READ_CONCURRENCY, async (p) => {
       const answered = await read(p.path).then(
          (answer) => ({ answer, collated: hostCollated(answer) }),
          () => undefined,

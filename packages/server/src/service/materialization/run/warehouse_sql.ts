@@ -23,7 +23,7 @@
  */
 
 import { DUCKDB } from "../../dialects/duckdb";
-import type { RelationKind } from "../../dialects/types";
+import { type RelationKind, relationKindWords } from "../../dialects/types";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect } from "../subselect";
@@ -1894,21 +1894,18 @@ export function readsThroughDuckDBGate(dialect: string): boolean {
    }
 }
 
-/** What a relation is, as a metadata read judges it. */
-export type { RelationKind };
-
 /** Postgres's `pg_class.relkind`, named. */
 const POSTGRES_RELKINDS: Readonly<Record<string, RelationKind>> = {
    r: "table",
-   p: "partitioned table",
-   m: "materialized view",
+   p: "partitioned_table",
+   m: "materialized_view",
    v: "view",
-   f: "foreign table",
+   f: "foreign_table",
    i: "index",
-   I: "partitioned index",
+   I: "partitioned_index",
    S: "sequence",
-   t: "TOAST table",
-   c: "composite type",
+   t: "toast_table",
+   c: "composite_type",
 };
 
 /**
@@ -2033,7 +2030,8 @@ export interface StatsNumbers {
 /**
  * What a stats read finds: the numbers, no such table, a name that matched
  * more than one, or a relation whose catalog keeps no size of its own (a
- * view, an index, an external table), named.
+ * view, an index, an external table), named in words for a message
+ * (`relationKindWords` where the warehouse's kind is a `RelationKind`).
  */
 type StatsFound =
    | StatsNumbers
@@ -2185,9 +2183,11 @@ function postgresStatsRead(quotedLiteral: string): StatsRead {
          const kind = String(field(row, "kind") ?? "");
          if (!["r", "p", "m"].includes(kind)) {
             return {
-               notATable: Object.hasOwn(POSTGRES_RELKINDS, kind)
-                  ? POSTGRES_RELKINDS[kind]
-                  : "relation",
+               notATable: relationKindWords(
+                  Object.hasOwn(POSTGRES_RELKINDS, kind)
+                     ? POSTGRES_RELKINDS[kind]
+                     : "relation",
+               ),
             };
          }
          return postgresStatsNumbers(row);
@@ -2227,11 +2227,14 @@ function postgresStatsNumbers(row: Record<string, unknown>): StatsNumbers {
    };
 }
 
-/** BigQuery's `__TABLES__.type`: a table, a view, an external table. */
-const BIGQUERY_TABLE_TYPES: Readonly<Record<string, string>> = {
+/**
+ * BigQuery's `__TABLES__.type` (a table, a view, an external table), named
+ * as a table read with `include=collations` names the same relation.
+ */
+const BIGQUERY_TABLE_TYPES: Readonly<Record<string, RelationKind>> = {
    "1": "table",
    "2": "view",
-   "3": "external table",
+   "3": "foreign_table",
 };
 
 /**
@@ -2255,7 +2258,11 @@ function bigqueryStatsRead(
          if (row === undefined) return "not_found";
          const type = String(field(row, "type") ?? "1");
          if (type !== "1") {
-            return { notATable: BIGQUERY_TABLE_TYPES[type] ?? "relation" };
+            return {
+               notATable: relationKindWords(
+                  BIGQUERY_TABLE_TYPES[type] ?? "relation",
+               ),
+            };
          }
          return {
             rowCount: catalogNumber(field(row, "row_count")),

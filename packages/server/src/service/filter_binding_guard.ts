@@ -1479,17 +1479,29 @@ function genuineBases(
    add(resolveQuerySourceBase(current, modelDef));
    add(inferredExtendedSource(current, modelDef));
    if (!(current as { sourceID?: unknown }).sourceID && current.location) {
-      for (const value of Object.values(modelDef.contents)) {
-         if (
-            isSourceDef(value) &&
-            value !== current &&
-            sameLocation(value.location, current.location)
-         ) {
-            add(value);
-         }
-      }
+      sourcesAtLocationOf(current, modelDef).forEach(add);
    }
    return out;
+}
+
+/**
+ * The other sources `modelDef` holds at `current`'s location. For an inline
+ * `X extend {...}`, which has no sourceID and keeps X's location, these are
+ * X and its copies. Each caller decides whether `current` is one, and which
+ * of these it can use: {@link genuineBases} takes each as a base;
+ * {@link inlineExtendChildAnchor} takes only one with its own sourceID,
+ * which it can prove in that declaration's compile.
+ */
+function sourcesAtLocationOf(
+   current: SourceDef,
+   modelDef: ModelDef,
+): SourceDef[] {
+   return Object.values(modelDef.contents).filter(
+      (value): value is SourceDef =>
+         isSourceDef(value) &&
+         value !== current &&
+         sameLocation(value.location, current.location),
+   );
 }
 
 /**
@@ -2009,15 +2021,10 @@ function inlineExtendChildAnchor(
    if (!modelDef || typeof struct.sourceID === "string" || !struct.location) {
       return undefined;
    }
-   for (const value of Object.values(modelDef.contents)) {
-      if (
-         !isSourceDef(value as SourceDef) ||
-         typeof (value as SourceDef).sourceID !== "string" ||
-         !sameLocation((value as SourceDef).location, struct.location)
-      ) {
-         continue;
-      }
-      const declaration = value as SourceDef;
+   for (const declaration of sourcesAtLocationOf(struct, modelDef)) {
+      // An anchor is proven in its declaration's own compile, found by its
+      // sourceID; a source with none cannot be.
+      if (typeof declaration.sourceID !== "string") continue;
       const theirs = followHops(declaration, [hop], modelDef)?.struct;
       if (theirs && (theirs === next || isSameDeclaration(theirs, next))) {
          return { declaration, hops: [hop] };

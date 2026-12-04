@@ -118,6 +118,7 @@ type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
 type ApiSqlSource = components["schemas"]["SqlSource"];
 type ApiTable = components["schemas"]["Table"];
+type ApiColumn = components["schemas"]["Column"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
@@ -535,8 +536,12 @@ function columnNamed<C extends { name: string }>(
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
  * column the read does not name gains neither. A column the read names that
- * matches no listed column (a BigQuery field the listing left out) is added
- * after them, so the answer holds every collation the read found; matched
+ * matches no listed column (a BigQuery field the listing left out: a name
+ * that is not a plain identifier, or one nested deeper than the listing
+ * goes) is added with no `type`, so the answer holds every collation the
+ * read found and a proxy's simulated build can judge every string field.
+ * It goes after its record and that record's members ({@link
+ * withUnlistedMember}), so members still follow their record. Matched
  * exactly or case-blind, as {@link columnNamed} matches, so no column is
  * listed twice. The table gains `method`, `asOf`, `relationKind` and
  * `collationRead` where they were read, and `defaultCollation` or
@@ -549,7 +554,7 @@ function mergedCollations(
    const readColumns = read.columns ?? [];
    const listed = table.columns ?? [];
    const matched = new Set<(typeof readColumns)[number]>();
-   const merged = listed.map((c) => {
+   const merged = listed.map((c): ApiColumn => {
       const own = c.name ? columnNamed(readColumns, c.name) : undefined;
       if (!own) return c;
       matched.add(own);
@@ -563,17 +568,23 @@ function mergedCollations(
    const unlisted = readColumns.filter(
       (r) => !matched.has(r) && !listed.some((c) => c.name === r.name),
    );
-   return {
-      ...table,
-      columns: [
-         ...merged,
-         ...unlisted.map((r) => ({
+   // A shallower member first, so a deeper one finds its record placed.
+   const byDepth = [...unlisted].sort(
+      (a, b) => a.name.split(".").length - b.name.split(".").length,
+   );
+   const columns = byDepth.reduce<ApiColumn[]>(
+      (out, r) =>
+         withUnlistedMember(out, {
             name: r.name,
             nativeType: r.nativeType,
             ...(r.collation !== undefined ? { collation: r.collation } : {}),
             ...(r.storedAsDouble ? { storedAsDouble: true } : {}),
-         })),
-      ],
+         }),
+      merged,
+   );
+   return {
+      ...table,
+      columns,
       method: read.method,
       asOf: read.asOf,
       ...(read.relationKind !== undefined
@@ -586,6 +597,37 @@ function mergedCollations(
          ? { collationUnsupported: read.collationUnsupported }
          : { defaultCollation: read.defaultCollation ?? null }),
    };
+}
+
+/**
+ * `columns` with `member` added after its record: the column whose name is
+ * the longest that `member`'s name extends by a dot, and every column
+ * listed after it under that name. A member whose record is not listed goes
+ * at the end.
+ */
+function withUnlistedMember<C extends { name?: string }>(
+   columns: readonly C[],
+   member: C,
+): C[] {
+   const name = member.name ?? "";
+   let record = -1;
+   columns.forEach((c, i) => {
+      const own = c.name ?? "";
+      if (
+         own !== "" &&
+         name.startsWith(`${own}.`) &&
+         (record < 0 || own.length > (columns[record].name ?? "").length)
+      ) {
+         record = i;
+      }
+   });
+   if (record < 0) return [...columns, member];
+   const prefix = `${columns[record].name}.`;
+   let at = record + 1;
+   while (at < columns.length && (columns[at].name ?? "").startsWith(prefix)) {
+      at++;
+   }
+   return [...columns.slice(0, at), member, ...columns.slice(at)];
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */

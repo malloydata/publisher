@@ -92,8 +92,11 @@ export async function bigqueryTableGet(
 
 /**
  * The relation a `tables.get` `type` names: `table` for a base table, a
- * snapshot or a clone, the types whose columns carry their own collation;
- * undefined for a type it does not name.
+ * snapshot or a clone, the types whose columns carry their own collation
+ * and whose row counts are their own; `foreign_table` for an external
+ * table; `relation` for a type this list does not name; undefined when the
+ * answer has no `type`. The one mapping: a table read with
+ * `include=collations` and the stats route both name a relation by it.
  */
 export function bigqueryRelationKind(
    type: string | undefined,
@@ -106,9 +109,9 @@ export function bigqueryRelationKind(
       case "VIEW":
          return "view";
       case "MATERIALIZED_VIEW":
-         return "materialized view";
+         return "materialized_view";
       case "EXTERNAL":
-         return "foreign table";
+         return "foreign_table";
       case undefined:
          return undefined;
       default:
