@@ -1529,6 +1529,7 @@ describe("bind", () => {
             id: page.proofOf(h).id,
             reply: true,
             error: { code: "unhandled", message: "no" },
+            payload: { kind: "bind", givens: {} },
          }),
          h,
       );
@@ -1546,7 +1547,7 @@ describe("bind", () => {
          envelope("hello", {
             id: "nope",
             reply: true,
-            payload: { token: "x" },
+            payload: { kind: "bind", token: "x", givens: {} },
          }),
          h,
       );
@@ -1554,6 +1555,49 @@ describe("bind", () => {
       await page.clock.advance(5000);
       await query;
       expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+   });
+
+   // The page's own end of a replaced link's port is closed, so a message is delivered to it only by calling its handler,
+   // as a task that was already running when the link was replaced would.
+   describe("a message on the port of a link that was replaced", () => {
+      const lateOn = (h: Hello, data: unknown) =>
+         h.channel.port2.onmessage!({ data });
+
+      it("cannot bind the new link, even with the new link's proof id", async () => {
+         const page = boot();
+         const first = page.hello();
+         const second = page.hello({ hostId: "h2" });
+         const query = page.Publisher.query("m.malloy", "run: x");
+         await flush();
+         lateOn(
+            first,
+            envelope("hello", {
+               id: page.proofOf(second).id,
+               reply: true,
+               payload: { kind: "bind", token: "late", givens: { a: 1 } },
+            }),
+         );
+         await flush();
+         expect(page.fetched).toEqual([]);
+         expect(plain(page.Publisher.givens)).toEqual({});
+         await page.bind(second, {});
+         await query;
+         expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
+      });
+
+      it("is not a request the page's handlers hear or answer", async () => {
+         const page = boot();
+         const first = page.hello();
+         const calls: unknown[] = [];
+         page.Publisher.on("app.ping", (p: unknown) => calls.push(p));
+         await page.bind(first, {});
+         page.hello({ hostId: "h2" });
+         page.posted.length = 0;
+         lateOn(first, envelope("app.ping", { id: "r1", payload: { n: 1 } }));
+         await flush();
+         expect(calls).toEqual([]);
+         expect(page.posted.filter((p) => p.msg.id === "r1")).toEqual([]);
+      });
    });
 
    it("runs a query with no bind after 5 s counted from the runtime's start, and never waits again", async () => {
