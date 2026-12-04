@@ -35,6 +35,9 @@ import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import {
    assertDuckDBResourceConfig,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getEmbeddingSettings,
@@ -66,7 +69,11 @@ import {
    resolveClientHost,
 } from "./mcp_config";
 import { observePackageStates } from "./package_state_metrics";
-import { observeDuckDBAbandonedInstances } from "./duckdb_instance_metrics";
+import {
+   observeDuckDBAbandonedInstances,
+   observeDuckDBInstances,
+} from "./duckdb_instance_metrics";
+import { openDuckDBInstancesByOwner } from "./service/duckdb_instance_sharing";
 import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
@@ -274,6 +281,23 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // A storage destination's instance can be bounded apart from the rest.
+   const destinationLimits = [
+      settings.get("duckdb.destinationMemoryLimit") !== undefined
+         ? `memory_limit=${getDuckDBDestinationMemoryLimit()}`
+         : undefined,
+      getDuckDBDestinationThreads() !== undefined
+         ? `threads=${getDuckDBDestinationThreads()}`
+         : undefined,
+      getDuckDBDestinationCacheValidation() !== undefined
+         ? `validate_external_file_cache=${getDuckDBDestinationCacheValidation()}`
+         : undefined,
+   ].filter((part) => part !== undefined);
+   if (destinationLimits.length > 0) {
+      logger.info(
+         `DuckDB storage destination limits: ${destinationLimits.join(" ")}`,
+      );
+   }
    // Every blocking DuckDB call waits on this one process-wide pool, so it
    // caps how many statements run at once across every instance.
    logger.info(
@@ -336,6 +360,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setMemoryGovernor(memoryGovernor);
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
+   observeDuckDBInstances(openDuckDBInstancesByOwner);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.

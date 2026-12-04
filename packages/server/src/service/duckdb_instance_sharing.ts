@@ -986,6 +986,34 @@ function describeScope(scope: string): HeldDownConnection {
    return { owner, root, connection, kind };
 }
 
+/**
+ * Whether `connection` was built for a storage destination: inside a
+ * {@link withDuckDBIsolationScope} whose owner is `destination`, as every
+ * member of a destination's session pool is. False for a connection that has
+ * not opened yet, and for every connection when the db-duckdb internals this
+ * module patches have changed shape ({@link dbDuckDBInternalsMatch}).
+ */
+export function isStorageDestinationConnection(connection: unknown): boolean {
+   const scope = connectionScopes.get(connection as object);
+   return scope !== undefined && describeScope(scope).owner === "destination";
+}
+
+/**
+ * The open DuckDB instances, each counted once whatever aliases it is cached
+ * under, by the owner of the isolation scope it was opened for (`unscoped`
+ * for one opened outside any). Publisher's own metadata store is not a
+ * db-duckdb instance and is not counted.
+ */
+export function openDuckDBInstancesByOwner(): Map<string, number> {
+   const counts = new Map<string, number>();
+   for (const activeDB of new Set(Object.values(DuckDBConnection.activeDBs))) {
+      const scope = instanceScopes.get(activeDB);
+      const owner = scope === undefined ? UNSCOPED : describeScope(scope).owner;
+      counts.set(owner, (counts.get(owner) ?? 0) + 1);
+   }
+   return counts;
+}
+
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
    return [...heldDownScopes.keys()].map(describeScope);

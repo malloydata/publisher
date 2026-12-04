@@ -115,12 +115,14 @@ export function usageCatalog(
 
 /**
  * The thread count a DuckDB instance of this process opens with (the
- * `duckdb.threads` setting). Undefined under `off`, where DuckDB sizes the pool
- * itself, and when the cap could not be installed (duckdb_instance_sharing.ts
- * skips it if `@malloydata/db-duckdb`'s internals changed shape): an instance
- * then opens one thread per core whatever the setting says, and a record must
- * not claim a size the statement did not run at. A connection that sets its
- * own `threads` is not reflected.
+ * `duckdb.threads` setting): the record's `threads` unless the statement ran
+ * on a storage destination's instance that set its own
+ * (`duckdb.destinationThreads`, read from its timing). Undefined under `off`,
+ * where DuckDB sizes the pool itself, and when the cap could not be installed
+ * (duckdb_instance_sharing.ts skips it if `@malloydata/db-duckdb`'s internals
+ * changed shape): an instance then opens one thread per core whatever the
+ * setting says, and a record must not claim a size the statement did not run
+ * at. A connection that sets its own `threads` is not reflected.
  */
 function configuredThreads(): number | undefined {
    if (!dbDuckDBInternalsMatch()) return undefined;
@@ -171,7 +173,7 @@ function timingRecord(usage: StatementUsage): Record<string, number> {
  */
 export function emitStatementUsage(usage: StatementUsage): void {
    try {
-      const threads = optional(configuredThreads);
+      const threads = usage.timing?.threads ?? optional(configuredThreads);
       const worker = optional(workerName);
       logger.info("statement_usage", {
          event: "statement_usage",

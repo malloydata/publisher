@@ -27,6 +27,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { externalEnv } from "../settings";
 import { duckDBInstanceId } from "./duckdb_lockdown";
+import { destinationThreadsOf } from "./duckdb_session_setup";
 
 /** What the gate observed while one metered statement ran. */
 export interface StatementTiming {
@@ -40,6 +41,11 @@ export interface StatementTiming {
    nativeInFlight?: number;
    /** The native instance of the first session granted. */
    instance?: number;
+   /**
+    * The thread count of that instance when it is a storage destination's
+    * with its own (`duckdb.destinationThreads`); undefined otherwise.
+    */
+   threads?: number;
    /** The first session granted. */
    session?: number;
    /** Statements queued or running on a session when this run asked for it, the most seen. */
@@ -53,6 +59,7 @@ export interface StatementTimingFields {
    nativeInFlight?: number;
    nativePool: number;
    instance?: number;
+   threads?: number;
    session?: number;
    sessionInFlight?: number;
 }
@@ -102,6 +109,7 @@ export function timingFields(
       nativeInFlight: timing.nativeInFlight,
       nativePool: nativePoolSize(),
       instance: timing.instance,
+      threads: timing.threads,
       session: timing.session,
       sessionInFlight: timing.sessionInFlight,
    };
@@ -175,6 +183,7 @@ export function gateRequested(connection: object): GateTicket {
          if (timing.session === undefined) {
             timing.session = sessionId(connection);
             timing.instance = instanceOf(connection);
+            timing.threads = destinationThreadsOf(connection);
          }
       },
       abandoned: leave,
