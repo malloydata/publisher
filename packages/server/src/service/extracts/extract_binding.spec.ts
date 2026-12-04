@@ -908,6 +908,59 @@ query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is
       ]);
    });
 
+   it("re-roots a named query target with its outputs' notes and its final stage's ordering, keeping every line", async () => {
+      const text = `#(extract) into="credible.ordered"
+query: ordered_extract is pg.table('main.src_orders') -> {
+  # bar_chart
+  group_by:
+    # label="Name"
+    name
+  aggregate:
+    # currency
+    n is count()
+  order_by: name desc
+}
+source: after is pg.table('main.src_orders')
+`;
+      const dir = writePackage("ordered", { "o.malloy": text });
+      const binder = binderFor("ordered", dir);
+      const [file] = await binder.rerootedFiles(await binder.scan());
+      expect(file.modelPath).toBe("o.malloy");
+      expect(file.source.split("\n").length).toBe(text.split("\n").length);
+      expect(file.source).toContain(
+         "query: ordered_extract is credible.table('ordered') -> {",
+      );
+      for (const kept of [
+         "# bar_chart",
+         '# label="Name"',
+         "# currency",
+         "order_by: name desc",
+      ]) {
+         expect([kept, file.source.includes(kept)]).toEqual([kept, true]);
+      }
+      expect(file.source).toContain("source: after is pg.table");
+
+      // Written on one line, it has no room for a note's line: its outputs
+      // and ordering are kept, and no later line moves.
+      const compact = `#(extract) into="credible.compact"
+query: compact_extract is pg.table('main.src_orders') -> { group_by: name; aggregate: n is count(); order_by: name desc }
+source: after is pg.table('main.src_orders')
+`;
+      const [one] = await binderFor(
+         "compact",
+         writePackage("compact", { "c.malloy": compact }),
+      ).rerootedFiles(
+         await binderFor(
+            "compact",
+            writePackage("compact", { "c.malloy": compact }),
+         ).scan(),
+      );
+      expect(one.source.split("\n").length).toBe(compact.split("\n").length);
+      expect(one.source).toContain(
+         "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc }",
+      );
+   });
+
    it("fails a declaration it cannot bind, with every finding", async () => {
       const dir = writePackage("bad", {
          "b.malloy": `#(extract) into="credible" freshness.window="1h"\nquery: a is pg.table('t') -> { select: * }`,

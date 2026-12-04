@@ -35,6 +35,8 @@ export interface CompiledExtractQuery {
    connectionName: string;
    /** The query's output fields, as Malloy types them. */
    fields: readonly FieldDef[];
+   /** Its final stage's ordering: each output, by name or 1-based position, and its direction. */
+   orderBy?: readonly { field: string | number; dir?: "asc" | "desc" }[];
 }
 
 /**

@@ -54,6 +54,7 @@ import {
    Runtime,
    type Connection,
    type FetchSchemaOptions,
+   type FieldDef,
    type LookupConnection,
    type MalloyConfig,
    type MalloyQueryData,
@@ -112,6 +113,7 @@ import {
    type ExtractNotice,
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
+import { identifier } from "../malloy_text";
 import { originStateVerdict } from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
@@ -2157,13 +2159,39 @@ export class ExtractBinder {
    async rerootedFiles(
       scan: ExtractScan,
    ): Promise<{ modelPath: string; source: string }[]> {
+      // A named query's re-root carries its output's notes and ordering.
+      const carried = new Map<object, string>();
+      for (const d of scan.declarations) {
+         if (d.targetKind !== "query" || !d.reroot) continue;
+         const text = scan.texts?.get(d.modelPath);
+         if (text === undefined) continue;
+         const reroot = await this.namedQueryReroot(
+            d,
+            scan,
+            text.slice(d.reroot.start, d.reroot.end),
+         );
+         if (reroot !== undefined) carried.set(d.reroot, reroot);
+      }
       const out: { modelPath: string; source: string }[] = [];
       for (const [modelPath, edits] of scan.rewrites ?? []) {
          // The text the scan read, so what is re-rooted is what was scanned.
          let text = scan.texts?.get(modelPath);
          if (text === undefined || edits.length === 0) continue;
+         const before = text;
          for (const e of [...edits].sort((a, b) => b.start - a.start)) {
-            text = text.slice(0, e.start) + e.text + text.slice(e.end);
+            text =
+               text.slice(0, e.start) +
+               (carried.get(e) ?? e.text) +
+               text.slice(e.end);
+         }
+         // A view target is identified by where its name is: a re-root that
+         // moved a line would leave its calls unrecognised, so it fails the
+         // compile rather than run one live.
+         const lines = (t: string) => (t.match(/\n/g) ?? []).length;
+         if (lines(text) !== lines(before)) {
+            throw new Error(
+               `${modelPath}: re-rooting its extract targets would move its lines`,
+            );
          }
          out.push({ modelPath, source: text });
       }
@@ -2197,10 +2225,83 @@ export class ExtractBinder {
          .loadModel(d.compileText)
          .loadQueryByName(d.compileQueryName)
          .getPreparedResult();
+      const structDef = prepared.resultExplore.structDef as {
+         fields: readonly FieldDef[];
+         resultMetadata?: {
+            orderBy?: { field: string | number; dir?: "asc" | "desc" }[];
+         };
+      };
       return {
          sql: prepared.sql,
          connectionName: prepared.connectionName,
-         fields: prepared.resultExplore.structDef.fields,
+         fields: structDef.fields,
+         ...(structDef.resultMetadata?.orderBy
+            ? { orderBy: structDef.resultMetadata.orderBy }
+            : {}),
       };
+   }
+
+   /**
+    * A named query target's re-root, carrying what its output looks like:
+    * each output in order, with the notes its final stage gave it (render
+    * tags, labels), and that stage's ordering. Its line breaks match the
+    * expression it replaces, so no later line moves; one that needs more
+    * lines than that has them.
+    */
+   private async namedQueryReroot(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+      original: string,
+   ): Promise<string | undefined> {
+      if (!d.reroot) return undefined;
+      let compiled: CompiledExtractQuery;
+      try {
+         compiled = await this.compile(d, scan);
+      } catch {
+         // Its readers' compile reports why; the plain re-root stands.
+         return undefined;
+      }
+      // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
+      const table = `${d.connection}.table('${d.target}')`;
+      const order = (compiled.orderBy ?? []).map((o) => {
+         const name =
+            typeof o.field === "number"
+               ? compiled.fields[o.field - 1]?.name
+               : o.field;
+         return name === undefined
+            ? undefined
+            : `${identifier(name)}${o.dir ? ` ${o.dir}` : ""}`;
+      });
+      const orderBy =
+         order.length > 0 && order.every((o) => o !== undefined)
+            ? // malloy-text: each output by quoted name, and its direction
+              ` order_by: ${order.join(", ")}`
+            : "";
+      // A note runs to the end of its line, so each takes one; an output
+      // with none shares the line before it. Every line after the re-root
+      // keeps its number (a view target is identified by where its name
+      // is), so a layout that needs more line breaks than the expression it
+      // replaces has drops the notes rather than move a line.
+      let text = `${table} -> { select:`;
+      let first = true;
+      for (const field of compiled.fields) {
+         const notes = d.outputNotes?.[field.name] ?? [];
+         if (notes.length > 0) {
+            text += `${first ? "" : ","}\n${notes.join("\n")}\n${identifier(field.name)}`;
+         } else {
+            text += `${first ? "" : ","} ${identifier(field.name)}`;
+         }
+         first = false;
+      }
+      text += `${orderBy} }`;
+      const breaks = (original.match(/\n/g) ?? []).length;
+      const used = (text.match(/\n/g) ?? []).length;
+      if (used > breaks) {
+         const plain = compiled.fields
+            .map((f) => identifier(f.name))
+            .join(", ");
+         text = `${table} -> { select: ${plain}${orderBy} }`;
+      }
+      return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
    }
 }
