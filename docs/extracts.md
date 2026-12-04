@@ -201,7 +201,7 @@ It takes a query slot (503 when none is free).
   `EXTRACT_DESCRIBE_ORIGIN_REFUSED`); 401 (v0); 404 for an
   unknown environment or connection; 413 `PAYLOAD_TOO_LARGE` (v1); 424 when the connection is
   unavailable; 429 (v1); 500; 503 when no query slot is free.
-- **The proxy.** A proxy reads at most 4 MB of the response and relays only its documented fields, dropping any
+- **The proxy.** A proxy relays only its documented fields, dropping any
   other. It overwrites every relayed finding's and notice's `location` and target form with the
   values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it
   is a type Publisher maps. An unknown finding code, a severity other than `error`, a fix with no
@@ -211,6 +211,41 @@ It takes a query slot (503 when none is free).
   describe whose request carries no columns fails closed as `extract-origin-unreachable` too (it
   sends none when it could not read the query's shape): the proxy admits no column, finding or
   notice it did not ask about, so it can accept none. That is #2218's limitation today.
+  - These rules bind every implementer of the proxy client, a Credible host included.
+  - **Transport.** The client sends `POST {connectionUri}/extractDescribe`, its access token as a
+    bearer token, and never follows a redirect, which would send the request, and the token,
+    elsewhere: a redirect fails as `could not connect to the remote`. It reads the response as it
+    streams and abandons it past 4,000,000 bytes (`the remote answered more than it may`).
+  - **Bounds.** Every list in the answer holds at most 10,000 entries, or the answer fails closed,
+    and every string is cut to 4,000 characters.
+  - **Asked columns only.** A described column's name must equal a requested column name. A
+    finding's `location.column`, a notice's `path` and a string's `path` must equal a requested
+    name or sit under it (`<name>.` or `<name>[`). An edit's `column` must equal a requested name
+    exactly. A request with no columns admits none.
+  - **Closed cast set.** A `set_query_column` edit's `expression` must be exactly
+    `<head>::"<type>"`. The head is the requested column's `code`, or its name when it has no
+    code, written as it is when it is a name or a call (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as
+    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`,
+    `NUMERIC`, `VARCHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p.
+  - **Confirmation.** Every relayed fix is `requiresConfirmation: true`, whatever the remote says:
+    whether an edit changes answers is the client's call, never the remote's.
+  - **Fixed messages.** A failure reaches the caller as one of six fixed messages, in
+    `extract-origin-unreachable`'s `<conn> could not describe <q>: <message>`: `could not connect
+    to the remote`, `the remote does not describe extracts (404): it predates extracts`, `the
+    remote refused the extract query (400)`, `the remote answered <status>`, `the remote answered
+    more than it may` and `the remote answered something other than a description`. Only a 400
+    whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED` maps instead to
+    `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract
+    cannot read from` and its why `a publisher proxy's remote never describes a DuckDB, DuckLake
+    or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe
+    could return what a file holds. Retrying fails the same; extract from the data's own
+    warehouse, or on the remote itself`. Every other failure maps to `extract-origin-unreachable`.
+    The detail (the URL, with its userinfo and query dropped, a status, a body excerpt, a driver's
+    text) is logged on the client's server only, never handed on.
+  - **The remote's side.** An unreachable origin's finding leaves the remote with one of two fixed
+    messages, `the origin refused the extract query's describe or could not be reached; the
+    remote's log has the detail` or, for a describe that ran out of time, `the origin did not
+    answer within the describe's timeout`; the driver's text goes to the remote's log.
 
 ## Rewritten `storage=` declarations
 
@@ -301,7 +336,7 @@ fingerprinter reads:
 | SQL Server | server and port, or instance; database |
 | MotherDuck | unsupported (see `extract-origin-unsupported`) |
 | DuckLake | data path, metadata schema, the catalog database's host, port and name. DuckLake is an origin only for a chained extract, read from its upstream's copy; the upstream's generation is not in the address (`extract.upstreams` records it) |
-| DuckDB | its name, and each attachment's identity (an Azure attachment's host, container and path, its SAS dropped); a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL only, as a warehouse table is by its name: the ETag a build reads is recorded on the build as provenance, never in the address, so a remote update is new data for the next refresh and a load needs no network request |
+| DuckDB | its name, and each attachment's identity (an Azure attachment's host, container and path, its SAS dropped); a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL alone with any userinfo stripped, as a warehouse table is by its name, and a URL with a query string or a fragment refused (`extract-origin-unsupported`), since a query can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart: the ETag a build reads is recorded on the build as provenance, never in the address, so a remote update is new data for the next refresh and a load needs no network request |
 | `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |
 | Other | its whole configuration, every secret field dropped |
 
@@ -647,7 +682,7 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`. A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`. Previous generations keep serving, as for any failed build, and with none bound the extract stays `not_built` | `an extract must hold every value exactly, and its timestamps hold microseconds` | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin` |
 | `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>`; for a DuckDB path that matches no file, `<conn> could not describe <q>: <path> matches no file` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
-| `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the remote's message, with the why `the proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection, which reads files when it describes a query` | none |
+| `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the same message, with the why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself`. For a URL with a query string or a fragment, `<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials` (`<url>` without its userinfo, query or fragment), why `an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped` | none |
 | `extract-key-not-output` | refusal | `<q>'s <key>="<column>" is not an output column of <q>: an incremental extract reads its watermark and merge key on its stored copy, which holds only <q>'s output columns. Name one of them, or add <column> to <q>'s output` (`<key>` is `watermark` or `merge_key`) | `each delta is found and merged on the stored copy, so its keys must be columns the copy holds` | none (`fix: []`) |
 | `extract-watermark-unsupported` | refusal | `<q>'s watermark="<column>" is <origin type> on <conn>, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared #(column) compare="exact"`; for a `lookback=` that does not fit, `<q>'s lookback="<value>" does not fit its <type> watermark="<column>": a date, timestamp or timestamptz watermark takes a duration, an integer or decimal one a number, and a string one none`; for a naive timestamp, `<q>'s watermark="<column>" is a timestamp without a time zone on <conn>, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly` | `each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy` | for a string without `compare="exact"`, `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`); otherwise none (`fix: []`) |
 
@@ -763,8 +798,7 @@ item is owed by the PR or step named.
   - the origin-state rule: only the origin-state codes, on an extract with a generation bound
     at its current address, keep it `bound` and serving, with `finding` set and a package warning,
     evaluated against the manifest bound at (re)load; other findings refuse whatever is bound;
-  - a DuckDB file read by URL identified by the URL only (the ETag recorded on the build as
-    provenance), and package-relative files' hashes cached per version;
+  - a DuckDB file read by URL identified by the URL alone, its userinfo stripped and a query string or fragment refused as `extract-origin-unsupported` (the ETag recorded on the build as provenance), and package-relative files' hashes cached per version;
   - its statement-scope check accepting an incremental generation's read, `<table> AS a AT (VERSION
     => n)` or a subquery around `<table> AT (VERSION => n)`;
   - `extract-target-duplicate` comparing targets case-insensitively; `extract-table-unqualified`,

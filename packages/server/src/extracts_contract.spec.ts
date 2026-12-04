@@ -996,7 +996,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "An extract reads from every connection type but MotherDuck",
          "DuckLake is an origin only for a chained extract",
-         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL only",
+         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL alone with any userinfo stripped",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
          "| `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |",
          "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
@@ -1865,6 +1865,76 @@ describe("the extracts contract", () => {
       );
       expect(wm).toContain(
          "whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly",
+      );
+   });
+
+   it("the proxy client's relay rules (#2218 at 48b9f7c8c)", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const texts = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+         flat(docs),
+      ];
+      const rules = [
+         "These rules bind every implementer of the proxy client, a Credible host included.",
+         // 5: no redirect.
+         "never follows a redirect, which would send the request, and the token, elsewhere: a redirect fails as `could not connect to the remote`",
+         // 4: the byte cap and bounds.
+         "It reads the response as it streams and abandons it past 4,000,000 bytes (`the remote answered more than it may`).",
+         "Every list in the answer holds at most 10,000 entries, or the answer fails closed, and every string is cut to 4,000 characters.",
+         // 1: asked columns only.
+         "A described column's name must equal a requested column name.",
+         "A finding's `location.column`, a notice's `path` and a string's `path` must equal a requested name or sit under it (`<name>.` or `<name>[`).",
+         "An edit's `column` must equal a requested name exactly. A request with no columns admits none.",
+         // 2: the closed cast set.
+         'A `set_query_column` edit\'s `expression` must be exactly `<head>::"<type>"`.',
+         "The head is the requested column's `code`, or its name when it has no code, written as it is when it is a name or a call (`^[A-Za-z_][\\w.]*(\\([^()]*\\))?$`) and as `(<code>)` otherwise; never the output name.",
+         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p.",
+         // 3: every relayed fix needs confirmation.
+         "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
+         // 6: fixed messages, the mapping, detail logged only.
+         "`could not connect to the remote`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>`, `the remote answered more than it may` and `the remote answered something other than a description`",
+         "Only a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED` maps instead to `extract-origin-unsupported`",
+         "Every other failure maps to `extract-origin-unreachable`.",
+         "The detail (the URL, with its userinfo and query dropped, a status, a body excerpt, a driver's text) is logged on the client's server only, never handed on.",
+         "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
+         "`the origin did not answer within the describe's timeout`; the driver's text goes to the remote's log.",
+      ];
+      for (const text of texts) {
+         for (const rule of rules) {
+            expect(text).toContain(flat(rule));
+         }
+         expect(text).not.toContain("at most 4 MB");
+      }
+      // 7: a URL's identity drops userinfo and refuses a query or fragment.
+      const d = flat(docs);
+      expect(d).toContain(
+         "a file read by URL, by the URL alone with any userinfo stripped, as a warehouse table is by its name, and a URL with a query string or a fragment refused (`extract-origin-unsupported`)",
+      );
+      expect(d).not.toContain("by the URL only");
+      const unsupported = flat(
+         docs
+            .split("\n")
+            .find((l) => l.startsWith("| `extract-origin-unsupported`")),
+      );
+      expect(unsupported).toContain(
+         "`<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials`",
+      );
+      expect(unsupported).toContain(
+         "Retrying fails the same; extract from the data's own warehouse, or on the remote itself",
+      );
+      expect(d).toContain(
+         "a DuckDB file read by URL identified by the URL alone, its userinfo stripped and a query string or fragment refused as `extract-origin-unsupported`",
       );
    });
 
