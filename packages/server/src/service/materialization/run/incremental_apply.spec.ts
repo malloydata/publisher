@@ -71,6 +71,54 @@ describe("renderSqlBound", () => {
       expect(renderSqlBound({ malloyType: "number", value: "42" })).toBe("42");
    });
 
+   it("renders a number bound from its exact text, never through a JS Number", () => {
+      // Past 2^53 a Number rounds 9007199254740995 to …996, which would move
+      // the range by a row: skipped or written twice.
+      for (const value of [
+         "9007199254740995",
+         "-9007199254740995",
+         "123456789012345678901234567890",
+         "0.1",
+         "12345.678901234567890123",
+         "1.5e-7",
+      ]) {
+         for (const dialect of ["postgres", "duckdb", "snowflake"]) {
+            expect(
+               renderSqlBound({ malloyType: "number", value }, dialect),
+            ).toBe(value);
+         }
+      }
+   });
+
+   it("spells a BigQuery number a bare literal cannot carry as NUMERIC or BIGNUMERIC", () => {
+      const bq = (value: string) =>
+         renderSqlBound({ malloyType: "number", value }, "standardsql");
+      // Bare where it already read exactly: an INT64, a double's own text.
+      expect(bq("9223372036854775807")).toBe("9223372036854775807");
+      expect(bq("-9223372036854775808")).toBe("-9223372036854775808");
+      expect(bq("12345.6789")).toBe("12345.6789");
+      expect(bq("1.5e-7")).toBe("1.5e-7");
+      // Past INT64 a bare integer literal is invalid.
+      expect(bq("9223372036854775808")).toBe("NUMERIC '9223372036854775808'");
+      expect(bq("123456789012345678901234567890123")).toBe(
+         "BIGNUMERIC '123456789012345678901234567890123'",
+      );
+      // A bare decimal is a FLOAT64, which would round these.
+      expect(bq("123456789012.123456789")).toBe(
+         "NUMERIC '123456789012.123456789'",
+      );
+      expect(bq("12345.678901234567890123")).toBe(
+         "BIGNUMERIC '12345.678901234567890123'",
+      );
+      // Every other dialect reads the bare text exactly.
+      expect(
+         renderSqlBound(
+            { malloyType: "number", value: "9223372036854775808" },
+            "postgres",
+         ),
+      ).toBe("9223372036854775808");
+   });
+
    it("doubles a backslash only where it is an escape character", () => {
       // Snowflake and BigQuery read `\` in a single-quoted string as an escape,
       // so a value ending in one would swallow the closing quote. Postgres
@@ -185,6 +233,33 @@ describe("canonicalBoundValue", () => {
       });
    });
 
+   it("keeps a number's exact text, from a string, a bigint or a bignum", () => {
+      expect(canonicalBoundValue("number", "9007199254740995")).toEqual({
+         malloyType: "number",
+         value: "9007199254740995",
+      });
+      expect(canonicalBoundValue("number", 9007199254740995n)).toEqual({
+         malloyType: "number",
+         value: "9007199254740995",
+      });
+      // A driver's decimal type (a bignum) stringifies to its exact text.
+      const bignum = { toString: () => "12345.678901234567890123" };
+      expect(canonicalBoundValue("number", bignum)).toEqual({
+         malloyType: "number",
+         value: "12345.678901234567890123",
+      });
+      expect(canonicalBoundValue("number", " +42 ")).toEqual({
+         malloyType: "number",
+         value: "42",
+      });
+      expect(() => canonicalBoundValue("number", "NaN")).toThrow(
+         /finite number/,
+      );
+      expect(() => canonicalBoundValue("number", Infinity)).toThrow(
+         /finite number/,
+      );
+   });
+
    it("refuses a null watermark instead of producing an unbounded range", () => {
       expect(() => canonicalBoundValue("date", null)).toThrow(/null/);
    });
@@ -209,10 +284,64 @@ describe("deltaSelect", () => {
             end: { malloyType: "date", value: "2024-07-01" },
          }),
       ).toBe(
-         `SELECT * FROM (SELECT 1 AS amount, DATE '2024-01-01' AS order_date) ` +
+         `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
             `AS __d WHERE "order_date" >= DATE '2024-06-01' ` +
             `AND "order_date" < DATE '2024-07-01'`,
       );
+   });
+
+   it("reads a source whose SQL ends in a -- comment, or a terminator", async () => {
+      // Wrapped by hand as `FROM (<sql>) AS __d`, the comment swallowed the
+      // closing paren. fromSubselect puts it on its own line.
+      for (const sourceSQL of [
+         "SELECT 1 AS id, 'a' AS v UNION ALL SELECT 2, 'b' -- trailing note",
+         "SELECT 1 AS id, 'a' AS v UNION ALL SELECT 2, 'b';\n",
+      ]) {
+         const sql = deltaSelect({
+            dialect: "duckdb",
+            sourceSQL,
+            watermarkName: "id",
+            start: { malloyType: "number", value: "2" },
+            end: { malloyType: "number", value: "3" },
+         });
+         const result = await duckdb.runSQL(sql);
+         expect(result.rows).toEqual([{ id: 2, v: "b" }]);
+      }
+   });
+
+   it("bounds a watermark past 2^53 to the exact row", async () => {
+      const big = (n: string) => `CAST(${n} AS BIGINT)`;
+      const result = await duckdb.runSQL(
+         deltaSelect({
+            dialect: "duckdb",
+            sourceSQL:
+               `SELECT ${big("9007199254740994")} AS id UNION ALL ` +
+               `SELECT ${big("9007199254740995")} UNION ALL ` +
+               `SELECT ${big("9007199254740996")}`,
+            watermarkName: "id",
+            start: canonicalBoundValue("number", "9007199254740995"),
+            end: canonicalBoundValue("number", "9007199254740996"),
+         }),
+      );
+      expect(result.rows.map((r) => String(r.id))).toEqual([
+         "9007199254740995",
+      ]);
+   });
+
+   it("bounds a decimal watermark exactly", async () => {
+      const result = await duckdb.runSQL(
+         deltaSelect({
+            dialect: "duckdb",
+            sourceSQL:
+               "SELECT CAST(x AS DECIMAL(38, 20)) AS k FROM (VALUES " +
+               "('12345.67890123456789012'), ('12345.67890123456789013'), " +
+               "('12345.67890123456789014')) AS t(x)",
+            watermarkName: "k",
+            start: canonicalBoundValue("number", "12345.67890123456789013"),
+            end: canonicalBoundValue("number", "12345.67890123456789014"),
+         }),
+      );
+      expect(result.rows).toHaveLength(1);
    });
 
    it("leaves the range open above with no end, for a pair table's delta", () => {
@@ -225,7 +354,7 @@ describe("deltaSelect", () => {
             end: undefined,
          }),
       ).toBe(
-         `SELECT * FROM (SELECT 1 AS __pair_watermark) AS __d ` +
+         `SELECT * FROM (\nSELECT 1 AS __pair_watermark\n) AS __d ` +
             `WHERE "__pair_watermark" >= TIMESTAMP '2024-06-01 00:00:00'`,
       );
    });
@@ -514,10 +643,88 @@ describe("probeMaxWatermark", () => {
       );
       expect(result.bound).toEqual({ malloyType: "date", value: "2024-06-01" });
       expect(sql).toContain(`MAX("order_date")`);
-      expect(sql).toContain("FROM (SELECT * FROM base) AS __w");
+      expect(sql).toContain("FROM (\nSELECT * FROM base\n) AS __w");
       // Quoted so the read key stays exact on a case-folding dialect: Snowflake
       // returns a bare `AS watermark_max` as WATERMARK_MAX.
       expect(sql).toContain(`AS "watermark_max"`);
+   });
+
+   it("keeps a fixed-point frontier's exact text where the driver rounded it", async () => {
+      let sql = "";
+      const result = await probeMaxWatermark(
+         async (s) => {
+            sql = s;
+            // node-postgres via Malloy: a BIGINT maximum as a rounded number.
+            return {
+               rows: [
+                  {
+                     watermark_max: 9007199254740992,
+                     watermark_text: "9007199254740993",
+                  },
+               ],
+            };
+         },
+         "snowflake",
+         "SELECT * FROM base",
+         "id",
+         "number",
+      );
+      expect(result.bound).toEqual({
+         malloyType: "number",
+         value: "9007199254740993",
+      });
+      expect(sql).toContain(
+         `SELECT MAX("id") AS "watermark_max", CAST(MAX("id") AS VARCHAR) AS "watermark_text"`,
+      );
+   });
+
+   it("keeps every digit of a float frontier whose text the warehouse shortened", async () => {
+      // Snowflake (and Postgres before 12) print a float to ~15 digits.
+      const double = 0.12345678901234568;
+      const result = await probeMaxWatermark(
+         async () => ({
+            rows: [
+               { watermark_max: double, watermark_text: "0.123456789012346" },
+            ],
+         }),
+         "snowflake",
+         "SELECT * FROM base",
+         "score",
+         "number",
+      );
+      expect(result.bound).toEqual({
+         malloyType: "number",
+         value: String(double),
+      });
+      expect(Number(result.bound!.value)).toBe(double);
+   });
+
+   it("reads a float and a fixed-point frontier exactly on a real warehouse", async () => {
+      const probe = (select: string, column: string) =>
+         probeMaxWatermark(
+            (s) => duckdb.runSQL(s) as Promise<{ rows: unknown[] }>,
+            "duckdb",
+            select,
+            column,
+            "number",
+         );
+      const float = await probe(
+         "SELECT CAST(0.12345678901234568 AS DOUBLE) AS k " +
+            "UNION ALL SELECT CAST(0.1 AS DOUBLE)",
+         "k",
+      );
+      expect(Number(float.bound!.value)).toBe(0.12345678901234568);
+      const fixed = await probe(
+         "SELECT CAST('12345.67890123456789013' AS DECIMAL(38, 20)) AS k " +
+            "UNION ALL SELECT CAST('1' AS DECIMAL(38, 20))",
+         "k",
+      );
+      expect(fixed.bound!.value).toMatch(/^12345\.67890123456789013/);
+      const big = await probe(
+         "SELECT CAST(9007199254740993 AS BIGINT) AS k",
+         "k",
+      );
+      expect(big.bound!.value).toBe("9007199254740993");
    });
 
    it("reports no bound for a NULL maximum, which is an empty input", async () => {
@@ -537,6 +744,20 @@ describe("compareBounds", () => {
       const a = { malloyType: "number", value: "9" };
       const b = { malloyType: "number", value: "10" };
       expect(compareBounds(a, b)).toBeLessThan(0);
+   });
+
+   it("orders numbers exactly past 2^53 and through decimals", () => {
+      const n = (value: string) => ({ malloyType: "number", value });
+      expect(compareBounds(n("9007199254740995"), n("9007199254740996"))).toBe(
+         -1,
+      );
+      expect(compareBounds(n("9007199254740996"), n("9007199254740995"))).toBe(
+         1,
+      );
+      expect(compareBounds(n("0.30000000000000001"), n("0.3"))).toBe(1);
+      expect(compareBounds(n("1.50"), n("1.5"))).toBe(0);
+      expect(compareBounds(n("1e3"), n("999.9"))).toBe(1);
+      expect(compareBounds(n("-2"), n("-10"))).toBe(1);
    });
 
    it("orders fixed-width ISO text lexically", () => {
@@ -1108,7 +1329,7 @@ describe("planIncrementalStep", () => {
       expect(script).toContain("DELETE FROM");
       expect(script).toContain("INSERT INTO");
       // The delta filters the source's OWN build SQL at the planned range.
-      expect(script).toContain("FROM (SELECT * FROM base)");
+      expect(script).toContain("FROM (\nSELECT * FROM base\n)");
       expect(script).toContain("2024-06-01");
       expect(script).toContain("2024-07-01");
    });
@@ -1308,7 +1529,7 @@ describe("planIncrementalStep", () => {
       // The frontier probe runs over the SOURCE query, not the target: the
       // target by definition stops at the last boundary.
       expect(
-         seen.some((s) => s.includes("FROM (SELECT * FROM base) AS __w")),
+         seen.some((s) => s.includes("FROM (\nSELECT * FROM base\n) AS __w")),
       ).toBe(true);
    });
 

@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { refusalKey, tierOf } from "./refusal_key";
 import type { RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
@@ -3067,6 +3068,10 @@ export function projectRefusals(
       refusalNotices[key.sourceID] = {
          code: finding.code,
          ...(finding.subject !== undefined ? { subject: finding.subject } : {}),
+         // Its warning line names where, as an extract finding's does.
+         ...(finding.code === EXTRACT_READER_STORED_CODE && finding.at
+            ? { line: finding.at.range.start.line + 1 }
+            : {}),
       };
       countRefusal(counts, key.reason);
    }
@@ -3125,6 +3130,11 @@ export function finishBuildPlan(
       connections: Map<string, MalloyConnection>;
       /** The package names its tables per version (`scope: "version"`). */
       versionScoped: boolean;
+      /**
+       * The stored sources over extract readers the package's extract scan
+       * found ({@link refuseExtractReaderStored}); none when absent.
+       */
+      extractReaderStored?: readonly ExtractReaderStoredSource[];
       keyCheckCompilers?: ReadonlyMap<string, KeyCheckCompiler>;
       /**
        * Refuse author collisions only, keeping a source whose valid
@@ -3184,7 +3194,10 @@ export function finishBuildPlan(
       tableFolds,
       addresses: planAddresses({ ...plan, tableFolds, alsoKeyed }),
    };
-   const refused = refuseCollidingMaterialize(refuseRewrittenNames(full));
+   const refused = refuseExtractReaderStored(
+      refuseCollidingMaterialize(refuseRewrittenNames(full)),
+      ctx.extractReaderStored ?? [],
+   );
    const known = refuseMissingContainers(
       refuseUpstreamUnread(refused),
       ctx.targetContainers,
@@ -3994,6 +4007,75 @@ function refuseIncrementalUnbuildable<
    }
    return withoutSources(compiled, findings, dropped);
 }
+
+/**
+ * The compiled plan less every stored source the package's extract scan
+ * found over an extract's reader (`extract-reader-stored`): an extract's
+ * refresh would not rebuild its table, so it is refused alone, under reason
+ * `extract_reader_stored`, with a load warning line `<file>:<line>:
+ * [extract-reader-stored] <message>`. It is not stored: a query on it runs
+ * over the extract's copy, never the origin. The package keeps loading.
+ */
+function refuseExtractReaderStored<
+   T extends Omit<FinishedBuildPlan, "connections">,
+>(compiled: T, found: readonly ExtractReaderStoredSource[]): T {
+   if (found.length === 0) return compiled;
+   // By model and name together: two models may declare the same name.
+   const byDeclaration = new Map(
+      found.map((f) => [`${f.modelPath}\u0000${f.sourceName}`, f]),
+   );
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      const { source, modelPath } = table;
+      const view = persistedViewOf(source);
+      // The stored source's declared name: its own, its #(materialize)'s,
+      // its rollup's base's, its persisted view's source's, or its
+      // persisted query's.
+      // A persisted query's build source is `<query>__query`.
+      const query = isPersistedResultSourceID(source.sourceID)
+         ? /^(.+)__query$/.exec(source.name)?.[1]
+         : undefined;
+      const entry = [
+         source.name,
+         table.materialize?.sourceName,
+         table.rollup?.baseSourceName,
+         view?.sourceName,
+         query,
+      ]
+         .filter((n): n is string => n !== undefined)
+         .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
+         .find((f) => f !== undefined);
+      if (!entry) continue;
+      dropped.add(sourceID);
+      findings.push({
+         route: "@",
+         tier: "unservable",
+         code: EXTRACT_READER_STORED_CODE,
+         reason: "extract_reader_stored",
+         message: entry.message,
+         subject: entry.sourceName,
+         model: entry.modelPath,
+         at: {
+            url: "",
+            range: {
+               start: { line: entry.line, character: 0 },
+               end: { line: entry.line, character: 0 },
+            },
+         },
+         refused: refusalKey(
+            sourceID,
+            source.name,
+            "extract_reader_stored",
+            tierOf(declaredStorage(source)),
+         ),
+      });
+   }
+   return withoutSources(compiled, findings, dropped);
+}
+
+/** The code of a stored source refused over an extract's reader. */
+export const EXTRACT_READER_STORED_CODE = "extract-reader-stored";
 
 /**
  * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for

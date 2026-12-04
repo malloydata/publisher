@@ -250,6 +250,27 @@ export function boundCatalogReadsInParse(
             str(record.table_name),
          ];
          const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
+         // Time travel: only an extract generation, at exactly the snapshot
+         // its binding names; nothing else is read at another version.
+         const at = record.at_clause as
+            | { unit?: unknown; expr?: { value?: { value?: unknown } } }
+            | null
+            | undefined;
+         const isExtract =
+            c === scope.catalog &&
+            s === scope.extractSchema &&
+            scope.extracts.has(t);
+         const bound = isExtract ? scope.snapshots?.get(t) : undefined;
+         const version =
+            at && at.unit === "VERSION" ? Number(at.expr?.value?.value) : NaN;
+         if (at) {
+            if (!isExtract || bound === undefined || version !== bound) {
+               refused = `${shown} at another version`;
+            }
+         } else if (bound !== undefined) {
+            refused = `${shown} not at the snapshot its binding names`;
+         }
+         if (refused) return;
          if (!isPlainTableName(t)) refused = shown;
          else if (!c && !s) {
             if (!inScope.has(t)) refused = shown;

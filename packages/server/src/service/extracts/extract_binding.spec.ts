@@ -14,12 +14,17 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    MalloyConfig,
+   Runtime,
    type Connection,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
+import { createModelRuntime } from "../model_runtime";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
    ExtractUnavailableError,
@@ -45,16 +50,13 @@ import { serializeSQL } from "../single_select";
 import {
    ExtractBinder,
    ExtractBoundConnection,
+   ExtractRerootTextChangedError,
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
-import {
-   tagCommitSql,
-   taggedSnapshots,
-} from "../materialization/domain/extract_snapshots";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
@@ -125,7 +127,56 @@ function binderFor(name: string, dir: string): ExtractBinder {
    );
 }
 
-/** A manifest entry binding generation `generation` of `address` (target `target`). */
+/** Each generation a spec built: its table's tagged snapshot. */
+const snapshots = new Map<string, number>();
+
+/** The catalog's latest snapshot. */
+async function latestSnapshot(): Promise<number> {
+   return Number(
+      (
+         await lakeSQL(
+            "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('credible')",
+         )
+      )[0].s,
+   );
+}
+
+/**
+ * Commit `sql` as a build of generation `generation` of `address` does: in
+ * one transaction tagged with them. Returns its snapshot.
+ */
+async function tagged(
+   address: string,
+   generation: number,
+   sql: string,
+): Promise<number> {
+   const tag = JSON.stringify({ publisherExtract: { address, generation } });
+   await lakeSQL("BEGIN TRANSACTION");
+   await lakeSQL(
+      `CALL credible.set_commit_message('malloy-publisher', 'extract ${address}__g${generation}', extra_info => '${tag}')`,
+   );
+   await lakeSQL(sql);
+   await lakeSQL("COMMIT");
+   return latestSnapshot();
+}
+
+/** Build generation `generation` of `address` by hand, as its build will: a tagged table. */
+async function generation(
+   address: string,
+   generation: number,
+   select: string,
+): Promise<number> {
+   const table = `${address}__g${generation}`;
+   const snapshot = await tagged(
+      address,
+      generation,
+      `CREATE TABLE credible.extracts.${table} AS ${select}`,
+   );
+   snapshots.set(table, snapshot);
+   return snapshot;
+}
+
+/** A manifest entry binding generation `generation` of `address` (target `target`), at its snapshot. */
 function entryOf(
    target: string,
    address: string,
@@ -136,28 +187,19 @@ function entryOf(
       physicalTableName: `${address}__g${generation}`,
       storageDestinationName: "credible",
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
-      extract: { target, address, generation },
+      extract: {
+         target,
+         address,
+         generation,
+         snapshot: snapshots.get(`${address}__g${generation}`) ?? 0,
+      },
    };
 }
 
 /** `binder`'s manifest entries, which a spec replaces as a host's bind would. */
 function manifestOf(binder: ExtractBinder): ExtractManifestEntry[] {
    const entries: ExtractManifestEntry[] = [];
-   // An entry that names no snapshot is given the one its table was
-   // created at, as a build reports it; one that names its own keeps it.
-   binder.setManifestEntries(() =>
-      entries.map((e) => {
-         // A table not created yet: a snapshot no catalog holds.
-         const at =
-            createdAt.get((e.physicalTableName ?? "").toLowerCase()) ??
-            999_999_999;
-         return e.extract &&
-            !("snapshot" in e.extract) &&
-            e.extract.base === undefined
-            ? { ...e, extract: { ...e.extract, snapshot: at } }
-            : e;
-      }),
-   );
+   binder.setManifestEntries(() => entries);
    return entries;
 }
 
@@ -187,41 +229,8 @@ function answersNothing(name: string): object {
    };
 }
 
-/**
- * The snapshot each generation table this spec created was committed at,
- * by table name (lower case): a generation table is created as a build
- * creates one, in a commit tagged with its address and generation.
- */
-const createdAt = new Map<string, number>();
-
 async function lakeSQL(sql: string) {
-   const created =
-      /^CREATE TABLE credible\.extracts\.(([a-z0-9_]+__x[0-9a-f]{16})__g([1-9][0-9]*))\b/i.exec(
-         sql,
-      );
-   if (!created) return (await destination.runSQL(sql)).rows;
-   const [, table, address, generation] = created;
-   await destination.runSQL("BEGIN TRANSACTION");
-   try {
-      await destination.runSQL(sql);
-      await destination.runSQL(
-         tagCommitSql("credible", address.toLowerCase(), Number(generation)),
-      );
-      await destination.runSQL("COMMIT");
-   } catch (error) {
-      await destination.runSQL("ROLLBACK").catch(() => undefined);
-      throw error;
-   }
-   const found = (
-      await taggedSnapshots(
-         async (q) =>
-            (await destination.runSQL(q)).rows as Record<string, unknown>[],
-         "credible",
-         [address.toLowerCase()],
-      )
-   ).find((t) => t.generation === Number(generation));
-   if (found) createdAt.set(table.toLowerCase(), found.snapshot);
-   return [];
+   return (await destination.runSQL(sql)).rows;
 }
 
 beforeAll(async () => {
@@ -382,9 +391,7 @@ describe("a package's extract-bound connection", () => {
    });
 
    it("reads the generation its manifest entry binds, in place of its address, looking the destination up for every statement", async () => {
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${address}__g1 AS SELECT 1::BIGINT AS id, 'Acme' AS name`,
-      );
+      await generation(address, 1, `SELECT 1::BIGINT AS id, 'Acme' AS name`);
       // Named, but not yet bound: still not built.
       expect(
          errorReason(
@@ -445,17 +452,21 @@ describe("a package's extract-bound connection", () => {
    });
 
    it("keeps serving the generation it has until the destination holds a newer one its manifest names", async () => {
-      manifest.splice(
-         0,
-         manifest.length,
-         entryOf("credible.orders", address, 2),
-      );
+      // Named before this replica's catalog holds its snapshot.
+      const ahead = entryOf("credible.orders", address, 2);
+      manifest.splice(0, manifest.length, {
+         ...ahead,
+         extract: { ...ahead.extract, snapshot: 999_999 },
+      });
       expect(
          (await bound.runSQL(`SELECT name FROM credible.extracts.${address}`))
             .rows,
       ).toEqual([{ name: "Acme" }]);
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${address}__g2 AS SELECT 2::BIGINT AS id, 'Acme v2' AS name`,
+      await generation(address, 2, `SELECT 2::BIGINT AS id, 'Acme v2' AS name`);
+      manifest.splice(
+         0,
+         manifest.length,
+         entryOf("credible.orders", address, 2),
       );
       expect(
          (await bound.runSQL(`SELECT name FROM credible.extracts.${address}`))
@@ -501,9 +512,7 @@ describe("a package's extract-bound connection", () => {
       );
       const theirs = (await other.lookup("credible")) as ExtractBoundConnection;
       const theirAddress = [...theirs.addresses][0];
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${theirAddress}__g1 AS SELECT 'B-SECRET' AS name`,
-      );
+      await generation(theirAddress, 1, `SELECT 'B-SECRET' AS name`);
       for (const sql of [
          // Another package's extract, by its computable names.
          `SELECT * FROM credible.extracts.${theirAddress}__g1`,
@@ -689,9 +698,7 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
          ["fresh", fresh],
          ["stale_ok", staleOk],
       ]) {
-         await lakeSQL(
-            `CREATE TABLE credible.extracts.${a}__g4 AS SELECT 1 AS id`,
-         );
+         await generation(a, 4, `SELECT 1 AS id`);
          manifest.push(entryOf(`credible.${t}`, a, 4, old));
       }
       const error = await failureOf(
@@ -717,9 +724,7 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
             .rows,
       ).toEqual([{ id: 1 }]);
       // A newer generation answers again.
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${fresh}__g5 AS SELECT 5 AS id`,
-      );
+      await generation(fresh, 5, `SELECT 5 AS id`);
       manifest.splice(0, 1, entryOf("credible.fresh", fresh, 5));
       expect(
          (await bound.runSQL(`SELECT * FROM credible.extracts.${fresh}`)).rows,
@@ -745,9 +750,7 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       expect(errors).toEqual({});
       expect(schemas.k.fields.map((f) => f.name)).toEqual(["id", "tags"]);
       const t = [...bound.addresses][0];
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${t}__g1 AS SELECT 1 AS id`,
-      );
+      await generation(t, 1, `SELECT 1 AS id`);
       // With no generation bound, it is refused.
       const error = await failureOf(
          bound.runSQL(`SELECT * FROM credible.extracts.${t}`),
@@ -795,9 +798,7 @@ query: texty_extract is pg.table('src_orders') -> { select: id }
       const manifest = manifestOf(binder);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const t = [...bound.addresses][0];
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${t}__g1 AS SELECT 1 AS id`,
-      );
+      await generation(t, 1, `SELECT 1 AS id`);
       manifest.push(entryOf("credible.texty", t, 1));
       expect(
          errorReason(
@@ -958,6 +959,106 @@ query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is
       ]);
    });
 
+   it("re-roots a named query target with its outputs' notes and its final stage's ordering, keeping every line", async () => {
+      const text = `#(extract) into="credible.ordered"
+query: ordered_extract is pg.table('main.src_orders') -> {
+  # bar_chart
+  group_by:
+    # label="Name"
+    name
+  aggregate:
+    # currency
+    n is count()
+  nest: sub is {
+    # label="Inner"
+    group_by: id
+  }
+  order_by: name desc
+}
+source: after is pg.table('main.src_orders')
+`;
+      const dir = writePackage("ordered", { "o.malloy": text });
+      const binder = binderFor("ordered", dir);
+      const [file] = await binder.rerootedFiles(await binder.scan());
+      expect(file.modelPath).toBe("o.malloy");
+      expect(file.source.split("\n").length).toBe(text.split("\n").length);
+      expect(file.source).toContain(
+         "query: ordered_extract is credible.table('ordered') -> {",
+      );
+      for (const kept of [
+         "# bar_chart",
+         '# label="Name"',
+         "# currency",
+         "order_by: name desc",
+      ]) {
+         expect([kept, file.source.includes(kept)]).toEqual([kept, true]);
+      }
+      // A nested block's notes are its own outputs', never the stage's.
+      expect(file.source).not.toContain('# label="Inner"');
+      expect(file.source).toContain("source: after is pg.table");
+
+      // Written on one line, it has no room for a note's line: its outputs
+      // and ordering are kept, and no later line moves.
+      const compact = `#(extract) into="credible.compact"
+query: compact_extract is pg.table('main.src_orders') -> { group_by: name; aggregate: n is count(); order_by: name desc }
+source: after is pg.table('main.src_orders')
+`;
+      const [one] = await binderFor(
+         "compact",
+         writePackage("compact", { "c.malloy": compact }),
+      ).rerootedFiles(
+         await binderFor(
+            "compact",
+            writePackage("compact", { "c.malloy": compact }),
+         ).scan(),
+      );
+      expect(one.source.split("\n").length).toBe(compact.split("\n").length);
+      expect(one.source).toContain(
+         "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc }",
+      );
+   });
+
+   it("places a view target's and its source's names as Malloy's IR does, in code points, past an astral character", async () => {
+      const text = `/* \u{1F600} */ source: src is pg.table('main.src_orders') extend {
+  /* \u{1F600}\u{1F600} */ #(extract) into="credible.astral"
+  /* \u{1F600} */ view: astral is { group_by: name }
+}
+`;
+      const dir = writePackage("astral", { "a.malloy": text });
+      const scan = await binderFor("astral", dir).scan();
+      const [d] = scan.declarations;
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => text },
+         connections: {
+            lookupConnection: async () => origin,
+         },
+      });
+      const model = await runtime
+         .loadModel(pathToFileURL(path.join(dir, "a.malloy")))
+         .getModel();
+      const def = (
+         model as unknown as {
+            _modelDef: {
+               contents: Record<
+                  string,
+                  {
+                     location: { range: { start: unknown } };
+                     fields: {
+                        name: string;
+                        location: { range: { start: unknown } };
+                     }[];
+                  }
+               >;
+            };
+         }
+      )._modelDef.contents.src;
+      const view = def.fields.find((f) => f.name === "astral")!;
+      const at = (p?: { line: number; character: number }) =>
+         p && { line: p.line, character: p.character };
+      expect(at(d.sourceAt) as unknown).toEqual(def.location.range.start);
+      expect(at(d.viewAt) as unknown).toEqual(view.location.range.start);
+   });
+
    it("fails a declaration it cannot bind, with every finding", async () => {
       const dir = writePackage("bad", {
          "b.malloy": `#(extract) into="credible" freshness.window="1h"\nquery: a is pg.table('t') -> { select: * }`,
@@ -982,9 +1083,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const manifest = manifestOf(binder);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const address = [...bound.addresses][0];
-      await lakeSQL(
-         `CREATE TABLE credible.extracts.${address}__g1 AS SELECT 1 AS id`,
-      );
+      await generation(address, 1, `SELECT 1 AS id`);
       const reason = async () =>
          errorReason(
             await failureOf(
@@ -1008,32 +1107,22 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_NOT_BUILT");
    });
 
-   it("reads an incremental generation as its base's table at its snapshot, aliased as Malloy writes it", async () => {
+   it("reads every generation at its tagged snapshot: an incremental one as its base's table, and a rollback to a full one without later deltas", async () => {
       const { manifest, address, bound } = await setUp("incremental");
       const table = `credible.extracts.${address}__g1`;
-      const snapshotNow = async () =>
-         Number(
-            (
-               await lakeSQL(
-                  "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('credible')",
-               )
-            )[0].s,
-         );
-      // Generation 2's delta, tagged as its build tags it: a snapshot a
-      // manifest names is read only when the catalog tags it so.
-      await lakeSQL("BEGIN TRANSACTION");
-      await lakeSQL(`INSERT INTO ${table} VALUES (2)`);
-      await lakeSQL(tagCommitSql("credible", address, 2));
-      await lakeSQL("COMMIT");
-      const second = await snapshotNow();
-      await lakeSQL(`INSERT INTO ${table} VALUES (3)`);
-      const entry = entryOf("credible.incremental", address, 2);
-      manifest.push({
-         ...entry,
-         physicalTableName: `${address}__g1`,
+      const second = await tagged(
+         address,
+         2,
+         `INSERT INTO ${table} VALUES (2)`,
+      );
+      await tagged(address, 3, `INSERT INTO ${table} VALUES (3)`);
+      const full = entryOf("credible.incremental", address, 1);
+      const incremental = (generation: number, snapshot: number) => ({
+         ...full,
          extract: {
-            ...entry.extract,
-            snapshot: second,
+            ...full.extract,
+            generation,
+            snapshot,
             base: { generation: 1 },
          },
       });
@@ -1043,18 +1132,32 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
                `SELECT count(*)::INTEGER AS n FROM credible.extracts.${address} as base`,
             )
          ).rows;
+      manifest.push(incremental(2, second));
       expect(await count()).toEqual([{ n: 2 }]);
-      // A snapshot with no base, or a base with no snapshot, binds nothing.
-      manifest.splice(0, manifest.length, {
-         ...entry,
-         physicalTableName: `${address}__g1`,
-         extract: { ...entry.extract, snapshot: second },
-      });
-      expect(errorReason(await failureOf(count()))).toBe("EXTRACT_NOT_BUILT");
-      manifest.splice(0, manifest.length, {
-         ...entry,
-         extract: { ...entry.extract, base: { generation: 1 } },
-      });
+      // Rolled back to the full generation: its own snapshot, no delta.
+      manifest.splice(0, manifest.length, full);
+      expect(await count()).toEqual([{ n: 1 }]);
+      // A snapshot tagged for another generation, or not tagged at all, is
+      // not that generation: the generation served before keeps serving.
+      manifest.splice(0, manifest.length, incremental(3, second));
+      expect(await count()).toEqual([{ n: 1 }]);
+      await lakeSQL(`INSERT INTO ${table} VALUES (4)`);
+      const untagged = await latestSnapshot();
+      manifest.splice(0, manifest.length, incremental(4, untagged));
+      expect(await count()).toEqual([{ n: 1 }]);
+      // With none served before here, it is not built.
+      const fresh = (await setUp("incremental_fresh")).bound;
+      const freshAddress = [...fresh.addresses][0];
+      expect(
+         errorReason(
+            await failureOf(
+               fresh.runSQL(`SELECT 1 FROM credible.extracts.${freshAddress}`),
+            ),
+         ),
+      ).toBe("EXTRACT_NOT_BUILT");
+      // An entry with no snapshot binds nothing.
+      const { snapshot: _none, ...unsnapped } = full.extract!;
+      manifest.splice(0, manifest.length, { ...full, extract: unsnapped });
       expect(errorReason(await failureOf(count()))).toBe("EXTRACT_NOT_BUILT");
    });
 
@@ -1175,82 +1278,20 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          destinations = previous;
       }
    });
-});
 
-describe("an extract's generations as snapshots", () => {
-   const setUp = async (name: string) => {
-      const binder = binderFor(
-         name,
-         writePackage(name, {
-            "a.malloy": `#(extract) into="credible.${name}" freshness.window="1h"
-query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
-`,
-         }),
-      );
-      const manifest = manifestOf(binder);
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const address = [...bound.addresses][0];
+   it("binds an incremental entry only on an earlier full generation's table, at a snapshot id", async () => {
+      const { manifest, address, reason } = await setUp("badincr");
       const table = `credible.extracts.${address}__g1`;
-      // Generation 1, full, then 2 and 3, each a delta committed on 1's
-      // table, every one tagged as its build tags it.
-      const commit = async (generation: number, body: string[]) => {
-         await lakeSQL("BEGIN TRANSACTION");
-         for (const sql of body) await destination.runSQL(sql);
-         await lakeSQL(tagCommitSql("credible", address, generation));
-         await lakeSQL("COMMIT");
-      };
-      await commit(1, [`CREATE TABLE ${table} AS SELECT 1::INTEGER AS id`]);
-      await commit(2, [`INSERT INTO ${table} VALUES (2)`]);
-      await commit(3, [`INSERT INTO ${table} VALUES (3)`]);
-      const snapshotOf = async (generation: number) =>
-         (
-            await taggedSnapshots(
-               async (sql) => (await lakeSQL(sql)) as Record<string, unknown>[],
-               "credible",
-               [address],
-            )
-         ).find((t) => t.generation === generation)!.snapshot;
-      createdAt.set(`${address}__g1`, await snapshotOf(1));
-      const ids = async () =>
-         (
-            await bound.runSQL(
-               `SELECT list(o.id ORDER BY o.id) AS ids FROM credible.extracts.${address} AS o`,
-            )
-         ).rows[0]?.ids;
-      return { manifest, address, snapshotOf, ids, bound };
-   };
-
-   it("reads an incremental generation at its snapshot, on its base's table", async () => {
-      const { manifest, address, snapshotOf, ids } = await setUp("incr");
-      manifest.push({
-         ...entryOf("credible.incr", address, 2),
-         physicalTableName: `${address}__g1`,
-         extract: {
-            target: "credible.incr",
-            address,
-            generation: 2,
-            snapshot: await snapshotOf(2),
-            base: { generation: 1 },
-         },
-      });
-      expect(await ids()).toEqual([1, 2]);
-   });
-
-   it("reads a full generation at the snapshot its build tagged, never the rows a later generation committed on its table", async () => {
-      const { manifest, address, ids } = await setUp("rollback");
-      manifest.push(entryOf("credible.rollback", address, 1));
-      expect(await ids()).toEqual([1]);
-   });
-
-   it("binds nothing for an incremental entry whose table is not an earlier generation's, or whose snapshot is not an id", async () => {
-      const { manifest, address, snapshotOf, bound } = await setUp("badincr");
-      const snapshot = await snapshotOf(2);
+      const snapshot = await tagged(
+         address,
+         2,
+         `INSERT INTO ${table} VALUES (2)`,
+      );
+      const full = entryOf("credible.badincr", address, 1);
       const good = {
-         ...entryOf("credible.badincr", address, 2),
-         physicalTableName: `${address}__g1`,
+         ...full,
          extract: {
-            target: "credible.badincr",
-            address,
+            ...full.extract!,
             generation: 2,
             snapshot,
             base: { generation: 1 },
@@ -1264,40 +1305,43 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, snapshot: 1.5 } },
          { ...good, extract: { ...good.extract, base: undefined } },
          { ...good, extract: { ...good.extract, base: { generation: 2 } } },
-         {
-            ...good,
-            extract: { ...good.extract, snapshot: undefined, generation: 1 },
-            physicalTableName: `${address}__g1`,
-         },
       ]) {
          manifest.splice(0, manifest.length, bad);
-         expect([
-            bad,
-            errorReason(
-               await failureOf(
-                  bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
-               ),
-            ),
-         ]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
+         expect([bad, await reason()]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
       }
       manifest.splice(0, manifest.length, good);
-      expect(
-         errorReason(
-            await failureOf(
-               bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
-            ),
-         ),
-      ).toBeUndefined();
+      expect(await reason()).toBeUndefined();
+   });
+
+   it("binds nothing at a snapshot tagged as the generation that did not change its table", async () => {
+      const { manifest, address, reason } = await setUp("othertable");
+      // Tagged as generation 2 of this address, but its commit changed
+      // another table: the tag alone is not the generation.
+      const snapshot = await tagged(
+         address,
+         2,
+         `CREATE TABLE credible.extracts.othertable_unrelated AS SELECT 1 AS id`,
+      );
+      const full = entryOf("credible.othertable", address, 1);
+      manifest.push({
+         ...full,
+         extract: {
+            ...full.extract!,
+            generation: 2,
+            snapshot,
+            base: { generation: 1 },
+         },
+      });
+      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
    });
 
    it("answers EXTRACT_NOT_BUILT, naming no snapshot, when the snapshot it names was expired", async () => {
       const { manifest, address, bound } = await setUp("expiredsnap");
+      const full = entryOf("credible.expiredsnap", address, 1);
       manifest.push({
-         ...entryOf("credible.expiredsnap", address, 2),
-         physicalTableName: `${address}__g1`,
+         ...full,
          extract: {
-            target: "credible.expiredsnap",
-            address,
+            ...full.extract!,
             generation: 2,
             snapshot: 999_999,
             base: { generation: 1 },
@@ -1365,8 +1409,56 @@ query: swapped_extract is pg.table('main.src_orders') -> { select: id }
    });
 });
 
+describe("a join in a query-shaped source target's extension", () => {
+   it("is no input of its address: another origin it joins is never looked up, hashed or read", async () => {
+      // x_accounts reads pg2, which this binder cannot reach; x_orders
+      // joins it in its extension only.
+      const joined = `#(extract) into="credible.x_accounts"
+source: x_accounts is pg2.table('main.accounts') -> {
+  select: account_id, account_name
+} extend {
+  primary_key: account_id
+}
+
+#(extract) into="credible.x_orders"
+source: x_orders is pg.table('main.src_orders') -> {
+  select: id, name
+} extend {
+  join_one: x_accounts on id = x_accounts.account_id
+  measure: n is count()
+}
+`;
+      const alone = `#(extract) into="credible.x_orders"
+source: x_orders is pg.table('main.src_orders') -> {
+  select: id, name
+} extend {
+  measure: n is count()
+}
+`;
+      const addressOf = async (text: string) => {
+         const binder = binderFor(
+            "xjoin",
+            writePackage("xjoin", { "x.malloy": text }),
+         );
+         const scan = await binder.scan();
+         const orders = scan.declarations.find((d) => d.target === "x_orders")!;
+         expect(orders.readsConnections).toEqual(["pg"]);
+         expect(orders.ancestors).toEqual([]);
+         expect(orders.callerDependent).toBeUndefined();
+         expect(orders.queryText).not.toContain("x_accounts");
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         return [...bound.addresses].find((a) => a.startsWith("x_orders__x"));
+      };
+      const withJoin = await addressOf(joined);
+      expect(withJoin).toMatch(/^x_orders__x[0-9a-f]{16}$/);
+      expect(await addressOf(alone)).toBe(withJoin);
+   });
+});
+
 describe("a connection an extract reads that gives it no address", () => {
-   it("fails its readers to compile, and never hashes the missing identity", async () => {
+   it("reads a connection whose lookup throws as an origin that cannot be reached, never a configuration it lacks, and never hashes it", async () => {
       const binder = new ExtractBinder(
          {
             packageName: "noaddr",
@@ -1385,9 +1477,82 @@ query: n_extract is gone.table('main.t') -> { select: * }
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const { errors } = await bound.fetchSchemaForTables({ t: "n" }, {});
       expect(errors.t).toContain(
-         "extract-connection-identity-incomplete: n_extract reads gone",
+         "extract-origin-unreachable: gone could not describe n_extract: no connection gone",
       );
-      expect(errors.t).toContain("it does not resolve");
+   });
+
+   it("keeps serving a bound generation when its origin cannot be looked up later (settled 29), at the address it last had here", async () => {
+      let reachable = true;
+      const dir = writePackage("flaky", {
+         "f.malloy": `#(extract) into="credible.flaky"
+query: flaky_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const binder = new ExtractBinder(
+         { packageName: "flaky", packagePath: dir },
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (!reachable) throw new Error("the origin is down");
+            return origin;
+         },
+      );
+      const manifest = manifestOf(binder);
+      const first = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const address = [...first.addresses][0];
+      await generation(address, 1, "SELECT 1::INTEGER AS id");
+      manifest.push(entryOf("credible.flaky", address, 1));
+      reachable = false;
+      await binder.adopt(await binder.scan());
+      const later = (await binder.lookup("credible")) as ExtractBoundConnection;
+      expect([...later.addresses]).toEqual([address]);
+      expect(
+         (await later.runSQL(`SELECT id FROM credible.extracts.${address}`))
+            .rows,
+      ).toEqual([{ id: 1 }]);
+      expect(binder.noticeWarnings().map((w) => w.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
+   });
+
+   it("reuses the address it last had only while every other input of it is unchanged", async () => {
+      let reachable = true;
+      const text = (
+         k: number,
+      ) => `source: base is pg.table('main.src_orders') extend { dimension: k is ${k} }
+#(extract) into="credible.inputs"
+query: inputs_extract is base -> { select: id, k }
+`;
+      const dir = writePackage("inputs", { "i.malloy": text(1) });
+      const binder = new ExtractBinder(
+         { packageName: "inputs", packagePath: dir },
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (!reachable) throw new Error("the origin is down");
+            return origin;
+         },
+      );
+      const manifest = manifestOf(binder);
+      const first = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const address = [...first.addresses][0];
+      await generation(address, 1, "SELECT 1::INTEGER AS id, 1::INTEGER AS k");
+      manifest.push(entryOf("credible.inputs", address, 1));
+      reachable = false;
+      // An ancestor's text changed while the origin is down: another
+      // address, which cannot be named, so it is refused.
+      fs.writeFileSync(path.join(dir, "i.malloy"), text(2));
+      const rescanned = await binder.scan();
+      await binder.adopt(rescanned);
+      const later = (await binder.lookup("credible")) as ExtractBoundConnection;
+      expect([...later.addresses]).not.toEqual([address]);
+      const error = await failureOf(
+         later.runSQL(
+            `SELECT 1 FROM credible.extracts.${[...later.addresses][0]}`,
+         ),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain("extract-origin-unreachable");
    });
 });
 
@@ -1544,6 +1709,85 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       expect(await addressFor("id\n1\n2\n")).not.toBe(first);
    });
 
+   it("refuses a package file that leads out of the package or is not a regular file", async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+      fs.writeFileSync(path.join(outside, "secret.csv"), "s\n1\n");
+      for (const [name, plant] of [
+         [
+            "link",
+            (dir: string) =>
+               fs.symlinkSync(
+                  path.join(outside, "secret.csv"),
+                  path.join(dir, "data/evil.csv"),
+               ),
+         ],
+         [
+            "fifo",
+            (dir: string) =>
+               execFileSync("mkfifo", [path.join(dir, "data/pipe.csv")]),
+         ],
+      ] as const) {
+         const dir = writePackage(`planted_${name}`, {
+            "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+            "data/a.csv": "id\n1\n",
+         });
+         plant(dir);
+         const binder = binderFor(`planted_${name}`, dir);
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const error = await failureOf(
+            bound.runSQL(
+               `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+            ),
+         );
+         expect([name, errorReason(error)]).toEqual([name, "EXTRACT_REFUSED"]);
+         expect((error as Error).message).toContain(
+            "extract-file-outside-package",
+         );
+      }
+   });
+
+   it("reads an edited package file again: its address moves in the same binding", async () => {
+      const dir = writePackage("edited", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/a.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("edited", dir);
+      const first = [
+         ...((await binder.lookup("credible")) as ExtractBoundConnection)
+            .addresses,
+      ][0];
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n2\n3\n");
+      const second = [
+         ...(
+            (await binder.lookup(
+               "credible",
+               await binder.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      expect(second).not.toBe(first);
+      // Edited in place to the same size and modification time: its
+      // change time still moves, and it is read again.
+      const stats = fs.statSync(path.join(dir, "data/a.csv"));
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n9\n9\n9\n");
+      fs.utimesSync(path.join(dir, "data/a.csv"), stats.atime, stats.mtime);
+      const third = [
+         ...(
+            (await binder.lookup(
+               "credible",
+               await binder.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      expect(third).not.toBe(second);
+   });
+
    it("binds a table named in full, or a file by URL or a path inside the package", async () => {
       for (const [type, path] of [
          ["postgres", "public.orders"],
@@ -1627,6 +1871,115 @@ query: q_extract is bq.table('p.sales.orders') -> { select: * }
       const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
       expect(errors.t).toContain(
          "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
+      );
+   });
+});
+
+describe("a declaring file's text a compile on this thread reads", () => {
+   it("fails closed for text its scan did not read, and re-roots a variant's copy of the text it did", async () => {
+      const dir = writePackage("stale", { "s.malloy": SALES });
+      const binder = binderFor("stale", dir);
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(
+         () =>
+            new FixedConnectionMap(
+               new Map([["credible", managed]]),
+               "credible",
+            ),
+      );
+      binder.register(config);
+      await binder.lookup("credible");
+      const text = fs.readFileSync(path.join(dir, "s.malloy"), "utf8");
+      expect(await binder.rerootedText("s.malloy", text)).toContain(
+         "orders_extract is credible.table(",
+      );
+      // Its own re-rooted text, read back (a variant's copy of it, through
+      // the re-rooting reader), as it is, and with its #@ notes blanked.
+      const persisted = `##! experimental.persistence\n${text}#@ persist storage="credible"\nsource: kept_note is pg.table('main.src_orders') extend { dimension: tag is '#@ x'; dimension: y is 1 }\n`;
+      const persistDir = writePackage("stale_note", { "s.malloy": persisted });
+      const noted = binderFor("stale_note", persistDir);
+      noted.register(new MalloyConfig({ connections: {} }));
+      const once = await noted.rerootedText("s.malloy", persisted);
+      expect(once).toContain("orders_extract is credible.table(");
+      expect(await noted.rerootedText("s.malloy", once)).toBe(once);
+      const blanked = once.replace(/#@[^\n]*/, (n) => " ".repeat(n.length));
+      expect(blanked).not.toBe(once);
+      expect(await noted.rerootedText("s.malloy", blanked)).toBe(blanked);
+      // Text that differs anywhere else is still refused: a code change, one
+      // after a '#@…' string on its line, and a note rewritten (not blanked).
+      for (const changed of [
+         blanked.replace("kept_note", "kept_nots"),
+         blanked.replace("dimension: y is 1", "dimension: y is 2"),
+         once.replace(
+            '#@ persist storage="credible"',
+            '#@ persist storage="credibl2"',
+         ),
+      ]) {
+         expect(changed).not.toBe(blanked);
+         await expect(noted.rerootedText("s.malloy", changed)).rejects.toThrow(
+            ExtractRerootTextChangedError,
+         );
+      }
+
+      // A CRLF file: the compiler's blanking of a note covers its \r.
+      const crlf = persisted.replace(/\n/g, "\r\n");
+      const crlfDir = writePackage("stale_crlf", { "s.malloy": crlf });
+      const crlfBinder = binderFor("stale_crlf", crlfDir);
+      crlfBinder.register(new MalloyConfig({ connections: {} }));
+      const crlfOnce = await crlfBinder.rerootedText("s.malloy", crlf);
+      expect(crlfOnce).toContain("orders_extract is credible.table(");
+      for (const blank of [
+         crlfOnce.replace(/#@[^\n]*\r/, (n) => " ".repeat(n.length)),
+         crlfOnce.replace(/#@[^\r\n]*/, (n) => " ".repeat(n.length)),
+      ]) {
+         expect(blank).not.toBe(crlfOnce);
+         expect(await crlfBinder.rerootedText("s.malloy", blank)).toBe(blank);
+      }
+      // A note half blanked is neither the note nor its blanking.
+      await expect(
+         crlfBinder.rerootedText(
+            "s.malloy",
+            crlfOnce.replace("#@ persist", "          "),
+         ),
+      ).rejects.toThrow(ExtractRerootTextChangedError);
+
+      // Watch mode: an edit on disk its scan has not read.
+      const edited = `${text}\nsource: extra is orders extend {}\n`;
+      await expect(binder.rerootedText("s.malloy", edited)).rejects.toThrow(
+         ExtractRerootTextChangedError,
+      );
+      // Text that declares an extract, in a file the scan never read.
+      await expect(
+         binder.rerootedText(
+            "new.malloy",
+            `#(extract) into="credible.n"\nquery: n is pg.table('main.t') -> { select: id }\n`,
+         ),
+      ).rejects.toThrow(ExtractRerootTextChangedError);
+      // A file with no extract compiles as written.
+      const plain = "source: p is pg.table('main.t')\n";
+      expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);
+
+      // A variant's overlay of the declaring file is refused, never live.
+      const declaring = pathToFileURL(path.join(dir, "s.malloy")).href;
+      const variant = await createModelRuntime(dir, "s.malloy", config, {
+         overlay: new Map([[declaring, edited]]),
+      });
+      await expect(
+         variant.runtime.loadModel(variant.modelURL).getModel(),
+      ).rejects.toThrow(/is not the text its extracts were bound from/);
+      // A variant's copy of it, holding the text the scan read, re-roots.
+      const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
+      const copy = await createModelRuntime(dir, copyPath, config, {
+         overlay: new Map([
+            [pathToFileURL(path.join(dir, copyPath)).href, text],
+         ]),
+      });
+      await copy.runtime
+         .loadModel(copy.modelURL)
+         .getModel()
+         .catch(() => undefined);
+      expect(copy.rerootedTextFor(copy.modelURL)).toContain(
+         "orders_extract is credible.table(",
       );
    });
 });

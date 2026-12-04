@@ -620,6 +620,36 @@ function serializeFetchOptions(options: FetchSchemaOptions): {
 function makeWorkerUrlReader(
    job: Pick<
       LoadPackageRequest,
+      "packagePath" | "requestId" | "overlay" | "replacement" | "rewrites"
+   >,
+): {
+   readURL: (url: URL) => Promise<string>;
+   /** The text `url` was read as before a rewrite: what a load records. */
+   original?: (url: URL) => string | undefined;
+} {
+   const rewrites = new Map<string, string>();
+   for (const file of job.rewrites ?? []) {
+      rewrites.set(path.resolve(job.packagePath, file.modelPath), file.source);
+   }
+   const originals = new Map<string, string>();
+   const inner = makeUnrewrittenReader(job);
+   if (rewrites.size === 0) return inner;
+   return {
+      readURL: async (url: URL): Promise<string> => {
+         const contents = await inner.readURL(url);
+         if (url.protocol !== "file:") return contents;
+         const rewritten = rewrites.get(path.resolve(fileURLToPath(url)));
+         if (rewritten === undefined) return contents;
+         originals.set(url.toString(), contents);
+         return rewritten;
+      },
+      original: (url: URL) => originals.get(url.toString()),
+   };
+}
+
+function makeUnrewrittenReader(
+   job: Pick<
+      LoadPackageRequest,
       "packagePath" | "requestId" | "overlay" | "replacement"
    >,
 ): {
@@ -993,7 +1023,10 @@ function filterModelPaths(allRelative: string[]): string[] {
  * the only copy of the bytes the IR was built from (see
  * `SerializedModel.modelSourceText`). First read wins.
  */
-function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
+function captureReadText(inner: {
+   readURL: (url: URL) => Promise<string>;
+   original?: (url: URL) => string | undefined;
+}): {
    reader: { readURL: (url: URL) => Promise<string> };
    textFor: (url: URL) => string | undefined;
    /** Every `file:` text read so far, by absolute path. */
@@ -1005,7 +1038,10 @@ function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
          readURL: async (url: URL): Promise<string> => {
             const contents = await inner.readURL(url);
             const key = url.toString();
-            if (!texts.has(key)) texts.set(key, contents);
+            // The file's own text, never a rewrite of it.
+            if (!texts.has(key)) {
+               texts.set(key, inner.original?.(url) ?? contents);
+            }
             return contents;
          },
       },
@@ -1090,6 +1126,7 @@ function sharedRuntimeForModel(
 ): {
    runtime: Runtime;
    textFor: (url: URL) => string | undefined;
+   compiledTextFor: (url: URL) => string | undefined;
    fileTexts: (dependencies: unknown) => Map<string, string>;
 } {
    const runtime = jobRuntime(
@@ -1101,6 +1138,7 @@ function sharedRuntimeForModel(
    return {
       runtime,
       textFor: (url: URL) => files.texts.get(url.toString()),
+      compiledTextFor: (url: URL) => files.compiledTexts.get(url.toString()),
       fileTexts: (dependencies: unknown) =>
          modelFileTexts(files, modelURL.toString(), dependencies),
    };
@@ -1166,7 +1204,7 @@ async function compileMalloyModel(
    const importBaseURL = new URL(".", modelURL);
 
    const shared = sharedRuntimeForModel(job, malloyConfig, files, modelURL);
-   const { textFor, fileTexts } = shared;
+   const { textFor, compiledTextFor, fileTexts } = shared;
    const runtime = shared.runtime;
    const mm = runtime.loadModel(modelURL, { importBaseURL });
    const compiled = await mm.getModel();
@@ -1211,6 +1249,7 @@ async function compileMalloyModel(
       // DocumentLocation out of them is cutting the same snapshot the
       // coordinates were computed against. See SerializedModel.
       modelSourceText: textFor(modelURL),
+      modelCompiledText: compiledTextFor(modelURL),
       dataStyles: dataStylesForModel(
          files,
          modelURL.toString(),
@@ -1679,6 +1718,7 @@ async function loadPackage(
       !!job.publishedVersion && packageMetadata.scope === "version",
       job.requestId,
       job.planProxiesAsHost === true,
+      job.extractReaderStored ?? [],
    );
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
@@ -1752,6 +1792,8 @@ async function finishWorkerBuildPlan(
    jobId: string,
    /** See LoadPackageRequest.planProxiesAsHost. */
    planProxiesAsHost: boolean,
+   /** See LoadPackageRequest.extractReaderStored. */
+   extractReaderStored: NonNullable<LoadPackageRequest["extractReaderStored"]>,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
       return undefined;
@@ -1775,6 +1817,7 @@ async function finishWorkerBuildPlan(
                malloyConfig.connections.lookupConnection(name),
             versionScoped,
             planProxiesAsHost,
+            extractReaderStored,
             // Read on the main thread, which holds the connections; refetched
             // there under a refreshing load.
             readUpstreamSchemas: async (tables) =>

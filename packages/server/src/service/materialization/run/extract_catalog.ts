@@ -33,7 +33,7 @@ import {
 } from "../domain/storage_table_path";
 import { resultRows } from "./build_read_cost";
 import type { BuildEnvironment } from "./build_upstreams";
-import { liveTableId } from "./ducklake_metadata";
+import { liveTableId, type CatalogRows } from "./ducklake_metadata";
 import {
    ExtractBuildConflictError,
    ExtractBuildRefusedError,
@@ -114,32 +114,47 @@ export function claimHeadSql(head: string, generation: number): string {
 }
 
 /**
- * Each snapshot of `site`'s catalog that changed `table`, oldest first;
- * undefined when the catalog holds no such live table. The table is found
- * in the destination schema through the catalog's metadata, in its
- * configured `metadataSchema`; metadata that cannot be read throws.
+ * Each snapshot of DuckLake catalog `catalog` (an attach alias, read
+ * through `run`) that changed `schema`.`table`, oldest first; undefined
+ * when the catalog holds no such live table. The table is found through
+ * the catalog's metadata, in its configured `metadataSchema`; metadata that
+ * cannot be read throws, so a caller fails closed. The extract build and
+ * the extract binding both confirm a generation by it.
  */
-async function snapshotsChanging(
+export async function snapshotsChanging(
+   run: CatalogRows,
+   catalog: string,
+   metadataSchema: string | undefined,
+   schema: string,
+   table: string,
+): Promise<number[] | undefined> {
+   const id = await liveTableId(
+      run,
+      catalog,
+      metadataSchema,
+      schema,
+      table,
+      STORAGE_DIALECT,
+   );
+   if (id === undefined) return undefined;
+   const [row] = await run(snapshotsChangingSql(catalog, id, schema, table));
+   return snapshotIdsOf(row);
+}
+
+/** {@link snapshotsChanging} for `table` in `site`, on `session`. */
+const siteSnapshotsChanging = (
    session: DuckDBConnection,
    site: Site,
    table: string,
-): Promise<number[] | undefined> {
-   const run = (sql: string) => rowsOf(session, sql);
-   const id = await liveTableId(
-      run,
+) =>
+   snapshotsChanging(
+      (sql) => rowsOf(session, sql),
       site.destinationName,
       site.destinationConnection.ducklakeConnection?.catalog?.metadataSchema ||
          undefined,
       site.schema,
       table,
-      STORAGE_DIALECT,
    );
-   if (id === undefined) return undefined;
-   const [row] = await run(
-      snapshotsChangingSql(site.destinationName, id, site.schema, table),
-   );
-   return snapshotIdsOf(row);
-}
 
 /**
  * The newest snapshot that changed `table`: its head, which an incremental
@@ -152,7 +167,7 @@ export async function tableHead(
    site: Site,
    table: string,
 ): Promise<number | undefined> {
-   const changes = await snapshotsChanging(session, site, table);
+   const changes = await siteSnapshotsChanging(session, site, table);
    return changes?.[changes.length - 1];
 }
 
@@ -174,7 +189,7 @@ async function generationCommits(
    const changing = new Set(
       tagged.length === 0
          ? []
-         : ((await snapshotsChanging(session, site, table)) ?? []),
+         : ((await siteSnapshotsChanging(session, site, table)) ?? []),
    );
    return { tagged, changing };
 }

@@ -20,10 +20,6 @@ import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { ExtractBinder, ExtractBoundConnection } from "./extract_binding";
-import {
-   tagCommitSql,
-   taggedSnapshots,
-} from "../materialization/domain/extract_snapshots";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-malloy-sql-"));
 const lake = path.join(tmp, "data") + "/";
@@ -125,19 +121,22 @@ beforeAll(async () => {
       "credible",
    )) as ExtractBoundConnection;
    const address = [...bound.addresses][0];
-   // Generation 1, committed as a build commits it (tagged with its address
-   // and generation), and bound as the host's manifest binds it.
+   // Generation 1, built as its build commits it (tagged with its address
+   // and generation), and bound at that snapshot.
    await destination.runSQL("BEGIN TRANSACTION");
+   await destination.runSQL(
+      `CALL credible.set_commit_message('malloy-publisher', 'extract', extra_info => '${JSON.stringify({ publisherExtract: { address, generation: 1 } })}')`,
+   );
    await destination.runSQL(
       `CREATE TABLE credible.extracts.${address}__g1 AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 'Acme', 100.0::DOUBLE, ['a']), (2, 1, 'ACME', 50.0, ['b']), (3, 2, 'Globex', 10.0, ['a', 'c'])) t(id, account_id, name, amount, tags)`,
    );
-   await destination.runSQL(tagCommitSql("credible", address, 1));
    await destination.runSQL("COMMIT");
-   const [{ snapshot }] = await taggedSnapshots(
-      async (sql) =>
-         (await destination.runSQL(sql)).rows as Record<string, unknown>[],
-      "credible",
-      [address],
+   const snapshot = Number(
+      (
+         await destination.runSQL(
+            "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('credible')",
+         )
+      ).rows[0].s,
    );
    binder.setManifestEntries(() => [
       {

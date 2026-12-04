@@ -85,6 +85,12 @@ import {
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
 import { extractBinderOf } from "./extracts/extract_binding";
+import { formatProblem, lastRunStatementText } from "./query_text";
+import {
+   refinementRefused,
+   rerootViewCall,
+   type ViewTarget,
+} from "./extracts/extract_reroot_query";
 import { explainUnresolvedTables } from "./unresolved_table_problem";
 import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
@@ -252,6 +258,12 @@ interface CompileContext extends CompileRequest {
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
    tagProblems: (problems: LogMessage[]) => TaggedLogMessage[];
+   /**
+    * The extracts' view targets this compile's text reaches, each at the
+    * URL this compile names its file by (the virtual file, for the model's
+    * own at "append").
+    */
+   viewTargets: ViewTarget[];
 }
 
 export async function compileSource(
@@ -491,10 +503,36 @@ async function openCompileContext(
          : pathToFileURL(modelPath);
    const virtualUri = virtualUrl.toString();
 
+   // Every package file compiles as the package compiles it: an extract
+   // target answered from its copy, never live (extracts/extract_binding.ts).
+   const binder = extractBinderOf(
+      (
+         versioned ?? (await host.loadPackageLocked(packageName))
+      ).getMalloyConfig(),
+   );
+   const asCompiled = async (url: URL, text: string): Promise<string> => {
+      if (!binder || url.protocol !== "file:") return text;
+      const relative = path
+         .relative(packagePath, fileURLToPath(url))
+         .replace(/\\/g, "/");
+      return binder.rerootedText(relative, text);
+   };
    const { fullSource, callerRegion } =
       scope === "append"
-         ? await appendToSavedModel(packagePath, modelPath, source, virtualUri)
-         : { fullSource: source ?? "", callerRegion: undefined };
+         ? await appendToSavedModel(
+              packagePath,
+              modelPath,
+              source,
+              virtualUri,
+              (text) => asCompiled(pathToFileURL(modelPath), text),
+           )
+         : {
+              fullSource:
+                 source === undefined
+                    ? ""
+                    : await asCompiled(virtualUrl, source),
+              callerRegion: undefined,
+           };
 
    // Serve the source for the virtual file, then the request's overlay, and
    // read everything else from disk; at "package" with no source, the virtual
@@ -507,7 +545,10 @@ async function openCompileContext(
          if (substitute && url.toString() === virtualUri) {
             return fullSource;
          }
-         return overlaid.get(overlayKey(url)) ?? diskReader.readURL(url);
+         const held = overlaid.get(overlayKey(url));
+         if (held !== undefined) return asCompiled(url, held);
+         const read = await diskReader.readURL(url);
+         return typeof read === "string" ? asCompiled(url, read) : read;
       },
    };
 
@@ -612,6 +653,20 @@ async function openCompileContext(
       pkg,
       gateModel,
       hasExactGateModel,
+      viewTargets: (binder?.viewTargets() ?? []).map((t) => {
+         // Named by this compile's URL for the file that declares it.
+         const url =
+            scope === "append" && t.modelPath === modelName
+               ? virtualUri
+               : t.modelPath !== undefined
+                 ? pathToFileURL(path.join(packagePath, t.modelPath)).href
+                 : t.viewAt.url;
+         return {
+            ...t,
+            sourceAt: { ...t.sourceAt, url },
+            viewAt: { ...t.viewAt, url },
+         };
+      }),
       boundManifestEntries,
       runtime,
       readText: async (url: string) => {
@@ -637,13 +692,14 @@ async function appendToSavedModel(
    modelPath: string,
    source: string | undefined,
    virtualUri: string,
+   /** The saved model's text as the package compiles it (its extract targets re-rooted). */
+   compiled: (text: string) => Promise<string> = async (text) => text,
 ): Promise<{ fullSource: string; callerRegion: CallerRegion }> {
    let modelContent = "";
    try {
       // Confined: a saved model that links out of the package is not read.
-      modelContent = await readPackageURL(
-         packagePath,
-         pathToFileURL(modelPath),
+      modelContent = await compiled(
+         await readPackageURL(packagePath, pathToFileURL(modelPath)),
       );
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.
@@ -1163,6 +1219,95 @@ async function compileAppendDocument(
  * Compile the virtual file ("append" and "file" scope): the compiled
  * authorize backstop, the optional SQL, and the diagnostics.
  */
+/**
+ * The compile's final query as the query route would run it, when it calls
+ * an extract's view target: its last `run:` re-rooted on the target's
+ * stored copy. Throws the query route's refusal for any other use of a view
+ * target, or a generated name. Undefined when it reaches none.
+ */
+function viewCallAsServed(
+   ctx: CompileContext,
+   modelMaterializer: ModelMaterializer,
+   modelDef: ModelDef,
+):
+   | {
+        materializer: QueryMaterializer;
+        target: ViewTarget;
+        refined: boolean;
+        /** A compile failure of the re-rooted query as the query route words it. */
+        refusal: (error: MalloyError) => Error;
+     }
+   | undefined {
+   // The caller's own text: at "append" all of it, as the query route reads
+   // an ad-hoc query; otherwise the file's last `run:`, since the rest of
+   // the file is the model that declares the view.
+   const text =
+      ctx.source === undefined
+         ? undefined
+         : ctx.scope === "append"
+           ? ctx.source
+           : lastRunStatementText(ctx.source);
+   if (text === undefined) return undefined;
+   // At "append" the caller's text is an ad-hoc query on the served
+   // model, so the served model decides, exactly as the query route does.
+   const appendedTo =
+      ctx.scope === "append" ? ctx.pkg.getModel(ctx.modelName) : undefined;
+   const served = appendedTo?.getModelDef() ? appendedTo : undefined;
+   const rerooted = served
+      ? served.rerootExtractViewCall({ query: text })
+      : rerootViewCall(
+           { query: text },
+           modelDef.contents as Parameters<typeof rerootViewCall>[1],
+           ctx.viewTargets,
+        );
+   const run =
+      rerooted?.request.query !== undefined
+         ? lastRunStatementText(rerooted.request.query)
+         : undefined;
+   if (!rerooted || run === undefined) return undefined;
+   const full = rerooted.request.query!;
+   const at = full.lastIndexOf(run);
+   const before = full.slice(0, Math.max(0, at));
+   const lineShift = before.split("\n").length - 1;
+   const columnShift = before.length - (before.lastIndexOf("\n") + 1);
+   return {
+      materializer: modelMaterializer.loadQuery(run),
+      target: rerooted.target,
+      refined: rerooted.refined,
+      // Located as the query route locates it, in the caller's re-rooted
+      // text: this compiles only its last `run:`.
+      refusal: (error) => {
+         const errors = error.problems.filter((p) => p.severity === "error");
+         if (errors.length === 0) {
+            return refinementRefused(rerooted.target, error);
+         }
+         const message = errors
+            .map((p) => {
+               const start = p.at?.range?.start;
+               if (!start) return formatProblem(p);
+               return formatProblem({
+                  ...p,
+                  at: {
+                     ...p.at!,
+                     range: {
+                        ...p.at!.range,
+                        start: {
+                           line: start.line + lineShift,
+                           character:
+                              start.line === 0
+                                 ? start.character + columnShift
+                                 : start.character,
+                        },
+                     },
+                  },
+               });
+            })
+            .join("; ");
+         return refinementRefused(rerooted.target, new Error(message));
+      },
+   };
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
 ): Promise<CompileSourceResult> {
@@ -1210,6 +1355,26 @@ async function compileVirtualFile(
       }
 
       let sql: string | undefined;
+      // The query as the query route would run it, with or without SQL: a
+      // call of an extract's view target re-rooted on its stored copy, and
+      // any use of one the query route refuses refused alike, in its words.
+      const rerooted = queryMaterializer
+         ? viewCallAsServed(ctx, modelMaterializer, model._modelDef)
+         : undefined;
+      if (rerooted) {
+         queryMaterializer = rerooted.materializer;
+         // A refinement the copy cannot answer is refused without SQL too.
+         if (!includeSql && rerooted.refined) {
+            try {
+               await rerooted.materializer.getPreparedQuery();
+            } catch (error) {
+               if (error instanceof MalloyError) {
+                  throw rerooted.refusal(error);
+               }
+               throw error;
+            }
+         }
+      }
       if (includeSql && queryMaterializer) {
          // A given value the compiled text's own filter types cannot read is
          // a 400, as on the query route; checked against the submitted text's
@@ -1235,6 +1400,9 @@ async function compileVirtualFile(
                throw new BadRequestError(
                   error instanceof Error ? error.message : String(error),
                );
+            }
+            if (rerooted?.refined && error instanceof MalloyError) {
+               throw rerooted.refusal(error);
             }
             if (error instanceof MalloyError) {
                throw error;

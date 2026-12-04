@@ -19,9 +19,10 @@
  * - A build's commit is confirmed by the snapshot tagged as its generation
  *   that changed its table ({@link snapshotsChangingSql}).
  *
- * SQL builders, and {@link taggedSnapshots} and `snapshotsChanging` (the
- * extract binding's), which read through the runner they are given: no
- * other I/O. The build's own commit protocol is run/extract_catalog.ts.
+ * SQL builders, and {@link taggedSnapshots}, which reads through the
+ * runner it is given: no other I/O. The commit protocol, and
+ * `snapshotsChanging` (which the build and the binding both confirm a
+ * generation by), are run/extract_catalog.ts.
  */
 
 import { commitMessageSql, duckdbString } from "./duckdb_sql";
@@ -162,45 +163,4 @@ export function snapshotIdsOf(
       .map((s) => Number(s))
       .filter((n) => Number.isSafeInteger(n))
       .sort((a, b) => a - b);
-}
-
-/**
- * Each snapshot of catalog `catalog` that changed `schema.table`, oldest
- * first; undefined when the catalog names no such table, or more than one.
- * The table is found by name in the schema's id, read from the catalog's
- * metadata database (`metadataCatalog`, its quoted reference); where that
- * cannot be read, by name alone, and a name in two schemas finds none.
- */
-export async function snapshotsChanging(
-   run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
-   catalog: string,
-   schema: string,
-   table: string,
-   /** The catalog's metadata database, quoted; absent, the table is found by name alone. */
-   metadataCatalog?: string,
-): Promise<number[] | undefined> {
-   const schemaIds =
-      metadataCatalog === undefined
-         ? undefined
-         : await run(
-              `SELECT list(schema_id::VARCHAR) AS l FROM ${metadataCatalog}.ducklake_schema WHERE schema_name = ${duckdbString(schema)} AND end_snapshot IS NULL`,
-           )
-              .then(([row]) =>
-                 Array.isArray(row?.l)
-                    ? (row.l as unknown[]).map(String)
-                    : undefined,
-              )
-              .catch(() => undefined);
-   const ids = (
-      await run(
-         `SELECT table_id, schema_id::VARCHAR AS schema_id FROM ducklake_table_info(${duckdbString(catalog)}) WHERE table_name = ${duckdbString(table)}`,
-      )
-   ).filter(
-      (r) => schemaIds === undefined || schemaIds.includes(String(r.schema_id)),
-   );
-   if (ids.length !== 1) return undefined;
-   const [row] = await run(
-      snapshotsChangingSql(catalog, String(ids[0].table_id), schema, table),
-   );
-   return snapshotIdsOf(row);
 }

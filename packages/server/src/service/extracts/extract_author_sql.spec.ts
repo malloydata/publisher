@@ -87,16 +87,37 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       expect(
          await read("SELECT * FROM credible.extracts.orders__xaaaa"),
       ).toEqual({ reads: { moved: [], extracts: ["orders__xaaaa"] } });
-      // An incremental generation's read: aliased, or in a subquery.
+      // A generation read at its snapshot: aliased, or in a subquery, and
+      // only at exactly the snapshot its binding names.
+      const atScope = { ...SCOPE, snapshots: new Map([["orders__xaaaa", 3]]) };
+      const readAt = async (sql: string) =>
+         boundCatalogReadsInParse(
+            (await serializeSQL(sql)).statements,
+            atScope,
+         );
       for (const sql of [
          "SELECT * FROM credible.extracts.orders__xaaaa AS a AT (VERSION => 3)",
          "SELECT * FROM (SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 3)) AS base",
       ]) {
-         expect([sql, await read(sql)]).toEqual([
+         expect([sql, await readAt(sql)]).toEqual([
             sql,
             { reads: { moved: [], extracts: ["orders__xaaaa"] } },
          ]);
       }
+      for (const sql of [
+         "SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 2)",
+         "SELECT * FROM credible.extracts.orders__xaaaa",
+         "SELECT * FROM credible.main.customers AT (VERSION => 3)",
+      ]) {
+         expect([sql, "refused" in (await readAt(sql))]).toEqual([sql, true]);
+      }
+      // With no snapshot bound, no read is at a version.
+      expect(
+         "refused" in
+            (await read(
+               "SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 3)",
+            )),
+      ).toBe(true);
       expect(await read("SELECT * FROM credible.main.customers")).toEqual({
          reads: { moved: [["main", "customers"]], extracts: [] },
       });

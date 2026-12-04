@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { scanExtracts } from "./extract_scan";
+import { persistNoteSpans, scanExtracts } from "./extract_scan";
 
 const dirs: string[] = [];
 
@@ -535,6 +535,91 @@ source: flat is pg.table('public.orders')
       ]);
    });
 
+   it("re-roots a model's call of a view target at a definition's head, and refuses every other use of it", async () => {
+      const text = `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id }
+}
+source: pnarrow is base extend { where: account_id = 1 }
+source: pother is pg.table('public.orders') extend {
+  view: by_acct is { group_by: name }
+  view: nests_own is { nest: by_acct }
+}
+query: r_head is base -> by_acct
+source: s_head is base -> by_acct
+query: r_more is base -> by_acct -> { aggregate: c is count() }
+query: other_head is pother -> by_acct
+query: r_narrow is pnarrow -> by_acct
+query: r_paren is (base) -> by_acct
+query: r_extended is base extend { dimension: z is 1 } -> by_acct
+query: r_nest is base -> { nest: \`by_acct\` }
+`;
+      const scan = await scanExtracts({
+         packagePath: pkg({ "m.malloy": text }),
+      });
+      expect(
+         scan.findings.map((f) => [f.code, f.message.split(" ")[0]]),
+      ).toEqual([
+         ["extract-refined", "r_narrow"],
+         ["extract-refined", "r_paren"],
+         ["extract-refined", "r_extended"],
+         ["extract-refined", "r_nest"],
+      ]);
+      // Each head call reads the generated query, defined after the
+      // source's statement on its own last line: no line moves.
+      const edits = scan.rewrites?.get("m.malloy") ?? [];
+      let compiled = text;
+      for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+         compiled = compiled.slice(0, e.start) + e.text + compiled.slice(e.end);
+      }
+      expect(compiled.split("\n").length).toBe(text.split("\n").length);
+      expect(compiled).toContain(
+         "} query: __publisher_extract__credible__by_acct is credible.table('by_acct') -> { select: * }",
+      );
+      for (const head of ["r_head", "s_head", "r_more"]) {
+         expect(compiled).toMatch(
+            new RegExp(`${head} is __publisher_extract__credible__by_acct\\b`),
+         );
+      }
+      expect(compiled).toContain("other_head is pother -> by_acct");
+   });
+
+   it("refuses an author's definition named with the extracts compile's prefix", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: __publisher_extract_mine is pg.table('public.t')
+#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => f.code)).toEqual(["extract-invalid"]);
+   });
+
+   it("scopes a file to its own definitions and its imports' own, never what they import", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "a.malloy": `source: deep is pg.table('public.deep')`,
+            "b.malloy": `import "a.malloy"\nsource: mid is deep extend {}`,
+            "c.malloy": `import "b.malloy"
+#(extract) into="credible.a"
+query: a_extract is mid -> { select: * }
+#(extract) into="credible.b"
+query: b_extract is deep -> { select: * }
+`,
+         }),
+      });
+      const byName = Object.fromEntries(
+         scan.declarations.map((d) => [
+            d.queryName,
+            d.ancestors.map((a) => a.name),
+         ]),
+      );
+      // mid reaches deep through b's own import; c does not see deep at all.
+      expect(byName.a_extract).toEqual(["deep", "mid"]);
+      expect(byName.b_extract).toEqual([]);
+   });
+
    it("reads #(column) compare= on the extract query's outputs: exact, and nothing else", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
@@ -644,11 +729,400 @@ query: c_extract is accounts -> { select: id }
       );
       expect(why).toEqual({
          a_extract:
-            "a_extract reads the given $ORG, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+            "a_extract reads the given $ORG, so its rows depend on the caller: put the gate or the given on a_extract's source, in its extension, or on a source built on a_extract, outside the copied query part",
          b_extract:
-            "b_extract reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+            "b_extract reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: put the gate or the given on b_extract's source, in its extension, or on a source built on b_extract, outside the copied query part",
          c_extract: undefined,
       });
+   });
+
+   it("decides caller-dependence from what a query-shaped source target's copied query reads, never its own gates or its extension", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.givens
+given:
+  ROLE :: string
+given:
+  ORG :: string
+#(access_filter) "org = 'a'"
+source: gated is pg.table('public.secret')
+#(extract) into="credible.own"
+#(authorize) 'admin' = $ROLE
+#(access_filter) org = $ORG
+source: own is pg.table('public.t') -> { select: id, org } extend {
+  where: org = $ORG
+  measure: n is count()
+  join_one: g is gated on id = g.id
+}
+#(extract) into="credible.reads"
+source: reads is gated -> { select: id } extend { measure: n is count() }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const why = Object.fromEntries(
+         scan.declarations.map((d) => [d.target, d.callerDependent]),
+      );
+      expect(why).toEqual({
+         own: undefined,
+         reads: "reads reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: put the gate or the given on reads's source, in its extension, or on a source built on reads, outside the copied query part",
+      });
+   });
+
+   it("refuses a chained extract over a gated upstream target, whose per-caller gates it would copy for no caller", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.givens
+given:
+  ROLE :: string
+given:
+  ORG :: string
+#(extract) into="credible.up"
+#(authorize) 'admin' = $ROLE
+source: up is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+}
+#(extract) into="credible.down"
+query: down is credible.table('up') -> { select: id }
+#(extract) into="credible.deeper"
+query: deeper is credible.table('main.down') -> { select: id }
+#(extract) into="credible.down_conn"
+query: down_conn is credible.table('credible.up') -> { select: id }
+#(extract) into="credible.down_full"
+query: down_full is credible.table('credible.main.up') -> { select: id }
+#(extract) into="credible.up_where"
+source: up_where is pg.table('public.t') -> { select: id, org } extend {
+  where: org = $ORG
+}
+#(extract) into="credible.down_where"
+query: down_where is credible.table('up_where') -> { select: id }
+#(extract) into="credible.open"
+source: open is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+}
+#(extract) into="credible.down_open"
+query: down_open is credible.table('open') -> { select: id }
+#(extract) into="credible.up_view"
+source: up_view is pg.table('public.t') -> { select: id, org } extend {
+  measure: mine is count() { where: org = $ORG }
+  view: for_me is { where: org = $ORG; group_by: id }
+}
+#(extract) into="credible.down_view"
+query: down_view is credible.table('up_view') -> { select: id }
+#(extract) into="credible.up_dim"
+source: up_dim is pg.table('public.t') -> { select: id, org } extend {
+  dimension: mine is org = $ORG
+  where: mine
+}
+#(extract) into="credible.down_dim"
+query: down_dim is credible.table('up_dim') -> { select: id }
+#(extract) into="credible.up_twice"
+source: up_twice is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+} extend {
+  where: org = $ORG
+}
+#(extract) into="credible.down_twice"
+query: down_twice is credible.table('up_twice') -> { select: id }
+#(extract) into="credible.up_inner"
+source: up_inner is pg.table('public.t') extend { dimension: k is 1 } -> {
+  select: id, org
+} extend {
+  where: org = $ORG
+}
+#(extract) into="credible.down_inner"
+query: down_inner is credible.table('up_inner') -> { select: id }
+source: orgs is pg.table('public.orgs')
+#(extract) into="credible.up_join"
+source: up_join is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is orgs on org = o.org and o.owner = $ORG
+  where: o.org is not null
+}
+#(extract) into="credible.down_join"
+query: down_join is credible.table('up_join') -> { select: id }
+import "j.malloy"
+source: owned is pg.table('public.orgs') extend { where: owner = $ORG }
+#(extract) into="credible.up_join_def"
+source: up_join_def is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is owned on org = o.org
+  where: o.org is not null
+}
+#(extract) into="credible.down_join_def"
+query: down_join_def is credible.table('up_join_def') -> { select: id }
+#(extract) into="credible.up_imported"
+source: up_imported is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is owned_far on org = o.org
+  where: o.org is not null
+}
+#(extract) into="credible.down_imported"
+query: down_imported is credible.table('up_imported') -> { select: id }
+source: mid_src is pg.table('public.mid') extend {
+  join_one: w is owned on org = w.org
+}
+#(extract) into="credible.up_chain"
+source: up_chain is pg.table('public.t') -> { select: id, org } extend {
+  join_one: m is mid_src on org = m.org
+  where: m.w.org is not null
+}
+#(extract) into="credible.down_chain"
+query: down_chain is credible.table('up_chain') -> { select: id }
+source: owned_sql_src is pg.table('public.orgs') extend { where: owner = $ORG }
+#(extract) into="credible.up_sqlembed"
+source: up_sqlembed is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is pg.sql("""select * from %{ owned_sql_src -> { select: org } }""") on org = o.org
+  where: o.org is not null
+}
+#(extract) into="credible.down_sqlembed"
+query: down_sqlembed is credible.table('up_sqlembed') -> { select: id }
+source: mid_field is pg.table('public.mid') extend { dimension: owned is 1 }
+#(extract) into="credible.up_field"
+source: up_field is pg.table('public.t') -> { select: id, org } extend {
+  join_one: m is mid_field on org = m.org
+}
+#(extract) into="credible.down_field"
+query: down_field is credible.table('up_field') -> { select: id }
+`,
+            "j.malloy": `##! experimental.givens
+given:
+  ORG :: string
+source: owned_far is pg.table('public.orgs') extend { where: owner = $ORG }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const why = Object.fromEntries(
+         scan.declarations.map((d) => [d.target, d.callerDependent]),
+      );
+      const refused = (q: string, up: string, what: string) =>
+         `${q} reads ${up}, an extract whose copy is gated per caller (it reads ${what}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read ${up} through a gated source, outside the copied query part, rather than copying it`;
+      const ownGiven = (up: string) =>
+         `the given $ORG, which ${up}'s definition reads (any given ${up}'s definition reads outside its copied query part counts, a dimension no where: reads included, but in a view or a measure)`;
+      const joinedGiven = (source: string, up: string) =>
+         `the given $ORG, which ${source} reads, read in ${up}'s extension (any given a source its extension reads reads counts)`;
+      const upGate =
+         "up, which is protected by an #(authorize) gate (its own, a joined source's, or inherited from a source it derives from)";
+      expect(why).toEqual({
+         // The targets' own gates and givens apply per caller over their copies.
+         up: undefined,
+         up_where: undefined,
+         open: undefined,
+         up_view: undefined,
+         down: refused("down", "up", upGate),
+         deeper: `deeper reads down, which copies up, an extract whose copy is gated per caller (it reads ${upGate}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read up through a gated source, outside the copied query part, rather than copying it`,
+         down_conn: refused("down_conn", "up", upGate),
+         down_full: refused("down_full", "up", upGate),
+         down_where: refused("down_where", "up_where", ownGiven("up_where")),
+         down_open: undefined,
+         // A given in a view's or a measure's own filter filters no row of
+         // the copy: copying it again copies nothing gated.
+         down_view: undefined,
+         // A given read anywhere else outside the copied query part: a
+         // dimension a where: reads, a second extend, an extend inside the
+         // query part before the extension, a join's on.
+         up_dim: undefined,
+         up_twice: undefined,
+         up_inner: undefined,
+         up_join: undefined,
+         down_dim: refused("down_dim", "up_dim", ownGiven("up_dim")),
+         down_twice: refused("down_twice", "up_twice", ownGiven("up_twice")),
+         down_inner: refused("down_inner", "up_inner", ownGiven("up_inner")),
+         down_join: refused("down_join", "up_join", ownGiven("up_join")),
+         // A given a source its extension joins reads, imported or two
+         // joins deep: the copy's rows are filtered per caller all the same.
+         up_join_def: undefined,
+         up_imported: undefined,
+         up_chain: undefined,
+         down_join_def: refused(
+            "down_join_def",
+            "up_join_def",
+            joinedGiven("owned", "up_join_def"),
+         ),
+         down_imported: refused(
+            "down_imported",
+            "up_imported",
+            joinedGiven("owned_far", "up_imported"),
+         ),
+         down_chain: refused(
+            "down_chain",
+            "up_chain",
+            joinedGiven("owned", "up_chain"),
+         ),
+         // A .sql() embed's source is read; a field named like a source is not.
+         up_sqlembed: undefined,
+         up_field: undefined,
+         down_sqlembed: refused(
+            "down_sqlembed",
+            "up_sqlembed",
+            joinedGiven("owned_sql_src", "up_sqlembed"),
+         ),
+         down_field: undefined,
+      });
+   });
+
+   it("refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "a.malloy": `#(extract) into="credible.st_q"
+query: st_q is pg.table('public.orders') -> { select: id, account_id, name }
+source: st_reader is st_q extend { measure: n is count() }
+`,
+            "b.malloy": `##! experimental.persistence
+import "a.malloy"
+#(materialize) storage="credible"
+source: over is st_reader extend { primary_key: id }
+#(materialize) storage="credible"
+source: by_table is credible.table('st_q') extend { primary_key: id }
+#(materialize) storage="credible"
+source: by_conn is credible.table('credible.st_q') extend { primary_key: id }
+#(materialize) storage="credible"
+source: by_full is credible.table('credible.main.st_q') extend { primary_key: id }
+#(materialize) storage="credible"
+source: joins is credible.table('customers') extend {
+  primary_key: id
+  join_many: o is st_reader on id = o.account_id
+}
+#(materialize) storage="credible"
+source: plain is credible.table('customers') extend { primary_key: id }
+source: not_stored is st_reader extend { measure: m is count() }
+source: rolled is st_reader extend {
+  #(rollup) grain=[name] storage="credible"
+  measure: t is count()
+}
+source: preaggregated is st_reader extend {
+  #@ preaggregate storage="credible"
+  measure: t is count()
+}
+source: viewed is st_reader extend {
+  #@ persist storage="credible"
+  view: v is { group_by: name }
+}
+source: plain_inner is credible.table('customers') extend {
+  #(rollup) grain=[customer_name] storage="credible"
+  measure: t is count()
+}
+#(materialize) storage="credible"
+source: named_like is credible.table('customers') extend {
+  primary_key: id
+  dimension: st_q is customer_name
+  dimension: st_reader is upper(customer_name)
+}
+#(materialize) storage="credible"
+source: aliased_like is credible.table('customers') extend {
+  primary_key: id
+  join_one: st_reader is plain on id = st_reader.id
+  join_one: st_q is credible.table('customers') on id = st_q.id
+}
+#(materialize) storage="credible"
+source: parens_join is credible.table('customers') extend {
+  primary_key: id
+  join_one: o is (st_reader extend { dimension: z is 1 }) on id = o.account_id
+}
+#(materialize) storage="credible"
+source: composed is compose(st_reader, plain)
+#(materialize) storage="credible"
+source: joined_many is credible.table('customers') extend {
+  primary_key: id
+  join_one: p2 is plain on id = p2.id, r2 is st_reader on id = r2.account_id
+}
+`,
+         }),
+      });
+      const message = (name: string, reader: string) =>
+         `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`;
+      // Each refused alone, never a load-failing finding.
+      expect(scan.findings).toEqual([]);
+      expect(
+         (scan.readerStored ?? []).map((f) => [
+            "extract-reader-stored",
+            f.modelPath,
+            f.message,
+         ]),
+      ).toEqual([
+         ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
+         ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],
+         ["extract-reader-stored", "b.malloy", message("by_conn", "by_conn")],
+         ["extract-reader-stored", "b.malloy", message("by_full", "by_full")],
+         ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
+         ["extract-reader-stored", "b.malloy", message("rolled", "st_reader")],
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("preaggregated", "st_reader"),
+         ],
+         ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
+         // A dimension or a join alias named like a target or a reader is no
+         // read of it; a join's source is, second in its list included.
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("parens_join", "st_reader"),
+         ],
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("composed", "st_reader"),
+         ],
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("joined_many", "st_reader"),
+         ],
+      ]);
+   });
+
+   it("spans a source-level #@ note after a .sql() embed, and never a note inside a block", () => {
+      const text = `source: e is pg.sql("""select %{ x -> { select: a } } as b""")
+#@ persist storage="credible"
+source: k is pg.table('t') extend {
+  #@ persist storage="credible"
+  view: v is { group_by: a }
+}
+`;
+      const spans = persistNoteSpans(text) ?? [];
+      expect(spans.map(([from, to]) => text.slice(from, to))).toEqual([
+         '#@ persist storage="credible"',
+      ]);
+      expect(text.slice(0, spans[0][0]).split("\n").length).toBe(2);
+   });
+
+   it("decides a gate as Malloy routes it: every spelling Publisher enforces, on the source or the model", async () => {
+      for (const route of ["authorize", "access_filter"]) {
+         for (const spelling of [
+            `#(${route}) "org = 'a'"`,
+            `#|(${route})\n  "org = 'a'"\n|#`,
+            `#[${route}] "org = 'a'"`,
+            `#<${route}> "org = 'a'"`,
+            `#{${route}} "org = 'a'"`,
+            `##(${route}) "org = 'a'"`,
+            `##|(${route})\n  "org = 'a'"\n|##`,
+         ]) {
+            const scan = await scanExtracts({
+               packagePath: pkg({
+                  "m.malloy": `${spelling}
+source: gated is pg.table('public.secret')
+#(extract) into="credible.a"
+query: a_extract is gated -> { select: id }
+`,
+               }),
+            });
+            expect([spelling, scan.findings]).toEqual([spelling, []]);
+            expect([spelling, scan.declarations[0]?.callerDependent]).toEqual([
+               spelling,
+               `a_extract reads gated, which is protected by an #(${route}) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: put the gate or the given on a_extract's source, in its extension, or on a source built on a_extract, outside the copied query part`,
+            ]);
+         }
+      }
+      // A near miss is no gate, as Malloy routes it.
+      const near = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(authorized) "org = 'a'"
+source: open is pg.table('public.t')
+#(extract) into="credible.a"
+query: a_extract is open -> { select: id }
+`,
+         }),
+      });
+      expect(near.declarations[0].callerDependent).toBeUndefined();
    });
 
    it("throws when the package's files cannot be listed, rather than declare nothing", async () => {
