@@ -153,7 +153,6 @@ describe("catalog rows are written as a diff", () => {
             "DELETE FROM catalog_nodes",
             "INSERT INTO catalog_edges",
             "INSERT INTO catalog_nodes",
-            "UPDATE catalog_nodes SET",
          ]);
          const after = await dump(
             db,
@@ -262,7 +261,6 @@ describe("dimension values are written as a diff", () => {
          expect(s.writes.sort()).toEqual([
             "DELETE FROM dimension_values",
             "INSERT INTO dimension_values",
-            "UPDATE dimension_values SET",
          ]);
          expect(
             await dump(
@@ -274,6 +272,29 @@ describe("dimension values are written as a diff", () => {
             { dimension_key: "d1", value: "Red", count: 9 },
             { dimension_key: "d2", value: "Bergen", count: 2 },
          ]);
+      } finally {
+         await close();
+      }
+   });
+
+   it("rewrites many changed values in a few batched statements, not one per row", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      try {
+         const many = (count: number) =>
+            Array.from({ length: 1000 }, (_, i) => val("d1", `v${i}`, count));
+         await saveValues(db, ENV, PKG, many(1));
+         const s = spied(db);
+         // A re-read that changes every row's count.
+         await saveValues(s.db, ENV, PKG, many(2));
+         // 1,000 rows in batches of 200: five deletes and five inserts.
+         expect(s.writes.filter((w) => w.startsWith("UPDATE"))).toEqual([]);
+         expect(s.writes.length).toBeLessThanOrEqual(10);
+         expect(
+            await dump(
+               db,
+               "SELECT count(*)::INTEGER AS n, min(count)::INTEGER AS lo, max(count)::INTEGER AS hi FROM dimension_values",
+            ),
+         ).toEqual([{ n: 1000, lo: 2, hi: 2 }]);
       } finally {
          await close();
       }
@@ -332,7 +353,7 @@ describe("dimension value reads are written as a diff", () => {
          await saveReads(s.db, ENV, PKG, [read("d1", "k1", 2000)]);
          expect(s.writes.sort()).toEqual([
             "DELETE FROM dimension_value_reads",
-            "UPDATE dimension_value_reads SET",
+            "INSERT INTO dimension_value_reads",
          ]);
          expect(
             await dump(

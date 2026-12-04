@@ -76,6 +76,14 @@ query answers from committed content only), `.staging/` and `.legacy/` are empty
 folder has a row. The crash matrix asserts each recovery in this table; F10 (#2207) is a skipped
 case in it (`CRASH_MATRIX_KNOWN_FAILURES=1` runs it) that starts passing when the gap closes.
 
+## Run leases and stops
+
+A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostname>:<pid>:<bootId>`, and `lease_expires_at`). Its process renews it every 30 seconds, and it is valid for two minutes. A periodic sweep marks `FAILED` a run whose lease has expired and that no run in this process tracks, which frees its slot without a restart. A process killed mid-run is the case it covers on a store that outlives the process.
+
+`POST …/materializations/{id}:stop` aborts a run in this process, and the run records `CANCELLED` itself as it unwinds. Until then it keeps its slot, so a second build of the package is refused: a statement already in the warehouse runs to completion, and freeing the slot early would let two builds share staging tables, or record `CANCELLED` on a run whose commit then lands. A stopped run still running after 10 seconds is logged, and keeps its slot.
+
+The lease guards only its own renewal: a run's status writes are conditional on its status, not on `lease_owner`. That is safe while one process opens a store (DuckDB's file lock). A reconciler in another process, as the v1 plan describes, first needs every status write to check the lease.
+
 ## What a backup must include
 
 Stop the server, then copy, as one set:

@@ -492,6 +492,48 @@ describe("delete", () => {
       );
    });
 
+   it("tells the host the purge is owed when the delete's transaction fails after it, and repeats the delete", async () => {
+      const told: Array<boolean | undefined> = [];
+      let purged = 0;
+      // A registry whose version delete fails after the purge ran, inside
+      // the transaction (a later statement or the COMMIT): the purge's rows
+      // roll back with it.
+      const failingAfterPurge = Object.create(repo) as typeof repo;
+      failingAfterPurge.deleteVersion = (envId, pkg, versionId, options) =>
+         repo.deleteVersion(
+            envId,
+            pkg,
+            versionId,
+            options?.within
+               ? {
+                    ...options,
+                    within: async (tx) => {
+                       await options.within!(tx);
+                       throw new Error("commit failed");
+                    },
+                 }
+               : options,
+         );
+      const svc = new VersionService<Loaded>(
+         failingAfterPurge,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            purgeWithPackageRow: async () => {
+               purged++;
+            },
+            packageRemoved: (_pkg, purgeAttempted) => told.push(purgeAttempted),
+         },
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(true);
+      expect(purged).toBe(1);
+      expect(told).toEqual([false]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
    it("deletes the package with its only version", async () => {
       const svc = service();
       await publish(svc, "1.0.0");

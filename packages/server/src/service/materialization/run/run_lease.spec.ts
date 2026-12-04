@@ -9,7 +9,8 @@
  * clock and timers the spec drives.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../../logger";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import { MaterializationRepository } from "../../../storage/duckdb/MaterializationRepository";
@@ -19,7 +20,7 @@ import {
    LEASE_RENEW_INTERVAL_MS,
 } from "../../../storage/duckdb/run_lease";
 import { initializeSchema } from "../../../storage/duckdb/schema";
-import { RunLifecycle, RunTimers, STOP_SETTLE_GRACE_MS } from "./run_lifecycle";
+import { RunLifecycle, RunTimers, STOP_UNWIND_WARN_MS } from "./run_lifecycle";
 
 const ENV_ID = "env-lease";
 
@@ -86,35 +87,58 @@ async function until(condition: () => Promise<boolean>): Promise<void> {
 }
 
 describe("stopping a run stuck in an await that ignores its abort", () => {
-   it("records CANCELLED after the grace and frees the slot", async () => {
+   it("keeps a stopped run's slot until the run unwinds, warning when it has not after the grace", async () => {
       const timers = new ManualTimers();
       const lifecycle = new RunLifecycle(() => repository, timers);
       const run = await repository.createMaterialization(ENV_ID, "pkg");
-      // Never settles, whatever the signal says.
-      lifecycle.runInBackground(id(run), () => new Promise<void>(() => {}));
+      // Ignores the abort, as a warehouse statement in flight does, until
+      // the spec lets it unwind.
+      let unwind!: () => void;
+      const unwound = new Promise<void>((resolve) => {
+         lifecycle.runInBackground(
+            run.id,
+            () =>
+               new Promise<void>((_, reject) => {
+                  unwind = () => reject(new Error("aborted"));
+               }),
+            resolve,
+         );
+      });
 
       expect(await lifecycle.cancel(run.id)).toBeUndefined();
       expect(
          lifecycle.runningAbortControllers.get(run.id)?.signal.aborted,
       ).toBe(true);
-      // Within the grace the run is left to unwind.
+      expect([...timers.timeouts.values()].map((t) => t.ms)).toEqual([
+         STOP_UNWIND_WARN_MS,
+      ]);
+
+      const warn = spyOn(logger, "warn");
+      try {
+         timers.fireTimeouts();
+         expect(
+            warn.mock.calls.some(([message]) =>
+               String(message).includes("has not unwound since its abort"),
+            ),
+         ).toBe(true);
+      } finally {
+         warn.mockRestore();
+      }
+      // Past the grace the run is still active and still holds its slot:
+      // a second build of the package is refused while the first may write.
       expect((await repository.getMaterializationById(run.id))?.status).toBe(
          "PENDING",
       );
-      expect([...timers.timeouts.values()].map((t) => t.ms)).toEqual([
-         STOP_SETTLE_GRACE_MS,
-      ]);
+      await expect(
+         repository.createMaterialization(ENV_ID, "pkg"),
+      ).rejects.toThrow();
 
-      timers.fireTimeouts();
-      await until(
-         async () =>
-            (await repository.getMaterializationById(run.id))?.status ===
-            "CANCELLED",
-      );
+      // Once it unwinds it records CANCELLED itself, and frees the slot.
+      unwind();
+      await unwound;
       const stopped = await repository.getMaterializationById(run.id);
+      expect(stopped?.status).toBe("CANCELLED");
       expect(stopped?.error).toBe("Cancelled");
-      expect(stopped?.completedAt).not.toBeNull();
-      // The slot is free for a new run.
       expect(
          (await repository.createMaterialization(ENV_ID, "pkg")).status,
       ).toBe("PENDING");
@@ -216,7 +240,3 @@ describe("a run's heartbeat", () => {
       );
    });
 });
-
-function id(run: { id: string }): string {
-   return run.id;
-}

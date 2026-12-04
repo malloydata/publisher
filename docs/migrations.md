@@ -60,7 +60,7 @@ flowchart TD
     I -- no --> X{"publisher.db exists?"}
     X -- no --> C["DuckDB creates an empty file"]
     X -- yes --> L{"Has schema_migrations?"}
-    D --> ALL["Boot steps above with an empty ledger:<br/>apply 0001-0019 and record them"]
+    D --> ALL["Boot steps above with an empty ledger:<br/>apply every migration and record it"]
     C --> ALL
     L -- "no: written by 0.18.10 or earlier" --> ALL
     L -- yes --> SOME["Boot steps above: too-new and changed checks,<br/>then only the unrecorded migrations"]
@@ -70,10 +70,10 @@ flowchart TD
 
 | Case | What the boot does |
 |---|---|
-| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, 0001–0019 are applied and recorded, and the shape check runs |
-| No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
+| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, every migration (0001–0020) is applied and recorded, and the shape check runs |
+| No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and every later migration, and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
 | No `--initialize-storage`, `publisher.db` with a ledger | Refuses a store migrated by an incompatible newer release (`PUBLISHER_STORE_TOO_NEW`) or one whose applied migrations changed (`PUBLISHER_STORE_MIGRATION_CHANGED`); otherwise applies only the unrecorded migrations, then the shape check |
-| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies 0001–0019 and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
+| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies every migration and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
 | `--initialize-storage`, no `publisher.db` | As a fresh root |
 
 In every case `--initialize-storage` also deletes `publisher_data/` and reloads environments, connections,
@@ -221,8 +221,8 @@ sequenceDiagram
     participant New as This release
     Old->>DB: tables, no schema_migrations
     New->>DB: create schema_migrations
-    New->>DB: apply 0001 to 0019, most are no-ops on this store
-    New->>DB: record 0001 to 0019 with their checksums
+    New->>DB: apply 0001 to 0019, most are no-ops on this store, then the later migrations
+    New->>DB: record each with its checksum
     New->>DB: shape check passes
     Note over New: ready, every row kept
     New->>DB: next boot reads the ledger, applies nothing

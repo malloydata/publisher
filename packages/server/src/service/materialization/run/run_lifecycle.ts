@@ -37,14 +37,15 @@ import {
    LEASE_RENEW_INTERVAL_MS,
    LEASE_VALIDITY_MS,
 } from "../../../storage/duckdb/run_lease";
-import { ACTIVE_RUN_STATUSES } from "./run_status";
 
 /**
- * How long a stop waits for the aborted run to unwind and record CANCELLED
- * itself before it records it: a run stuck in an await that ignores the abort
- * never will, and would hold its slot (renewing its lease) indefinitely.
+ * How long a stopped run may take to unwind before the stop logs that it has
+ * not. The stop never records the run itself: a run still in an await that
+ * ignores the abort (a warehouse statement runs to completion) may still be
+ * writing its tables or committing, so its slot stays held until it unwinds
+ * and records CANCELLED, or until its lease lapses because its process died.
  */
-export const STOP_SETTLE_GRACE_MS = 10_000;
+export const STOP_UNWIND_WARN_MS = 10_000;
 
 /** The clock and timers a run's lease and stop use; a spec injects its own. */
 export interface RunTimers {
@@ -108,7 +109,7 @@ export class RunLifecycle {
       private readonly options: {
          renewIntervalMs?: number;
          leaseValidityMs?: number;
-         stopGraceMs?: number;
+         stopWarnMs?: number;
       } = {},
    ) {}
 
@@ -197,13 +198,15 @@ export class RunLifecycle {
       const abortController = this.runningAbortControllers.get(id);
       if (abortController) {
          abortController.abort();
-         // The run records CANCELLED itself as it unwinds. One stuck in an
-         // await that ignores the abort never does, so after a grace the
-         // stop records it (only while the run is still active), which frees
-         // the slot; the run learns of it at its next heartbeat.
+         // The run records CANCELLED itself as it unwinds, and only then
+         // frees its slot. Recording it here instead would free the slot
+         // while the run may still write: a second build of the package
+         // would share its staging tables, and a commit already under way
+         // would bind tables under a CANCELLED record. So a run that has not
+         // unwound after a while is reported, and keeps its slot.
          const cancelWatch = this.timers.after(
-            this.options.stopGraceMs ?? STOP_SETTLE_GRACE_MS,
-            () => void this.settleStuckStop(id),
+            this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS,
+            () => this.warnStuckStop(id),
          );
          this.stopWatches.set(id, cancelWatch);
          return undefined;
@@ -214,34 +217,16 @@ export class RunLifecycle {
       });
    }
 
-   /** Pending stop watchdogs, cleared when their run settles. */
+   /** Pending stop warnings, cleared when their run settles. */
    private readonly stopWatches = new Map<string, () => void>();
 
-   private async settleStuckStop(id: string): Promise<void> {
+   private warnStuckStop(id: string): void {
       this.stopWatches.delete(id);
       if (!this.runningAbortControllers.has(id)) return;
-      try {
-         const stopped = await this.repository().updateMaterializationFrom(
-            id,
-            {
-               status: "CANCELLED",
-               completedAt: new Date(),
-               error: "Cancelled",
-            },
-            ACTIVE_RUN_STATUSES,
-         );
-         if (stopped !== null) {
-            logger.warn(
-               "A stopped materialization run did not unwind after its abort; recorded CANCELLED and freed its slot",
-               { runId: id },
-            );
-         }
-      } catch (err) {
-         logger.error("Could not record a stuck run's stop", {
-            runId: id,
-            code: errorCodeOf(err),
-         });
-      }
+      logger.warn(
+         "A stopped materialization run has not unwound since its abort; its slot stays held until it does, or until a restart",
+         { runId: id },
+      );
    }
 
    /**

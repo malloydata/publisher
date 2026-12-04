@@ -67,9 +67,16 @@ function placeholders(n: number): string {
 
 /**
  * Make the rows of (`environmentName`, `packageName`) in `spec.table` equal
- * `desired`: insert the new keys, update the keys whose compared columns
+ * `desired`: insert the new keys, rewrite the keys whose compared columns
  * differ, delete the keys that are gone, and leave every other row alone.
  * `desired` must hold each key once.
+ *
+ * A changed row is rewritten as a batched delete of its key and a batched
+ * insert of the new row, not an `UPDATE` per row: a table such as
+ * `dimension_values` has no key or index, so each `UPDATE` would scan the
+ * whole table, and a re-read changes most rows. The two are the same only
+ * when the key, value and stamp columns are all of the table's columns (with
+ * the environment and package), which holds for every table this writes.
  */
 export async function writeRowDiff(
    tx: TransactionQueries,
@@ -116,28 +123,15 @@ export async function writeRowDiff(
       .filter(([k]) => !keep.has(k))
       .map(([, parts]) => parts);
 
-   for (let i = 0; i < deletes.length; i += DELETE_BATCH) {
-      const batch = deletes.slice(i, i + DELETE_BATCH);
+   // A changed row's old copy goes with the deleted keys, and its new copy
+   // with the inserted rows.
+   const removed = [...deletes, ...updates.map((row) => row.key)];
+   for (let i = 0; i < removed.length; i += DELETE_BATCH) {
+      const batch = removed.slice(i, i + DELETE_BATCH);
       const tuple = placeholders(spec.keyColumns.length);
       await tx.run(
          `DELETE FROM ${spec.table} WHERE environment_name = ? AND package_name = ? AND (${spec.keyColumns.join(", ")}) IN (${batch.map(() => tuple).join(", ")})`,
          [environmentName, packageName, ...batch.flat()],
-      );
-   }
-
-   const setList = [...spec.valueColumns.map((c) => c.name), ...stamp]
-      .map((c) => `${c} = ?`)
-      .join(", ");
-   for (const row of updates) {
-      await tx.run(
-         `UPDATE ${spec.table} SET ${setList} WHERE environment_name = ? AND package_name = ? AND ${spec.keyColumns.map((c) => `${c} = ?`).join(" AND ")}`,
-         [
-            ...row.params,
-            ...stampParams,
-            environmentName,
-            packageName,
-            ...row.key,
-         ],
       );
    }
 
@@ -149,8 +143,9 @@ export async function writeRowDiff(
       ...stamp,
    ];
    const rowPlaceholder = placeholders(columns.length);
-   for (let i = 0; i < inserts.length; i += INSERT_BATCH) {
-      const batch = inserts.slice(i, i + INSERT_BATCH);
+   const written = [...inserts, ...updates];
+   for (let i = 0; i < written.length; i += INSERT_BATCH) {
+      const batch = written.slice(i, i + INSERT_BATCH);
       await tx.run(
          `INSERT INTO ${spec.table} (${columns.join(", ")}) VALUES ${batch.map(() => rowPlaceholder).join(", ")}`,
          batch.flatMap((r) => [

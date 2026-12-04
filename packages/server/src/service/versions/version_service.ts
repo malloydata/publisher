@@ -1285,8 +1285,12 @@ export class VersionService<P = unknown> {
 
    /**
     * Run a registry delete that removes a package's row, with the host's
-    * purge on its transaction; a purge that throws rolls it back and the
-    * delete is repeated without the purge (the host reports the failure).
+    * purge on its transaction. A failure after the purge started rolls the
+    * purge back with the delete, and the delete is repeated without it.
+    * `purgeAttempted` is true only when nothing more is owed: the purge
+    * committed with the delete, or it threw (the host counted the failure).
+    * When something after it failed instead (a later statement, the COMMIT),
+    * its rows are back, so it is false and the host cleans them up.
     */
    private async deleteWithPurge<T>(
       packageName: string,
@@ -1295,18 +1299,25 @@ export class VersionService<P = unknown> {
          | ((packageName: string, tx: TransactionQueries) => Promise<void>)
          | undefined,
    ): Promise<{ result: T; purgeAttempted: boolean }> {
-      let purgeAttempted = false;
+      let ran = false;
+      let failed = false;
       const within = purge
          ? async (tx: TransactionQueries): Promise<void> => {
-              purgeAttempted = true;
-              await purge(packageName, tx);
+              try {
+                 await purge(packageName, tx);
+                 ran = true;
+              } catch (error) {
+                 failed = true;
+                 throw error;
+              }
            }
          : undefined;
       try {
-         return { result: await run(within), purgeAttempted };
+         return { result: await run(within), purgeAttempted: ran };
       } catch (error) {
-         if (!purgeAttempted) throw error;
-         return { result: await run(), purgeAttempted };
+         // The purge never started: the delete's own failure.
+         if (!ran && !failed) throw error;
+         return { result: await run(), purgeAttempted: failed };
       }
    }
 
