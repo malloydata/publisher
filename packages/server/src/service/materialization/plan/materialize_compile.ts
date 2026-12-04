@@ -1736,6 +1736,22 @@ function firstProblemFile(failure: CompanionCompileError): string | undefined {
 }
 
 /**
+ * The generated line the first located problem is on, from the compile's
+ * own overlay, or undefined when that file is an author's (not generated
+ * here) or the line is not known. Generated text is Publisher's, so a
+ * failure in it is a Publisher bug, and the line is what shows where.
+ */
+function firstProblemLine(failure: CompanionCompileError): string | undefined {
+   const problems = ((failure.error as { problems?: unknown } | null)
+      ?.problems ?? []) as CompileProblem[];
+   const located = problems.find((p) => typeof p?.at?.url === "string");
+   const url = located?.at?.url;
+   const line = located?.at?.range?.start?.line;
+   if (typeof url !== "string" || typeof line !== "number") return undefined;
+   return failure.overlay.get(url)?.split("\n")[line];
+}
+
+/**
  * How many rounds one chained source may leave declarations out of its build
  * copy before it builds over the raw chain instead. Each round leaves out
  * every declaration its copy's problems lie in, so more rounds are needed
@@ -1864,6 +1880,7 @@ function nextRound(
             code: errorCodeOf(error),
             problem: firstProblem(error),
             problemFile: firstProblemFile(error),
+            problemLine: firstProblemLine(error),
          },
       );
       ctx.refuse(
@@ -1885,6 +1902,7 @@ function nextRound(
             code: errorCodeOf(error),
             problem: firstProblem(error),
             problemFile: firstProblemFile(error),
+            problemLine: firstProblemLine(error),
          },
       );
       ctx.refuse({
@@ -1914,6 +1932,7 @@ function nextRound(
             code: errorCodeOf(error),
             problem: firstProblem(error),
             problemFile: firstProblemFile(error),
+            problemLine: firstProblemLine(error),
          },
       );
       for (const p of plans.filter((q) => q.buildsOver)) {
