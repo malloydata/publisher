@@ -49,6 +49,14 @@ import {
    type MeteredSource,
    type PendingStatementUsage,
 } from "./statement_usage";
+import { withStatementTiming, type StatementTiming } from "./statement_timing";
+import {
+   beginStorageRead,
+   readStorageRead,
+   storageReadStatsEnabled,
+   type StorageRead,
+   type StorageReadUnavailable,
+} from "./storage_read";
 
 /**
  * How a run meters its statement: where a statement on a connection name is
@@ -80,6 +88,13 @@ export interface PreparedRun {
     * result, and on every path that does not get there.
     */
    usage?: PendingStatementUsage;
+   /**
+    * What the statement cost the storage destination it ran on
+    * (storage_read.ts), when it ran on one and `duckdb.storageReadStats` is
+    * on; `storageReadUnavailable` says why a run on one has none.
+    */
+   storageRead?: StorageRead;
+   storageReadUnavailable?: StorageReadUnavailable;
 }
 
 /**
@@ -158,9 +173,10 @@ async function prepareAndRunUntraced(
    // generation its served copy was compiled against, which a cutover or a
    // removal after this point does not change, so neither may its record.
    const usage = run.usage;
+   // A served copy's statement runs on a storage destination.
+   const destination = boundSource(runnable, prepared.connectionName);
    const source = usage
-      ? (boundSource(runnable, prepared.connectionName) ??
-        safeSource(usage.source, prepared.connectionName))
+      ? (destination ?? safeSource(usage.source, prepared.connectionName))
       : undefined;
    const execute = () =>
       runnable.run({
@@ -169,28 +185,52 @@ async function prepareAndRunUntraced(
          abortSignal: run.abortSignal,
          queryMetadata,
       });
-   if (usage && source) {
-      const metered = await meterStatement(
-         {
-            environment: usage.environment,
-            connection: source.connection,
-            surface: "serve",
-            package: usage.package,
-            catalog: source.catalog,
-         },
-         execute,
-         (r) => r.data.rowCount,
-      );
+   const ticket =
+      destination && storageReadStatsEnabled()
+         ? await beginStorageRead(
+              `${destination.connection}\u0000${destination.catalog ?? ""}`,
+           )
+         : undefined;
+   let session: object | undefined;
+   try {
+      let result: Result;
+      let pending: PendingStatementUsage | undefined;
+      let timing: StatementTiming | undefined;
+      if (usage && source) {
+         const metered = await meterStatement(
+            {
+               environment: usage.environment,
+               connection: source.connection,
+               surface: "serve",
+               package: usage.package,
+               catalog: source.catalog,
+            },
+            execute,
+            (r) => r.data.rowCount,
+         );
+         result = metered.result;
+         pending = metered.usage;
+         timing = metered.timing;
+      } else if (ticket) {
+         const timed = withStatementTiming(execute);
+         result = await timed.result;
+         timing = timed.timing;
+      } else {
+         result = await execute();
+      }
+      const read = ticket && timing ? await readStorageRead(timing) : undefined;
+      session = read?.session;
       return {
-         result: metered.result,
+         result,
          rowLimit,
          rowLimitSource,
          queryMetadata,
-         usage: metered.usage,
+         ...(pending ? { usage: pending } : {}),
+         ...(read ? read.outcome : {}),
       };
+   } finally {
+      ticket?.end(session);
    }
-   const result = await execute();
-   return { result, rowLimit, rowLimitSource, queryMetadata };
 }
 
 /**

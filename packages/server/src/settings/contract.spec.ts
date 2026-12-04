@@ -1718,6 +1718,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
+   "duckdb.storageReadStats": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-duckdb-storage-read-stats",
+         argv: ["--no-duckdb-storage-read-stats"],
+         expect: value(false),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "sometimes" },
+         expect: fails("PUBLISHER_DUCKDB_STORAGE_READ_STATS"),
+      },
+   ],
    "persist.addressIncludesDestination": [
       { name: "unset", expect: value(false) },
       {

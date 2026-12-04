@@ -44,6 +44,22 @@ export interface StatementTiming {
    session?: number;
    /** Statements queued or running on a session when this run asked for it, the most seen. */
    sessionInFlight?: number;
+   /**
+    * Each hold of a session's gate the run took, in grant order: the session
+    * and the wall-clock span it held the gate for (`Date.now()`, so it
+    * compares with DuckDB's log timestamps). Only this run's statement runs on
+    * that session inside the span, so a per-session log read can be cut to it
+    * (storage_read.ts).
+    */
+   holds?: SessionHold[];
+}
+
+/** One hold of a session's statement gate. */
+export interface SessionHold {
+   readonly connection: object;
+   readonly grantedAt: number;
+   /** Unset while the gate is held. */
+   releasedAt?: number;
 }
 
 /** The split a usage record carries; absent when the run took no gate. */
@@ -157,9 +173,11 @@ export function gateRequested(connection: object): GateTicket {
       timing.sessionInFlight = maxOf(timing.sessionInFlight, ahead);
    }
    let done = false;
+   let hold: SessionHold | undefined;
    const leave = () => {
       if (done) return;
       done = true;
+      if (hold) hold.releasedAt = Date.now();
       sessionLoad.set(
          connection,
          Math.max(0, (sessionLoad.get(connection) ?? 1) - 1),
@@ -176,6 +194,8 @@ export function gateRequested(connection: object): GateTicket {
             timing.session = sessionId(connection);
             timing.instance = instanceOf(connection);
          }
+         hold = { connection, grantedAt: Date.now() };
+         (timing.holds ??= []).push(hold);
       },
       abandoned: leave,
       released: leave,

@@ -1,0 +1,304 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   hardCloseOwnedDuckDBConnections,
+   installDuckDBHardClose,
+   ownDuckDBConnection,
+} from "./duckdb_hard_close";
+import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "./duckdb_statement_gate";
+import { withStatementTiming } from "./statement_timing";
+import {
+   beginStorageRead,
+   enableStorageReadLogging,
+   readStorageRead,
+   type StorageRead,
+} from "./storage_read";
+
+// In connection.ts's order: sharing, so a destination's sessions join one
+// instance, then the gate, then the hard close.
+installDuckDBInstanceSharing();
+installDuckDBStatementGate();
+installDuckDBHardClose();
+
+/**
+ * The oracle is a local HTTP server that serves Parquet files by range and
+ * counts what it actually sent: every request, and the body bytes of each
+ * GET. A storage read's numbers must equal what the server saw, for the
+ * session that made the requests and no other.
+ */
+
+const owner = {};
+afterAll(() => hardCloseOwnedDuckDBConnections(owner));
+
+const dir = path.join(tmpdir(), `storage-read-${randomUUID()}`);
+mkdirSync(dir, { recursive: true });
+
+/** What the server sent, per file. */
+const served = new Map<string, { requests: number; bytes: number }>();
+let server: ReturnType<typeof Bun.serve>;
+
+function sentFor(file: string) {
+   return served.get(file) ?? { requests: 0, bytes: 0 };
+}
+
+beforeAll(async () => {
+   server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+         const name = new URL(req.url).pathname.slice(1);
+         const file = Bun.file(path.join(dir, name));
+         const size = file.size;
+         const count = served.get(name) ?? { requests: 0, bytes: 0 };
+         served.set(name, count);
+         count.requests++;
+         const headers = {
+            "accept-ranges": "bytes",
+            "last-modified": new Date(0).toUTCString(),
+            etag: `"${name}"`,
+         };
+         if (req.method === "HEAD") {
+            return new Response(null, {
+               headers: { ...headers, "content-length": String(size) },
+            });
+         }
+         const m = /bytes=(\d+)-(\d*)/.exec(req.headers.get("range") ?? "");
+         const start = m ? Number(m[1]) : 0;
+         const end = m && m[2] ? Number(m[2]) : size - 1;
+         count.bytes += end - start + 1;
+         return new Response(file.slice(start, end + 1), {
+            status: m ? 206 : 200,
+            headers: {
+               ...headers,
+               "content-length": String(end - start + 1),
+               ...(m
+                  ? { "content-range": `bytes ${start}-${end}/${size}` }
+                  : {}),
+            },
+         });
+      },
+   });
+   // Two files, 20 row groups of 100,000 rows each.
+   const writer = ownDuckDB("writer", "writer");
+   for (const name of ["a.parquet", "b.parquet"]) {
+      await writer.runSQL(
+         `COPY (SELECT i, i % 1000 AS g, md5(i::VARCHAR) AS s FROM range(2000000) t(i)) ` +
+            `TO '${path.join(dir, name)}' (ROW_GROUP_SIZE 100000)`,
+      );
+   }
+});
+
+afterAll(() => server?.stop(true));
+
+/**
+ * A DuckDB connection; connections built with one `instance` tag share one
+ * instance, as a destination's sessions do.
+ */
+function ownDuckDB(name: string, instance: string): DuckDBConnection {
+   const connection = new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: ".",
+      tempDirectory: path.join(dir, `tmp-${instance}`),
+   });
+   ownDuckDBConnection(owner, connection);
+   return connection;
+}
+
+const url = (file: string) => `http://127.0.0.1:${server.port}/${file}`;
+
+/** A destination instance with its read log on, and `sessions` sessions of it. */
+async function destination(
+   sessions: number,
+): Promise<{ key: string; sessions: DuckDBConnection[] }> {
+   const tag = randomUUID();
+   const primary = ownDuckDB("lake-0", tag);
+   await primary.runSQL("INSTALL httpfs");
+   await primary.runSQL("LOAD httpfs");
+   await primary.runSQL("SET memory_limit='1GB'");
+   await primary.runSQL("SET threads=2");
+   expect(await enableStorageReadLogging(primary, "lake")).toBe(true);
+   // Built once the primary's instance is open, so each joins it, as a
+   // pool's members join theirs (built together, each opens its own).
+   const all = [primary];
+   for (let i = 1; i < sessions; i++) {
+      const member = ownDuckDB(`lake-${i}`, tag);
+      await member.runSQL("SELECT 1");
+      all.push(member);
+   }
+   const [one, two] = await Promise.all(
+      all.map((s) => s.runSQL("SELECT current_connection_id() AS id")),
+   ).then((r) => r.map((x) => String((x.rows[0] as { id: unknown }).id)));
+   if (two !== undefined) expect(two).not.toBe(one);
+   return { key: `lake\u0000${tag}`, sessions: all };
+}
+
+/** Run `sql` on `session` as a served read is run, and read its storageRead. */
+async function measured(
+   key: string,
+   session: DuckDBConnection,
+   sql: string,
+): Promise<StorageRead> {
+   const ticket = await beginStorageRead(key);
+   let read: Awaited<ReturnType<typeof readStorageRead>>;
+   try {
+      const { timing, result } = withStatementTiming(() => session.runSQL(sql));
+      await result;
+      read = await readStorageRead(timing);
+   } finally {
+      ticket.end(session);
+   }
+   if (!("storageRead" in read.outcome)) {
+      throw new Error(`no storageRead: ${JSON.stringify(read?.outcome)}`);
+   }
+   return read.outcome.storageRead;
+}
+
+/** Counts of `file` over `act`, as the server saw them. */
+async function serverSaw<T>(
+   file: string,
+   act: () => Promise<T>,
+): Promise<{ requests: number; bytes: number; result: T }> {
+   const before = { ...sentFor(file) };
+   const result = await act();
+   const after = sentFor(file);
+   return {
+      requests: after.requests - before.requests,
+      bytes: after.bytes - before.bytes,
+      result,
+   };
+}
+
+describe("a storage read's numbers", () => {
+   it("equal what the server sent, cold and then from the file cache", async () => {
+      const { key, sessions } = await destination(1);
+      const sql = `SELECT count(DISTINCT s) FROM '${url("a.parquet")}'`;
+      const cold = await serverSaw("a.parquet", () =>
+         measured(key, sessions[0], sql),
+      );
+      expect(cold.requests).toBeGreaterThan(1);
+      expect(cold.result).toEqual({
+         httpRequests: cold.requests,
+         bytesFetched: cold.bytes,
+         cacheBytesMissed: cold.bytes,
+         rowGroupsRead: 20,
+         filesRead: 1,
+         instanceSpillBytes: 0,
+         queueWaitMs: expect.any(Number),
+         coldRead: true,
+         notMeasured: [],
+      });
+      // The second read finds every range in the file cache: one HEAD to
+      // check the file has not changed, and no bytes.
+      const warm = await serverSaw("a.parquet", () =>
+         measured(key, sessions[0], sql),
+      );
+      expect(warm.requests).toBe(1);
+      expect(warm.bytes).toBe(0);
+      expect(warm.result).toMatchObject({
+         httpRequests: 1,
+         bytesFetched: 0,
+         cacheBytesMissed: 0,
+         rowGroupsRead: 20,
+         filesRead: 1,
+         coldRead: false,
+      });
+   });
+
+   it("count only the row groups a filter leaves", async () => {
+      const { key, sessions } = await destination(1);
+      const read = await measured(
+         key,
+         sessions[0],
+         `SELECT count(*) FROM '${url("b.parquet")}' WHERE i < 150000`,
+      );
+      expect(read.rowGroupsRead).toBe(2);
+      expect(read.filesRead).toBe(1);
+   });
+
+   it("are each query's own when two sessions of one instance read at once", async () => {
+      const { key, sessions } = await destination(2);
+      const fresh = (file: string) => `${url(file)}?run=${randomUUID()}`;
+      // A query string the cache has not seen, so each read is cold.
+      const aUrl = fresh("a.parquet");
+      const bUrl = fresh("b.parquet");
+      const before = {
+         a: { ...sentFor("a.parquet") },
+         b: { ...sentFor("b.parquet") },
+      };
+      const [a, b] = await Promise.all([
+         measured(key, sessions[0], `SELECT sum(i) FROM '${aUrl}'`),
+         measured(
+            key,
+            sessions[1],
+            `SELECT count(*) FROM '${bUrl}' WHERE i < 150000`,
+         ),
+      ]);
+      const sentA = sentFor("a.parquet");
+      const sentB = sentFor("b.parquet");
+      expect(a.httpRequests).toBe(sentA.requests - before.a.requests);
+      expect(a.bytesFetched).toBe(sentA.bytes - before.a.bytes);
+      expect(a.rowGroupsRead).toBe(20);
+      expect(b.httpRequests).toBe(sentB.requests - before.b.requests);
+      expect(b.bytesFetched).toBe(sentB.bytes - before.b.bytes);
+      expect(b.rowGroupsRead).toBe(2);
+   });
+
+   it("count the instance's spill while the query ran", async () => {
+      const { key, sessions } = await destination(1);
+      await sessions[0].runSQL("SET memory_limit='128MB'");
+      const read = await measured(
+         key,
+         sessions[0],
+         `SELECT count(DISTINCT s) FROM '${url("a.parquet")}?spill=${randomUUID()}'`,
+      );
+      expect(read.instanceSpillBytes).toBeGreaterThan(0);
+   });
+
+   it("empty the log once no read is in flight", async () => {
+      const { key, sessions } = await destination(1);
+      await measured(
+         key,
+         sessions[0],
+         `SELECT count(*) FROM '${url("b.parquet")}'`,
+      );
+      // The truncation runs after the read, behind the session's gate.
+      const rows = await sessions[0].runSQL(
+         "SELECT count(*) AS n FROM duckdb_logs",
+      );
+      expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
+   });
+
+   it("say not_logged for a session whose instance does not log", async () => {
+      const plain = ownDuckDB("plain", randomUUID());
+      const { timing, result } = withStatementTiming(() =>
+         plain.runSQL("SELECT 1"),
+      );
+      await result;
+      expect((await readStorageRead(timing)).outcome).toEqual({
+         storageReadUnavailable: "not_logged",
+      });
+   });
+
+   it("are whole for a read that begins while the log is being emptied", async () => {
+      const { key, sessions } = await destination(2);
+      // A read ends and starts emptying the log on its session; the next
+      // read, on the other session, waits for it rather than lose rows to it.
+      const first = await beginStorageRead(key);
+      first.end(sessions[0]);
+      const file = `${url("b.parquet")}?run=${randomUUID()}`;
+      const seen = await serverSaw("b.parquet", () =>
+         measured(key, sessions[1], `SELECT sum(i) FROM '${file}'`),
+      );
+      expect(seen.result.httpRequests).toBe(seen.requests);
+      expect(seen.result.bytesFetched).toBe(seen.bytes);
+      expect(seen.result.rowGroupsRead).toBe(20);
+   });
+});

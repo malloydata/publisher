@@ -167,6 +167,10 @@ import {
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
 import {
+   enableStorageReadLogging,
+   storageReadStatsEnabled,
+} from "./storage_read";
+import {
    forgetDestinationSessions,
    noteDestinationSessions,
    sessionsPerDestination as destinationSessionsPerDestination,
@@ -2379,6 +2383,15 @@ export function buildEnvironmentMalloyConfig(
       await lockDownDuckDBSession(connection, {
          ...(metadata?.apiConnection.type === "motherduck"
             ? { motherDuck: name }
+            : {}),
+         // A destination's read log is turned on before the lock, which
+         // refuses it after: every session of the instance logs to it.
+         ...(origin === "storage-destination" && storageReadStatsEnabled()
+            ? {
+                 beforeLock: async () => {
+                    await enableStorageReadLogging(connection, name);
+                 },
+              }
             : {}),
          allow: localRoot ? [localRoot, ...relative.directories] : [],
          // Its own database file, which checkpoints write.

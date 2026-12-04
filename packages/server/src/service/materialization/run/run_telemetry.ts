@@ -21,6 +21,7 @@
  * a run records, re-exported: the rest of `run/` imports no metric itself.
  */
 
+import type { StoredTableFacts } from "./stored_table_facts";
 import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
@@ -358,6 +359,8 @@ export function reportSourceBuilt(
       | "refresh"
       | "storageDestinationName"
    >,
+   /** A stored table's files, bytes and row groups after the build. */
+   storedTable?: StoredTableFacts,
 ): void {
    const run = currentRun.getStore();
    if (run) {
@@ -394,6 +397,7 @@ export function reportSourceBuilt(
          ? { destinationName: entry.storageDestinationName }
          : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
+      ...(storedTable ? { storedTable } : {}),
    });
 }
 
