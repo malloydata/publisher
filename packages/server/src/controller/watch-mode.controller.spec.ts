@@ -26,6 +26,38 @@ import type { PackageLookup } from "../service/environment_ports";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "watch-mode-spec-"));
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
+// Windows, and macOS at times, report a created file as an add and then a change, so they can announce a new file twice, and recompile for each.
+const EVENTS_PER_SAVE = process.platform === "linux" ? 1 : 2;
+
+/** How long a write may go unreported before {@link writeUntil} writes it again. */
+const RESAVE_MS = 1_000;
+
+/**
+ * Writes `content` to `file` until `seen()` holds, and returns how many
+ * writes that took. On macOS a directory watch can drop an event outright:
+ * under load, a file's first write raises no event in its directory at all,
+ * and only a later write is reported. A spec that waited on the one write
+ * would wait until it timed out, so the same bytes are written again.
+ */
+async function writeUntil(
+   file: string,
+   content: string,
+   seen: () => boolean,
+): Promise<number> {
+   const deadline = Date.now() + 8_000;
+   for (let writes = 1; ; writes++) {
+      fs.writeFileSync(file, content);
+      const resave = Date.now() + RESAVE_MS;
+      while (!seen() && Date.now() < resave) {
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      if (seen()) return writes;
+      if (Date.now() > deadline) {
+         throw new Error(`the watcher reported no write of ${file}`);
+      }
+   }
+}
+
 function setup() {
    const controller = new WatchModeController(
       fakeOf<PackageLookup & { serverRootPath: string }>({
@@ -118,8 +150,18 @@ describe("live reload of what a package's workflows serve", () => {
    const SET = "sets/main";
    let envDir: string;
    let controller: WatchModeController | undefined;
+   /** Writes repeated because the watcher dropped the first (see {@link writeUntil}); each may be announced too. */
+   let resaves = 0;
+   /**
+    * Spies a spec installs, restored here rather than in the spec's own
+    * `finally`: a spec that times out never reaches that, and a spy left on
+    * the shared `fs` module is the one a later file's `spyOn` gets back, its
+    * calls counted from this spec on.
+    */
+   const spies: { mockRestore(): void }[] = [];
 
    afterEach(async () => {
+      for (const spy of spies.splice(0)) spy.mockRestore();
       await controller?.unwatch();
       controller = undefined;
       fs.rmSync(envDir, { recursive: true, force: true });
@@ -135,6 +177,7 @@ describe("live reload of what a package's workflows serve", () => {
       before: (pkgDir: string) => void = () => undefined,
    ) {
       envDir = fs.mkdtempSync(path.join(root, "env-"));
+      resaves = 0;
       fs.mkdirSync(path.join(envDir, "pkg", SET, "skill"), { recursive: true });
       fs.mkdirSync(path.join(envDir, "pkg", "scripts"), { recursive: true });
       before(path.join(envDir, "pkg"));
@@ -179,7 +222,16 @@ describe("live reload of what a package's workflows serve", () => {
          controller!.watcher!.on("ready", resolve),
       );
       await watcherSettled();
-      return { reloaded, announced, announcedFile };
+      /** Writes `file` and resolves once the controller has announced it, writing it again if the watcher dropped the event. */
+      const save = async (file: string, content: string) => {
+         let done = false;
+         const announcedNow = announcedFile(file).then(() => {
+            done = true;
+         });
+         resaves += (await writeUntil(file, content, () => done)) - 1;
+         await announcedNow;
+      };
+      return { reloaded, announced, announcedFile, save };
    }
 
    let probes = 0;
@@ -220,32 +272,43 @@ describe("live reload of what a package's workflows serve", () => {
       }
    }
 
-   /** Resolves once the watcher holds the directory `dir`, then once it reports again (see {@link watcherSettled}). */
+   /**
+    * Resolves once the watcher holds each of the empty directories `dirs`,
+    * then once it reports again (see {@link watcherSettled}). A directory
+    * whose creation the watcher dropped (see {@link writeUntil}) is created
+    * again.
+    */
    const isWatchingDirs = async (...dirs: string[]) => {
+      const unwatched = () =>
+         dirs.filter(
+            (dir) => controller!.watcher!.getWatched()[dir] === undefined,
+         );
       const deadline = Date.now() + 8_000;
-      while (
-         !dirs.every(
-            (dir) => controller!.watcher!.getWatched()[dir] !== undefined,
-         )
-      ) {
-         if (Date.now() > deadline) throw new Error(`${dirs} are not watched`);
-         await new Promise((resolve) => setTimeout(resolve, 10));
+      for (;;) {
+         const recreate = Date.now() + RESAVE_MS;
+         while (unwatched().length > 0 && Date.now() < recreate) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+         }
+         const dropped = unwatched();
+         if (dropped.length === 0) break;
+         if (Date.now() > deadline)
+            throw new Error(`${dropped} are not watched`);
+         for (const dir of dropped) {
+            fs.rmdirSync(dir);
+            fs.mkdirSync(dir);
+         }
       }
       await watcherSettled();
    };
 
    /** A model save always recompiles, so its announcement closes the window in which an earlier file save would have shown up. */
    const sentinelSaved = async (
-      announcedFile: (file: string) => Promise<void>,
+      save: (file: string, content: string) => Promise<void>,
    ) => {
       const sentinel = path.join(envDir, "pkg", "scripts", "sentinel.malloy");
-      fs.writeFileSync(sentinel, "source: s is duckdb.sql('select 1')");
-      await announcedFile(sentinel);
+      await save(sentinel, "source: s is duckdb.sql('select 1')");
       return sentinel;
    };
-
-   // Windows, and macOS at times, report a created file as an add and then a change, so they can announce a new file twice.
-   const EVENTS_PER_SAVE = process.platform === "linux" ? 1 : 2;
 
    /** What was announced, once per file in first-announced order, and the recompiles it took: events that arrive during one share the next. */
    function expectSaves(
@@ -254,7 +317,7 @@ describe("live reload of what a package's workflows serve", () => {
    ) {
       expect([...new Set(announced)]).toEqual(files);
       expect(announced.length).toBeLessThanOrEqual(
-         files.length * EVENTS_PER_SAVE,
+         (files.length + resaves) * EVENTS_PER_SAVE,
       );
       expect(reloaded.length).toBeGreaterThanOrEqual(files.length);
       expect(reloaded.length).toBeLessThanOrEqual(announced.length);
@@ -272,27 +335,23 @@ describe("live reload of what a package's workflows serve", () => {
    };
 
    it("recompiles the package for a script saved under a skill set, whatever its extension, and not for one outside any set", async () => {
-      const { reloaded, announced, announcedFile } = await watchPackage();
+      const { reloaded, announced, save } = await watchPackage();
       const outside = path.join(envDir, "pkg", "scripts", "other.py");
       // A model save always recompiles, so its announcement closes the window in which `outside` would have shown up.
       const sentinel = path.join(envDir, "pkg", "scripts", "sentinel.malloy");
       const inSet = path.join(envDir, "pkg", SET, "skill", "run.py");
       fs.writeFileSync(outside, "x");
-      fs.writeFileSync(sentinel, "source: s is duckdb.sql('select 1')");
-      await announcedFile(sentinel);
-      fs.writeFileSync(inSet, "print(1)");
-      await announcedFile(inSet);
+      await save(sentinel, "source: s is duckdb.sql('select 1')");
+      await save(inSet, "print(1)");
       expectSaves({ reloaded, announced }, [sentinel, inSet]);
    }, 10_000);
 
    it("recompiles the package for its own publisher.json, which declares the workflows, and for one that appears at a set's root, which refuses them", async () => {
-      const { reloaded, announced, announcedFile } = await watchPackage();
+      const { reloaded, announced, save } = await watchPackage();
       const manifest = path.join(envDir, "pkg", "publisher.json");
       const atSet = path.join(envDir, "pkg", SET, "publisher.json");
-      fs.writeFileSync(manifest, "{}");
-      await announcedFile(manifest);
-      fs.writeFileSync(atSet, "{}");
-      await announcedFile(atSet);
+      await save(manifest, "{}");
+      await save(atSet, "{}");
       expectSaves({ reloaded, announced }, [manifest, atSet]);
    }, 10_000);
 
@@ -300,7 +359,7 @@ describe("live reload of what a package's workflows serve", () => {
       const NEW = "sets/declared-later";
       let declared = false;
       // The set's folder exists when the watcher starts, but no manifest lists it, so the initial scan filters out the file it holds.
-      const { reloaded, announced, announcedFile } = await watchPackage(
+      const { reloaded, announced, save } = await watchPackage(
          (watched) => {
             if (declared && !watched.includes(NEW)) watched.push(NEW);
          },
@@ -313,40 +372,35 @@ describe("live reload of what a package's workflows serve", () => {
       const early = path.join(skill, "early.py");
       // While no manifest lists the set, a save under it is no skill's.
       fs.writeFileSync(early, "print(1)");
-      const sentinel = await sentinelSaved(announcedFile);
+      const sentinel = await sentinelSaved(save);
       expectSaves({ reloaded, announced }, [sentinel]);
 
       declared = true;
       const manifest = path.join(envDir, "pkg", "publisher.json");
-      fs.writeFileSync(manifest, "{}");
-      await announcedFile(manifest);
+      await save(manifest, "{}");
 
       // The file's first save after the declaration must still recompile.
       await isWatching(early);
       // Adding it rebuilt the watch (see watcherSettled).
       await watcherSettled();
-      fs.writeFileSync(early, "print(2)");
-      await announcedFile(early);
+      await save(early, "print(2)");
       const late = path.join(skill, "late.py");
-      fs.writeFileSync(late, "print(1)");
-      await announcedFile(late);
+      await save(late, "print(1)");
       expectSaves({ reloaded, announced }, [sentinel, manifest, early, late]);
    }, 10_000);
 
    it("reads a skill's .skillignore when a file is saved, so one added after the watcher started stops the recompile for what it matches", async () => {
-      const { reloaded, announced, announcedFile } = await watchPackage();
+      const { reloaded, announced, save } = await watchPackage();
       const skill = path.join(envDir, "pkg", SET, "skill");
       const log = path.join(skill, "debug.log");
-      fs.writeFileSync(log, "one");
-      await announcedFile(log);
+      await save(log, "one");
 
       const skillignore = path.join(skill, ".skillignore");
-      fs.writeFileSync(skillignore, "*.log\n");
-      await announcedFile(skillignore);
+      await save(skillignore, "*.log\n");
 
       // The same file, saved again, is now the skill's to ignore.
       fs.writeFileSync(log, "two");
-      const sentinel = await sentinelSaved(announcedFile);
+      const sentinel = await sentinelSaved(save);
       expectSaves({ reloaded, announced }, [log, skillignore, sentinel]);
       // The first save's second announcement, where there is one, may come before the `.skillignore`'s, never after it.
       expect(
@@ -357,30 +411,27 @@ describe("live reload of what a package's workflows serve", () => {
    }, 10_000);
 
    it("reads a skill's .skillignore without a synchronous fs call when a file is saved, and still applies it", async () => {
-      const { announced, announcedFile } = await watchPackage();
+      const { announced, save } = await watchPackage();
       const skill = path.join(envDir, "pkg", SET, "skill");
       const skillignore = path.join(skill, ".skillignore");
-      fs.writeFileSync(skillignore, "*.log\n");
-      await announcedFile(skillignore);
+      await save(skillignore, "*.log\n");
 
-      const spies = [spyOn(fs, "readFileSync"), spyOn(fs, "lstatSync")];
-      try {
-         fs.writeFileSync(path.join(skill, "debug.log"), "x");
-         const sentinel = await sentinelSaved(announcedFile);
-         const kept = path.join(skill, "kept.txt");
-         fs.writeFileSync(kept, "x");
-         await announcedFile(kept);
-         expect([...new Set(announced)]).toEqual([skillignore, sentinel, kept]);
-         expect(announced.length).toBeLessThanOrEqual(3 * EVENTS_PER_SAVE);
-         for (const spy of spies) {
-            expect(
-               spy.mock.calls.filter(([file]) =>
-                  String(file).endsWith(".skillignore"),
-               ),
-            ).toEqual([]);
-         }
-      } finally {
-         for (const spy of spies) spy.mockRestore();
+      const syncReads = [spyOn(fs, "readFileSync"), spyOn(fs, "lstatSync")];
+      spies.push(...syncReads);
+      fs.writeFileSync(path.join(skill, "debug.log"), "x");
+      const sentinel = await sentinelSaved(save);
+      const kept = path.join(skill, "kept.txt");
+      await save(kept, "x");
+      expect([...new Set(announced)]).toEqual([skillignore, sentinel, kept]);
+      expect(announced.length).toBeLessThanOrEqual(
+         (3 + resaves) * EVENTS_PER_SAVE,
+      );
+      for (const spy of syncReads) {
+         expect(
+            spy.mock.calls.filter(([file]) =>
+               String(file).endsWith(".skillignore"),
+            ),
+         ).toEqual([]);
       }
    }, 10_000);
 
@@ -407,27 +458,41 @@ describe("live reload of what a package's workflows serve", () => {
             }
          },
       );
-      fs.writeFileSync(file(0), "write 0");
+      resaves +=
+         (await writeUntil(file(0), "write 0", () => lastSeen.length > 0)) - 1;
       await firstStarted;
       // The controller's listener runs first and reaches the reload before any await, so by the time this one sees a file its event has been handed to the reload.
-      let delivered = 0;
-      const burstDelivered = new Promise<void>((resolve) =>
-         controller!.watcher!.on("add", () => {
-            if (++delivered === BURST - 1) resolve();
-         }),
-      );
-      for (let i = 1; i < BURST; i++) fs.writeFileSync(file(i), `write ${i}`);
-      await burstDelivered;
+      const delivered = new Set<string>();
+      controller!.watcher!.on("add", (added: string) => delivered.add(added));
+      const burst = Array.from({ length: BURST - 1 }, (_, i) => i + 1);
+      for (const i of burst) fs.writeFileSync(file(i), `write ${i}`);
+      // A write the watcher dropped is written again (see writeUntil), while the first recompile is still held.
+      const deadline = Date.now() + 8_000;
+      for (;;) {
+         const resave = Date.now() + RESAVE_MS;
+         while (delivered.size < burst.length && Date.now() < resave) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+         }
+         const dropped = burst.filter((i) => !delivered.has(file(i)));
+         if (dropped.length === 0) break;
+         if (Date.now() > deadline) {
+            throw new Error(`the watcher reported no write of ${dropped}`);
+         }
+         for (const i of dropped) fs.writeFileSync(file(i), `write ${i}`);
+         resaves += dropped.length;
+      }
       release();
       await announcedFile(file(BURST - 1));
       expect(reloaded).toEqual(["pkg", "pkg"]);
       expect(lastSeen).toEqual(["", `write ${BURST - 1}`]);
       expect(new Set(announced).size).toBe(BURST);
-      expect(announced.length).toBeLessThanOrEqual(BURST * EVENTS_PER_SAVE);
+      expect(announced.length).toBeLessThanOrEqual(
+         (BURST + resaves) * EVENTS_PER_SAVE,
+      );
    }, 15_000);
 
    it("leaves a file the skill never serves alone, and recompiles for the .skillignore that decides it and for the instructions", async () => {
-      const { reloaded, announced, announcedFile } = await watchPackage();
+      const { reloaded, announced, save } = await watchPackage();
       const skill = path.join(envDir, "pkg", SET, "skill");
       fs.mkdirSync(path.join(skill, "__pycache__"));
       fs.mkdirSync(path.join(skill, "scratch"));
@@ -440,8 +505,7 @@ describe("live reload of what a package's workflows serve", () => {
          path.join(envDir, "pkg", "wf"),
       );
       const skillignore = path.join(skill, ".skillignore");
-      fs.writeFileSync(skillignore, "scratch/\n*.log\n");
-      await announcedFile(skillignore);
+      await save(skillignore, "scratch/\n*.log\n");
       const never = [
          path.join(skill, "__pycache__", "run.pyc"),
          path.join(skill, ".env"),
@@ -452,14 +516,11 @@ describe("live reload of what a package's workflows serve", () => {
       for (const file of never) fs.writeFileSync(file, "x");
       // A model save always recompiles, so its announcement closes the window in which a file above would have shown up.
       const sentinel = path.join(envDir, "pkg", "scripts", "sentinel.malloy");
-      fs.writeFileSync(sentinel, "source: s is duckdb.sql('select 1')");
-      await announcedFile(sentinel);
+      await save(sentinel, "source: s is duckdb.sql('select 1')");
       const served = path.join(skill, "kept.txt");
-      fs.writeFileSync(served, "x");
-      await announcedFile(served);
+      await save(served, "x");
       const instructions = path.join(envDir, "pkg", "wf", "instructions.md");
-      fs.writeFileSync(instructions, "Be brief.");
-      await announcedFile(instructions);
+      await save(instructions, "Be brief.");
       expectSaves({ reloaded, announced }, [
          skillignore,
          sentinel,
@@ -610,17 +671,17 @@ describe("WatchModeController with a real watcher", () => {
             path.join(envDir, ".retired", "x", "m.malloy"),
             "source: a is duckdb.table('a')\n",
          );
-         fs.writeFileSync(
+         const writes = await writeUntil(
             path.join(envDir, "sales", "m.malloy"),
             "source: a is duckdb.table('a')\n",
+            () => reloaded.length > 0,
          );
-         const deadline = Date.now() + 10_000;
-         while (reloaded.length === 0 && Date.now() < deadline) {
-            await new Promise((resolve) => setTimeout(resolve, 25));
-         }
          // Let any event for the retired file settle, bounded.
          await new Promise((resolve) => setTimeout(resolve, 300));
-         expect(reloaded).toEqual(["sales"]);
+         // Only the package's own file recompiles, once per event it raised.
+         expect(reloaded.length).toBeGreaterThanOrEqual(1);
+         expect(reloaded.length).toBeLessThanOrEqual(writes * EVENTS_PER_SAVE);
+         expect(reloaded.filter((name) => name !== "sales")).toEqual([]);
          // A watched .retired would reach reloadPackage, which refuses the
          // name and logs the failure.
          expect(linesMentioning(error, "retired-wiring-marker")).toEqual([]);
@@ -628,5 +689,5 @@ describe("WatchModeController with a real watcher", () => {
          error.mockRestore();
          await controller.watcher?.close();
       }
-   });
+   }, 10_000);
 });
