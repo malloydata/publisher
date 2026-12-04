@@ -448,7 +448,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different `source` (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different `source` (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -536,13 +536,14 @@ paths:
         A load that changes no row and adds or widens no column, keyed or
         keyless, writes nothing and takes no snapshot, so a load repeated after
         it committed, with no other load of the same table committed in
-        between, finds nothing to do. It reports
-        the same `rowCount` and `cursorMax` as the first call, with every row
-        counted in `rowsUnchanged` and none inserted, replaced or deleted, and
-        answers `200` (below). A retry is safe because it finds nothing to
-        change. When some row does change, a keyed load rewrites only the rows
-        it changes, and a keyless replace rewrites the whole table, so there
-        `rowsUnchanged` counts the rows matched, not rows left in place.
+        between, finds nothing to do. It reports the same `rowCount` and
+        `cursorMax` as the first call, with every row counted in
+        `rowsUnchanged` (or, for a row a `cursor` dropped as stale, in
+        `rowsStale`) and none inserted, replaced or deleted, and answers `200`
+        (below). A retry is safe because it finds nothing to change. When some
+        row does change, a keyed load rewrites only the rows it changes, and a
+        keyless replace rewrites the whole table, so there `rowsUnchanged`
+        counts the rows matched, not rows left in place.
         With a `cursor`, a row of the objects whose key is stored with a
         greater cursor value is dropped first (`rowsStale`), against the stored
         row alone. Of the remaining rows of one key, the later one wins: the
@@ -698,7 +699,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -831,36 +832,36 @@ paths:
       summary: Compact a table's files
       description: |
         Merges the files a table's many small loads leave behind. It flushes the
-        rows the table holds inlined in the catalog database to files, rewrites the
-        data files whose deleted rows pass DuckLake's threshold (95% of a file's rows
-        by default), then merges adjacent small files into a bounded number of new
-        files a call: a table with more to merge answers non-zero again until it
-        answers zeros. It
-        changes no row. It takes no body and no query parameter (`400` otherwise),
-        and no `Idempotency-Key`, as a repeat is safe: the second compaction of a
+        rows the table holds inlined in the catalog database to files, rewrites
+        the data files whose deleted rows pass DuckLake's threshold (95% of a
+        file's rows by default), then merges adjacent small files into a
+        bounded number of new files a call: a table with more to merge answers
+        non-zero again until it answers zeros. It changes no row. It takes no
+        body and no query parameter (`400` otherwise), and no
+        `Idempotency-Key`, as a repeat is safe: the second compaction of a
         table that needs no more answers zeros and commits nothing.
 
         The flush, when the table holds inlined rows, commits a snapshot of its
         own that carries no author or message, as a load's flush does. The
-        rewrite and the merge each commit one when they change anything (at most
-        three snapshots a call), with the author `publisher-admin` and the
-        message `compact <schema>.<table>` and no record, so `GET …/loads` never
-        lists them. The
-        files it replaced stay readable at an earlier snapshot until a snapshot
-        delete reclaims them. `fileCount` and `deleteFileCount` on the table's
-        summary say when a table needs it.
+        rewrite and the merge each commit one when they change anything (at
+        most three snapshots a call), with the author `publisher-admin` and the
+        message `compact <schema>.<table>` and no record, so `GET …/loads`
+        never lists them. The files it replaced stay readable at an earlier
+        snapshot until a snapshot delete reclaims them. `fileCount` and
+        `deleteFileCount` on the table's summary say when a table needs it.
 
-        It is let in as a load of the table is: it waits for a load slot (up to 60
-        seconds), then takes the table's lock, which it never waits on, so it never
-        races a load or another compaction of the table (`503 LOAD_BUSY`, with a
-        `LoadBusyDetail`). `main` is allowed, but a schema a storage destination
-        builds is refused (`409 SCHEMA_IS_DESTINATION`).
+        It is let in as a load of the table is: it waits for a load slot (up to
+        60 seconds), then takes the table's lock, which it never waits on, so
+        it never races a load or another compaction of the table (`503
+        LOAD_BUSY`, with a `LoadBusyDetail`). `main` is allowed unless a
+        storage destination builds into it, and any schema one builds into is
+        refused (`409 SCHEMA_IS_DESTINATION`).
 
         If a commit's reply is lost and DuckLake then deletes the files it wrote
         (DuckLake issue 1985), the compaction answers `424 LOAD_FILES_LOST`: the
         table is broken until it is restored. A compaction has no load, so the
-        answer carries no `detail`; its message names the snapshot that lost its
-        files, and the snapshot before it is the last known good.
+        answer carries no `detail`; its message names the snapshot that lost
+        its files, and the snapshot before it is the last known good.
       responses:
         "200":
           description: The table is compacted; a table with nothing to compact answers zeros
@@ -1373,10 +1374,11 @@ components:
       type: object
       required: [mode, objects]
       description: |
-        A merge needs `key`; a replace is keyless when `key` is omitted. Every
-        other field is optional, and a field left out behaves as its default
-        here, so a request that omits it is the same request it was before the
-        field existed (an `Idempotency-Key` retry replays).
+        `mode` and `objects` are required. A merge also needs `key`; a replace
+        is keyless when `key` is omitted. Every other field is optional and
+        behaves as its documented default when left out. A field left out is
+        no part of the request an `Idempotency-Key` identifies, so a retry
+        that omits it replays.
       properties:
         commitMessage:
           type: string
