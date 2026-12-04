@@ -2479,6 +2479,34 @@ source: orders is pg.table('public.orders') -> {
       }
    });
 
+   it("extract-reader-stored: P1's declaration finding, decided from the text", () => {
+      const row = flat(
+         docs
+            .split("\n")
+            .find((l) => l.startsWith("| `extract-reader-stored`")),
+      );
+      expect(row).toMatch(/^\| `extract-reader-stored` \| declaration \|/);
+      expect(row).not.toContain("(phase 4)");
+      for (const phrase of [
+         "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`",
+         "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
+         "a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
+         "decided from the text, before any catalog read",
+      ]) {
+         expect(row).toContain(phrase);
+      }
+      const owed = docs.slice(
+         docs.indexOf("### What the implementations still owe"),
+      );
+      const phase4 = flat(owed.slice(owed.indexOf("- **phase 4")));
+      expect(phase4.slice(0, phase4.indexOf("- **runs"))).not.toContain(
+         "extract-reader-stored",
+      );
+      expect(flat(owed)).toContain(
+         "`extract-reader-stored` as worded above, for stored tables that are not extracts (emitted at `bed4690b7`)",
+      );
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
