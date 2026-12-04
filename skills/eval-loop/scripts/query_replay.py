@@ -404,6 +404,20 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     # warehouse's cache: a stored table has no such cache, and the refinement
     # can stop a rollup answering (it is a filter the rollup's grain lacks).
     calls = [call(0, False)]
+    for form_, text in (q.get("as_of_forms") or [])[1:]:
+        # The cutoff did not run in its first form (a refined view that
+        # outputs a private field): try the next, as the cold path does, and
+        # keep it only when it runs.
+        if not calls[0]["error"]:
+            break
+        was = (q["as_of_form"], q["sent"])
+        q["as_of_form"], q["sent"] = form_, text
+        retry = call(0, False)
+        if retry["error"]:
+            q["as_of_form"], q["sent"] = was
+            break
+        q["as_of_reason"] = f"{was[0]} did not run: {calls[0]['error'][:160]}"
+        calls = [retry]
     bust = cold and not calls[0]["error"] and served_by(calls[0].get("path")).get("kind") in ("live", None)
     cold_note = None
     if bust:
@@ -430,7 +444,8 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     calls += [call(i, bust) for i in range(2, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_not_applied"):
+    for k in ("surfaces", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
+              "as_of_not_applied"):
         if q.get(k):
             row[k] = q[k]
     row["count"] = q.get("count") or 1
@@ -535,8 +550,11 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
     A longer pipeline cannot be refined that way (the filter would land on its
     last stage), so it is sent as `run: <source> extend { where: ... } -> ...`,
     which is a new source: no stored table answers it, and Publisher may refuse
-    it where the source inherits a `where:`. A query it cannot apply to at all
-    is marked `as_of_not_applied`, and the summary counts those."""
+    it where the source inherits a `where:`. A refined view that outputs a
+    private field fails ("is private"), as the cold buster does, so a
+    one-stage query also carries the extended form, which time_one falls
+    back to when the refined one does not run. A query it cannot apply to at
+    all is marked `as_of_not_applied`, and the summary counts those."""
     if not ts:
         return
     lit = as_of_literal(ts)
@@ -553,13 +571,12 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
             q["as_of_not_applied"] = True
             continue
         q["as_of"] = ts
-        if "->" not in q["query"][m.end():]:
-            q["sent"] = f"{q['query'].rstrip()} + {{ where: {field} <= {lit} }}"
-            q["as_of_form"] = "refine"
-        else:
-            q["sent"] = SOURCE_RUN.sub(lambda m_: f"{m_.group(1)}{m_.group(2)} extend {{ where: {field} <= {lit} }}"
-                                                  f"{m_.group(3)}", q["query"], count=1)
-            q["as_of_form"] = "extend"
+        extended = SOURCE_RUN.sub(lambda m_: f"{m_.group(1)}{m_.group(2)} extend {{ where: {field} <= {lit} }}"
+                                             f"{m_.group(3)}", q["query"], count=1)
+        # The forms in the order tried, as COLD_FORMS: refine, else the source.
+        q["as_of_forms"] = ([("refine", f"{q['query'].rstrip()} + {{ where: {field} <= {lit} }}")]
+                            if "->" not in q["query"][m.end():] else []) + [("extend", extended)]
+        q["as_of_form"], q["sent"] = q["as_of_forms"][0]
 
 
 def cold_source(text: str, nonce: str) -> str:

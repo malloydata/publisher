@@ -856,6 +856,41 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
                          "run: events extend { where: `ts` <= @2026-12-03 } -> by_day -> { aggregate: days is count() }")
         self.assertEqual(qs[1]["as_of_form"], "extend")
 
+    def test_a_view_that_fails_refined_is_cut_off_on_its_source_instead(self):
+        # Refining a view that outputs a private field fails ("is private"),
+        # as it does for the cold buster: the cutoff goes on the source.
+        sent = []
+
+        def timed(base, env, pkg, model, text, **kw):
+            sent.append(text)
+            if "+ { where: `timestamp`" in text:
+                return {"rows": [], "error": "HTTP 400: 'duration_ms_num' is private (field-not-accessible)",
+                        "executionTimeMs": None, "servedFrom": None, "queryCostBytes": None,
+                        "roundTripMs": None, "path": None}
+            return {"rows": [{"n": 1}], "error": None, "executionTimeMs": 100, "servedFrom": None,
+                    "queryCostBytes": 10, "roundTripMs": 120, "path": {"servedBy": {"kind": "live"}}}
+        qs = [{"qid": "q", "query": "run: llm_usage -> most_expensive_calls", "modelPath": "m"}]
+        qr.apply_as_of(qs, "2026-12-04T07:00:00Z", ["llm_usage=timestamp"])
+        a = unittest.mock.Mock(publisher="http://h", environment="e", package="p", timeout=5, repeats=3,
+                               cold=False)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=timed):
+            row = qr.time_one(qs[0], a, None)
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["as_of_form"], "extend")
+        self.assertIn("is private", row["as_of_reason"])
+        self.assertTrue(all(t.startswith("run: llm_usage extend { where: `timestamp` <= @2026-12-04 07:00:00 }")
+                            for t in sent[1:]), sent)
+        self.assertEqual(qr.summarize([row], None)["as_of_extended"], ["q"])
+        # A refined query that fails for another reason, and fails extended
+        # too, keeps its refined form and its own error.
+        with unittest.mock.patch.object(qr, "timed_query", return_value={
+                "rows": [], "error": "HTTP 503", "executionTimeMs": None, "servedFrom": None,
+                "queryCostBytes": None, "roundTripMs": None, "path": None}):
+            qs = [{"qid": "r", "query": "run: llm_usage -> v", "modelPath": "m"}]
+            qr.apply_as_of(qs, "2026-12-04", ["llm_usage=timestamp"])
+            row = qr.time_one(qs[0], a, None)
+        self.assertEqual((row["as_of_form"], row["error"]), ("refine", "HTTP 503"))
+
     def test_floats_a_hair_apart_are_the_same_answer(self):
         a = [{"k": "x", "s": 9212760.000000001}, {"k": "y", "s": 1.0}]
         b = [{"k": "y", "s": 1.0}, {"k": "x", "s": 9212760.0}]

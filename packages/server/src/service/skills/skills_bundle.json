@@ -447,8 +447,8 @@
                "size": 9710
             },
             "scripts/query_replay.py": {
-               "digest": "sha256:1dff4039cebedee70fd9635c54cd717a4d7e1e257a0fbacbac3a1b7666ccccd3",
-               "size": 65822
+               "digest": "sha256:dd0efcd4e6a99d492c13e3452eb8b5c791a2ba727eb5d8132e4c7bb59a65e4ae",
+               "size": 66789
             },
             "scripts/record.py": {
                "digest": "sha256:9dabf0b639809248d30366151074c45e73836706e17d4b596ec329ed16e606cb",
