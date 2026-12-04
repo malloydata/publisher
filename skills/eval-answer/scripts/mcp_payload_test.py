@@ -249,11 +249,23 @@ class EntityHits(unittest.TestCase):
                          [{"search_text": "flight count", "relevance": 0.81}])
 
     def test_a_source_hit_has_no_attribution_and_says_null(self):
-        # The server discards a source card's target attribution before an
-        # entity object exists, so there is none to report. `null` is that
-        # claim; `[]` would claim the server attributed it to no target.
+        # A card with no `matched_targets` (no source target found it, or an
+        # older server) has none to report. `null` is that claim; `[]` would
+        # claim the server attributed it to no target.
         h = {x["entity_id"]: x for x in entity_hits(self.PAYLOAD)}
         self.assertIsNone(h["source:flights:flights"]["matched_targets"])
+
+    def test_a_source_hit_takes_the_cards_own_source_target_attribution(self):
+        # A current server names, on the card, the `source` targets whose
+        # search found it.
+        found = {"sources": [{
+            "source_info": {"resource_id": {"source": "flights"}},
+            "matched_targets": [{"search_text": "flight legs"}],
+            "entities": []}]}
+        h = entity_hits(found)[0]
+        self.assertEqual(h["entity_id"], "source:flights:flights")
+        self.assertEqual(h["matched_targets"],
+                         [{"search_text": "flight legs", "relevance": None}])
 
     def test_a_lexical_response_reports_no_attribution_not_an_empty_one(self):
         # The lexical path withholds matched_targets by design: a lunr score is

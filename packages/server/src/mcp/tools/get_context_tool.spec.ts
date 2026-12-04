@@ -1853,7 +1853,14 @@ describe("get_context discovery under a lock (secure givens)", () => {
    const model = {
       getSourceInfos: () => [
          { name: "open_src", annotations: [], schema: { fields: [] } },
-         { name: "chart", annotations: [], schema: { fields: [] } },
+         {
+            name: "chart",
+            annotations: [],
+            // The package's only measure, behind ROLES.
+            schema: {
+               fields: [{ kind: "measure", name: "visits", annotations: [] }],
+            },
+         },
          { name: "billing", annotations: [], schema: { fields: [] } },
          { name: "plain", annotations: [], schema: { fields: [] } },
       ],
@@ -1937,6 +1944,36 @@ describe("get_context discovery under a lock (secure givens)", () => {
       });
       expect(result.isError).toBeFalsy();
       expect(names(parse(result))).toEqual(["open_src", "plain"]);
+   });
+
+   it("says the givens are the reason when the caller's locks hid every source the listing would have shown", async () => {
+      // The only measure is on chart, which refuses "nurse".
+      const payload = parse(
+         await handlerFor()({
+            search_targets: [{ target_type: "measure" }],
+            scopes: [{ environment: "specs", package: "clinic" }],
+            givens: { ROLES: ["nurse"] },
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      expect(payload.warnings).toContain(
+         "No source in this package admits the givens sent: each one's #(authorize) lock refuses them, or reads a #(secure) given that was not sent. Nothing is wrong with the package; send the givens this caller holds.",
+      );
+   });
+
+   it("does not blame the givens for an empty listing that no lock caused", async () => {
+      // No source has a dimension; chart is locked, but it has none either.
+      const payload = parse(
+         await handlerFor()({
+            search_targets: [{ target_type: "dimension" }],
+            scopes: [{ environment: "specs", package: "clinic" }],
+            givens: { ROLES: ["nurse"] },
+         }),
+      );
+      expect(payload.sources).toEqual([]);
+      const warnings = payload.warnings.join(" ");
+      expect(warnings).toContain("curation gap");
+      expect(warnings).not.toContain("admits the givens");
    });
 
    it("omits a source whose lock reads a secure given the trusted tier did not supply", async () => {

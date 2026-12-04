@@ -93,7 +93,7 @@ export function targetsOf(request: ResolvedRequest): Target[] {
  */
 export function inScope(
    request: ResolvedRequest,
-   pkgIndex: Pick<PackageIndex, "droppedSources" | "topology">,
+   pkgIndex: Pick<PackageIndex, "droppedSources">,
 ) {
    /**
     * Sources this request may not see, by sourceContextKey: the deny-all

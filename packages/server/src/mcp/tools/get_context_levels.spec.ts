@@ -513,6 +513,27 @@ describe("get_context with no package named", () => {
       );
    });
 
+   it("refuses several scopes when none of the packages they name is serving, as it refuses one", async () => {
+      const store = storeOf({
+         prod: {
+            packages: [{ name: "sales" }],
+            failed: { broken: "Compile failed" },
+            loading: ["warming"],
+         },
+      });
+      const out = await call(store, {
+         search_targets: [{ target_type: "measure", search_text: "revenue" }],
+         scopes: [
+            { environment: "prod", package: "broken" },
+            { environment: "prod", package: "warming" },
+         ],
+      });
+      expect(out.isError).toBe(true);
+      expect(out.payload.error).toBe(
+         'Invalid scopes: no package these scopes name is serving: prod/broken failed to load; prod/warming is still loading. list_packages and get_status say why. Fix: name one package list_packages lists as loaded, e.g. [{"environment": "<environment>", "package": "<package>"}].',
+      );
+   });
+
    it("refuses several scopes on a listing, or several entries for one package", async () => {
       const listing = await call(TWO_ENVS, {
          scopes: [

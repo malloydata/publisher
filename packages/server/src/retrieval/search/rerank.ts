@@ -33,8 +33,14 @@
  * target's top few hits ({@link unjudged}) on box 4's sources, marked the
  * same way, with a warning ({@link DEGRADED_WARNING}): the request never
  * fails here. (Box 6's field limits apply to this answer too.)
- * The ordering call gets one attempt, and is waited for until the stage
- * deadline; a reply that has not come by then leaves box 4's order.
+ * The ordering call gets one attempt of {@link RerankBounds.attemptMs}
+ * once sent; a reply that has not come by then leaves box 4's order. Every
+ * call of the stage, pick or ordering, shares the request's
+ * `retrieval.llm.concurrency` slots.
+ *
+ * `Reranked.ranking` is `search` whenever a ranking call that was due never
+ * answered: every pick call, or the ordering call. The order of the sources
+ * is then search's.
  *
  * With no model configured, or the package's `retrieval.fcj.judge: false`,
  * the box serves box 4's sources the same way, without the warning.
@@ -43,7 +49,7 @@
 import { DEFAULT_RETRY, type RetryPolicy } from "../../service/http_retry";
 import type { ChatModel } from "../llm/types";
 import { parseAndValidate } from "../llm/json";
-import { concurrencyGate, runPooled } from "../llm/llm_calls";
+import { concurrencyGate } from "../llm/llm_calls";
 import type { FcjIndex } from "../index/index_build";
 import type { Target } from "./find";
 import { PERIOD_TARGET, type Grouped, type SourceGroup } from "./group";
@@ -115,6 +121,7 @@ function degradedAnswer(
       })),
       mode: "degraded",
       order: "box4",
+      ranking: "search",
       calls,
       warnings: [DEGRADED_WARNING],
    };
@@ -152,6 +159,12 @@ export interface Reranked {
    /** `judged`: the calls chose; `unjudged`: no model; `degraded`: every pick call failed. */
    mode: "judged" | "unjudged" | "degraded";
    order: OrderOutcome;
+   /**
+    * The response's `ranking`: `search` when a ranking call that was due
+    * never answered (every pick call, or the ordering call), so the order of
+    * the sources is search's; otherwise `relevance`.
+    */
+   ranking: "relevance" | "search";
    calls: PickCall[];
    warnings: string[];
 }
@@ -336,9 +349,12 @@ export async function rerank(args: {
    const { index, grouped, targets, chat, bounds } = args;
    const groups = grouped.sources;
    if (!chat || groups.length === 0) {
+      // A client that could not be built answers degraded whenever a call
+      // was due: a pick call, or the ordering call (two or more sources).
       if (
          args.unavailable &&
-         groups.some((g) => pickJobs(g, targets).length > 0)
+         (groups.length > 1 ||
+            groups.some((g) => pickJobs(g, targets).length > 0))
       ) {
          return degradedAnswer(grouped, targets, []);
       }
@@ -346,6 +362,7 @@ export async function rerank(args: {
          sources: unjudged(grouped, targets),
          mode: "unjudged",
          order: groups.length > 1 ? "box4" : "one_source",
+         ranking: "relevance",
          calls: [],
          warnings: [],
       };
@@ -383,8 +400,9 @@ export async function rerank(args: {
    // Every chat request of this box, pick or ordering, goes through one
    // gate, so `retrieval.llm.concurrency` bounds them all.
    const gate = concurrencyGate(args.concurrency);
-   // The ordering call: queued just before the first round's picks, and
-   // waited for until the stage deadline. One request: no retry
+   // The ordering call: queued just before the first round's picks, with
+   // one pick attempt's time once it is sent, so at `concurrency: 1` the
+   // picks behind it still get the rest of the stage. One request: no retry
    // and no JSON repair re-ask, since a reply it cannot use only leaves box
    // 4's order.
    const startOrdering = (): Promise<number[] | undefined> =>
@@ -403,7 +421,10 @@ export async function rerank(args: {
                       ),
                       maxTokens: orderMaxTokens(groups.length),
                       retry: ONE_TRY,
-                      signal: stageSignal,
+                      signal: AbortSignal.any([
+                         stageSignal,
+                         AbortSignal.timeout(bounds.attemptMs),
+                      ]),
                    }),
            )
               .then((r) => parseAndValidate(r.text, validateOrder))
@@ -476,8 +497,8 @@ export async function rerank(args: {
          // slot rather than waiting behind the first round's picks; then
          // every attempt is queued at once, and the gate decides how many run.
          ordering ??= startOrdering();
-         const results = await runPooled(tried, tried.length, (j) =>
-            gate(() => attempt(j)),
+         const results = await Promise.all(
+            tried.map((j) => gate(() => attempt(j))),
          );
          tried.forEach((j, i) => {
             attempts.set(j, (attempts.get(j) ?? 0) + 1);
@@ -485,8 +506,8 @@ export async function rerank(args: {
          });
          pending = allowed(tried.filter((j) => !outcomes.get(j)?.picks));
       }
-      // A late ordering reply is waited for until the stage deadline, which
-      // cancels it: then the order is box 4's.
+      // A late ordering reply is waited for until its own attempt bound or
+      // the stage deadline, whichever comes first: then the order is box 4's.
       reply = await (ordering ?? startOrdering());
    } finally {
       clearTimeout(timer);
@@ -540,10 +561,14 @@ export async function rerank(args: {
       groups.map((g) => g.source),
       reply,
    );
+   // Two or more sources and no usable ordering reply (failed, late, or
+   // never sent for the call limit): the order is search's.
+   const unordered = outcome === "box4";
    return {
       sources: order.map((s) => ranked.get(s)!),
       mode: "judged",
       order: outcome,
+      ranking: unordered ? "search" : "relevance",
       calls,
       warnings: [
          ...leftOutWarnings(index, calls),
@@ -553,9 +578,7 @@ export async function rerank(args: {
          ),
          // A source target's results are the sources in the ordering
          // call's order: without one, they are search's, unranked.
-         ...(orderSent &&
-         outcome === "box4" &&
-         targets.some((t) => t.type === "source")
+         ...(unordered && targets.some((t) => t.type === "source")
             ? [DEGRADED_WARNING]
             : []),
       ],

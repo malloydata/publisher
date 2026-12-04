@@ -245,16 +245,17 @@ function runListing(
    const warningsFor = makeWarningsFor(ctx);
    // A drill-down (sourceName set) lists every entity the named source
    // offers, not just the source row the caller already has.
-   const matching = Array.from(byId.values()).filter(
+   const cardKey = (e: Entity) => sourceContextKey(e.modelPath, e.source ?? "");
+   const scoped = Array.from(byId.values()).filter(
       (e) =>
          // A scoped source's own row always survives: it becomes the
          // card rather than competing for an entity slot.
          ((sourceName && e.kind === "source" && e.source === sourceName) ||
             request.kinds.has(e.kind)) &&
-         matchesScope(e, request) &&
-         // A source the caller cannot enter spends no slot and is not counted.
-         !droppedSources.has(sourceContextKey(e.modelPath, e.source ?? "")),
+         matchesScope(e, request),
    );
+   // A source the caller cannot enter spends no slot and is not counted.
+   const matching = scoped.filter((e) => !droppedSources.has(cardKey(e)));
    // Which rows a page keeps (keepOrder): every source's own fields, then
    // its record members, then its joined fields, so a wide record or join
    // cannot spend the limit before another source's own fields. The rows a
@@ -323,11 +324,11 @@ function runListing(
          ...(ctx.packageInfo ? { package_info: ctx.packageInfo } : {}),
          ...skillsFor(ctx),
          ...warningsFor(
-            // Every source hidden by this caller's locks is an access
-            // answer, not a curation gap.
-            [...(pkgIndex.lockedSources ?? [])].some((key) =>
-               sourceContext.has(key),
-            )
+            // When the caller's locks hid every source this listing would
+            // have shown, the answer is about access, not a curation gap.
+            // (A deny-all source has no entities here, so it is not counted.)
+            scoped.length > 0 &&
+               scoped.every((e) => pkgIndex.lockedSources?.has(cardKey(e)))
                ? "No source in this package admits the givens sent: each one's #(authorize) lock refuses them, or reads a #(secure) given that was not sent. Nothing is wrong with the package; send the givens this caller holds."
                : "This package loaded but exposes no sources. That is a curation gap, not an empty database: check what the package's index.malloy exports (its export { ... }), and call get_status for load errors and stale packages.",
          ),
@@ -425,11 +426,15 @@ async function runContextQuery(
    // dropped set is wider. See service/discovery_lock.ts.
    if (resolved.givens) {
       const locked = await lockedSourceKeys(pkgIndex.pkg, resolved.givens);
-      if (locked.size > 0) {
+      // A deny-all source is already dropped, and is not the lock's doing.
+      const byLock = new Set(
+         [...locked].filter((key) => !pkgIndex.droppedSources.has(key)),
+      );
+      if (byLock.size > 0) {
          pkgIndex = {
             ...pkgIndex,
-            droppedSources: new Set([...pkgIndex.droppedSources, ...locked]),
-            lockedSources: locked,
+            droppedSources: new Set([...pkgIndex.droppedSources, ...byLock]),
+            lockedSources: byLock,
          };
       }
    }

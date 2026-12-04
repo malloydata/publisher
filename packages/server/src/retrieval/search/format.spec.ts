@@ -385,6 +385,57 @@ describe("format (box 6)", () => {
       }
    });
 
+   it("reads a joined field of a gated source through the card's source and join path, under the card's gate", async () => {
+      const airports = f.index.catalog.sources.get("airports@travel.malloy")!;
+      const values = f.index.values;
+      airports.gated = true;
+      f.index.values = new ValueIndex(
+         values.values.filter((v) => !v.dimension.includes("airports@")),
+      );
+      const NAME = "dimension:airports@travel.malloy:airport_name";
+      const asked: unknown[] = [];
+      try {
+         const out = await format({
+            index: f.index,
+            request,
+            pkgIndex: f.pkgIndex,
+            targets: [t(0, "dimensional_value", "denver")],
+            grouped: { sources: [], unresolved: [] },
+            ranked: [
+               {
+                  source: "flights@travel.malloy",
+                  picks: [
+                     {
+                        target: 0,
+                        keys: [
+                           joinedKey("flights@travel.malloy", ["origin"], NAME),
+                        ],
+                     },
+                  ],
+               },
+            ],
+            environmentStore: {} as never,
+            valueFetcher: async (req) => {
+               asked.push([req.source, req.modelPath, req.dimension]);
+               return { values: ["Denver International"], truncated: false };
+            },
+         });
+         // The query execute_query would run on this card: flights, then
+         // the join, not the airports source and its gate.
+         expect(asked).toEqual([
+            ["flights", "travel.malloy", ["origin", "airport_name"]],
+         ]);
+         const field = (out.sources as Card[])[0].entities![0];
+         expect(field.values).toEqual([
+            { value: "Denver International", search_text: "denver" },
+         ]);
+         expect(out.warnings).toEqual([]);
+      } finally {
+         airports.gated = false;
+         f.index.values = values;
+      }
+   });
+
    it("says which gated sources a value search with no pinned dimension skipped", () => {
       const cities = f.index.catalog.sources.get("cities@travel.malloy")!;
       cities.gated = true;

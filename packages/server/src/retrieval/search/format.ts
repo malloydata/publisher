@@ -375,9 +375,12 @@ export async function format(args: FormatArgs): Promise<Formatted> {
             if (field.joined) {
                const row = joinedRow(field, source, mp, request);
                // The stored values it matched on its own source, cut to the
-               // ones the call named, as on that source's card; read and
-               // warned about as on that card too (not indexed, or behind
-               // its source's gate), named as this card shows it.
+               // ones the call named, as on that source's card; warned about
+               // as on that card too (not indexed), named as this card shows
+               // it. A gated home's values are read the way execute_query
+               // would read them here: through this card's source and join
+               // path, under this card's gate, not the home's (a gate does
+               // not follow an author join).
                const home = index.catalog.sources.get(node.sourceKey);
                const matched =
                   hit?.values && keptValues(hit.values, pick.values?.[key]);
@@ -390,6 +393,11 @@ export async function format(args: FormatArgs): Promise<Formatted> {
                        matched,
                        warnings,
                        `${source.name}.${field.name}`,
+                       {
+                          source,
+                          modelPath: mp,
+                          path: field.joinPath!.split("."),
+                       },
                     )
                   : matchedValuesFor(node, target, matched);
                if (values.length > 0) row.values = values;
@@ -592,6 +600,11 @@ async function valuesFor(
    warnings: string[],
    /** The field as the card names it, in a warning. */
    label = `${node.source}.${node.name}`,
+   /**
+    * A joined field: the card's source, its model path, and the join path
+    * from it to `owner`. A query-time lookup reads through these.
+    */
+   via?: { source: CatalogSource; modelPath: string; path: string[] },
 ): Promise<Array<{ value: string; searchText: string }>> {
    if (!target || node.kind !== "dimension") return [];
    if (target.type !== "dimension" && target.type !== "dimensional_value")
@@ -615,15 +628,18 @@ async function valuesFor(
    const { request } = args;
    // Past the request's deadline nobody reads the answer: do not take a query slot.
    if (args.signal?.aborted) return [];
+   const ownPath = fieldPathOf(node.entities[0] ?? node);
+   // The source the query enters, whose gate it runs under.
+   const entered = via?.source ?? owner;
    try {
       const got = await args.valueFetcher({
          environmentStore: args.environmentStore,
          environmentName: request.environmentName,
          packageName: request.packageName,
-         modelPath: cardModelPath(owner, request),
-         source: node.source,
+         modelPath: via?.modelPath ?? cardModelPath(owner, request),
+         source: entered.name,
          // One name stays a string, as it always was; a path is a list.
-         dimension: dimensionOf(fieldPathOf(node.entities[0] ?? node)),
+         dimension: dimensionOf(via ? [...via.path, ...ownPath] : ownPath),
          limit: GATED_LOOKUP_LIMIT,
          ...(request.givens ? { givens: request.givens } : {}),
          ...(request.filterParams
@@ -638,7 +654,7 @@ async function valuesFor(
       }));
    } catch (error) {
       warnings.push(
-         `The values of ${label} were not searched: ${(error instanceof Error ? error.message.slice(0, 200) : String(error)).replace(/\.+$/, "")}. The source has an access gate; send the givens it needs, or read its values with execute_query.`,
+         `The values of ${label} were not searched: ${(error instanceof Error ? error.message.slice(0, 200) : String(error)).replace(/\.+$/, "")}. ${entered.gated ? "The source has an access gate; send the givens it needs, or read its values with execute_query." : "Read its values with execute_query."}`,
       );
       return [];
    }

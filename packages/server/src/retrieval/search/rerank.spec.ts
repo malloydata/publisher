@@ -249,6 +249,7 @@ describe("rerank (box 5)", () => {
       ).toBe(true);
       expect(out.mode).toBe("judged");
       expect(out.order).toBe("ordered");
+      expect(out.ranking).toBe("relevance");
       expect(out.sources.map((s) => s.source)).toEqual(
          g.sources.map((s) => s.source).reverse(),
       );
@@ -432,6 +433,7 @@ describe("rerank (box 5)", () => {
       });
       expect(out.mode).toBe("degraded");
       expect(out.order).toBe("box4");
+      expect(out.ranking).toBe("search");
       expect(out.warnings).toEqual([DEGRADED_WARNING]);
       expect(DEGRADED_WARNING).toStartWith(
          "The final ranking step was unavailable, so these results are the top few search matches without it.",
@@ -492,6 +494,28 @@ describe("rerank (box 5)", () => {
       );
    });
 
+   it("bounds a slow ordering call by one attempt, so at concurrency 1 the picks behind it are still sent", async () => {
+      const g = grouped();
+      expect(g.sources.length).toBeGreaterThan(1);
+      const { chat, calls } = fakeChat(pickFirst, never);
+      const out = await rerank({
+         index: f.index,
+         grouped: g,
+         targets: TARGETS,
+         chat,
+         concurrency: 1,
+         bounds: { attemptMs: 100, deadlineMs: 400 },
+      });
+      expect(calls[0].kind).toBe("order");
+      expect(out.calls.length).toBe(g.sources.length);
+      expect(out.calls.every((c) => c.outcome === "answered")).toBe(true);
+      expect(out.mode).toBe("judged");
+      // The picks were checked; only the order is search's.
+      expect(out.order).toBe("box4");
+      expect(out.ranking).toBe("search");
+      expect(out.warnings).toEqual([]);
+   });
+
    it("keeps box 4's order when the ordering reply is unusable", async () => {
       const g = grouped();
       for (const bad of [{ sources: [] }, { sources: [99] }, "nonsense"]) {
@@ -505,6 +529,7 @@ describe("rerank (box 5)", () => {
             bounds: FAST,
          });
          expect(out.order).toBe("box4");
+         expect(out.ranking).toBe("search");
       }
    });
 
@@ -537,7 +562,12 @@ describe("rerank (box 5)", () => {
          concurrency: 1,
          bounds: FAST,
       });
-      expect(out).toMatchObject({ mode: "unjudged", calls: [], warnings: [] });
+      expect(out).toMatchObject({
+         mode: "unjudged",
+         ranking: "relevance",
+         calls: [],
+         warnings: [],
+      });
       expect(out.sources.map((s) => s.source)).toEqual(
          g.sources.map((s) => s.source),
       );
@@ -555,12 +585,56 @@ describe("rerank (box 5)", () => {
       });
       expect(out).toMatchObject({
          mode: "degraded",
+         ranking: "search",
          calls: [],
          warnings: [DEGRADED_WARNING],
       });
       for (const s of out.sources) {
          expect(s.unchecked).toEqual(s.picks.map((p) => p.target));
       }
+   });
+
+   it("answers the degraded way when the client could not be built and only the ordering call was due", async () => {
+      const only = [t(0, "source", "flights between airports")];
+      const g = grouped(only);
+      expect(g.sources.length).toBeGreaterThan(1);
+      expect(g.sources.every((s) => pickJobs(s, only).length === 0)).toBe(true);
+      const out = await rerank({
+         index: f.index,
+         grouped: g,
+         targets: only,
+         chat: null,
+         unavailable: true,
+         concurrency: 1,
+         bounds: FAST,
+      });
+      expect(out).toMatchObject({
+         mode: "degraded",
+         ranking: "search",
+         warnings: [DEGRADED_WARNING],
+      });
+   });
+
+   it("keeps the quiet answer when the client could not be built and no call was due", async () => {
+      const g = grouped(
+         [t(0, "source", "flights between airports")],
+         (n) => n.source === "flights",
+      );
+      expect(g.sources).toHaveLength(1);
+      const out = await rerank({
+         index: f.index,
+         grouped: g,
+         targets: [t(0, "source", "flights between airports")],
+         chat: null,
+         unavailable: true,
+         concurrency: 1,
+         bounds: FAST,
+      });
+      expect(out).toMatchObject({
+         mode: "unjudged",
+         ranking: "relevance",
+         warnings: [],
+      });
    });
 });
 
@@ -636,9 +710,30 @@ describe("rerank: a source target", () => {
       });
       expect(calls.map((c) => c.kind)).toEqual(["order"]);
       expect(out.order).toBe("ordered");
+      expect(out.ranking).toBe("relevance");
       expect(out.sources.map((s) => s.source)).toEqual(
          g.sources.map((s) => s.source).reverse(),
       );
+   });
+
+   it("answers ranking search, warned, for source targets alone when the ordering call fails", async () => {
+      const g = grouped([SOURCE]);
+      expect(g.sources.length).toBeGreaterThan(1);
+      const { chat } = fakeChat(pickFirst, () => {
+         throw new Error("model down");
+      });
+      const out = await rerank({
+         index: f.index,
+         grouped: g,
+         targets: [SOURCE],
+         chat,
+         concurrency: 4,
+         bounds: FAST,
+      });
+      expect(out.mode).toBe("judged");
+      expect(out.order).toBe("box4");
+      expect(out.ranking).toBe("search");
+      expect(out.warnings).toEqual([DEGRADED_WARNING]);
    });
 });
 

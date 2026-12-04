@@ -125,7 +125,7 @@ What a marker cannot say goes in the case's `user_prompt`, which both calls quot
 | ------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------- |
 | `[replay: fail pick <source>]` | that source's pick call fails (each attempt) | a source kept, served its top hits unjudged and marked, named in a warning |
 | `[replay: order invalid]`      | the ordering reply names no kept source      | the ordering reply's check: box 4's order                                  |
-| `[replay: order late]`         | the ordering call never answers              | the wait until box 5's stage deadline: box 4's order                       |
+| `[replay: order late]`         | the ordering call never answers              | the wait, one pick attempt's time: box 4's order                           |
 
 `zzjudgefail` fails every pick call and the ordering call, so the request is served from search's
 top hits with a warning. A snapshot records each box 5 call with `call: "pick"` or `"order"`.

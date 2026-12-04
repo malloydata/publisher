@@ -176,7 +176,7 @@ warning.
 | `retrieval.llm.projectId` | `PUBLISHER_RETRIEVAL_LLM_PROJECT_ID` | `--retrieval-llm-project-id <value>` |  | _unset_ | Google Cloud project of a vertex chat model. |
 | `retrieval.llm.location` | `PUBLISHER_RETRIEVAL_LLM_LOCATION` | `--retrieval-llm-location <value>` |  | _unset_ | Google Cloud region of a vertex chat model. |
 | `retrieval.llm.timeoutMs` | `PUBLISHER_RETRIEVAL_LLM_TIMEOUT_MS` | `--retrieval-llm-timeout-ms <n>` |  | `30000` with a provider | Milliseconds one chat call may take. A get_context judge attempt gets a fifth of it, at least 6 s and at most this. |
-| `retrieval.llm.concurrency` | `PUBLISHER_RETRIEVAL_LLM_CONCURRENCY` | `--retrieval-llm-concurrency <n>` |  | `4` with a provider | Chat calls in flight at once. |
+| `retrieval.llm.concurrency` | `PUBLISHER_RETRIEVAL_LLM_CONCURRENCY` | `--retrieval-llm-concurrency <n>` |  | `4` with a provider | Chat calls in flight at once, counted per `get_context` call and per index build: two running together each get this many. |
 | `retrieval.llm.maxCallsPerSync` | `PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_SYNC` | `--retrieval-llm-max-calls-per-sync <n>` |  | `300` with a provider | Most chat calls one index build may make; the spend ceiling. |
 | `retrieval.llm.maxCallsPerRequest` | `PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_REQUEST` | `--retrieval-llm-max-calls-per-request <n>` |  | `20` with a provider | Most chat requests one get_context request may send; a judge call past it is not sent, and that source is served its top search matches, unchecked. |
 | `retrieval.embedding.provider` | `PUBLISHER_RETRIEVAL_EMBEDDING_PROVIDER` | `--retrieval-embedding-provider <value>` |  | _unset_ (OpenAI-compatible) | Which provider serves embeddings. Unset: an OpenAI-compatible endpoint, set by `retrieval.embedding.baseUrl` and the rest. It decides which other `retrieval.embedding` fields apply: every provider but `openai` needs `model`, `openai-compatible` needs `baseUrl`, and `vertex` needs `projectId` and `location`. A `google` or `vertex` provider never reads `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL`, `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` or `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS`, which were only ever the OpenAI-compatible provider's. |
@@ -609,7 +609,9 @@ each target it was asked about is served that source's own top two search hits, 
 `matched_targets` entry that says the final ranking step did not check it, and a warning names the
 source. If every pick call fails, the response is each target's top few
 search hits, with a warning that starts "The final ranking step was unavailable, so these results are
-the top few search matches without it." A late or unusable ordering reply keeps the order of step 4.
+the top few search matches without it." The ordering call gets one pick attempt's time once sent; a
+late or unusable ordering reply keeps the order of step 4. Either way the response's `ranking` is
+`"search"`.
 `fcj.judge: false` answers without the judge. A listing runs no LLM step.
 
 **Trace.** A request that carries the header `X-Publisher-Retrieval-Trace: summary` gets a

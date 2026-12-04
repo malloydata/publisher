@@ -426,7 +426,7 @@ async function runBoxes(
       // Embedding closeness ranked only if the targets were embedded and the
       // index has vectors to compare them with.
       retrieval: embedded && index.vectors.size > 0 ? "semantic" : "lexical",
-      ...(reranked.mode === "degraded" ? { ranking: "search" as const } : {}),
+      ...(reranked.ranking === "search" ? { ranking: "search" as const } : {}),
       clusters: answer.clusters,
       ...(answer.coverage ? { coverage: answer.coverage } : {}),
       unresolved_targets: answer.unresolved_targets,

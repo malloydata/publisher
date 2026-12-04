@@ -357,7 +357,6 @@ describe("groupBySource, a field through a join that passes a dropped source", (
          droppedSources: new Set(
             dropped.map((s) => sourceContextKey("travel.malloy", s)),
          ),
-         topology: p.pkgIndex.topology,
       });
       const g = groupBySource({
          index: p.index,
@@ -383,11 +382,16 @@ describe("groupBySource, a field through a join that passes a dropped source", (
       ]);
    });
 
-   it("still offers it when the source the path lands on is dropped", () => {
-      expect(offeredOnLegs(["airports"])).toEqual([
-         "flight.arrival.airport_name",
-         "flight.origin.airport_name",
-      ]);
+   it("never sees it when the source that holds the field is dropped: search does not find that field", () => {
+      // inScope judges a field by its own source, and search (rankTarget)
+      // applies it before grouping, so no hit for airport_name reaches
+      // groupBySource for legs to offer.
+      const allow = inScope(request, {
+         droppedSources: new Set([
+            sourceContextKey("travel.malloy", "airports"),
+         ]),
+      });
+      expect(allow(p.index.catalog.nodes.get(NAME)!)).toBe(false);
    });
 
    it("still offers it when a source past the field is dropped", () => {
@@ -432,7 +436,6 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
                   droppedSources: new Set(
                      dropped.map((s) => sourceContextKey("m.malloy", s)),
                   ),
-                  topology: f.pkgIndex.topology,
                },
             );
             const g = groupBySource({

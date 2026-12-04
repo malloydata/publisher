@@ -10,12 +10,15 @@
  *
  * The shapes are the hosted retrieval API's (`listing`, `environments`,
  * `packages`, `package_info`), without its organizations and workspaces,
- * which a Publisher does not have. One difference: hosted can search several
- * packages at once, but Publisher indexes each package on its own, so a
- * search needs one package, named in `scopes` or entered because it is the
- * only one. A search that names none, with several in reach, is answered as
- * hosted answers it: with the packages it could have meant, a warning that
- * starts "Search requires a package scope.", and nothing searched.
+ * which a Publisher does not have.
+ *
+ * A search needs one package, named in `scopes` or entered because it is the
+ * only one. Publisher builds each package's search index on its own, when it
+ * is first asked for, so a search across packages would answer from
+ * whichever indexes happened to be built, and could not tell "not modelled
+ * here" from "not indexed yet". A search that names none, with several in
+ * reach, answers with the packages it could have meant, a warning that starts
+ * "Search requires a package scope.", and nothing searched.
  *
  * Every listing is alphabetical, ignoring case (compareNamesIgnoringCase).
  */
@@ -448,6 +451,26 @@ export async function resolveLevel(
             ...(environment ? { environment } : {}),
             error: new InvalidArgumentError(
                `Invalid scopes: ${names(unknown.map((s) => `${s.environment}/${s.package}`))} ${unknown.length === 1 ? "is" : "are"} not served here. Fix: send one entry naming a package list_packages lists, e.g. [{"environment": "<environment>", "package": "<package>"}].`,
+            ),
+         };
+      }
+      // One scope naming a package that failed or is still loading is an
+      // error, so several naming only such packages are one too, rather
+      // than an empty list.
+      const why = params.scopes!.map((s) => {
+         const env = catalog.find((e) => e.name === s.environment)!;
+         if (env.error)
+            return `${s.environment}/${s.package}'s environment could not be read`;
+         const p = env.packages.find((x) => x.name === s.package)!;
+         if (isServed(p)) return undefined;
+         return `${s.environment}/${s.package} ${p.loading ? "is still loading" : "failed to load"}`;
+      });
+      if (why.every((w) => w !== undefined)) {
+         return {
+            kind: "error",
+            ...(environment ? { environment } : {}),
+            error: new InvalidArgumentError(
+               `Invalid scopes: no package these scopes name is serving: ${why.join("; ")}. list_packages and get_status say why. Fix: name one package list_packages lists as loaded, e.g. [{"environment": "<environment>", "package": "<package>"}].`,
             ),
          };
       }

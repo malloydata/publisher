@@ -1051,7 +1051,6 @@ describe("inScope with sources the caller may not see", () => {
       // `orders` resolves in shop.malloy and, imported, in reports.malloy.
       const allow = inScope(request, {
          droppedSources: new Set([sourceContextKey("shop.malloy", "orders")]),
-         topology: new Map(),
       });
       const nodes = [...catalog.nodes.values()];
       const hidden = nodes.filter((n) => !allow(n));
@@ -1075,7 +1074,7 @@ describe("inScope under a model_path scope", () => {
             packageName: "fixture",
             modelPath: "reports.malloy",
          } as unknown as Parameters<typeof inScope>[0],
-         { droppedSources: new Set(), topology: new Map() },
+         { droppedSources: new Set() },
       );
       const nodes = [...catalog.nodes.values()];
       const admitted = nodes.filter((n) => allow(n));

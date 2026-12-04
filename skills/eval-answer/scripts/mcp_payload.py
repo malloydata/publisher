@@ -108,19 +108,20 @@ def entity_hits(payload: dict[str, Any]) -> list[dict[str, Any]]:
     older server sorted globally by `relevance` and then bucketed into cards,
     so there `position` interleaves and `relevance` is the rank to read.
 
-    Entities are the only thing that carries this. A source card's own target
-    attribution is discarded by the server before an entity object exists, so
-    a `source:` hit has none and says so with `matched_targets: None`.
+    A `source:` hit takes the card's own `matched_targets`: the `source`
+    targets whose search found it. A card without them (an older server, a
+    listing, or no source target asked) has no attribution to report, so the
+    hit says `matched_targets: None`.
     """
     hits: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     def add(ident: str, source: str, ent: dict[str, Any] | None,
-            in_card: int | None) -> None:
+            in_card: int | None, card: dict[str, Any] | None = None) -> None:
         if ident in seen:
             return
         seen.add(ident)
-        mt = (ent or {}).get("matched_targets")
+        mt = (ent if ent is not None else card or {}).get("matched_targets")
         hits.append({
             "entity_id": ident,
             "source": source,
@@ -144,7 +145,7 @@ def entity_hits(payload: dict[str, Any]) -> list[dict[str, Any]]:
         src = rid.get("source") if isinstance(rid, dict) else None
         if not isinstance(src, str) or not src:
             continue
-        add(f"source:{src}:{src}", src, None, 0)
+        add(f"source:{src}:{src}", src, None, 0, node)
         for i, ent in enumerate(node.get("entities") or [], 1):
             if not isinstance(ent, dict):
                 continue

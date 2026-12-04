@@ -79,7 +79,8 @@ export const retrieval = [
    setting({
       key: "retrieval.llm.concurrency",
       type: integer({ min: 1 }),
-      description: "Chat calls in flight at once.",
+      description:
+         "Chat calls in flight at once, counted per `get_context` call and per index build: two running together each get this many.",
       defaultText: `\`${DEFAULT_LLM_CONCURRENCY}\` with a provider`,
       aliases: { file: ["retrieval.llm.concurrency"] },
    }),
