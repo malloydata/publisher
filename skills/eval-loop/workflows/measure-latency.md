@@ -72,9 +72,10 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    (the version before the candidate) and the candidate at the same time,
    right after a refresh, and compare those. A workload's counts of 1 are a
    demo's: never read the measured saving as "not worth the build".
-   A confirm replay that no stored table answered leaves the candidate
-   undecided: it measured the model as it was. R names the likely causes;
-   fix the one that applies and confirm again.
+   A confirm replay that no stored table answered, or that failed on every
+   call, leaves the candidate `undecided`: it measured the model as it was.
+   R names the likely causes; fix the one that applies and confirm again.
+   The latest confirm replay's outcome is the candidate's status.
    When the candidate is published as a separate test package or version
    on the same host (`<target>_test` on staging, say), compare it with the
    untouched one replayed at the same moment: `R measure --confirm

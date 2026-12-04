@@ -398,7 +398,10 @@ Latency: `open` → `predicted` or `rejected`. A `predicted` candidate is
 decides. Then `pr_opened` → `merged` → `published`, or straight to
 `published` where a person publishes the draft; then `confirmed` (a confirm
 replay on the published version returned the same rows) or
-`answers_changed` (it did not, on the same data: refused). A candidate is
+`answers_changed` (it did not, on the same data: refused), or `undecided`
+(the replay failed, no stored table answered it, or its data moved). Each
+confirm replay records one of these three, and the latest is the
+candidate's status. A candidate is
 not measured before it is published: an editable copy cannot build tables.
 
 An improve loop tries at most 3 candidates. A kept candidate is the base of

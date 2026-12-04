@@ -140,7 +140,7 @@ const tone = (text, t) => h('span', { class: `tone-${t}`, text })
 // A candidate's status, with why its run stopped when the run left it undecided.
 const candidateStatus = (c) => (c.undecided ? `${c.status_label}${c.stop_reason_label ? `: ${c.stop_reason_label}` : ' (its run recorded no reason)'}` : c.status_label)
 const STATUS_TONE = { done: 'quiet', retried: 'quiet', stopped: 'bad', lost: 'bad', running: 'watch', skipped: 'quiet', open: 'watch', kept: 'good', rejected: 'bad',
-  inconclusive: 'watch', predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', confirmed: 'good', answers_changed: 'bad', VALID: 'good', INVALID: 'bad', unverified: 'watch' }
+  inconclusive: 'watch', predicted: 'watch', pr_opened: 'watch', merged: 'good', published: 'good', confirmed: 'good', answers_changed: 'bad', undecided: 'watch', VALID: 'good', INVALID: 'bad', unverified: 'watch' }
 const status = (code, label) => tone(label || code || '', STATUS_TONE[code] || 'quiet')
 const state = (text) => h('div', { class: 'state', style: { '--reserve': '72px' }, text })
 const hide = (body) => { body.closest('.block').hidden = true }
@@ -649,6 +649,7 @@ function candidateWhy(c, st) {
   if (c.status === 'open') return 'Its run is still measuring it.'
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Refused: the replay of the published version returned different rows for a query, on the same data. A faster wrong answer is never kept.'
+  if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest confirm replay settled nothing, so it is neither confirmed nor refused until a replay that a stored table answers.`
   if (c.kind === 'quality') return `Kept by the keep rule${targetsLine(st.targets) ? `: ${targetsLine(st.targets)}, and no other question regressed` : ''}.`
   return ''
 }
@@ -656,13 +657,13 @@ const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: c
 const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Candidate', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2, on the questions its tries answered)' }, { key: 'why', label: 'Why' }, { key: 'pr', label: 'Pull request' }]
 function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
-  return [pageHead('Candidates', 'Every attempt to improve this package, each listed once. A quality candidate is kept only by the keep rule. A latency candidate is proposed with its prediction, then confirmed by a replay once a person publishes it, or refused if that replay changed an answer. Open one for what it changed and the evidence.'),
+  return [pageHead('Candidates', 'Every attempt to improve this package, each listed once. A quality candidate is kept only by the keep rule. A latency candidate is proposed with its prediction, then confirmed by a replay once a person publishes it, refused if that replay changed an answer, or left undecided if the replay settled nothing (the latest replay decides). Open one for what it changed and the evidence.'),
     blocks(tableBlock({
       kicker: CANDIDATES, queries: () => [Q.candidates, Q.story], open: { entity: 'candidate', key: 'candidate_id' },
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
       rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No edit to the package has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
       filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'rejected', label: 'Rejected', test: is('rejected') },
-        { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided }] },
+        { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
       columns: [...CANDIDATE_COLUMNS, { key: 'run', label: 'Run' }],
     }))]
 }
@@ -699,6 +700,7 @@ function candidatePage(s) {
             opt ? part('The option it wrote', h('p', { text: LATENCY_GOAL }), optionFacts(opt), h('p', { class: 'lead2__say' }, link('option', opt.key, 'Open the option'), ' for each query’s predicted time with it.')) : null,
             part('Its life', h('ol', { class: 'timeline timeline--dated' }, rs[1].map((e) => h('li', {}, h('span', { class: 'timeline__at', text: when(e.at) }),
               h('span', { class: 'timeline__label' }, EVENT_WORDS[e.event] || e.event, e.event === 'predicted' && METRIC_WORDS[e.metric] && secsChange(e.before, e.after) ? h('span', { class: 'timeline__detail', text: ` · ${METRIC_WORDS[e.metric] || ''}${secsChange(e.before, e.after)} (${BASIS_WORDS[e.basis] || e.basis})` }) : null,
+                e.event === 'undecided' && e.undecided_words ? h('span', { class: 'timeline__detail', text: `: ${e.undecided_words}` }) : null,
                 e.event === 'rejected' ? h('span', { class: 'timeline__detail', text: ` · ${rejectedWhy(c, st, regressed).replace(/^Rejected[:;] /, '').replace(/\.$/, '')}` }) : null, e.pr_url ? [' · ', ext(e.pr_url, e.pr_url)] : null, e.version ? ` · version ${e.version}` : ''),
               h('span', { class: 'timeline__status' }))), c.undecided ? h('li', {}, h('span', { class: 'timeline__at' }), h('span', { class: 'timeline__label', text: cap(candidateStatus(c)) }), h('span', { class: 'timeline__status' })) : null)))
         },
@@ -723,7 +725,8 @@ function candidatePage(s) {
 }
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
 const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Rejected', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
-  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Refused: the replay of the published version changed an answer' }
+  pr_opened: 'Pull request opened', merged: 'Merged', published: 'Published', confirmed: 'Confirmed by a replay of the published version', answers_changed: 'Refused: the replay of the published version changed an answer',
+  undecided: 'Undecided by a replay of the published version' }
 const BASIS_WORDS = { exact: 'measured', predicted: 'the simulator’s prediction', not_knowable: 'not knowable before it is built' }
 // A judge's reason an older run stored only the start of.
 const CUT_NOTE = '(Only the first 300 characters were stored: this ran before optimize-agents 0.0.37, which stores the whole reason.)'

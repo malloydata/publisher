@@ -90,7 +90,7 @@ import sys
 sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from record import (EVENTS, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
+from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
                     FALLBACK_LABEL, FLIP_LABEL, REASON_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z, workflow_id)
 
@@ -269,7 +269,11 @@ KIND_STATUS_LABELLED = """select k.*, {kind} as kind_label, {status} as status_l
 CANDIDATE_TITLE = "'Candidate ' || string_split(candidate_id, '_c')[-1] || coalesce(': ' || nullif(title, ''), '')"
 
 # An event's place in a candidate's life: the latest one reached is its status.
+# A confirm replay's outcome (OUTCOMES) is not a step further: a later replay
+# replaces an earlier one's verdict, so among outcomes the latest wins, and
+# every outcome ranks above the life before it.
 EVENT_RANK = "case event " + " ".join(f"when '{e}' then {i}" for i, e in enumerate(EVENTS)) + " end"
+IS_OUTCOME = "event in (" + ", ".join(f"'{e}'" for e in OUTCOMES) + ")"
 
 # One row per candidate: where it got to, and its effect. Effect, defined
 # once: measured when a candidate or confirm run is linked (confirm wins: it
@@ -282,7 +286,8 @@ EVENT_RANK = "case event " + " ".join(f"when '{e}' then {i}" for i, e in enumera
 # the run stored a reason. Its status stays `open`.
 CANDIDATE_STATUS = """with ev as (
       select candidate_id,
-        arg_max(event, {rank}) as status,
+        coalesce(arg_max(event, "at") filter (where {is_outcome}), arg_max(event, {rank})) as status,
+        arg_max(nullif(reason, ''), "at") filter (where {is_outcome}) as outcome_reason,
         arg_max(metric, "at") filter (where event = 'predicted') as predicted_metric,
         arg_max("before", "at") filter (where event = 'predicted') as predicted_before,
         arg_max("after", "at") filter (where event = 'predicted') as predicted_after,
@@ -376,7 +381,9 @@ CANDIDATE_STATUS = """with ev as (
            when predicted_after is not null then 'predicted' end as effect_kind
       from j)
     select candidate_id, coalesce(status, 'open') as status,
-      case when undecided then 'stopped before it was decided' else {status_label} end as status_label,
+      case when undecided then 'stopped before it was decided'
+           when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its confirm replay settled nothing')
+           else {status_label} end as status_label,
       undecided, case when undecided then {stop_reason_label} end as stop_reason_label,
       {kind_label} as kind_label, n, full_title as title,
       title is not null as titled,
@@ -1237,9 +1244,11 @@ source: candidate_runs is {db}.sql(\"\"\"{candidate_run}\"\"\") extend {{
 
 source: candidate_events is {db}.sql(\"\"\"{candidate_event}\"\"\") extend {{
   primary_key: `key`
+  // Why a confirm replay left the candidate undecided, in words.
+  dimension: undecided_words is {undecided_words}
   // One candidate's life, oldest first, filtered by candidate_id.
   view: life is {{
-    select: event, `at`, reason, metric, `before`, `after`, basis, pr_number, pr_url, version
+    select: event, `at`, reason, undecided_words, metric, `before`, `after`, basis, pr_number, pr_url, version
     order_by: `at`
   }}
 }}
@@ -1590,7 +1599,8 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None) -> 
             "// Do not edit: write it again." + (f" Target: {target}." if target else "")
             + " Batches read: " + ", ".join(f"{t} {len(batches.get(t, []))}" for t in SCHEMA) + ".",
             "// Tables read: " + hashlib.sha256("\n".join(names).encode()).hexdigest()[:16] + "."]
-    body = MALLOY.format(db=db, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
+    undecided_words = "reason ? " + " ".join(f"pick '{v}' when '{k}'" for k, v in UNDECIDED_LABEL.items()) + " else null"
+    body = MALLOY.format(db=db, undecided_words=undecided_words, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
     return "\n".join(head) + "\n" + body
 
 
@@ -1639,7 +1649,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("set_events", SET_EVENTS, "case_all golden_all review")
     part("set_measured", SET_MEASURED, "check")
     part("candidate_status", CANDIDATE_STATUS, "candidate_event candidate_run answer measurement_totals candidate steps",
-         rank=EVENT_RANK, stop_reason_label=step_reason_sql("stop_reason"),
+         rank=EVENT_RANK, is_outcome=IS_OUTCOME, undecided_label=label("outcome_reason", UNDECIDED_LABEL),
+         stop_reason_label=step_reason_sql("stop_reason"),
          status_label=label("coalesce(status, 'open')", STATUS_LABEL),
          kind_label=label("'improve_' || kind", KIND_LABEL),
          reason_words=words_sql("rejected_because", REASON_LABEL), candidate_title=CANDIDATE_TITLE)

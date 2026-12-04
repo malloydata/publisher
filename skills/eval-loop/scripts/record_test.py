@@ -1455,6 +1455,8 @@ class LatencyTest(Base):
                           status="aborted")
         self.assertNotIn("answers_changed", ev)
         self.assertNotIn("confirmed", ev)
+        (u,) = [r for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"]
+        self.assertEqual(u["reason"], "aborted")
 
     def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
         ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
@@ -1462,6 +1464,9 @@ class LatencyTest(Base):
         self.assertNotIn("confirmed", ev)
         self.assertNotIn("answers_changed", ev)
         self.assertIn("undecided: none of its tables answered a query in its confirm replay", self.err)
+        self.assertIn("undecided", ev)
+        self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
+                         {"none_from_storage"})
         self.assertIn("as_of_extended (w0, w1)", self.err)
         self.assertIn("run R measure --confirm", self.err)
 
@@ -1477,8 +1482,11 @@ class LatencyTest(Base):
 
     def test_rows_that_differ_because_the_data_moved_do_not_refuse_it(self):
         ev = self.confirm({"blocked": False, "rows_changed": [], "broke": [], "data_moved": ["w1"]})
-        self.assertIn("confirmed", ev)
         self.assertNotIn("answers_changed", ev)
+        # Undecided, not confirmed: those queries could not be compared.
+        self.assertNotIn("confirmed", ev)
+        self.assertEqual({r["reason"] for r in self.rows("opt_candidate_event__") if r["event"] == "undecided"},
+                         {"data_moved"})
 
     def test_candidate_status_outside_state_needs_target(self):
         self.assertIn("--target", self.refused("candidate-status", "--candidate", "x_2612011200_c1",
@@ -2175,6 +2183,56 @@ class NamesTest(unittest.TestCase):
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))
+
+
+class CandidateOutcomeTest(unittest.TestCase):
+    """A candidate's status in the history model: among a confirm's outcomes
+    (confirmed, answers_changed, undecided) the latest wins; the lifecycle
+    events rank before them."""
+
+    def status(self, events):
+        import shutil as sh
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        cid = "t_2612040721_c1"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": "t_2612040721",
+                                                "target": "t", "kind": "latency", "title": "x"}])
+            for i, (ev, at, reason) in enumerate(events):
+                record.write(d, "candidate_event", f"{cid}_{i}", [{
+                    "candidate_id": cid, "workflow_run_id": "t_2612040721", "target": "t",
+                    "at": f"2026-12-04T{at}:00+00:00", "event": ev, "reason": reason}])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, "t")["candidate_status"]
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select status, status_label from ({body})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_a_later_confirm_replaces_an_earlier_refusal(self):
+        got = self.status([("open", "07:23", ""), ("predicted", "07:23", ""), ("answers_changed", "07:46", ""),
+                           ("confirmed", "08:37", "")])
+        self.assertEqual(got, "confirmed,confirmed")
+
+    def test_a_later_refusal_replaces_an_earlier_confirm(self):
+        got = self.status([("open", "07:23", ""), ("confirmed", "07:46", ""), ("answers_changed", "08:37", "")])
+        self.assertTrue(got.startswith("answers_changed,"), got)
+
+    def test_a_later_undecided_replay_replaces_an_earlier_outcome(self):
+        got = self.status([("open", "07:23", ""), ("answers_changed", "07:46", ""),
+                           ("undecided", "08:37", "none_from_storage")])
+        self.assertEqual(got, '"undecided","undecided: no stored table answered its confirm replay"'
+                         .replace('"', ''))
+
+    def test_the_lifecycle_ranks_without_an_outcome(self):
+        self.assertTrue(self.status([("open", "07:23", ""), ("predicted", "07:24", ""),
+                                     ("published", "07:30", "")]).startswith("published,"))
+        # A lifecycle event after an outcome does not hide it.
+        self.assertTrue(self.status([("open", "07:23", ""), ("confirmed", "07:40", ""),
+                                     ("merged", "09:00", "")]).startswith("confirmed,"))
 
 
 class HistoryModelTest(unittest.TestCase):

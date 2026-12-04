@@ -148,12 +148,22 @@ KINDS_NO_COLUMN = ("report", "review_set")
 KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve quality",
               "measure_latency": "Measure latency", "improve_latency": "Improve latency",
               "report": "Report", "review_set": "Review the set"}
-# Candidate events, in the order a candidate moves through them. Each happens
-# at most once per candidate, so (candidate, event) is the key.
+# Candidate events, in the order a candidate moves through them, (candidate,
+# event) the key. The last three are a confirm replay's outcome: a candidate
+# may be confirmed more than once, and a later outcome of the same kind
+# replaces the earlier row (the store reads the later write of a key). Among
+# outcomes the latest wins, whatever its kind (history_model.py
+# CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed")
+          "confirmed", "answers_changed", "undecided")
+OUTCOMES = ("confirmed", "answers_changed", "undecided")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
-              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac"}
+              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud"}
+# Why a confirm replay left its candidate undecided (the event's `reason`).
+# No label says "query": a managed database refuses that word in SQL text.
+UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
+                   "none_from_storage": "no stored table answered its confirm replay",
+                   "data_moved": "the data of its sources moved since the baseline, so some answers could not be compared"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
                 # A command that failed and then passed when it was run again
@@ -163,7 +173,8 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
-                "answers_changed": "refused: its confirm replay changed an answer"}
+                "answers_changed": "refused: its confirm replay changed an answer",
+                "undecided": "undecided"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
 # shows after the status: "stopped: the logs could not be read". A code that
 # is not here is stored too and shown with its underscores as spaces, so a
@@ -1891,6 +1902,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         print(f"# candidate {cid} is undecided: every query in its confirm replay errored, so no answer "
               f"was compared. Fix what the first error names (often the host is not serving the package "
               f"yet) and run R measure --confirm {cid} again.", file=sys.stderr)
+        undecided(a, st, cand, cid, "aborted")
         st.save()
         return rc or 1
     if role == "confirm":
@@ -1908,6 +1920,7 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"can answer (summary.json as_of_extended" + (f" ({', '.join(ext[:8])})" if ext else "")
                   + f"); or the router refused the tables (each row's path in results.jsonl says why). "
                   f"Fix the cause and run R measure --confirm {cid} again.", file=sys.stderr)
+            undecided(a, st, cand, cid, "none_from_storage")
             st.save()
             return rc or 1
         if not told:
@@ -1923,10 +1936,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             cmp_ = json.loads((run / "summary.json").read_text()).get("compare") or {}
         except (OSError, ValueError):
             cmp_ = {}
-        ev = "answers_changed" if cmp_.get("blocked") else "confirmed"
-        event(a, st, cid, ev, target=st.get("target"))
-        if str(cand) in st.cands() and cid.startswith(st.wf):
-            st.cands()[str(cand)]["last"] = ev
+        ev = "answers_changed" if cmp_.get("blocked") else "undecided" if cmp_.get("data_moved") else "confirmed"
+        if ev == "undecided":
+            undecided(a, st, cand, cid, "data_moved")
+        else:
+            event(a, st, cid, ev, target=st.get("target"))
+            if str(cand) in st.cands() and cid.startswith(st.wf):
+                st.cands()[str(cand)]["last"] = ev
         if ev == "answers_changed":
             changed = [*(cmp_.get("rows_changed") or []), *(cmp_.get("broke") or [])]
             print(f"# candidate {cid} is refused: its confirm replay changed the answer of {len(changed)} "
@@ -1938,6 +1954,14 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"same time, right after a refresh, to settle them.", file=sys.stderr)
     st.save()
     return rc
+
+
+def undecided(a, st: State, cand: int | None, cid: str, reason: str) -> None:
+    """A confirm replay that settled nothing: an `undecided` event with why
+    (UNDECIDED_LABEL), so it replaces an older outcome in the app."""
+    event(a, st, cid, "undecided", target=st.get("target"), reason=reason)
+    if str(cand) in st.cands() and cid.startswith(st.wf):
+        st.cands()[str(cand)]["last"] = "undecided"
 
 
 def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
