@@ -1032,39 +1032,6 @@ jobs:
               --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
           fi
 
-  # The release's plan stays on its GitHub Release until the release is marked
-  # finished, since a run that resumes it reads it from there. Once it is,
-  # the plan goes. If this job fails, the plan stays on the page and nothing
-  # else is affected; re-run it.
-  clean-release:
-    name: Remove the release's plan
-    needs: [plan, github-release, mark-release]
-    if: >-
-      !cancelled() && needs.github-release.result == 'success' && needs.mark-release.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - name: Release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          TAG: ${{ needs.plan.outputs.primary }}
-        run: node scripts/release/draft.mjs clean --tag "$TAG"
-
   # Gives up on a release that was tagged but cannot be finished, and of which
   # nothing shipped: its releases are deleted, so the next release moves past
   # its version and lists its changes. Only for a release the next runs keep

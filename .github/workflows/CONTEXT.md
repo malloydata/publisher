@@ -320,8 +320,10 @@ was staged).
 - **`mark-release`** marks the commit `publisher/npm` and `publisher/docker` for the steps that
   finished, and `publisher/release` success, or failure with the run's link when the release is
   tagged but not finished.
-- **`clean-release`** removes `plan.json` and `notes.md` from the release once it is marked
-  finished. Until then they stay: a run that resumes the release reads them from it.
+
+The release keeps `plan.json` and `notes.md` beside its tarballs: a run that resumes it reads them
+from there, and a published release is immutable (the repository's release setting), so none of its
+files can be removed afterwards. Publishing a resumed release that is already published is a no-op.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
 a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
