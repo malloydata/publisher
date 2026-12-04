@@ -6,13 +6,15 @@
  * the connection (`connectionDigestReaders`), is the digest the live lookup
  * resolves for it: a change to a live builder that moves its digest fails
  * here. And reading it opens nothing: a Snowflake reader's pool starts no
- * session, so no login is attempted.
+ * session, so no login is attempted, and no DuckDB-backed reader opens an
+ * instance, so MotherDuck is never logged in to and no file is locked.
  */
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { DuckDBInstance } from "@duckdb/node-api";
 import snowflakeSdk from "snowflake-sdk";
 import { components } from "../api";
 import {
@@ -206,6 +208,47 @@ describe("a connection's digest read without opening it", () => {
          expect(calls).toEqual([{ min: 0 }]);
       } finally {
          await live.releaseConnections();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("opens no DuckDB instance: MotherDuck is never logged in to, no file is locked", async () => {
+      // db-duckdb's constructor opens its database; for MotherDuck that is
+      // the extension load and a login with the token, which took longer
+      // than the digest read's timeout on the macOS runners.
+      const create = spyOn(DuckDBInstance, "create");
+      restore = () => create.mockRestore();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "digest-readers-"));
+      const duck: ApiConnection[] = [
+         ...CONNECTIONS.filter((c) => c.name === "dk" || c.name === "md"),
+         {
+            name: "lake",
+            type: "ducklake",
+            ducklakeConnection: {
+               catalog: {
+                  postgresConnection: {
+                     host: "10.255.255.1",
+                     databaseName: "x",
+                  },
+               },
+               storage: { bucketUrl: "s3://b/lake" },
+            },
+         } as ApiConnection,
+      ];
+      const assembled = assembleEnvironmentConnections(duck, dir);
+      try {
+         const readers = connectionDigestReaders(
+            assembled,
+            dir,
+            undefined as never,
+         );
+         const digests = await Promise.all(readers.map((r) => r.digest()));
+         expect(readers.map((r) => r.name).sort()).toEqual(
+            duck.map((c) => c.name!).sort(),
+         );
+         for (const d of digests) expect(d).toMatch(/\S/);
+         expect(create).not.toHaveBeenCalled();
+      } finally {
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });

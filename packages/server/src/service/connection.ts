@@ -1540,6 +1540,44 @@ export function buildDuckDBConnection(
    return new DuckDBConnection(options);
 }
 
+/**
+ * The digest of the connection {@link buildDuckDBConnection} serves, read
+ * without opening it. db-duckdb's constructor starts `init()`, which opens
+ * the database: for MotherDuck that loads (or downloads) the extension and
+ * logs in with the token, a network round trip that can outlast the digest
+ * read's timeout. The constructor here runs as written but with that open
+ * skipped, so `getDigest()` reads the fields the constructor set and nothing
+ * is opened, attached or locked.
+ */
+export function duckDBDigestUnopened(
+   metadata: EnvironmentConnectionMetadata,
+   entry: CoreConnectionEntry,
+): string {
+   const options = entryToDuckDBOptions(
+      metadata.apiConnection.name!,
+      entry,
+      metadata.workingDirectory,
+   );
+   const [Class, args]: [
+      new (...args: never[]) => DuckDBConnection,
+      unknown[],
+   ] = metadata.isDuckLake
+      ? [DuckLakeConnection, [options]]
+      : metadata.hasAzureAttachment
+        ? [AzureDuckDBConnection, [options, metadata.attachedDatabases]]
+        : [DuckDBConnection, [options]];
+   function Unopened() {}
+   Unopened.prototype = Object.create(Class.prototype, {
+      init: { value: () => Promise.resolve() },
+   });
+   const connection = Reflect.construct(
+      Class,
+      args,
+      Unopened,
+   ) as DuckDBConnection;
+   return connection.getDigest();
+}
+
 function getMetadataForLookup(
    metadata: Map<string, EnvironmentConnectionMetadata>,
    name?: string,
@@ -3192,10 +3230,11 @@ function withoutStandingSessions(
 /**
  * How each of an environment's connections' digests is read for
  * connection_digest_peers.ts, without opening it: its `fingerprint` from
- * config; a DuckLake connection's digest from its configured name and
- * directory, as its own class spells it (constructed, never attached); any other
- * from the driver's own `getDigest()` on a connection constructed from its
- * config by an unwrapped lookup, which never attaches, tunnels or connects.
+ * config; a DuckDB-backed one's (plain, MotherDuck, Azure-attached, DuckLake)
+ * from the class it is served through, constructed with its open skipped
+ * ({@link duckDBDigestUnopened}); any other from the driver's own
+ * `getDigest()` on a connection constructed from its config by an unwrapped
+ * lookup, which never attaches, tunnels or connects.
  * Only a connection reached through a proxy tunnel is read through
  * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
  * out.
@@ -3233,24 +3272,19 @@ export function connectionDigestReaders(
          (assembled.pojo.connections[name] as { is?: unknown } | undefined)
             ?.is ?? "unknown",
       );
-      if (m.isDuckLake) {
-         // Its own class, constructed and never attached: the digest is the
-         // one it spells from its name and directory.
+      if (family === "duckdb") {
+         // DuckLake, Azure-attached, plain and MotherDuck: the class it is
+         // served through, constructed with its open skipped, so no file is
+         // locked and MotherDuck is never logged in to.
          return [
             {
                name,
                family,
-               digest: async () => {
-                  const connection = buildDuckDBConnection(
+               digest: async () =>
+                  duckDBDigestUnopened(
                      m,
                      assembled.pojo.connections[name] as CoreConnectionEntry,
-                  );
-                  try {
-                     return connection.getDigest();
-                  } finally {
-                     await connection.close().catch(() => undefined);
-                  }
-               },
+                  ),
             },
          ];
       }
