@@ -950,6 +950,17 @@ class PredictedRefusals(unittest.TestCase):
                            "packageErrors": [], "predicted_refusals": orders["predicted_refusals"]})
         self.assertIn("predicted refusal (cross_connection_join): a query on orders that joins users runs live", text)
 
+
+
+class UnsizedSources(unittest.TestCase):
+    def test_a_stored_copy_with_no_source_bytes_is_said_to_be_a_guess(self):
+        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": [], "unsized_sources": ["events"]})
+        self.assertIn("build of a stored copy of events: its bytes and time are a guess", text)
+        self.assertIn("search_database_schema tool with tableName", text)
+        self.assertIn("source_bytes = { events = <bytes> }", text)
+
 if __name__ == "__main__":
     unittest.main()
 

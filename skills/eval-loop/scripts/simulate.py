@@ -350,7 +350,6 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
             if src and (src, tuple(grain)) not in out["rollups"]:
                 out["rollups"].append((src, tuple(grain)))
     return out
-JOIN_DEF = re.compile(r"\bjoin_(?:one|many|cross):\s*(?:\w+\s+is\s+)?(\w+)")
 
 
 def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
@@ -1616,6 +1615,11 @@ def report(sim: dict[str, Any]) -> str:
     for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
         lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
                      f"host, so it is not proposed again")
+    for src in sim.get("unsized_sources") or []:
+        lines.append(f"build of a stored copy of {src}: its bytes and time are a guess (the largest query "
+                     f"on {src}), because [performance] source_bytes does not size {src}. Fix: read the "
+                     f"table's size through the stats API (the search_database_schema tool with "
+                     f"tableName), or dry-run the build SQL, and set source_bytes = {{ {src} = <bytes> }}")
     for t in sim.get("predicted_refusals") or []:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
     for src, b in (sim.get("gate_blocked") or {}).items():
@@ -2035,6 +2039,11 @@ def main(argv: list[str] | None = None) -> int:
            "packageErrors": errors, "options": opts, "predictions": preds,
            "gate_blocked": blocked,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
+           # Stored copies whose build bytes are a guess: [performance]
+           # source_bytes does not size their source.
+           "unsized_sources": sorted({t["source"] for t in tables if t.get("kind") == "materialized"
+                                      and t.get("build_bytes") is None
+                                      and (obj.get("source_bytes") or {}).get(t["source"]) is None}),
            "declared": {"materialized": obj.get("declared", {}).get("materialized") or {},
                         "rollups": sorted(list(r) for r in obj.get("declared", {}).get("rollups") or [])}}
     write(sims / label, sim)
