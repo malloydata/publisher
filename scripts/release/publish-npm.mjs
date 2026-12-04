@@ -18,14 +18,16 @@
 // finishes after a newer one leaves the tag alone. The check runs right before
 // each publish; two runs racing through it can leave the tag one version
 // behind, which the next publish corrects. Prints the published
-// "name@version"s.
+// "name@version"s, and writes `tagged` (a GitHub output): the ones that now
+// carry <dist-tag>, so a caller can follow npm's decision without reading the
+// registry back, which can lag a publish by several minutes.
 //
 // Authentication is npm trusted publishing (OIDC) from the calling workflow;
 // there is no npm token.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PUBLISH_ORDER } from "./paths.mjs";
@@ -129,6 +131,7 @@ function main(args) {
     process.exit(1);
   }
 
+  const tagged = [];
   for (const { tarball, name, version } of inPublishOrder(
     tarballs.map((tarball) => ({ tarball, ...manifestOf(tarball) })),
   )) {
@@ -145,6 +148,8 @@ function main(args) {
 
     if (check(1)) {
       console.error(`${name}@${version} is already on npm; skipping it`);
+      // A re-run: it carries the tag when an earlier attempt gave it the tag.
+      if (distTag(name, tag) === version) tagged.push(`${name}@${version}`);
       continue;
     }
     const target = publishTag(
@@ -180,6 +185,10 @@ function main(args) {
         `${name}@${version} reached npm though the publish reported an error`,
       );
     }
+    if (target === tag) tagged.push(`${name}@${version}`);
     console.log(`${name}@${version}`);
+  }
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, `tagged=${tagged.join(" ")}\n`);
   }
 }
