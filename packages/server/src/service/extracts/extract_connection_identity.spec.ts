@@ -558,6 +558,27 @@ describe("Snowflake dataset identity", () => {
       expect(sf({ account: "acme-xy", database: "SALES" })).not.toBe(base);
    });
 
+   it("keeps no userinfo from an account written as a URL", () => {
+      for (const account of [
+         `https://u:${SECRET}@ACME-XY.snowflakecomputing.com`,
+         `https://u:${SECRET}@acme-xy.snowflakecomputing.com/console?x=${SECRET}`,
+         `u:${SECRET}@acme-xy`,
+      ]) {
+         const identity = extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "snowflake",
+            snowflakeConnection: { account, database: "SALES" },
+         } as ApiConnection);
+         expect(identity).not.toContain(SECRET);
+         expect(identity).toBe(
+            JSON.stringify([
+               "snowflake",
+               { account: "acme-xy", database: "SALES" },
+            ]),
+         );
+      }
+   });
+
    it("keeps a setting that is not one identifier apart from any name, a quoted one spelled like it included", () => {
       const raw = sf({ account: "acme-xy", database: "my-db" });
       expect(raw).not.toBe(sf({ account: "acme-xy", database: '"raw:my-db"' }));

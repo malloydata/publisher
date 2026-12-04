@@ -356,7 +356,8 @@ function urlsWithoutCredentials(value: unknown): unknown {
 
 /**
  * A Snowflake account setting as the account it names: lower-cased, its
- * scheme, `.snowflakecomputing.com` host suffix and any path dropped, and
+ * userinfo ({@link withoutCredentials}), scheme,
+ * `.snowflakecomputing.com` host suffix and any path dropped, and
  * `.privatelink` (a network route to the same account) dropped. Undefined
  * for an unset or blank setting. An account reachable under two identifiers
  * (its locator and its organization name) still reads as two: that keeps
@@ -366,10 +367,15 @@ export function snowflakeAccountName(
    account: string | null | undefined,
 ): string | undefined {
    if (account === undefined || account === null) return undefined;
-   const name = account
-      .trim()
+   const trimmed = account.trim();
+   const name = (
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+         ? withoutCredentials(trimmed)
+         : trimmed
+   )
       .toLowerCase()
       .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+      .replace(/^[^/]*@/, "")
       .replace(/[/?#].*$/, "")
       .replace(/\.snowflakecomputing\.com$/, "")
       .replace(/\.privatelink$/, "");

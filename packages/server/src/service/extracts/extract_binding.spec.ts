@@ -1598,10 +1598,21 @@ query: q_extract is src.table('${path}') -> { select: * }
       expect(await errorFor("snowflake", '"my.db".orders')).toContain(
          `without naming its database and schema: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<database>."my.db".orders')`,
       );
+      // Both bind: the only error is the stand-in connection holding no
+      // table, never a refusal (an unqualified table, a file read, a file
+      // outside the package).
       for (const path of ['"my.db"."s.x".ORDERS', 'D.S."a/b.parquet"']) {
-         const error = await errorFor("snowflake", path);
-         expect([path, error ?? ""]).not.toEqual(
-            expect.arrayContaining([expect.stringContaining("unqualified")]),
+         expect([path, await errorFor("snowflake", path)]).toEqual([
+            path,
+            "credible.q: its extract query q_extract does not compile on its own (no such table)",
+         ]);
+      }
+   });
+
+   it("refuses a Snowflake path that is not a well-formed name, never splitting it on its dots", async () => {
+      for (const path of ["a.b.c-x", "my-db.s.t", "a..b.c", "`a`.b.c"]) {
+         expect(await errorFor("snowflake", path)).toContain(
+            `extract-table-unqualified: q_extract reads ${path} on src without naming its database and schema`,
          );
       }
    });

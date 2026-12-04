@@ -344,11 +344,14 @@ function unqualifiedRead(
       return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
+   // A Snowflake path that is not a well-formed name names no table: it is
+   // refused, never split on its dots.
    const named =
       path === undefined
          ? []
-         : ((snowflake ? snowflakeNameParts(path) : undefined) ??
-           path.split("."));
+         : snowflake
+           ? (snowflakeNameParts(path) ?? [])
+           : path.split(".");
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [
