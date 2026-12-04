@@ -785,6 +785,22 @@ source: joins is credible.table('customers') extend {
 #(materialize) storage="credible"
 source: plain is credible.table('customers') extend { primary_key: id }
 source: not_stored is st_reader extend { measure: m is count() }
+source: rolled is st_reader extend {
+  #(rollup) grain=[name] storage="credible"
+  measure: t is count()
+}
+source: preaggregated is st_reader extend {
+  #@ preaggregate storage="credible"
+  measure: t is count()
+}
+source: viewed is st_reader extend {
+  #@ persist storage="credible"
+  view: v is { group_by: name }
+}
+source: plain_inner is credible.table('customers') extend {
+  #(rollup) grain=[customer_name] storage="credible"
+  measure: t is count()
+}
 `,
          }),
       });
@@ -798,6 +814,13 @@ source: not_stored is st_reader extend { measure: m is count() }
          ["extract-reader-stored", "b.malloy", message("by_conn", "by_conn")],
          ["extract-reader-stored", "b.malloy", message("by_full", "by_full")],
          ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
+         ["extract-reader-stored", "b.malloy", message("rolled", "st_reader")],
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("preaggregated", "st_reader"),
+         ],
+         ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
       ]);
    });
 

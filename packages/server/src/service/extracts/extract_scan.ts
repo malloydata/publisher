@@ -1020,9 +1020,27 @@ export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
  * Whether `def` stores a table: a `#(materialize)` or `#(rollup)` source, or
- * one a `#@ persist` or `#@ preaggregate` line annotates.
+ * one a `#@ persist` or `#@ preaggregate` line annotates; or one whose own
+ * fields and views carry one (a `#(rollup)` or `#@ preaggregate` measure
+ * inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
+   const inner: { text: string; line: number }[] = [];
+   if (def.node.start && def.node.stop) {
+      for (
+         let i = def.node.start.tokenIndex;
+         i <= def.node.stop.tokenIndex;
+         i++
+      ) {
+         const token = file.tokens[i];
+         if (!token || (token.channel ?? 0) !== 0) continue;
+         if (file.symbol(token) !== "ANNOTATION") continue;
+         inner.push({
+            text: (token.text ?? "").replace(/\r?\n$/, ""),
+            line: token.line - 1,
+         });
+      }
+   }
    const note = (n: { text: string; line: number }) => ({
       text: n.text,
       at: {
@@ -1033,19 +1051,23 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
          },
       },
    });
-   const annotations = new Annotations({
-      blockNotes: def.blockNotes.map(note),
-      notes: def.notes.map(note),
-   } as unknown as ConstructorParameters<typeof Annotations>[0]);
-   if (
-      ["materialize", "rollup"].some(
-         (route) => annotations.forRoute(route).length > 0,
-      )
-   ) {
-      return true;
-   }
-   return [...def.blockNotes, ...def.notes].some((n) =>
-      /^#@\s*(persist|preaggregate)\b/.test(n.text),
+   const routed = (
+      notes: { text: string; line: number }[],
+      routes: readonly string[],
+   ) => {
+      const annotations = new Annotations({
+         notes: notes.map(note),
+      } as unknown as ConstructorParameters<typeof Annotations>[0]);
+      return routes.some((route) => annotations.forRoute(route).length > 0);
+   };
+   const own = [...def.blockNotes, ...def.notes];
+   const persistLine = (n: { text: string }) =>
+      /^#@\s*(persist|preaggregate)\b/.test(n.text);
+   return (
+      routed(own, ["materialize", "rollup"]) ||
+      own.some(persistLine) ||
+      routed(inner, ["rollup"]) ||
+      inner.some(persistLine)
    );
 }
 
