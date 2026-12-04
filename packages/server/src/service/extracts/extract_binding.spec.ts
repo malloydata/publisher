@@ -966,6 +966,10 @@ query: ordered_extract is pg.table('main.src_orders') -> {
   aggregate:
     # currency
     n is count()
+  nest: sub is {
+    # label="Inner"
+    group_by: id
+  }
   order_by: name desc
 }
 source: after is pg.table('main.src_orders')
@@ -986,6 +990,8 @@ source: after is pg.table('main.src_orders')
       ]) {
          expect([kept, file.source.includes(kept)]).toEqual([kept, true]);
       }
+      // A nested block's notes are its own outputs', never the stage's.
+      expect(file.source).not.toContain('# label="Inner"');
       expect(file.source).toContain("source: after is pg.table");
 
       // Written on one line, it has no room for a note's line: its outputs

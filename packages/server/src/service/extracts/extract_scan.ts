@@ -1132,10 +1132,25 @@ function outputNotesOf(
    let pending: string[] = [];
    let block: string[] = [];
    let expectField = false;
+   // Only a stage's own statements name its outputs: a nested block (a
+   // nest's own stage, an extend) and an argument list name none.
+   let curly = 0;
+   let paren = 0;
    for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
       const symbol = file.symbol(token);
+      if (symbol === "OCURLY") curly++;
+      else if (symbol === "CCURLY") curly--;
+      else if (symbol === "OPAREN") paren++;
+      else if (symbol === "CPAREN") paren--;
+      const own =
+         (curly === 1 && paren === 0) ||
+         ((symbol === "OCURLY" || symbol === "CCURLY") && curly <= 1);
+      if (!own) {
+         if (symbol !== "ANNOTATION") pending = [];
+         continue;
+      }
       if (symbol === "ANNOTATION") {
          pending.push((token.text ?? "").replace(/\r?\n$/, ""));
          continue;
