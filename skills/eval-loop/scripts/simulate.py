@@ -254,7 +254,11 @@ def distinct_needs(repo: pathlib.Path | None) -> dict[str, set[str] | None]:
     if not repo or not repo.is_dir():
         return {}
     text = "\n".join(f.read_text() for f in config.malloy_files(repo))
-    defs = {n: e.split("\n")[0] for n, e in measure_defs(text).items()}
+    return needs_of({n: e.split("\n")[0] for n, e in measure_defs(text).items()})
+
+
+def needs_of(defs: dict[str, str]) -> dict[str, set[str] | None]:
+    """distinct_needs over one set of definitions, name -> expression."""
     out: dict[str, set[str] | None] = {}
 
     def needs(name: str, seen: frozenset[str] = frozenset()) -> set[str] | None:
@@ -294,11 +298,16 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
     if not repo or not repo.is_dir():
         return {}
     text = "\n".join(f.read_text() for f in config.malloy_files(repo))
-    # Measures are keyed by name, not by source, so two sources may define one
-    # name differently (a distinct count on the raw table, count() on a
-    # table one row per thing counted). Every definition is kept, and the name
-    # reads as one a rollup cannot hold if any of them cannot be added up.
-    defs = measure_defs(text)
+    # Keyed by name across every source, two sources may define one name
+    # differently (a distinct count on the raw table, count() on a table one
+    # row per thing counted). Every definition is kept, and the name reads as
+    # one a rollup cannot hold if any of them cannot be added up. A query
+    # whose source is known reads source_measure_kinds instead.
+    return kinds_of(measure_defs(text))
+
+
+def kinds_of(defs: dict[str, str]) -> dict[str, str | None]:
+    """measure_kinds over one set of definitions, name -> expression."""
     kinds: dict[str, str | None] = {}
 
     def kind(name: str, seen: frozenset[str] = frozenset()) -> str | None:
@@ -322,6 +331,52 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
 
 
 SOURCE_DEF = re.compile(r"\bsource:\s*(\w+)\s+is\s+(\w+)?")
+SOURCE_HEAD = re.compile(r"\bsource:\s*(\w+)\s+is\s+(\w+)?(\s*->)?")
+
+
+def source_measure_defs(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
+    """Each source's measures, name -> expression: the ones it declares, over
+    the ones of the source it extends (`source: s is p extend {...}`). A
+    measure block belongs to the source declared last before it in its file.
+    A source built from a query (`p -> {...}`) starts empty: it has the
+    query's fields, not p's measures."""
+    if not repo or not repo.is_dir():
+        return {}
+    own: dict[str, dict[str, str]] = {}
+    parent: dict[str, str] = {}
+    for f in config.malloy_files(repo):
+        text = re.sub(r"//[^\n]*", "", f.read_text())
+        heads = list(SOURCE_HEAD.finditer(text))
+        for i, h in enumerate(heads):
+            name = h.group(1)
+            if h.group(2) and h.group(2) != name and not h.group(3) and text[h.end():h.end() + 1] != ".":
+                parent[name] = h.group(2)
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+            own.setdefault(name, {}).update(measure_defs(text[h.end():end]))
+    out: dict[str, dict[str, str]] = {}
+
+    def resolve(name: str, seen: frozenset[str] = frozenset()) -> dict[str, str]:
+        if name in out:
+            return out[name]
+        base = (resolve(parent[name], seen | {name})
+                if name in parent and parent[name] in own and parent[name] not in seen else {})
+        out[name] = {**base, **own.get(name, {})}
+        return out[name]
+
+    for n in own:
+        resolve(n)
+    return out
+
+
+def source_measure_kinds(repo: pathlib.Path | None) -> dict[str, dict[str, str | None]]:
+    """measure_kinds for each source, from its own measures (source_measure_defs)."""
+    return {s: kinds_of(d) for s, d in source_measure_defs(repo).items()}
+
+
+def source_distinct_needs(repo: pathlib.Path | None) -> dict[str, dict[str, set[str] | None]]:
+    """distinct_needs for each source, from its own measures."""
+    return {s: needs_of({n: e.split("\n")[0] for n, e in d.items()})
+            for s, d in source_measure_defs(repo).items()}
 TAGGED_SOURCE = re.compile(r"((?:^[ \t]*#[^\n]*\n)+)[ \t]*source:\s*(\w+)\s+is\b", re.M)
 ROLLUP_TAG = re.compile(r"#\(rollup\)[^\n]*?grain\s*=\s*\[([^\]]*)\]")
 
@@ -576,7 +631,7 @@ def proposed_tables(rows: list[dict[str, Any]],
             measures = sorted({m for r in rs if dims(r["shape"]) | set(r.get("needs_grain") or []) <= set(g)
                                and not r.get("unmergeable")
                                for m in r["shape"].get("measures") or []
-                               if rollup_measure(m, g, obj or {})})
+                               if rollup_measure(m, g, obj or {}, src)})
             if measures:
                 out.append({"kind": "rollup", "source": src, "grain": g, "measures": measures,
                             "tier": "estimate"})
@@ -594,14 +649,15 @@ def proposed_tables(rows: list[dict[str, Any]],
     return out
 
 
-def rollup_measure(m: str, grain: list[str], obj: dict[str, Any]) -> bool:
+def rollup_measure(m: str, grain: list[str], obj: dict[str, Any], source: str | None = None) -> bool:
     """Whether a rollup at `grain` may hold `m`: a measure the model declares
     (never a dimension, nor an aggregate written in the query) that adds up,
     or a distinct count whose field is in the grain (Publisher #2140,
     docs/preaggregation.md, "A distinct count needs its field in the
-    grain"). With no model text to read, every measure is allowed, as
-    before."""
-    kinds = obj.get("measure_kinds") or {}
+    grain"). Read from `source`'s own measures when the model declares it,
+    else from every source's. With no model text to read, every measure is
+    allowed, as before."""
+    kinds = {**(obj.get("measure_kinds") or {}), **(obj.get("source_measure_kinds") or {}).get(source, {})}
     if not kinds:
         return True
     name = m.split(".")[-1]
@@ -609,7 +665,8 @@ def rollup_measure(m: str, grain: list[str], obj: dict[str, Any]) -> bool:
         return False
     if kinds[name] is None:
         return True
-    need = (obj.get("distinct_needs") or {}).get(name)
+    need = {**(obj.get("distinct_needs") or {}),
+            **(obj.get("source_distinct_needs") or {}).get(source, {})}.get(name)
     return need is not None and set(need) <= set(grain)
 
 
@@ -1196,15 +1253,23 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # to read) is never picked unless `allow_model_changes`: it can change
     # what the agent finds and so how well it answers.
     allow = obj.get("allow_model_changes")
-    useful = [t for t in tables
-              if (allow or not t.get("model_change"))
-              and not costmodel.unmeasured_large(t, [r for r in live if covers(t, r)[0]], obj)
-              and any(covers(t, r)[0] for r in live)]
-    if obj["objective"] == "latency":
-        band = obj.get("latency_band") or 0.0
-        useful = [t for t in useful if any(
-            covers(t, r)[0] and costmodel.read_forecast(t, r, obj)["ms"] < r["median_ms"] * (1 - band)
-            for r in live)]
+    band = obj.get("latency_band") or 0.0
+    left_out: dict[str, str] = {}
+
+    def candidate(t: dict[str, Any]) -> bool:
+        mine = [r for r in live if covers(t, r)[0]]
+        why = ("a model change, and allow_model_changes is off" if t.get("model_change") and not allow
+               else "answers no live query" if not mine
+               else "large and unmeasured, so its read time is a guess"
+               if costmodel.unmeasured_large(t, mine, obj)
+               else "makes no query faster by more than the noise band"
+               if obj["objective"] == "latency" and not any(
+                   costmodel.read_forecast(t, r, obj)["ms"] < r["median_ms"] * (1 - band) for r in mine)
+               else None)
+        if why:
+            left_out[t.get("name") or f"{t['kind']} {t['source']}"] = why
+        return why is None
+    useful = [t for t in tables if candidate(t)]
     # A stored copy of a source the live queries read through a join answers
     # nothing itself, and is what lets a stored copy of the joining source
     # answer them.
@@ -1252,6 +1317,9 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 best, best_key = ts, key
         if best is None:
             return [], "no combination of the candidates meets every limit"
+        if not useful:
+            return [], ("no table is a candidate: " + "; ".join(f"{n}: {w}" for n, w in left_out.items())
+                        if left_out else "no table to choose from")
         return best, f"exact: every combination of {len(useful)} candidates tried"
     chosen: list[dict[str, Any]] = []
     improved = True
@@ -1830,7 +1898,12 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
     copy. Each count scans about what the build would, so it is not free: a
     count is kept in `cache` (by package, source and grain) and not repeated.
     Delete the file to count again after the data changes. Sets `rows` on
-    each table; returns what failed."""
+    each table; returns what failed.
+
+    A grain the count cannot name (a private field, which a query from
+    outside the source may not use) is counted as its source's rows: the
+    most groups it can have. A table whose count failed is marked
+    `rows_count_failed`, so it is never taken for a small one."""
     known: dict[str, Any] = json.loads(cache.read_text()) if cache and cache.is_file() else {}
     sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
     import publisher_rest  # noqa: E402
@@ -1853,26 +1926,82 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
         if key in known:
             t["rows"], t["rows_method"] = known[key], "counted (cached)"
             continue
+        whole = f"run: {t['source']} -> {{ aggregate: rows__ is count() }}"
+        tries = [(whole, "counted")]
         if t["kind"] == "rollup" and grain:
             by = ", ".join(f"g{i}__ is {g}" for i, g in enumerate(grain))
-            q = (f"run: {t['source']} -> {{ group_by: {by}; aggregate: n__ is count() }} "
-                 f"-> {{ aggregate: rows__ is count() }}")
-        else:
-            q = f"run: {t['source']} -> {{ aggregate: rows__ is count() }}"
-        try:
-            got = publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
-                                       cfg.get("model", "package"),
-                                       model_of.get(t["source"]) or "index.malloy", q)
+            tries = [(f"run: {t['source']} -> {{ group_by: {by}; aggregate: n__ is count() }} "
+                      f"-> {{ aggregate: rows__ is count() }}", "counted"),
+                     (whole, "at most its source's rows (the grain could not be counted)")]
+        errs = []
+        for q, how in tries:
+            try:
+                got = publisher_rest.query(cfg.model_publisher(), cfg.get("model", "environment"),
+                                           cfg.get("model", "package"),
+                                           model_of.get(t["source"]) or "index.malloy", q)
+            except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
+                body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
+                errs.append(f"{str(e)[:200]} {body}".strip())
+                continue
             t["rows"] = got[0]["rows__"] if got else None
-            t["rows_method"] = "counted"
+            t["rows_method"] = how
             known[key] = t["rows"]
-        except Exception as e:  # noqa: BLE001 - one failed count leaves that table unknown
-            body = e.read().decode(errors="replace")[:300] if hasattr(e, "read") else ""
-            failed.append(f"{t['source']} [{', '.join(grain)}]: {str(e)[:200]} {body}".strip())
+            break
+        else:
+            t["rows"], t["rows_count_failed"] = None, True
+            failed.append(f"{t['source']} [{', '.join(grain)}]: {errs[0]}"
+                          + ("; its source's rows could not be counted either" if len(errs) > 1 else ""))
     if cache:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(known, indent=1, sort_keys=True) + "\n")
     return failed
+
+
+def hand_tables(given: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tables a person wrote in a --tables file: the candidates the
+    search chooses from. One that names the queries it answers (`answers`)
+    is a new source the queries are rewritten to read, so a model change;
+    one on a source the model has is an annotation on the model as it is.
+    `model_change` set in the file wins either way."""
+    return [{"tier": "hand", "grain": [], "measures": [], "model_change": t.get("answers") is not None, **t}
+            for t in given]
+
+
+def classify_rows(rows: list[dict[str, Any]], repo: pathlib.Path | None, obj: dict[str, Any]) -> None:
+    """Mark each replayed query with what a rollup cannot hold of it
+    (`unmergeable`), whether it counts distinct values (`distinct_count`),
+    and the fields a grain needs to hold its distinct counts (`needs_grain`).
+    Each query is read against its own source's measures, so a name two
+    sources define differently is judged by the one the query ran on. Sets
+    what proposed_tables reads on `obj`."""
+    kinds = measure_kinds(repo)
+    by_src = source_measure_kinds(repo)
+    on = bool(obj.get("rollup_distinct_counts"))
+    distinct = distinct_needs(repo) if on else {}
+    distinct_src = source_distinct_needs(repo) if on else {}
+    # What a rollup may hold, for proposed_tables: the model's own measures,
+    # mergeable ones, and a distinct count only with its field in the grain.
+    obj["measure_kinds"], obj["distinct_needs"] = kinds, distinct
+    obj["source_measure_kinds"], obj["source_distinct_needs"] = by_src, distinct_src
+    for r in rows:
+        src = (r.get("shape") or {}).get("sourceName")
+        # A name the source's text does not show (declared in a file this
+        # reading missed) keeps the name-wide reading.
+        k = {**kinds, **by_src.get(src, {})}
+        d = {**distinct, **distinct_src.get(src, {})}
+        r["unmergeable"] = unmergeable(r.get("shape"), k)
+        # A stored copy reads a distinct count far slower than a sum
+        # (costmodel.stored_read_ms), so the forecast needs to know.
+        r["distinct_count"] = any("distinct count" in w for w in r["unmergeable"])
+        if d and r["unmergeable"]:
+            # A rollup keeping one row per counted value can hold a distinct
+            # count (Publisher #2140): the query is in reach when every measure
+            # it needs resolves to fields a grain can carry.
+            ms = [m.split(".")[-1] for m in (r.get("shape") or {}).get("measures") or []]
+            got = [d.get(m) for m in ms]
+            if ms and all(g is not None for g in got):
+                r["needs_grain"] = sorted(set().union(*got))
+                r["unmergeable"] = []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1969,7 +2098,6 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"Invalid eval.toml on 'model.repo': expected the model's directory, "
                          f"got {repo}, which does not exist. Fix: repo = \"../my-model\", "
                          f"relative to eval.toml")
-    kinds = measure_kinds(pathlib.Path(repo) if repo else None)
     obj["joins"] = model_joins(pathlib.Path(repo) if repo else None)
     obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
     obj["extends"] = model_extends(pathlib.Path(repo) if repo else None)
@@ -1977,25 +2105,7 @@ def main(argv: list[str] | None = None) -> int:
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
-    distinct = (distinct_needs(pathlib.Path(repo) if repo else None)
-                if obj.get("rollup_distinct_counts") else {})
-    # What a rollup may hold, for proposed_tables: the model's own measures,
-    # mergeable ones, and a distinct count only with its field in the grain.
-    obj["measure_kinds"], obj["distinct_needs"] = kinds, distinct
-    for r in rows:
-        r["unmergeable"] = unmergeable(r.get("shape"), kinds)
-        # A stored copy reads a distinct count far slower than a sum
-        # (costmodel.stored_read_ms), so the forecast needs to know.
-        r["distinct_count"] = any("distinct count" in w for w in r["unmergeable"])
-        if distinct and r["unmergeable"]:
-            # A rollup keeping one row per counted value can hold a distinct
-            # count (Publisher #2140): the query is in reach when every measure
-            # it needs resolves to fields a grain can carry.
-            ms = [m.split(".")[-1] for m in (r.get("shape") or {}).get("measures") or []]
-            got = [distinct.get(m) for m in ms]
-            if ms and all(g is not None for g in got):
-                r["needs_grain"] = sorted(set().union(*got))
-                r["unmergeable"] = []
+    classify_rows(rows, pathlib.Path(repo) if repo else None, obj)
     errors: list[str] = []
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(
@@ -2008,10 +2118,7 @@ def main(argv: list[str] | None = None) -> int:
         tables, errors = dry_run_tables(cfg.model_publisher(), cfg.get("model", "environment"),
                                         f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
     elif a.tables:
-        # A hand-written table is one a model change adds, unless it says it
-        # is only an annotation on the model as it is ("model_change": false).
-        tables = [{"tier": "hand", "grain": [], "measures": [], "model_change": True, **t}
-                  for t in json.loads(a.tables.read_text())]
+        tables = hand_tables(json.loads(a.tables.read_text()))
     else:
         tables = proposed_tables(rows, obj)
     if a.answers:

@@ -242,8 +242,8 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
        would be, never how long a query on it takes. So the time is the
        table's rows over a measured read speed (`stored_read_ms`), with a band
        of 4 times either way, the error that estimate had when it was checked.
-    4. `unmeasured large table`: anything else (a large rollup, or a stored
-       copy whose rows nobody counted). The forecast is the live time, no
+    4. `unmeasured large table`: anything else (a large rollup, a rollup
+       whose count failed, or a stored copy whose rows nobody counted). The forecast is the live time, no
        gain, with a band from the small-table time to 30 times live: count
        its rows (`simulate --count-rows`), or build it and measure.
     """
@@ -257,7 +257,7 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     lo, hi = obj.get("table_read_band") or (base / 3, base * 3)
     if rows is not None and rows <= small:
         return {"ms": base, "low": lo, "high": hi, "method": f"small table ({rows:,.0f} rows)"}
-    if rows is None and table.get("kind") == "rollup":
+    if rows is None and table.get("kind") == "rollup" and not table.get("rows_count_failed"):
         # A rollup is usually small, but count it (simulate --count-rows):
         # one at a fine grain can be as large as its source.
         return {"ms": base, "low": lo, "high": hi * 3,
@@ -272,7 +272,8 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
     live = row.get("today_ms", row["median_ms"])
     return {"ms": live, "low": min(lo, live), "high": live * 30,
             "method": "unmeasured large table: no gain assumed until a build is measured"
-                      + ("" if rows is not None else " (rows unknown)")}
+                      + ("" if rows is not None else " (rows unknown: the count failed)"
+                         if table.get("rows_count_failed") else " (rows unknown)")}
 
 
 def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
@@ -362,7 +363,7 @@ def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dic
     replay measured? Such a table is shown as an option but never chosen by
     the search: its read time is a guess with a band up to 30 times live."""
     small = obj.get("small_table_rows") or SMALL_TABLE_ROWS
-    if table.get("kind") == "rollup" and (table.get("rows") is None or table["rows"] <= small):
+    if table.get("kind") == "rollup" and table.get("rows") is None and not table.get("rows_count_failed"):
         return False
     if table.get("rows") is not None and table["rows"] <= small:
         return False

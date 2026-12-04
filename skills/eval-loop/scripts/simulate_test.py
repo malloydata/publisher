@@ -1131,3 +1131,109 @@ class Bytes(unittest.TestCase):
         self.assertEqual(opt["build_bytes"], 2e9)
         self.assertEqual(opt["credible_usd_per_day"], 0.0)
         self.assertEqual(opt["build_usd_per_day"], round(100 / 3_600_000 * 3.0, 4))
+
+
+class OvernightBugs(unittest.TestCase):
+    """Four things a platform run hit on a local package, 2026-12-04."""
+
+    def repo(self, files):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        for name, text in files.items():
+            (d / name).write_text(text)
+        return d
+
+    def test_a_plain_count_is_not_a_distinct_count_on_its_own_source(self):
+        # Two sources name `call_count`: a plain count() on one, a distinct
+        # count on the other. Each query is judged by its own source's measure.
+        d = self.repo({
+            "llm.malloy": "source: llm_usage is t extend {\n  measure:\n    -- ----- Volume -----\n\n"
+                          "    #(doc) Total number of LLM calls.\n    call_count is count()\n"
+                          "    total_cost is sum(cost)\n}\n"
+                          "source: llm_by_org is llm_usage extend {\n  dimension: x is 1\n}\n",
+            "turns.malloy": "source: turns is t2 extend {\n  measure: call_count is count(request_id)\n}\n"})
+        rows = [row("a", ["org"], ["call_count"], 3000, source="llm_usage"),
+                row("b", ["org"], ["call_count"], 3000, source="turns"),
+                row("c", ["org"], ["call_count"], 3000, source="llm_by_org")]
+        obj = dict(LATENCY, rollup_distinct_counts=True)
+        sim.classify_rows(rows, d, obj)
+        a, b, c = rows
+        self.assertEqual((a["unmergeable"], a["distinct_count"], a.get("needs_grain")), ([], False, None))
+        self.assertEqual((b["unmergeable"], b["distinct_count"], b.get("needs_grain")),
+                         ([], True, ["request_id"]))
+        # An extension reads its parent's measures.
+        self.assertEqual((c["unmergeable"], c["distinct_count"]), ([], False))
+        # A rollup of llm_usage may hold call_count at any grain.
+        self.assertTrue(sim.rollup_measure("call_count", ["org"], obj, "llm_usage"))
+        self.assertFalse(sim.rollup_measure("call_count", ["org"], obj, "turns"))
+        # A query-based source does not inherit the measures of what it reads.
+        q = self.repo({"m.malloy": "source: raw is t extend {\n  measure: n is count(id)\n}\n"
+                                   "source: per_id is raw -> { group_by: id } extend {\n"
+                                   "  measure: m is count()\n}\n"})
+        self.assertNotIn("n", sim.source_measure_kinds(q)["per_id"])
+
+    def count_cfg(self):
+        cfg = unittest.mock.MagicMock()
+        cfg.get.side_effect = lambda s, k: {"environment": "e", "package": "p"}[k]
+        return cfg
+
+    def test_a_grain_with_a_private_field_is_counted_as_at_most_its_sources_rows(self):
+        sent = []
+
+        def fake(base, env, pkg, model, malloy, **kw):
+            sent.append(malloy)
+            if "group_by" in malloy:
+                raise urllib.error.HTTPError("u", 400, "Bad Request", {},
+                                             io.BytesIO(b'{"message":"\'duration_ms_num\' is private"}'))
+            return [{"rows__": 9_000_000}]
+        t = {"kind": "rollup", "source": "llm_usage", "grain": ["request_id", "duration_ms_num"]}
+        with unittest.mock.patch("publisher_rest.query", fake):
+            failed = sim.count_rows(self.count_cfg(), [{**ROWS[0], "modelPath": "m.malloy"}], [t])
+        self.assertEqual(failed, [])
+        self.assertEqual(sent[-1], "run: llm_usage -> { aggregate: rows__ is count() }")
+        self.assertEqual(t["rows"], 9_000_000)
+        self.assertIn("at most", t["rows_method"])
+        # 9 million rows is not small: no gain is forecast, and it is never chosen.
+        q = row("q", ["request_id"], ["call_count"], 3000, source="llm_usage")
+        t.update(measures=["call_count"])
+        self.assertNotIn("small", sim.costmodel.read_forecast(t, q, LATENCY)["method"])
+        self.assertEqual(sim.choose([q], [t], LATENCY)[0], [])
+
+    def test_a_rollup_whose_count_failed_is_not_assumed_small(self):
+        def fake(base, env, pkg, model, malloy, **kw):
+            raise urllib.error.HTTPError("u", 500, "Server Error", {}, io.BytesIO(b"down"))
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"], "measures": ["total_sales"]}
+        with unittest.mock.patch("publisher_rest.query", fake):
+            failed = sim.count_rows(self.count_cfg(), [{**ROWS[0], "modelPath": "m.malloy"}], [t])
+        self.assertEqual(len(failed), 1)
+        self.assertIsNone(t["rows"])
+        self.assertTrue(t["rows_count_failed"])
+        q = row("q", ["category"], ["total_sales"], 3000)
+        f = sim.costmodel.read_forecast(t, q, LATENCY)
+        self.assertNotIn("assumed small", f["method"])
+        self.assertEqual(f["ms"], 3000)
+        self.assertEqual(sim.choose([q], [t], LATENCY)[0], [])
+        # A rollup nobody tried to count is still assumed small, as before.
+        fresh = {k: v for k, v in t.items() if k != "rows_count_failed"}
+        self.assertIn("assumed small", sim.costmodel.read_forecast(fresh, q, LATENCY)["method"])
+
+    def test_tables_given_by_hand_are_the_candidates_fastest_chooses_from(self):
+        # {"kind": "materialized", "source": ...} stores a source the model
+        # already has: an annotation, not a model change.
+        given = [{"kind": "materialized", "source": "order_items", "name": "copy-order_items",
+                  "rows": 400_000}]
+        tables = sim.hand_tables(given)
+        self.assertFalse(tables[0]["model_change"])
+        q = row("q", ["category"], ["total_sales"], 3000)
+        got, how = sim.choose([q], tables, LATENCY)
+        self.assertEqual([t["name"] for t in got], ["copy-order_items"])
+        # A table that names the queries it answers is a new source: a model change.
+        self.assertTrue(sim.hand_tables([{"kind": "materialized", "source": "s", "answers": ["q"]}])[0]
+                        ["model_change"])
+        # When none is a candidate, the reason names each table and why.
+        changed = sim.hand_tables([{"kind": "materialized", "source": "order_items", "name": "new",
+                                    "rows": 400_000, "model_change": True}])
+        got, how = sim.choose([q], changed, LATENCY)
+        self.assertEqual(got, [])
+        self.assertIn("new: a model change", how)
+        self.assertNotIn("every combination of 0", how)

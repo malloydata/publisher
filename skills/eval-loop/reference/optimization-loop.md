@@ -330,7 +330,8 @@ says how it was made (`method`) and how wide it is (`low_ms` to `high_ms`):
 
 Count a candidate's rows before trusting "small" (`simulate --count-rows`:
 one one-row query per candidate on the live source, which scans about what the
-build would). A shape change's tables, which `simulate` cannot propose, go in a
+build would; a grain naming a private field is counted as its source's rows).
+A rollup whose count failed is never assumed small. A shape change's tables, which `simulate` cannot propose, go in a
 JSON list (`--tables`), each `{name, kind, source, rows}` plus:
 
 - `answers`: the qids the change rewrote to read this table. The grain rule
@@ -382,8 +383,8 @@ today's cost, and the cheapest, for a person who asked for a cost goal.
 **Model changes.** By default `simulate` picks only annotations on the model as
 it is (rollups, stored copies): a new source the queries are rewritten to read
 can change what the agent finds, and so how well it answers. A table that
-changes the model (`--tables` entries, unless marked `"model_change": false`,
-and `--answers`, one stored answer per query) is shown as its own option, so
+changes the model (a `--tables` entry with `answers`, unless marked
+`"model_change": false`, and `--answers`, one stored answer per query) is shown as its own option, so
 the person sees what it would buy, but never picked unless
 `allow_model_changes = true`. On FeederWatch, answer tables showed the floor:
 median 29 ms, against 733 ms live.

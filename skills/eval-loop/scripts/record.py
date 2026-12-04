@@ -2275,16 +2275,25 @@ def earlier_baseline(a, st: State, label: str) -> str:
     meta = json.loads((run / "run.json").read_text())
     if meta.get("phase") != "query-replay" or meta.get("status") not in (None, "complete"):
         raise Refused(f"{label} is not a complete query replay.", "name a complete baseline replay")
+    # A published version's contentHash; else, for an unversioned package
+    # (a watched or local one has no version to hash), the source hash the
+    # server reported when the replay ran (`packageSha`).
     then = (meta.get("packageVersion") or {}).get("contentHash")
-    now_ = None
+    then_sha = meta.get("packageSha")
+    now_ = now_sha = None
     try:
         import config
         cfg = config.load(a.set_dir)
         if cfg.path:
-            now_ = publisher_rest.package_version(cfg.model_publisher(), cfg.get("model", "environment"),
-                                                  st.get("target") or cfg.get("model", "package")).get("contentHash")
+            where = (cfg.model_publisher(), cfg.get("model", "environment"),
+                     st.get("target") or cfg.get("model", "package"))
+            now_ = publisher_rest.package_version(*where).get("contentHash")
+            if not (then and now_) and then_sha:
+                now_sha = publisher_rest.package_identity(*where).get("sourceContentSha")
     except Exception:  # noqa: BLE001 -- unknown is not "different"
-        now_ = None
+        now_ = now_sha = None
+    if not (then and now_) and then_sha and now_sha:
+        then, now_ = then_sha, now_sha
     if then and now_ and then != now_:
         raise Refused(f"{label} replayed model content {then[:12]}, and the server now serves {now_[:12]}: "
                       f"another model, so its times are not this candidate's baseline.",
@@ -2296,7 +2305,11 @@ def earlier_baseline(a, st: State, label: str) -> str:
         said = (f"{age.days} day(s)" if age.days else f"{round(age.total_seconds() / 3600, 1)} hour(s)") + " old"
     except (TypeError, ValueError):
         said = "of unknown age"
-    same = "the same model content" if then and now_ else "model content that could not be compared"
+    same = ("the same model content" if then and now_ else
+            f"model content that could not be compared: {label} recorded no hash of the model it "
+            f"replayed (an unversioned package, replayed before replays recorded one). If the model "
+            f"changed since, R measure a new baseline replay instead" if not (then or then_sha) else
+            "model content that could not be compared: the server did not say what it serves now")
     print(f"# baseline replay {label}, from an earlier workflow run: {said}, {same}. Its data may have moved "
           f"since; compare like with like (measure-latency.md).", file=sys.stderr)
     return label
@@ -2875,6 +2888,9 @@ def cmd_options(a) -> int:
         raise Refused(f"no options.csv in {a.simulation}.", "R exec -- EVAL simulate ... first")
     with src.open() as f:
         rows = list(csv.DictReader(f))
+    if not rows:
+        raise Refused(f"no options in {src}: the simulation wrote none.",
+                      "R exec -- EVAL simulate --from <replay> again and read its report")
     st["option_n"] = int(st.get("option_n", 0)) + 1
     keep = [c for c, _, _ in SCHEMA["option"][1]]
     write(a.out, "option", f"{st.wf}_o{st['option_n']}", [{
@@ -2895,6 +2911,10 @@ def cmd_options(a) -> int:
                 "bytes": p.get("bytes") if p.get("bytes") not in (None, "") else None}
                 for p in csv.DictReader(f) if p.get("option") and p.get("qid")])
     st.save()
+    names = [r.get("option") or "?" for r in rows]
+    print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
+          f"({', '.join(names)}), against replay {a.run or st.get('baseline_replay') or '(none)'}. "
+          f"Next: R candidate --option <name> --title ...", file=sys.stderr)
     return 0
 
 

@@ -1307,6 +1307,58 @@ class LatencyTest(Base):
             self.assertIn("another model", self.refused("candidate", "--option", "o2", "--title", "t",
                                                         "--baseline-replay", "l-old-1"))
 
+    def test_options_says_what_it_recorded_and_what_comes_next(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        sim = self.tmp / "sim-x"
+        sim.mkdir()
+        (sim / "options.csv").write_text("option,kind\n")
+        self.assertIn("no options", self.refused("options", "--simulation", str(sim)))
+        (sim / "options.csv").write_text("option,kind\nbaseline,none\nall,materialize\n")
+        self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
+        self.assertIn("# recorded 2 options from sim-x (baseline, all)", self.err)
+        self.assertIn("R candidate --option <name>", self.err)
+
+    def test_an_unversioned_baseline_is_compared_by_the_servers_source_hash(self):
+        from unittest import mock
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "%s"\n'
+                                            'publisher = "http://box"\n' % TARGET)
+        old = self.work / "runs" / "l-old-1"
+        old.mkdir(parents=True)
+        meta = {"phase": "query-replay", "status": "complete", "started": "2026-12-01T10:00:00+00:00",
+                "packageVersion": {"id": None, "contentHash": None, "baseVersion": "0.2.4"},
+                "packageSha": "s1"}
+        (old / "run.json").write_text(json.dumps(meta))
+        record.utcnow = lambda: datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
+        watch = {"enabled": True, "environmentName": "e"}
+
+        def served(sha):
+            return (mock.patch.object(record.publisher_rest, "get_json", lambda b, p, timeout=30: watch),
+                    mock.patch.object(record.publisher_rest, "package_version",
+                                      lambda b, e, p: {"id": None, "contentHash": None}),
+                    mock.patch.object(record.publisher_rest, "package_identity",
+                                      lambda b, e, p: {"sourceContentSha": sha} if sha else {}))
+        a, b, c = served("s1")
+        with a, b, c:
+            self.R("begin", "--task", "improve-latency", "--target", TARGET)
+            self.assertEqual(self.R("candidate", "--option", "o1", "--title", "t",
+                                    "--baseline-replay", "l-old-1")[0], 0)
+        self.assertIn("2 day(s) old, the same model content", self.err)
+        self.R("reject", "--reason", "other")
+        a, b, c = served("s2")
+        with a, b, c:
+            self.assertIn("another model", self.refused("candidate", "--option", "o2", "--title", "t",
+                                                        "--baseline-replay", "l-old-1"))
+        # A replay that recorded no hash says why it cannot be compared, and what to do.
+        del meta["packageSha"]
+        (old / "run.json").write_text(json.dumps(meta))
+        a, b, c = served("s1")
+        with a, b, c:
+            self.assertEqual(self.R("candidate", "--option", "o3", "--title", "t",
+                                    "--baseline-replay", "l-old-1")[0], 0)
+        self.assertIn("l-old-1 recorded no hash of the model it replayed", self.err)
+        self.assertIn("If the model changed since", self.err)
+
     def test_a_confirm_beside_another_package_replays_both_now(self):
         # A candidate published as a test package on a staging host, and the
         # untouched package on the same host, replayed side by side.

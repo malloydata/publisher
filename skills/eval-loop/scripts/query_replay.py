@@ -926,6 +926,14 @@ def run_path(runs: pathlib.Path, name: str, flag: str) -> pathlib.Path:
     return p
 
 
+def served_sha(a: argparse.Namespace) -> str | None:
+    """The server's `sourceContentSha` for the package, or None."""
+    try:
+        return publisher_rest.package_identity(a.publisher, a.environment, a.package).get("sourceContentSha")
+    except Exception:  # noqa: BLE001 -- a pin it cannot read is left out, not fatal
+        return None
+
+
 def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
     """The version every request names. REST pins it, so nothing has to be `latest`."""
     pv = package_version(a.publisher, a.environment, a.package)
@@ -1093,6 +1101,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "runId": a.out.name, "label": a.label, "target": "local", "answererModel": None,
         "phase": PHASE, "started": started, "status": status,
         "packageVersion": version, "fromRun": origin.name,
+        # What the server says it served (a hash over every model file), so a
+        # later run can tell the same model from another when no version
+        # names it (an unversioned package has no contentHash).
+        "packageSha": served_sha(a),
         "setName": cfg.set_meta.get("name") or cfg.set_name,
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),

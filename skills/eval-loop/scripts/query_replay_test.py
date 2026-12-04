@@ -497,6 +497,8 @@ class Replay(unittest.TestCase):
         out = io.StringIO()
         with unittest.mock.patch.object(qr, "package_version", return_value={"id": "1.0.0"}), \
                 unittest.mock.patch.object(qr, "materialization_state", return_value=mat or {}), \
+                unittest.mock.patch.object(qr.publisher_rest, "package_identity",
+                                           return_value={"sourceContentSha": "s1"}), \
                 contextlib.redirect_stdout(out):
             code = qr.main(["--set", str(self.set), "--from", "base", "--label", label,
                             "--publisher", self.url, *extra])
@@ -510,6 +512,8 @@ class Replay(unittest.TestCase):
         self.assertEqual((meta["phase"], meta["fromRun"], meta["repeats"], meta["budgetMs"]),
                          ("query-replay", "base", 2, 15))
         self.assertEqual(meta["packageVersion"]["id"], "1.0.0")
+        # What the server says it served, for a later run to compare with.
+        self.assertEqual(meta["packageSha"], "s1")
         self.assertEqual(StubPublisher.bodies[-1]["versionId"], "1.0.0")
         rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
         self.assertEqual([r["qid"] for r in rows], ["q1", "q2"])
