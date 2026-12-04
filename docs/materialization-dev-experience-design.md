@@ -192,7 +192,10 @@ package-scope compile, a connection edit's re-derivation): under simulation, for
 package, decided on the main thread and sent to the load worker, since `plan/` reads no setting. A proxy's simulated stats go through its stats forward
 (`method: "host"`), except a bare table name on a host other than DuckLake, which the host would
 qualify by a schema this side does not know, so its catalog is read through the proxy. A destination `storage=` names that this server does not declare is reported in a
-`destination` fact, and the table's queries are answered live. Reading the lake proxy is still to come.
+`destination` fact, and the table's queries are answered live. A destination declared as a lake
+proxy routes instead: the host declares only DuckLake, so the served copy compiles against the
+DuckLake dialect, and the query is reported served from the table with live rows. Reading the
+host's existing tables through the proxy is still to come.
 
 **Same-catalog and managed verdicts** (`sameCatalogTablesReadable`, `managedTablePathRefusal`,
 `isSameCatalog`, `managedConnections`) compare connection configs this server cannot see, so they are

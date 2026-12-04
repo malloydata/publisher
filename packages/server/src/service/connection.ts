@@ -1137,20 +1137,70 @@ export function isCatalogNotCreatedYet(error: unknown): boolean {
 }
 
 /**
- * `base` for a compile that never runs SQL, such as the dry-run preview of a
- * stored source's views. Malloy learns a connection's dialect by looking the
- * connection up, and looking up a DuckLake destination attaches its catalog,
- * which fails before the first build has created it (an attach never creates
- * a catalog) or while it is unreachable. The lookup error would leave the
- * dialect unknown and every view of a stored source would preview as `live`
- * ("Cannot determine dialect"), though serving it needs only the dialect at
- * compile. So a destination whose lookup fails answers with a stand-in that
- * carries the destination dialect and refuses anything that would run SQL.
+ * A destination connection that carries the destination dialect and refuses
+ * anything that would run SQL: enough to compile a serve shape against it.
  */
-export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
+function compileOnlyStandIn(
+   name: string,
+   why: string,
+): Awaited<ReturnType<MalloyConfig["connections"]["lookupConnection"]>> {
+   const refuse = () => {
+      throw new Error(
+         `Destination ${name} compiles against its dialect only and cannot run SQL: ${why}`,
+      );
+   };
+   return {
+      name,
+      dialectName: STORAGE_DESTINATION_DIALECT,
+      // A string, as a connection's digest is: the load worker copies it.
+      getDigest: () => `compile-only:${name}`,
+      runSQL: refuse,
+      runSQLStream: refuse,
+      fetchSchemaForTables: refuse,
+      fetchSchemaForSQLStruct: refuse,
+      estimateQueryCost: refuse,
+      close: async () => {},
+      canPersist: () => false,
+      canStream: () => false,
+      isPool: () => false,
+      get supportsNesting() {
+         return true;
+      },
+   } as unknown as Awaited<
+      ReturnType<MalloyConfig["connections"]["lookupConnection"]>
+   >;
+}
+
+/**
+ * `base` for a compile that never runs SQL, such as the dry-run preview of a
+ * stored source's views, or a simulated serve. Malloy learns a connection's
+ * dialect by looking the connection up, and looking up a DuckLake destination
+ * attaches its catalog, which fails before the first build has created it
+ * (an attach never creates a catalog) or while it is unreachable. The lookup
+ * error would leave the dialect unknown and every view of a stored source
+ * would preview as `live` ("Cannot determine dialect"), though serving it
+ * needs only the dialect at compile. So a destination whose catalog does not
+ * exist yet answers with a stand-in that carries the destination dialect and
+ * refuses anything that would run SQL.
+ *
+ * Each name in `standIns` answers with the stand-in without a lookup: a
+ * `publisher` proxy destination, which is never a connection here but is
+ * always DuckLake on its host (the one declarable destination type), so a
+ * simulated serve compiles against it as the host would.
+ */
+export function compileOnlyDestinationConfig(
+   base: MalloyConfig,
+   options: { standIns?: ReadonlySet<string> } = {},
+): MalloyConfig {
    const config = new MalloyConfig({ connections: {} });
    config.wrapConnections(() => ({
       lookupConnection: async (name?: string) => {
+         if (name && options.standIns?.has(name)) {
+            return compileOnlyStandIn(
+               name,
+               "it is a proxy to another server's destination",
+            );
+         }
          try {
             return await base.connections.lookupConnection(name);
          } catch (error) {
@@ -1172,32 +1222,10 @@ export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
             // unreachable catalog host, a wrong path) would fail serving too,
             // so the preview must say so rather than predict `serves`.
             if (!CATALOG_NOT_CREATED_YET.test(message)) throw error;
-            const refuse = () => {
-               throw new Error(
-                  `Destination ${name} could not be reached, so the preview compiles against its dialect only and cannot run SQL: ${
-                     error instanceof Error ? error.message : String(error)
-                  }`,
-               );
-            };
-            return {
+            return compileOnlyStandIn(
                name,
-               dialectName: STORAGE_DESTINATION_DIALECT,
-               getDigest: async () => `compile-only:${name}`,
-               runSQL: refuse,
-               runSQLStream: refuse,
-               fetchSchemaForTables: refuse,
-               fetchSchemaForSQLStruct: refuse,
-               estimateQueryCost: refuse,
-               close: async () => {},
-               canPersist: () => false,
-               canStream: () => false,
-               isPool: () => false,
-               get supportsNesting() {
-                  return true;
-               },
-            } as unknown as Awaited<
-               ReturnType<MalloyConfig["connections"]["lookupConnection"]>
-            >;
+               `it could not be reached: ${message}`,
+            );
          }
       },
    }));

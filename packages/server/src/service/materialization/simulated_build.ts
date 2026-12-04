@@ -121,6 +121,12 @@ interface SimulatedTable {
    contract: ColumnContract;
    /** The manifest entry a commit would write. */
    entry: ManifestEntry;
+   /**
+    * True when nothing would ever build the table (a source on this server's
+    * own connection naming a proxy destination): its entry is not bound, so
+    * its queries answer live, as its `destination` fact says.
+    */
+   unbuildable?: true;
 }
 
 /** What a simulated build of a package predicts. */
@@ -216,22 +222,25 @@ export type DestinationAbsence = (
 /**
  * The fact a table whose destination cannot hold it locally carries. A
  * source on a proxy the plan plans as the host names a destination the host
- * declares, so whether it serves there is not knowable here. A source on a
- * connection of this server names a destination this server should declare:
- * an undeclared one is a configuration error knowable here, which the
- * fact says how to fix.
+ * declares: its serve shape compiles against the host's DuckLake dialect, so
+ * its queries route as the host's would, but whether the host has built the
+ * table is not knowable here. A catalog no build has created yet routes the
+ * same way. A source on a connection of this server names a destination this
+ * server should declare: an undeclared one, or a proxy no host builds into
+ * for it, is a configuration error knowable here, which the fact says how to
+ * fix, and its queries answer live.
  */
 export function destinationFact(
    destinationName: string,
    absence: "not_declared" | "proxy" | "catalog_missing",
    sourceProxied: boolean,
 ): MaterializationFact {
-   const answeredLive =
-      "so the served copy cannot re-root onto this table and its queries are reported answered live";
+   const routed =
+      "so the served copy compiles against the DuckLake dialect alone: its queries route to this table, and their rows are read live";
    if (absence === "catalog_missing") {
       return {
          fact: "destination",
-         value: `no catalog of storage destination "${destinationName}" exists locally, ${answeredLive}; against a destination whose catalog exists, it may serve`,
+         value: `no catalog of storage destination "${destinationName}" exists locally yet, ${routed}; whether a build would create it is not knowable here`,
          basis: "not_knowable_locally",
       };
    }
@@ -239,6 +248,15 @@ export function destinationFact(
       absence === "proxy"
          ? `storage destination "${destinationName}" is a proxy to another server's destination, which nothing on this server builds into`
          : `storage destination "${destinationName}" is not declared on this server`;
+   if (sourceProxied && absence === "proxy") {
+      return {
+         fact: "destination",
+         value: `${where}, ${routed}; it is the host's, and whether the host has built this table is not knowable here`,
+         basis: "not_knowable_locally",
+      };
+   }
+   const answeredLive =
+      "so the served copy cannot re-root onto this table and its queries are reported answered live";
    if (sourceProxied) {
       return {
          fact: "destination",
@@ -659,14 +677,11 @@ async function simulateTable(
    const absence = planned.destinationName
       ? await context.destinationAbsence?.(planned.destinationName)
       : undefined;
+   const sourceProxied =
+      runPlan.proxiedConnections?.includes(source.connectionName) === true;
    if (absence && planned.destinationName) {
       facts.push(
-         destinationFact(
-            planned.destinationName,
-            absence,
-            runPlan.proxiedConnections?.includes(source.connectionName) ===
-               true,
-         ),
+         destinationFact(planned.destinationName, absence, sourceProxied),
       );
    }
    const contract = simulatedContract({
@@ -726,7 +741,18 @@ async function simulateTable(
       builtAt,
       mode: "simulated",
    };
-   return { ...base, keys, facts, contract, entry };
+   return {
+      ...base,
+      keys,
+      facts,
+      contract,
+      entry,
+      // A proxy destination compiles under simulation (a stand-in by name),
+      // so this table would route though no host builds it: left unbound.
+      ...(absence === "proxy" && !sourceProxied
+         ? { unbuildable: true as const }
+         : {}),
+   };
 }
 
 /**
@@ -1145,7 +1171,7 @@ async function simulateBuildUnmetered(
          ...(stackedOn ? { stackedOn } : {}),
       });
       tables.set(p.address, table);
-      entries[p.address] = table.entry;
+      if (!table.unbuildable) entries[p.address] = table.entry;
    }
    withoutRefusedBuilds(
       planned,

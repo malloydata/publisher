@@ -18,7 +18,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { tryCompileMaterializeCompanion } from "./materialize_compile";
+import {
+   compileProblemOf,
+   tryCompileMaterializeCompanion,
+} from "./materialize_compile";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -383,5 +386,45 @@ source: c is a extend {
             p.buildsOver?.sourceName ?? null,
          ]),
       ).toEqual([["a", null]]);
+   });
+});
+
+describe("the compile problem a build failure is logged with", () => {
+   const failure = (problems: unknown[]) => ({
+      error: { problems },
+      message: "the error's own message",
+   });
+
+   it("takes the message, file and line of one located problem", () => {
+      expect(
+         compileProblemOf(
+            failure([
+               { message: "no place\nmore" },
+               {
+                  message: "here\nmore",
+                  at: {
+                     url: "m.malloy",
+                     range: { start: { line: 4 } },
+                  },
+               },
+               {
+                  message: "later",
+                  at: {
+                     url: "o.malloy",
+                     range: { start: { line: 9 } },
+                  },
+               },
+            ]),
+         ),
+      ).toEqual({ message: "here", file: "m.malloy", line: 5 });
+   });
+
+   it("names no file or line for a problem with no location", () => {
+      expect(compileProblemOf(failure([{ message: "no place" }]))).toEqual({
+         message: "no place",
+      });
+      expect(compileProblemOf(failure([]))).toEqual({
+         message: "the error's own message",
+      });
    });
 });

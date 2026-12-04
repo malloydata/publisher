@@ -7,7 +7,7 @@ import {
 } from "./connection_digest_peers";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
-import type { GivenValue } from "@malloydata/malloy";
+import type { GivenValue, MalloyConfig } from "@malloydata/malloy";
 import {
    recordAnnotationFindings,
    recordSimulationReads,
@@ -91,6 +91,7 @@ import { pathToFileURL } from "url";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
+   compileOnlyDestinationConfig,
    isCatalogNotCreatedYet,
    InternalConnection,
 } from "./connection";
@@ -633,6 +634,14 @@ export class Environment {
     */
    private destinationMalloyConfig!: EnvironmentMalloyConfig;
    /**
+    * Under simulation, what a serve shape compiles against
+    * ({@link serveDestinationConfig}), with the generation it was built over.
+    */
+   private simulatedServeConfig?: {
+      over: MalloyConfig;
+      config: MalloyConfig;
+   };
+   /**
     * False when a load could not read the stored destinations: the list is
     * then unknown, not empty, and the database sync must not prune rows
     * against it. An explicit set makes it authoritative again.
@@ -1131,6 +1140,32 @@ export class Environment {
    }
 
    /**
+    * The destination connections a serve shape compiles against. Under
+    * simulation nothing is built and every routed query answers live, so a
+    * serve shape only has to compile: a `publisher` proxy destination (the
+    * host's lake, never a connection here) and a catalog no build has created
+    * yet both compile against the DuckLake dialect, as on the host. Without
+    * that, every source stored there would answer `served_copy_not_served`
+    * where the host serves it. Out of simulation, the destinations as they are.
+    */
+   private serveDestinationConfig(): MalloyConfig {
+      const base = this.getStorageDestinationMalloyConfig();
+      if (!simulationActive()) return base;
+      if (this.simulatedServeConfig?.over !== base) {
+         const standIns = new Set(
+            this.destinations.flatMap((d) =>
+               isProxyDestination(d) && d.name ? [d.name] : [],
+            ),
+         );
+         this.simulatedServeConfig = {
+            over: base,
+            config: compileOnlyDestinationConfig(base, { standIns }),
+         };
+      }
+      return this.simulatedServeConfig.config;
+   }
+
+   /**
     * Give a loaded package the destination connections its serve shapes
     * compile against, resolved live so a list swap needs no reload. A push,
     * not a `Package.create` argument, because a model's own compile config
@@ -1140,9 +1175,7 @@ export class Environment {
    private attachDestinationServeConfig(_package: Package): void {
       _package
          .materialization()
-         .setServeDestinationConfig(() =>
-            this.getStorageDestinationMalloyConfig(),
-         );
+         .setServeDestinationConfig(() => this.serveDestinationConfig());
       // Live too: a destination configured after the load clears its
       // publish warning (P13) with no reload.
       _package.materialization().setDeploymentFacts({

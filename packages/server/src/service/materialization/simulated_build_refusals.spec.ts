@@ -268,6 +268,14 @@ describe("a table whose destination cannot hold it locally", () => {
          expect(fact.basis).toBe("not_knowable_locally");
          expect(fact.value).toContain("it is the host's");
       }
+      // A declared proxy compiles against the host's dialect, so it routes;
+      // an undeclared name has nothing to compile against, so it is live.
+      expect(destinationFact("host_lake", "proxy", true).value).toContain(
+         "its queries route to this table, and their rows are read live",
+      );
+      expect(
+         destinationFact("host_lake", "not_declared", true).value,
+      ).toContain("its queries are reported answered live");
       expect(
          destinationFact("host_lake", "not_declared", true).value,
       ).toContain(
@@ -298,11 +306,14 @@ describe("a table whose destination cannot hold it locally", () => {
       expect(destinationFact("host_lake", "proxy", false).basis).toBe("exact");
    });
 
-   it("a destination whose catalog is not created yet may serve once it is", () => {
+   it("a destination whose catalog is not created yet routes against its dialect", () => {
       const fact = destinationFact("lake", "catalog_missing", false);
       expect(fact.basis).toBe("not_knowable_locally");
       expect(fact.value).toContain(
-         'no catalog of storage destination "lake" exists locally',
+         'no catalog of storage destination "lake" exists locally yet',
+      );
+      expect(fact.value).toContain(
+         "its queries route to this table, and their rows are read live",
       );
    });
 });

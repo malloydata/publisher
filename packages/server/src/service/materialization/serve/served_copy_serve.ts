@@ -3193,6 +3193,9 @@ export class ServedCopyServe {
             {
                modelPath: this.host.modelPath(),
                sourceName: c.reroot.sourceName,
+               // The compiler's message: without it the warning names the
+               // source but not why, and only a patched build could say.
+               detail,
             },
          );
          if (c.reroot.inlinedJoins?.length) {
