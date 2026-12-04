@@ -266,7 +266,7 @@ export function incrementalRefusal(
       const stringFix = watermark.type === "string" && !exact;
       return {
          code: "extract-watermark-unsupported",
-         message: `${q}'s watermark="${inc.watermark}" is ${watermark.type} on ${originConnection}, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared #(column) compare="exact"`,
+         message: `${q}'s watermark="${inc.watermark}" is ${watermark.type} on ${originConnection}, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`,
          why,
          fix: stringFix
             ? [
@@ -295,7 +295,7 @@ export function incrementalRefusal(
    if ("problem" in read) {
       return {
          code: "extract-watermark-unsupported",
-         message: `${q}'s lookback="${inc.lookback}" does not fit its ${watermark.type} watermark="${inc.watermark}": a date, timestamp or timestamptz watermark takes a duration, an integer or decimal one a number, and a string one none`,
+         message: `${q}'s lookback="${inc.lookback}" does not fit its ${watermark.type} watermark="${inc.watermark}": a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none`,
          why,
          fix: [],
       };
@@ -308,6 +308,19 @@ export function incrementalRefusal(
       return {
          code: "extract-watermark-unsupported",
          message: `${q}'s watermark="${inc.watermark}" is a timestamp without a time zone on ${originConnection}, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      kind === "timestamp" &&
+      originDialect !== undefined &&
+      capabilitiesOf(originDialect).naiveWatermarkNeedsOriginType &&
+      watermark.originType === undefined
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a timestamp without a time zone on ${originConnection}, whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly`,
          why,
          fix: [],
       };

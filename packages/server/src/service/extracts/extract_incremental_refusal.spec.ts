@@ -87,7 +87,7 @@ describe("an incremental extract's load refusals", () => {
       );
       expect(s?.code).toBe("extract-watermark-unsupported");
       expect(s?.message).toBe(
-         'orders_x\'s watermark="code" is string on pg, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared #(column) compare="exact"',
+         'orders_x\'s watermark="code" is string on pg, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"',
       );
       expect(s?.fix).toEqual([
          {
@@ -130,7 +130,7 @@ describe("an incremental extract's load refusals", () => {
          "postgres",
       );
       expect(r?.message).toBe(
-         'orders_x\'s lookback="2d" does not fit its number watermark="id": a date, timestamp or timestamptz watermark takes a duration, an integer or decimal one a number, and a string one none',
+         'orders_x\'s lookback="2d" does not fit its number watermark="id": a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none',
       );
       expect(
          incrementalRefusal(
@@ -163,6 +163,26 @@ describe("an incremental extract's load refusals", () => {
             "standardsql",
          )?.code,
       ).toBe("extract-watermark-unsupported");
+   });
+
+   it("refuses a BigQuery naive timestamp whose origin type the plan does not know", () => {
+      const r = incrementalRefusal(
+         decl({ incrementalBuild: { watermark: "naive" } }),
+         columns,
+         "bq",
+         "standardsql",
+      );
+      expect(r?.message).toBe(
+         'orders_x\'s watermark="naive" is a timestamp without a time zone on bq, whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly',
+      );
+      expect(
+         incrementalRefusal(
+            decl({ incrementalBuild: { watermark: "ts" } }),
+            [{ name: "ts", type: "timestamp", originType: "timestamp" }],
+            "bq",
+            "standardsql",
+         ),
+      ).toBeUndefined();
    });
 
    it("refuses a naive timestamp on a dialect whose zone is not pinned", () => {

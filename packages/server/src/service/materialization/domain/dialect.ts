@@ -161,6 +161,14 @@ export interface Capabilities {
     */
    naiveWatermarkExact: boolean;
    /**
+    * A naive `timestamp` watermark's literal depends on the column's own
+    * type, which Malloy's type does not tell (BigQuery: a DATETIME takes
+    * `DATETIME '…'`, a TIMESTAMP `TIMESTAMP '…'`), so an extract whose plan
+    * does not know that type is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   naiveWatermarkNeedsOriginType: boolean;
+   /**
     * The longest leaf a table Publisher names itself may have
     * (`domain/table_name.ts`): its identifier limit less the 13 characters a
     * build appends for its staging and aside copies, capped at 120 for
@@ -278,6 +286,7 @@ const NONE: Capabilities = Object.freeze({
    decodedTablePath: false,
    utcSessions: false,
    naiveWatermarkExact: false,
+   naiveWatermarkNeedsOriginType: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
@@ -355,6 +364,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       decodedTablePath: true,
       naiveWatermarkExact: true,
+      naiveWatermarkNeedsOriginType: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
