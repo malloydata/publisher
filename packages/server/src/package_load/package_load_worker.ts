@@ -165,11 +165,14 @@ import type {
    WorkflowsRead,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+// Not the barrel, which would load package_materialization and with it
+// db-duckdb, which a worker thread must never open
+// (duckdb_instance_sharing.spec.ts).
 import {
    computeRootReaches,
    declaredSourceIn,
    planStoresNothing,
-} from "../service/materialization";
+} from "../service/materialization/plan/index_upstreams";
 import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 
 if (!parentPort) {
