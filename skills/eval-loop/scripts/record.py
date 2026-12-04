@@ -2307,6 +2307,16 @@ def event(a, st: State, cid: str, ev: str, target: str | None = None, **cols) ->
         "event": ev, **cols}])
 
 
+def doubted_in(a, labels: list[str]) -> set[str]:
+    """The questions whose key the judge doubted in any of these runs."""
+    out: set[str] = set()
+    for label in labels:
+        f = run_dir(a, label) / "run.json"
+        meta = json.loads(f.read_text()) if f.is_file() else {}
+        out |= {d.get("qid") for d in meta.get("doubtedGoldens") or [] if d.get("qid")}
+    return out
+
+
 def cmd_candidate(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -2345,6 +2355,12 @@ def cmd_candidate(a) -> int:
         if not_dev:
             raise Refused(f"targets must be dev questions; {', '.join(not_dev)} is not.",
                           "name only dev questions in --targets")
+        ck0 = st["checks"][str(st["baseline_check"])]
+        held = sorted(set(targets) & doubted_in(a, (st.get("base_labels") or ck0["a"] + ck0["b"])))
+        if held:
+            raise Refused(f"the judge doubted the key of {', '.join(held)} in the baseline check, so the keep "
+                          f"rule holds it for repair and it cannot count as fixed.",
+                          "leave it out of --targets; start the repair agent for it (reference/repair-agent.md)")
     base_cand = st.get("base_candidate") if kind == "quality" else ""
     write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind,
                                      "base_version": st.get("base_version"), "option_id": a.option or "",
@@ -3113,12 +3129,13 @@ def cmd_options(a) -> int:
 
 # ---------------------------------------------------------------- loading
 
-# Two ways a batch reaches storage. Appended to one keyed table per record
-# type, `opt.<table>`, keyed by LOAD_KEYS (a revisioned table keeps every
-# revision, so its revision is part of the key); or loaded as a table of its
-# own, `opt_<table>__<batch>`, as before storage could append. history_model.py
-# reads both. Remove the per-batch fallback once load_database_table appends
-# on every cell (ms2data/service #8093 + the Publisher loads release).
+# Two ways a batch reaches storage. Merged by key into one keyed table per
+# record type, `opt.<table>`, keyed by LOAD_KEYS (a revisioned table keeps every
+# revision, so its revision is part of the key), with load_database_table, which
+# reached dev in ms2data/service #8439 and reaches every other cell with its next
+# release; or loaded as a table of its own, `opt_<table>__<batch>`, where that
+# tool is missing. history_model.py reads both. Remove the per-batch fallback
+# once every cell has load_database_table.
 KEYED_SCHEMA = "opt"
 LOAD_KEYS = {t: ("key", "revision") if "revision" in {c for c, _, _ in cols} else ("key",)
              for t, (_, cols) in SCHEMA.items()}

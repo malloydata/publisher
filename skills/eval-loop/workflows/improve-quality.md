@@ -39,7 +39,9 @@ of up to 3 candidates and what became of each. Candidates are screened on
       flip classed `answerer_slip` is still the model's to fix when diagnose
       finds that a doc line would have prevented the wrong query (for
       example, a source doc that never says the source misses some rows).
-      Name the dev questions the candidate targets, one or more. With fewer
+      Name the dev questions the candidate targets, one or more, never a
+      question held for repair: `R candidate` refuses one the judge doubted
+      in the baseline check. With fewer
       than 3, `focus` falls back to `all` (`few_targets`). With one target,
       two runs on each side cannot pass the keep rule (p = 1/6), so expect
       `R decide` to answer **more runs needed** and rerun that question.

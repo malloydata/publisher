@@ -125,7 +125,9 @@ then refuses to union with the same column from another run. From CSV it reads
 as text, which unions with anything. The run itself stays JSON lines; CSV is
 only how it is loaded.
 
-A loader that cannot append loads each run as its own tables. Read them
+A loader that cannot merge into a keyed table (an agent computer without
+`load_database_table`, or storage without keyed tables) loads each run as its
+own tables. Read them
 together by naming them, matched by column name. In DuckDB:
 
 ```sql

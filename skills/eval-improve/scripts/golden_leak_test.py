@@ -98,3 +98,16 @@ class Queries(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RedactShortFigures(unittest.TestCase):
+    """A blind reader sees no key value, a short rate or small count included."""
+
+    def test_a_rate_written_as_a_percent_is_redacted(self):
+        out = gl.redact("The correct failure rate is 4.2%, or 0.042.", [(0.0423, "")])
+        self.assertEqual(out, "The correct failure rate is [golden], or [golden].")
+
+    def test_a_small_count_that_is_the_key_is_redacted_and_a_digit_is_not(self):
+        out = gl.redact("Real turns: 57 over 2 runs.", [({"n": 57}, "")])
+        self.assertEqual(out, "Real turns: [golden] over 2 runs.")
+

@@ -156,14 +156,43 @@ def _exact_forms(v: Any) -> list[str]:
     return []
 
 
+# Any number a blind reader might be shown, with an optional percent sign.
+_ANY_NUMBER = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(\s?%)?(?![\w])")
+
+
+def _short_figures(text: str, values: list[float]) -> list[tuple[int, int]]:
+    """Spans of the numbers `quoted_figures` leaves out on purpose (short
+    rates, small counts) that still state a key value: "a 4.2% failure rate"
+    for a key of 0.0423. A doc may say such numbers honestly; a reader who must
+    not see goldens must not see them either. A rate is matched as written and
+    as a percent of a key value of 1 or less. A one-digit whole number is left
+    alone: it is too common in prose to say anything."""
+    have = [h for h in values if h] + [h * 100 for h in values if h and abs(h) <= 1]
+    out = []
+    for m in _ANY_NUMBER.finditer(text):
+        tok, pct = m.group(1), bool(m.group(2))
+        n = float(tok.replace(",", ""))
+        decimals = len(tok.split(".")[1]) if "." in tok else 0
+        if not pct and not decimals and n < 10:
+            continue
+        tol = 0.5 * 10 ** -decimals
+        if any(abs(n - h) <= tol or abs(n - h) / abs(h) < 5e-4 for h in have):
+            out.append(m.span())
+    return out
+
+
 def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK) -> str:
     """`text` with every golden value of `cases` replaced by `mark`. Each case
-    is (its key, `accepted_text(golden)`)."""
+    is (its key, `accepted_text(golden)`). Stricter than `check`: a short rate
+    or a small count that states a key value is replaced too."""
     if not text or not cases:
         return text
     wanted = [targets(key, acc) for key, acc in cases]
     spans = [(f.start, f.end) for f in quoted_figures(text)
              if any(leaks(f, v, r) for v, r in wanted)]
+    every = [h for v, r in wanted for h in v + [x for lo_hi in r for x in lo_hi]]
+    spans += [sp for sp in _short_figures(text, every)
+              if not any(a < sp[1] and sp[0] < b for a, b in spans)]
     for a, b in sorted(spans, reverse=True):
         text = text[:a] + mark + text[b:]
     forms = sorted({f for key, _ in cases for v in _leaves(key) for f in _exact_forms(v)},

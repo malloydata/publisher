@@ -587,6 +587,15 @@ class RerunTest(Base):
         prs = {r["candidate_id"] for r in self.rows("opt_candidate_event__") if r["event"] == "pr_opened"}
         self.assertEqual(prs, {f"{wf}_c1", f"{wf}_c2"})
 
+    def test_a_question_doubted_in_the_baseline_is_no_target(self):
+        class Every(dict):
+            def get(self, k, d=None):
+                return ["q1"]
+        self.fake.doubted = Every()
+        self.baseline()
+        self.assertIn("holds it for repair", self.refused("candidate", "--targets", "q1,q2", "--title", "t"))
+        self.R("candidate", "--targets", "q2", "--title", "t")
+
     def test_targets_are_dev_questions(self):
         (self.set / "cases.jsonl").write_text("".join(
             json.dumps({"qid": q, "split": "holdout" if q == "q9" else "dev"}) + "\n" for q in QIDS))

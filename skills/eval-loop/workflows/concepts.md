@@ -46,7 +46,7 @@ Two things about a target can be optimized:
   says how many it skipped; `--include-unscorable` answers them anyway).
 - **stored table**: a table `R` writes in storage. Its name is
   `opt_<table>__<batch>` (one batch) or `opt.<table>` (the keyed table
-  batches are appended to). Only `<target>-opt`'s model may name one.
+  every batch is merged into by key). Only `<target>-opt`'s model may name one.
 - **workload**: the target's queries for a latency measurement, one per line
   with how often it ran (`workload.jsonl`).
 - **question**: one thing a person might ask the model. Storage calls it a
