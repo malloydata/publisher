@@ -69,6 +69,7 @@ export interface DuckdbReadRefusal {
       | "outside_package"
       | "no_file"
       | "url_query"
+      | "url_unreadable"
       | "unqualified_table";
    /** What the read leaves unnamed, for `extract-table-unqualified`. */
    readonly part: string;
@@ -245,23 +246,19 @@ function urlIdentity(
    try {
       u = new URL(tablePath);
    } catch {
-      return /[?#]/.test(tablePath)
-         ? { refused: "url_query", part: "URL without a query string" }
-         : { kind: "url", url: tablePath };
+      return { refused: "url_unreadable", part: "URL that parses" };
    }
    if (u.search !== "" || u.hash !== "" || /[?#]/.test(tablePath)) {
       return { refused: "url_query", part: "URL without a query string" };
    }
-   if (u.username === "" && u.password === "") {
-      return { kind: "url", url: tablePath };
-   }
    u.username = "";
    u.password = "";
+   // The normalized form, so one address has one identity.
    return { kind: "url", url: u.toString() };
 }
 
 /** `tablePath` for a message: a URL without its userinfo, query or fragment. */
-function shownPath(tablePath: string): string {
+export function shownPath(tablePath: string): string {
    if (!URL_SCHEME.test(tablePath)) return tablePath;
    try {
       const u = new URL(tablePath);
@@ -302,6 +299,15 @@ export function duckdbReadFinding(
       ...targetFields(ctx.target),
    };
    switch (refusal.refused) {
+      case "url_unreadable":
+         return {
+            code: "extract-origin-unsupported",
+            severity: "error",
+            location,
+            message: `${q} reads ${shownPath(tablePath)} on ${conn}, which does not parse as a URL: an extract reads a URL only in a form it can name`,
+            why: "an extract's table name hashes a URL as its address, in its normalized form, so one address has one name",
+            fix: [],
+         };
       case "url_query":
          return {
             code: "extract-origin-unsupported",

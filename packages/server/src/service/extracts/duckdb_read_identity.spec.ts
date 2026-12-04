@@ -128,6 +128,26 @@ describe("duckdbReadIdentity", () => {
       }
    });
 
+   it("names a URL in its normalized form, and refuses one that does not parse", async () => {
+      expect(
+         await duckdbReadIdentity("HTTPS://Example.COM/a b.parquet", root),
+      ).toEqual({ kind: "url", url: "https://example.com/a%20b.parquet" });
+      const refusal = await duckdbReadIdentity("http://[::1/x.parquet", root);
+      expect(refusal).toEqual({
+         refused: "url_unreadable",
+         part: "URL that parses",
+      });
+      expect(
+         duckdbReadFinding(
+            "http://[::1/x.parquet",
+            refusal as DuckdbReadRefusal,
+            {
+               connectionName: "duckdb",
+            },
+         ).code,
+      ).toBe("extract-origin-unsupported");
+   });
+
    it("strips a URL's userinfo, and refuses one with a query string without echoing it", async () => {
       expect(
          await duckdbReadIdentity("https://u:pw@example.com/d/x.parquet", root),
