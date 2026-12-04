@@ -9,11 +9,14 @@
  * numeric with no fixed scale, or text whose equality changes once it
  * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
- * Postgres, BigQuery and DuckDB describe; a `publisher` proxy is described
- * by its remote (`proxy_describe.ts`); MotherDuck and any other origin is
- * refused with `extract-origin-unsupported`, and an origin that cannot
- * describe the query with `extract-origin-unreachable`, so an extract never
- * falls back to Malloy's own types.
+ * Each dialect that describes is one {@link OriginDescriber} in
+ * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB): it reads the
+ * origin's types, and {@link judgeExtractColumns} judges them the same for
+ * every dialect. A `publisher` proxy is described by its remote
+ * (`proxy_describe.ts`). MotherDuck and any other origin is refused with
+ * `extract-origin-unsupported`, and an origin that cannot describe the
+ * query with `extract-origin-unreachable`, so an extract never falls back
+ * to Malloy's own types.
  *
  * The one entry is {@link describeExtractColumns}; {@link extractQueryOf}
  * reads what it needs from a compiled query.
@@ -24,27 +27,37 @@ import {
    type ExtractDescribeColumn,
    extractColumnShapes,
 } from "../governance/ir/extract_query_shape";
-import { describeBigQueryColumns } from "./bigquery_describe";
 import { connectionTypeOf } from "../connection_type";
-import { describeDuckdbColumns } from "./duckdb_describe";
 import {
-   describeThroughProxy,
-   ProxyOriginRefused,
-   proxyConfigOf,
-} from "./proxy_describe";
+   BIGQUERY_CAST_TYPES,
+   describeBigQueryColumns,
+} from "./bigquery_describe";
+import { describeDuckdbColumns, DUCKDB_CAST_TYPES } from "./duckdb_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
    DescribeDeadline,
 } from "./describe_timeout";
 import {
-   type OriginColumn,
+   type ExtractFindingCode,
+   type ExtractTarget,
+   targetFields,
+   targetText,
+} from "./extract_findings";
+import {
+   type CastFamily,
    type ExtractDescription,
    judgeExtractColumns,
+   type OriginColumn,
 } from "./extract_types";
 import {
    describePostgresColumns,
-   type PgDescribeSession,
+   POSTGRES_CAST_TYPES,
 } from "./postgres_describe";
+import {
+   describeThroughProxy,
+   ProxyOriginRefused,
+   proxyConfigOf,
+} from "./proxy_describe";
 
 export type {
    ExtractDescribedColumn,
@@ -60,11 +73,42 @@ export type {
    ExtractNotice,
    ExtractTarget,
 } from "./extract_findings";
-import {
-   type ExtractTarget,
-   targetFields,
-   targetText,
-} from "./extract_findings";
+
+/** How one dialect's origin describes an extract query's columns. */
+export interface OriginDescriber {
+   /**
+    * Each output column of `sql` (Malloy's compiled SQL for the origin) as
+    * the origin types it, every call within `deadline`; `shapes` are the
+    * query's IR, by output name. Throws when the origin cannot describe it.
+    */
+   describe(
+      connection: Connection,
+      sql: string,
+      shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+      deadline: DescribeDeadline,
+   ): Promise<OriginColumn[]>;
+   /**
+    * The type of every cast its fixes write (`::"<type>"`), by what it does
+    * to the value; `p` and `s` stand for a precision and scale.
+    */
+   readonly castTypes: Readonly<Record<string, CastFamily>>;
+}
+
+/** Each dialect that describes, by Malloy's dialect name. */
+export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
+   postgres: {
+      describe: describePostgresColumns,
+      castTypes: POSTGRES_CAST_TYPES,
+   },
+   standardsql: {
+      describe: describeBigQueryColumns,
+      castTypes: BIGQUERY_CAST_TYPES,
+   },
+   duckdb: {
+      describe: describeDuckdbColumns,
+      castTypes: DUCKDB_CAST_TYPES,
+   },
+};
 
 /** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
 const MOTHERDUCK_UNSUPPORTED =
@@ -120,51 +164,6 @@ export function extractQueryOf(prepared: {
 }
 
 /**
- * A Postgres session of `connection`'s own, from its pool where it has one,
- * every step within `deadline`. A session whose connect outlasts it is
- * ended once the connect settles; one whose describe does is ended at once,
- * which ends what it was running.
- */
-async function withPostgresSession<T>(
-   connection: Connection,
-   deadline: DescribeDeadline,
-   run: (session: PgDescribeSession) => Promise<T>,
-): Promise<T> {
-   const c = connection as unknown as {
-      getClient?: () => Promise<
-         PgDescribeSession & { connect(): Promise<void>; end(): Promise<void> }
-      >;
-      connectionSetup?: (client: unknown) => Promise<void>;
-   };
-   if (typeof c.getClient !== "function") {
-      throw new Error("the connection holds no Postgres client");
-   }
-   const getClient = c.getClient.bind(connection);
-   const client = await deadline.bound("the connection", getClient());
-   const connecting = client.connect();
-   try {
-      await deadline.bound("the connection", connecting);
-   } catch (err) {
-      connecting.then(
-         () => client.end().catch(() => undefined),
-         () => undefined,
-      );
-      throw err;
-   }
-   try {
-      if (typeof c.connectionSetup === "function") {
-         await deadline.bound(
-            "the connection's setup",
-            c.connectionSetup.call(connection, client),
-         );
-      }
-      return await deadline.bound("the describe", run(client));
-   } finally {
-      await client.end().catch(() => undefined);
-   }
-}
-
-/**
  * The columns of `query` as its origin `connection` types them, judged for
  * an extract under `options` (see the module comment). Never throws: an
  * origin that cannot describe the query is a finding.
@@ -180,33 +179,26 @@ export async function describeExtractColumns(
       ...(options.target !== undefined ? { target: options.target } : {}),
       exactCompare: options.exactCompare ?? [],
    };
-   const location = {
-      ...(options.file !== undefined ? { file: options.file } : {}),
-      ...targetFields(options.target),
-   };
-   const shapes = new Map(query.columns.map((c) => [c.name, c]));
    const dialect = connection.dialectName;
+   const unsupported = (why: string) =>
+      refusal(
+         "extract-origin-unsupported",
+         options,
+         `${connection.name} is a ${dialect} connection, which an extract cannot read from`,
+         why,
+      );
+   const unreachable = (err: unknown) =>
+      refusal(
+         "extract-origin-unreachable",
+         options,
+         `${connection.name} could not describe ${options.target !== undefined ? targetText(options.target) : "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
+         "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+      );
    const deadline = new DescribeDeadline(
       options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS,
    );
-   const unsupported = (why: string): ExtractDescription => ({
-      columns: [],
-      notices: [],
-      findings: [
-         {
-            code: "extract-origin-unsupported",
-            severity: "error",
-            location,
-            message: `${connection.name} is a ${dialect} connection, which an extract cannot read from`,
-            why,
-            fix: [],
-         },
-      ],
-   });
-   const type = connectionTypeOf(connection);
-   let described: OriginColumn[];
-   try {
-      if (proxyConfigOf(connection)) {
+   if (proxyConfigOf(connection)) {
+      try {
          return await describeThroughProxy(
             connection,
             {
@@ -221,52 +213,57 @@ export async function describeExtractColumns(
             },
             deadline,
          );
-      } else if (type === "motherduck") {
-         return unsupported(MOTHERDUCK_UNSUPPORTED);
-      } else if (dialect === "duckdb") {
-         described = await describeDuckdbColumns(
-            connection,
-            query.sql,
-            shapes,
-            deadline,
-         );
-      } else if (dialect === "postgres") {
-         described = await withPostgresSession(
-            connection,
-            deadline,
-            (session) =>
-               describePostgresColumns(session, query.sql, shapes, deadline.ms),
-         );
-      } else if (dialect === "standardsql") {
-         described = await describeBigQueryColumns(
-            connection,
-            query.sql,
-            shapes,
-            deadline,
-         );
-      } else {
-         return unsupported(
-            "an extract's columns are described from its origin, which this dialect cannot do yet",
-         );
+      } catch (err) {
+         return err instanceof ProxyOriginRefused
+            ? unsupported(PROXY_DUCKDB_UNSUPPORTED)
+            : unreachable(err);
       }
+   }
+   if (connectionTypeOf(connection) === "motherduck") {
+      return unsupported(MOTHERDUCK_UNSUPPORTED);
+   }
+   const describer = ORIGIN_DESCRIBERS[dialect];
+   if (describer === undefined) {
+      return unsupported(
+         "an extract's columns are described from its origin, which this dialect cannot do yet",
+      );
+   }
+   let described: OriginColumn[];
+   try {
+      described = await describer.describe(
+         connection,
+         query.sql,
+         new Map(query.columns.map((c) => [c.name, c])),
+         deadline,
+      );
    } catch (err) {
-      if (err instanceof ProxyOriginRefused) {
-         return unsupported(PROXY_DUCKDB_UNSUPPORTED);
-      }
-      return {
-         columns: [],
-         notices: [],
-         findings: [
-            {
-               code: "extract-origin-unreachable",
-               severity: "error",
-               location,
-               message: `${connection.name} could not describe ${options.target !== undefined ? targetText(options.target) : "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
-               why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
-               fix: [],
-            },
-         ],
-      };
+      return unreachable(err);
    }
    return judgeExtractColumns(described, ctx);
+}
+
+/** A description that refuses the whole extract query with one finding, which no edit fixes. */
+export function refusal(
+   code: ExtractFindingCode,
+   at: { readonly file?: string; readonly target?: ExtractTarget },
+   message: string,
+   why: string,
+): ExtractDescription {
+   return {
+      columns: [],
+      notices: [],
+      findings: [
+         {
+            code,
+            severity: "error",
+            location: {
+               ...(at.file !== undefined ? { file: at.file } : {}),
+               ...targetFields(at.target),
+            },
+            message,
+            why,
+            fix: [],
+         },
+      ],
+   };
 }

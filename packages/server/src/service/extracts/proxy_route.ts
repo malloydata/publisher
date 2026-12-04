@@ -30,8 +30,23 @@ import type {
 } from "../governance/ir/extract_query_shape";
 import { duckdbFileReadIn, tablesReadIn } from "./duckdb_describe";
 import { shownPath } from "./duckdb_read_identity";
-import { pgNameAt, pgTableParts } from "./postgres_describe";
+import { foldedTablePathParts } from "../quoting";
 import type { ExtractDescription } from "./extract_types";
+
+/** A dotted SQL name at the start of a text: plain or quoted identifiers. */
+const PG_NAME_PREFIX =
+   /^\s*(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)(?:\s*\.\s*(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*))*/;
+
+/** A `.table()` path's parts as Postgres folds them, read strictly. */
+function pgTableParts(path: string): string[] | undefined {
+   return foldedTablePathParts(path, "postgres", { strict: true });
+}
+
+/** The folded parts of the dotted name `text` starts with (the rest ignored). */
+function pgNameAt(text: string): string[] | undefined {
+   const name = PG_NAME_PREFIX.exec(text);
+   return name ? pgTableParts(name[0]) : undefined;
+}
 
 /**
  * Each table Postgres SQL reads, by its parts as Postgres folds them (a

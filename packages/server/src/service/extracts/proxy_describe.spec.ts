@@ -194,7 +194,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
                      {
                         name: "m",
                         originType: "STRUCT",
-                        duckdbType: 'STRUCT("a""; --" INTEGER, b VARCHAR)',
+                        duckdbType: 'STRUCT("a""; --" INTEGER, "b" VARCHAR)',
                         strings: [],
                      },
                   ],
@@ -548,7 +548,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
       });
       expect(d.findings).toEqual([]);
       expect(d.columns[0].duckdbType).toBe(
-         'STRUCT("a""; --" INTEGER, b VARCHAR)',
+         'STRUCT("a""; --" INTEGER, "b" VARCHAR)',
       );
    });
 

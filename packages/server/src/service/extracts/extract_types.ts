@@ -18,6 +18,7 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
+import { quoteIdentifier } from "../quoting";
 import {
    castAndCompareFix,
    castFix,
@@ -39,12 +40,26 @@ export type TextComparison =
    /** Equality changes: `reason` says how (a collation, a type). */
    | { readonly kind: "equality"; readonly reason: string }
    /** Not determined: `reason` says why. */
-   | { readonly kind: "unknown"; readonly reason: string };
+   | { readonly kind: "unknown"; readonly reason: string }
+   /**
+    * Compares in a way no `compare=` value declares (Snowflake's `-pi`,
+    * punctuation-insensitive, under `collation`): refused even when the
+    * column is declared exact (`extract-collation-unsupported`).
+    */
+   | { readonly kind: "unsupported"; readonly collation: string };
 
 /** A cast that maps an unmapped column, as Malloy text after the expression. */
 export interface OriginCast {
-   /** The Malloy cast, `::"text"`. */
+   /**
+    * The Malloy cast, `::"text"`; with {@link template}, the conversion's
+    * name for a message (`st_aswkt`).
+    */
    readonly cast: string;
+   /**
+    * A Malloy expression written in place of a suffix cast, `{}` standing for
+    * the column (`st_aswkt!string({})`): a conversion no cast spells.
+    */
+   readonly template?: string;
    /** Whether the cast changes values (rounds, drops a zone): the author's call. */
    readonly changesValues: boolean;
    readonly note?: string;
@@ -87,7 +102,7 @@ export type OriginType =
         readonly reason: string;
         /**
          * The cast that fixes it when one fits better than
-         * {@link UNCONSTRAINED_NUMERIC_CAST} (a wide sum keeps its scale).
+         * `numeric(38,9)` (a wide sum keeps its scale).
          */
         readonly fix?: OriginCast;
      }
@@ -157,11 +172,50 @@ export interface OriginColumn {
    readonly code?: string;
 }
 
-/** A DuckDB identifier, quoted unless it is a plain lower-case name. */
-function duckdbName(name: string): string {
-   return /^[a-z_][a-z0-9_]*$/.test(name)
-      ? name
-      : `"${name.replace(/"/g, '""')}"`;
+/** Output column `name` of type `type`, with the Malloy text its shape records. */
+export function originColumn(
+   name: string,
+   type: OriginType,
+   shape: { readonly code?: string } | undefined,
+): OriginColumn {
+   return {
+      name,
+      type,
+      ...(shape?.code !== undefined ? { code: shape.code } : {}),
+   };
+}
+
+/** What a cast does to a value: keeps it as text, as a decimal, or as a double. */
+export type CastFamily = "text" | "numeric" | "float";
+
+/** Widest DECIMAL DuckDB holds. */
+export const DUCKDB_MAX_PRECISION = 38;
+
+/** DuckDB's `DECIMAL(p,s)`, or undefined when DuckDB cannot hold it. */
+export function decimalType(p: number, s: number): string | undefined {
+   return Number.isInteger(p) &&
+      Number.isInteger(s) &&
+      p >= 1 &&
+      p <= DUCKDB_MAX_PRECISION &&
+      s >= 0 &&
+      s <= p
+      ? `DECIMAL(${p},${s})`
+      : undefined;
+}
+
+/** The fix that casts a value to the origin's text type `type`. */
+export function textCastFix(type: string, note?: string): OriginCast {
+   return {
+      cast: `::"${type}"`,
+      changesValues: true,
+      note:
+         note ?? "the extract holds the cast's values, not the original type",
+   };
+}
+
+/** The error a describe throws for SQL its origin reads as more, or other, than one SELECT. */
+export function notOneSelect(detail: string): Error {
+   return new Error(`the extract query is not one SELECT: ${detail}`);
 }
 
 /** The DuckDB type of `t`, or undefined when any part of it is unmapped. */
@@ -172,14 +226,15 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
       case "list": {
          const element = duckdbTypeOf(t.element);
          if (element === undefined) return undefined;
-         return t.size !== undefined ? `${element}[${t.size}]` : `${element}[]`;
+         return `${element}[${t.size ?? ""}]`;
       }
       case "struct": {
          const members: string[] = [];
          for (const f of t.fields) {
             const m = duckdbTypeOf(f.type);
             if (m === undefined) return undefined;
-            members.push(`${duckdbName(f.name)} ${m}`);
+            // Always quoted: a bare `order` or `select` does not parse.
+            members.push(`${quoteIdentifier(f.name, "duckdb")} ${m}`);
          }
          return `STRUCT(${members.join(", ")})`;
       }
@@ -189,20 +244,25 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
 }
 
 /**
- * The head a cast of Malloy `code` is written on: `code` when it is a name
- * or a call, `(code)` otherwise.
+ * The head a suffix cast of Malloy `code` is written on: `code` when it is a
+ * name or a call, `(code)` otherwise.
  */
 export function castHead(code: string): string {
    return /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code) ? code : `(${code})`;
 }
 
-/** The Malloy text of `column` with `cast` applied. */
-function castExpression(column: OriginColumn, cast: string): string {
-   return `${castHead(column.code ?? column.name)}${cast}`;
+/** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
+export function castText(code: string, cast: OriginCast): string {
+   if (cast.template !== undefined) return cast.template.replace("{}", code);
+   return `${castHead(code)}${cast.cast}`;
 }
 
-/** The fixed scale a numeric fix casts to when nothing fixes one. */
-export const UNCONSTRAINED_NUMERIC_CAST = '::"numeric(38,9)"';
+/** The fix a numeric with no fixed scale takes when nothing fixes one. */
+const UNCONSTRAINED_NUMERIC_FIX: OriginCast = {
+   cast: '::"numeric(38,9)"',
+   changesValues: true,
+   note: "rounds to 9 decimal places at the origin; pick the scale the values need",
+};
 
 interface Leaf {
    readonly path: string;
@@ -239,7 +299,7 @@ function memberFix(
    return castFix(
       target,
       own,
-      `${path}${fix.cast}`,
+      castText(path, fix),
       true,
       `adds the member as its own column, ${own}; it does not remove ${column}, which still refuses the extract until it is taken out of the query${fix.note ? `; ${fix.note}` : ""}`,
    );
@@ -286,7 +346,7 @@ export function judgeExtractColumns(
                       castFix(
                          ctx.target,
                          column.name,
-                         castExpression(column, t.fix.cast),
+                         castText(column.code ?? column.name, t.fix),
                          t.fix.changesValues,
                          t.fix.note,
                       ),
@@ -296,7 +356,7 @@ export function judgeExtractColumns(
                    : [];
             const advice =
                t.fix && !top && !member
-                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.cast}), or leave ${column.name} out of the query${t.fix.note ? `; ${t.fix.note}` : ""}`
+                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.template ?? t.fix.cast}), or leave ${column.name} out of the query${t.fix.note ? `; ${t.fix.note}` : ""}`
                   : "";
             findings.push({
                code: "extract-type-unmapped",
@@ -308,6 +368,7 @@ export function judgeExtractColumns(
             });
          } else if (t.kind === "unconstrained") {
             refused = true;
+            const numericFix = t.fix ?? UNCONSTRAINED_NUMERIC_FIX;
             findings.push({
                code: "extract-numeric-unconstrained",
                severity: "error",
@@ -319,13 +380,9 @@ export function judgeExtractColumns(
                        castFix(
                           ctx.target,
                           column.name,
-                          castExpression(
-                             column,
-                             t.fix?.cast ?? UNCONSTRAINED_NUMERIC_CAST,
-                          ),
+                          castText(column.code ?? column.name, numericFix),
                           true,
-                          t.fix?.note ??
-                             "rounds to 9 decimal places at the origin; pick the scale the values need",
+                          numericFix.note,
                        ),
                     ]
                   : [],
@@ -338,7 +395,21 @@ export function judgeExtractColumns(
                acknowledged: listed,
             });
             const c = t.text;
-            if ((c.kind === "equality" || c.kind === "unknown") && !listed) {
+            if (c.kind === "unsupported") {
+               // No declaration acknowledges it, so no edit fixes it.
+               refused = true;
+               findings.push({
+                  code: "extract-collation-unsupported",
+                  severity: "error",
+                  location: at(leaf.path),
+                  message: `${where}${leaf.path} compares punctuation-insensitively on ${ctx.connectionName} (${c.collation}), so 'a-b' = 'ab' may hold there; no compare= value declares that yet`,
+                  why: 'an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged',
+                  fix: [],
+               });
+            } else if (
+               (c.kind === "equality" || c.kind === "unknown") &&
+               !listed
+            ) {
                refused = true;
                findings.push({
                   code: "extract-collation-unacknowledged",
@@ -366,7 +437,10 @@ export function judgeExtractColumns(
                              castAndCompareFix(
                                 ctx.target,
                                 column.name,
-                                castExpression(column, t.textCast.cast),
+                                castText(
+                                   column.code ?? column.name,
+                                   t.textCast,
+                                ),
                                 t.textCast.note,
                              ),
                           ]

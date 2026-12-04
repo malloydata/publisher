@@ -18,22 +18,31 @@
  * `warn` package warning.
  */
 
-/** Every code of a finding the describe reports. */
-export type ExtractFindingCode =
-   /** No DuckDB type holds every value of the column exactly. */
-   | "extract-type-unmapped"
-   /** A Postgres `numeric` with no fixed scale (a bare column, `avg`, arithmetic). */
-   | "extract-numeric-unconstrained"
-   /** Text that compares differently for equality, or compares unknown, on a column not declared `#(column) compare="exact"`. */
-   | "extract-collation-unacknowledged"
-   /** The origin could not describe the query. */
-   | "extract-origin-unreachable"
-   /** The origin's dialect has no describe. */
-   | "extract-origin-unsupported"
-   /** A table read that does not name every part of its name. */
-   | "extract-table-unqualified"
-   /** A file read by a path outside the package. */
-   | "extract-file-outside-package";
+/** Every code of a finding about an extract's origin. */
+export const EXTRACT_FINDING_CODES = [
+   // No DuckDB type holds every value of the column exactly.
+   "extract-type-unmapped",
+   // A numeric with no fixed scale (a bare Postgres numeric, `avg`, arithmetic).
+   "extract-numeric-unconstrained",
+   // Text whose equality changes, or is unknown, on a column not declared
+   // `#(column) compare="exact"`.
+   "extract-collation-unacknowledged",
+   // Text compared in a way no `compare=` value declares (Snowflake's `-pi`).
+   "extract-collation-unsupported",
+   // The origin could not describe the query.
+   "extract-origin-unreachable",
+   // The origin's dialect has no describe.
+   "extract-origin-unsupported",
+   // A table read that does not name every part of its name.
+   "extract-table-unqualified",
+   // A file read by a path outside the package.
+   "extract-file-outside-package",
+   // A build met a timestamp with a digit past the microsecond: a build's
+   // failure, never a load finding.
+   "extract-precision-lost",
+] as const;
+
+export type ExtractFindingCode = (typeof EXTRACT_FINDING_CODES)[number];
 
 /**
  * An extract's target, in the form the plan names it: a named query, a view
@@ -93,7 +102,7 @@ export interface ExtractFix {
 }
 
 /** Where a finding is: model names only. */
-export interface ExtractFindingLocation {
+interface ExtractFindingLocation {
    readonly file?: string;
    /** 0-based line of the extract query's declaration, when known (the describe does not know it). */
    readonly line?: number;

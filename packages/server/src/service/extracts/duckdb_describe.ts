@@ -34,7 +34,12 @@ import {
    type DescribeDeadline,
    DescribeTimeoutError,
 } from "./describe_timeout";
-import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
+import type {
+   CastFamily,
+   OriginColumn,
+   OriginType,
+   TextComparison,
+} from "./extract_types";
 
 /** A parsed DuckDB type, as `DESCRIBE` spells it. */
 export type DuckdbType =
@@ -181,6 +186,14 @@ export function parseDuckdbType(text: string): DuckdbType {
    if (r.pos !== text.length) throw new Error(`trailing text in ${text}`);
    return t;
 }
+
+/**
+ * The type of every cast this describe writes in a fix (`::"<type>"`), by
+ * what it does to the value.
+ */
+export const DUCKDB_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
+   VARCHAR: "text",
+};
 
 /** The cast an undeclarable DuckDB type takes. */
 export const TO_VARCHAR = {

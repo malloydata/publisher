@@ -51,7 +51,6 @@ import {
    parseDuckdbType,
    TO_VARCHAR,
 } from "./duckdb_describe";
-import { PG_CASTS } from "./postgres_describe";
 import { castHead, duckdbTypeOf as serializedType } from "./extract_types";
 import { COMPARE_EXACT_NOTE, targetFields } from "./extract_findings";
 import type {
@@ -452,7 +451,6 @@ function castNote(
    declaresExact: boolean,
 ): string {
    if (!declaresExact && type === "VARCHAR") return TO_VARCHAR.note;
-   if (!declaresExact && type === "float8") return PG_CASTS.float4.note;
    if (declaresExact) {
       return 'casts to text and declares the column compare="exact": the copy compares the stored values exactly, which can answer differently from the origin\'s comparison';
    }

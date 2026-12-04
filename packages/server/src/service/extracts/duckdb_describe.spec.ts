@@ -205,7 +205,7 @@ describe("describeExtractColumns on DuckDB", () => {
          ts: "TIMESTAMP WITH TIME ZONE",
          tsn: "TIMESTAMP_NS",
          tags: "VARCHAR[]",
-         rec: "STRUCT(a INTEGER, s VARCHAR)",
+         rec: 'STRUCT("a" INTEGER, "s" VARCHAR)',
          arr3: "INTEGER[3]",
          name: "VARCHAR",
          note: "VARCHAR",

@@ -28,16 +28,33 @@
  * aggregate reads, which the query's IR names, is described as well.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import {
    PG_COLLATION_COLUMNS,
    postgresJudged,
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
+import {
+   foldedTablePathParts,
+   quoteIdentifier,
+   quotePathParts,
+} from "../quoting";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
-import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
+import type { DescribeDeadline } from "./describe_timeout";
+import {
+   type CastFamily,
+   decimalType,
+   DUCKDB_MAX_PRECISION,
+   notOneSelect,
+   type OriginColumn,
+   originColumn,
+   type OriginType,
+   type TextComparison,
+   textCastFix,
+} from "./extract_types";
 
 /** The part of a `pg` client the describe uses. */
 export interface PgDescribeSession {
@@ -123,7 +140,7 @@ class ParseDescribe {
 }
 
 /** The columns `text` would return, described and never executed. */
-export async function parseDescribe(
+async function parseDescribe(
    session: PgDescribeSession,
    text: string,
 ): Promise<DescribedField[]> {
@@ -132,54 +149,8 @@ export async function parseDescribe(
    return q.done;
 }
 
-/** A Postgres double-quoted identifier. */
-function pgIdent(name: string): string {
-   return `"${name.replace(/"/g, '""')}"`;
-}
-
-/** One part of a Postgres name: a quoted identifier, or a plain one. */
-const PG_PART = /\s*(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*))/y;
-const PG_DOT = /\s*\./y;
-
-/**
- * The parts of the dotted name `text` starts with, as Postgres folds them:
- * a plain identifier lower-cased, a quoted one as written. Undefined when a
- * part is neither, or, when `whole`, anything follows the name.
- */
-function pgNameParts(text: string, whole: boolean): string[] | undefined {
-   const parts: string[] = [];
-   let pos = 0;
-   for (;;) {
-      PG_PART.lastIndex = pos;
-      const m = PG_PART.exec(text);
-      if (!m) return undefined;
-      parts.push(
-         m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2].toLowerCase(),
-      );
-      pos = PG_PART.lastIndex;
-      PG_DOT.lastIndex = pos;
-      if (!PG_DOT.exec(text)) break;
-      pos = PG_DOT.lastIndex;
-   }
-   if (whole && text.slice(pos).trim() !== "") return undefined;
-   return parts;
-}
-
-/**
- * A `.table()` path's parts as Postgres folds them, or undefined when a
- * part is not a plain or quoted identifier.
- */
-export function pgTableParts(tablePath: string): string[] | undefined {
-   return pgNameParts(tablePath, true);
-}
-
-/** The folded parts of the dotted name `text` starts with (the rest ignored). */
-export function pgNameAt(text: string): string[] | undefined {
-   return pgNameParts(text, false);
-}
-
 /** `numeric`'s precision and scale from its typmod, as Postgres 15+ packs a negative scale. */
-export function numericTypmod(
+function numericTypmod(
    typmod: number,
 ): { precision: number; scale: number } | undefined {
    if (typmod < 4) return undefined;
@@ -190,29 +161,18 @@ export function numericTypmod(
    };
 }
 
-/** Widest DECIMAL DuckDB holds. */
-const DUCKDB_MAX_PRECISION = 38;
-
 /** A `numeric(p,s)` as DuckDB holds it, or why it does not. */
 function numericType(origin: string, typmod: number, bare: string): OriginType {
    const n = numericTypmod(typmod);
    if (n === undefined) return { kind: "unconstrained", origin, reason: bare };
-   if (
-      n.precision > DUCKDB_MAX_PRECISION ||
-      n.scale < 0 ||
-      n.scale > n.precision
-   ) {
-      return {
-         kind: "unconstrained",
-         origin,
-         reason: `${origin}, past what DuckDB's DECIMAL(38) holds`,
-      };
-   }
-   return {
-      kind: "scalar",
-      origin,
-      duckdb: `DECIMAL(${n.precision},${n.scale})`,
-   };
+   const duckdb = decimalType(n.precision, n.scale);
+   return duckdb === undefined
+      ? {
+           kind: "unconstrained",
+           origin,
+           reason: `${origin}, past what DuckDB's DECIMAL(38) holds`,
+        }
+      : { kind: "scalar", origin, duckdb };
 }
 
 /** The `pg_catalog` base types an extract holds exactly, as DuckDB types them. */
@@ -235,9 +195,7 @@ const PG_EXACT: Readonly<Record<string, string>> = {
 const PG_INTEGERS = new Set(["int2", "int4", "int8"]);
 
 /** The cast each unmapped `pg_catalog` type takes, when one other than text fits. */
-export const PG_CASTS: Readonly<
-   Record<string, { cast: string; note: string }>
-> = {
+const PG_CASTS: Readonly<Record<string, { cast: string; note: string }>> = {
    money: {
       cast: '::"numeric(38,2)"',
       note: "the extract holds the amount as a numeric, without its currency format",
@@ -258,11 +216,17 @@ export const PG_CASTS: Readonly<
 const SUM_MAX_PRECISION = 28;
 
 /** The fix that casts a value to text. */
-const TEXT_CAST = {
-   cast: '::"text"',
-   changesValues: true,
-   note: "the extract holds the cast's values, not the original type",
-} as const;
+const TEXT_CAST = textCastFix("text");
+
+/**
+ * The type of every cast this describe writes in a fix (`::"<type>"`), by
+ * what it does to the value; `p` and `s` stand for a precision and scale.
+ */
+export const POSTGRES_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
+   text: "text",
+   float8: "float",
+   "numeric(p,s)": "numeric",
+};
 
 interface TypeRow {
    typname: string;
@@ -552,19 +516,24 @@ async function describeOperand(
    catalog: PgCatalog,
    origin: ExtractColumnRef,
 ): Promise<Resolved | undefined> {
-   // A table by its folded parts, each quoted: never the path's own text.
-   const parts =
-      origin.kind === "table" ? pgTableParts(origin.tablePath) : undefined;
-   if (origin.kind === "table" && parts === undefined) return undefined;
-   const from = parts
-      ? parts.map(pgIdent).join(".")
-      : `(${origin.kind === "sql" ? origin.sql : ""}) AS extract_operand`;
+   // A table by its parts as Postgres folds them, each quoted: never the
+   // path's own text, and never a path that is not SQL names.
+   let from: string;
+   if (origin.kind === "table") {
+      const parts = foldedTablePathParts(origin.tablePath, "postgres", {
+         strict: true,
+      });
+      if (parts === undefined) return undefined;
+      from = quotePathParts(parts, "postgres");
+   } else {
+      from = `(${origin.sql}) AS extract_operand`;
+   }
    await session.query("SAVEPOINT extract_operand");
    try {
       // The extended protocol runs one statement, whatever `from` holds.
       const [f] = await parseDescribe(
          session,
-         `SELECT ${pgIdent(origin.column)} FROM ${from}`,
+         `SELECT ${quoteIdentifier(origin.column, "postgres")} FROM ${from}`,
       );
       await session.query("RELEASE SAVEPOINT extract_operand");
       if (!f) return undefined;
@@ -624,7 +593,11 @@ async function aggregateNumeric(
    }
    const o = operand.type;
    if (operand.base && PG_INTEGERS.has(operand.base)) {
-      return { kind: "scalar", origin: type.origin, duckdb: "DECIMAL(38,0)" };
+      return {
+         kind: "scalar",
+         origin: type.origin,
+         duckdb: `DECIMAL(${DUCKDB_MAX_PRECISION},0)`,
+      };
    }
    if (operand.base !== "numeric") {
       return { ...type, reason: `${name} of a ${o.origin} column` };
@@ -681,31 +654,86 @@ async function describeOneSelect(
    } catch (err) {
       const code = (err as { code?: unknown }).code;
       if (code === "42601" || code === "0A000") {
-         throw new Error(
-            `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
-         );
+         throw notOneSelect(err instanceof Error ? err.message : String(err));
       }
       throw err;
    }
 }
 
 /**
- * Each output column of `sql` (Malloy's compiled SQL for a Postgres origin)
- * as Postgres types it, through `session`, in a read-only transaction the
- * describe rolls back. `shapes` are the query's IR, by output name.
+ * A Postgres session of `connection`'s own, from its pool where it has one,
+ * every step within `deadline`. A session whose connect outlasts it is
+ * ended once the connect settles; one whose describe does is ended at once,
+ * which ends what it was running.
  */
-export async function describePostgresColumns(
+async function withPostgresSession<T>(
+   connection: Connection,
+   deadline: DescribeDeadline,
+   run: (session: PgDescribeSession) => Promise<T>,
+): Promise<T> {
+   const c = connection as unknown as {
+      getClient?: () => Promise<
+         PgDescribeSession & { connect(): Promise<void>; end(): Promise<void> }
+      >;
+      connectionSetup?: (client: unknown) => Promise<void>;
+   };
+   if (typeof c.getClient !== "function") {
+      throw new Error("the connection holds no Postgres client");
+   }
+   const getClient = c.getClient.bind(connection);
+   const client = await deadline.bound("the connection", getClient());
+   const connecting = client.connect();
+   try {
+      await deadline.bound("the connection", connecting);
+   } catch (err) {
+      connecting.then(
+         () => client.end().catch(() => undefined),
+         () => undefined,
+      );
+      throw err;
+   }
+   try {
+      if (typeof c.connectionSetup === "function") {
+         await deadline.bound(
+            "the connection's setup",
+            c.connectionSetup.call(connection, client),
+         );
+      }
+      return await deadline.bound("the describe", run(client));
+   } finally {
+      await client.end().catch(() => undefined);
+   }
+}
+
+/**
+ * Each output column of `sql` (Malloy's compiled SQL for a Postgres origin)
+ * as Postgres types it, on a session of `connection`'s own, in a read-only
+ * transaction the describe rolls back. `shapes` are the query's IR, by
+ * output name.
+ */
+export function describePostgresColumns(
+   connection: Connection,
+   sql: string,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+   deadline: DescribeDeadline,
+): Promise<OriginColumn[]> {
+   return withPostgresSession(connection, deadline, (session) =>
+      describeOnSession(session, sql, shapes, deadline),
+   );
+}
+
+async function describeOnSession(
    session: PgDescribeSession,
    sql: string,
    shapes: ReadonlyMap<string, ExtractDescribeColumn>,
-   timeoutMs: number,
+   deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const body = unfinalizedPostgresSQL(sql);
    await session.query("BEGIN READ ONLY");
    try {
       // A lock the describe waits on (an ACCESS EXCLUSIVE `ALTER`, say), or
-      // a statement that runs long, ends within the describe's own budget.
-      const ms = Math.max(1, Math.floor(timeoutMs));
+      // a statement that runs long, ends within what is left of the budget.
+      const ms = Math.ceil(deadline.left("the describe"));
       await session.query(`SET LOCAL statement_timeout = ${ms}`);
       await session.query(`SET LOCAL lock_timeout = ${ms}`);
       const catalog = new PgCatalog(session);
@@ -738,11 +766,7 @@ export async function describePostgresColumns(
                     });
             type = await withText(catalog, type, collation, oid, typmod);
          }
-         out.push({
-            name: f.name,
-            type,
-            ...(shape?.code !== undefined ? { code: shape.code } : {}),
-         });
+         out.push(originColumn(f.name, type, shape));
       }
       return out;
    } finally {

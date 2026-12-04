@@ -113,8 +113,12 @@ query: q is t -> { select: id, big, amount, f, tsn, tstz, d, ok, tags, rec, name
             described2.rows.map((r) => [r.column_name, r.column_type]),
          ),
       ).toEqual(
+         // DuckDB spells a plain member name bare; the describe quotes every one.
          Object.fromEntries(
-            described.columns.map((c) => [c.name, c.duckdbType]),
+            described.columns.map((c) => [
+               c.name,
+               c.duckdbType?.replace(/"([a-z_][a-z0-9_]*)"/g, "$1"),
+            ]),
          ),
       );
       const [nocase] = (
