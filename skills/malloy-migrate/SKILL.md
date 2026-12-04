@@ -22,7 +22,29 @@ An argument that is a version (`0.18.10`, `v0.18.10`) is the target; one that na
 ## Rules
 
 - **Never call a running server**, at any version and on any route, `/status` included. Releases before 0.3.0 return connection credentials from the API. The version comes from files or from the user.
-- **Report names, never values.** Env files, compose files, Kubernetes manifests, Helm values, Terraform and `publisher.config.json` hold secrets. Report "`PUBLISHER_PACKAGE_VERSIONING` is set in `.env:12`", not its value. A check may read a value it needs for a decision, and reports only the name and the decision. A fix renames and leaves the value as it is, unless the check says the value must change; then say what to write, without echoing the old value.
+- **Read setting names, not files.** Env files, compose files, Kubernetes manifests, Helm values, Terraform and `publisher.config.json` hold secrets, and a file read whole puts every value in the transcript. Never open one whole. Find settings with a search that prints the file, line and name only:
+  - a variable in an env file or a script: `grep -noE '^\s*(export\s+)?[A-Z][A-Z0-9_]*=' <file>`;
+  - a variable in compose or Helm YAML: `grep -noE '^\s*(-\s*)?[A-Z][A-Z0-9_]*\s*[:=]' <file>`, and in a Kubernetes `env:` list: `grep -noE 'name:\s*[A-Z][A-Z0-9_]*' <file>`;
+  - a flag: `grep -noE -- '--[a-z][a-z0-9-]*' <file>`;
+  - a key in `publisher.config.json`: `jq -r 'paths(scalars) | map(tostring) | join(".")' <file>`.
+
+  For another shape, write a pattern that stops at the name. Report "`PUBLISHER_PACKAGE_VERSIONING` is set in `.env:12`", never the value.
+- **Read a value only when a decision needs it**, one setting at a time (`grep -n '^PUBLISHER_MATERIALIZE_ENABLED=' .env`), and report the decision, not the value. Never read the value of a setting below, under any of its names, or of a connection's password, token, key or private key in `publisher.config.json`. A fix renames in place (`sed` on the name) and leaves the value as it is, unless the check says the value must change; then say what to write, without echoing the old value. Show an edit as the name it changes, not as the whole line.
+
+<!-- settings-migration:secret:start (generated from packages/server/src/settings/registry; run `bun run generate-settings-reference` in packages/server) -->
+
+| Setting | Names |
+| --- | --- |
+| `admin.catalogDatabase` | `PUBLISHER_ADMIN_CATALOG_DATABASE`, `admin.catalogDatabase` (file) |
+| `admin.storage.keyId` | `PUBLISHER_ADMIN_STORAGE_KEY_ID`, `--admin-storage-key-id`, `admin.storage.keyId` (file) |
+| `admin.storage.secret` | `PUBLISHER_ADMIN_STORAGE_SECRET`, `admin.storage.secret` (file) |
+| `authorize.bypassSecret` | `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, `authorize.bypassSecret` (file) |
+| `authorize.bypassSecretPrevious` | `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`, `authorize.bypassSecretPrevious` (file) |
+| `retrieval.embedding.apiKey` | `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, `EMBEDDING_API_KEY`, `retrieval.embedding.apiKey` (file) |
+| `retrieval.llm.apiKey` | `PUBLISHER_RETRIEVAL_LLM_API_KEY`, `LLM_API_KEY`, `retrieval.llm.apiKey` (file) |
+
+<!-- settings-migration:secret:end -->
+
 - **A secret never moves into a file.** It stays in the environment; the file names it as `"${VAR}"`.
 - **Ask for the scope** (directories, deployments, files) unless the request names it.
 - **Say what you could not read.** A check reads only files in scope. It cannot see a package a configuration lists at a `gs://`, `s3://` or git location, a package published to a running server through its API (it lives in that server's data root, not in these files), or a hosted Publisher's packages. Never report "nothing found" for a check whose files you could not all read: report "could not check" and name what you could not see, so the user checks it there.
@@ -42,13 +64,15 @@ Find the Publisher version the files in scope pin, with file and line:
 - One pin: that is the current version.
 - Pins that disagree: list them, ask which one is in use. Two deployments are migrated separately.
 - No pin, or `latest`: ask. Do not assume the newest release.
+- A pin that names a line, not a release (an image tag `:0.19` or `canary`, a range `^0.19.0`, `~0.19.2` or `0.19.x`): take the version the lockfile resolved, if there is one; otherwise ask which release runs.
+- `0.0.0-dev`, a build from a clone of the repository: ask which release or commit it was built from.
 - A pin already bumped: ask which version ran before.
 
 The target is the version the invocation names; with none, ask. A target at or below the current version: say there is nothing to migrate.
 
 If the target came out after this copy of the skill was installed, its checks may not cover it: say so once in the report, and that `npx -y @malloy-publisher/skills@latest install` updates the skill.
 
-Compare versions as semver, ignoring pre-release and build suffixes.
+Compare versions as semver: a pre-release sorts below its release, and build metadata (`+…`) is ignored. A canary, `0.19.5-canary.<time>.g<hash>`, was built before 0.19.5 shipped, so the window from it includes 0.19.5's breaking changes. Some may already be in the canary; listing them is safe, since a check finds nothing where the files already match.
 
 ## Step 2: what is breaking
 
@@ -89,12 +113,16 @@ For each accepted check, oldest release first: show the edits, apply them on a y
 
 ## Checks
 
-| id | Since | Migrates | Kind |
+<!-- settings-migration:checks:start (generated from the opening table of each file under migrations/; run `bun run generate-settings-reference` in packages/server) -->
+
+| Check | Since | About | Kind |
 | --- | --- | --- | --- |
-| [`setting-names`](migrations/setting-names.md) | 0.15.0 | Deprecated setting names to the names derived from each key | breaking: old names refused in 1.0 |
-| [`preaggregate-to-rollup`](migrations/preaggregate-to-rollup.md) | 0.15.0, 0.18.7 | `#(preaggregate)` (0.15.0) and `#@ preaggregate` (0.18.7) to `#(rollup)`; `namespace=` to `name=`; the two `#@ preaggregate` line shapes 0.18.7 refuses | breaking |
-| [`retired-settings`](migrations/retired-settings.md) | 0.18.0 | Removed settings, and what replaces a value that changed behaviour | breaking |
-| [`package-versioning`](migrations/package-versioning.md) | 0.18.8 | A semantic `version` in every `publisher.json`; packages under a `<package>___<semver>` name | breaking |
-| [`patch-location-to-publish`](migrations/patch-location-to-publish.md) | 0.18.8 | `PATCH` with a new `location`, and `malloy-pub update package --location`, to a publish | breaking |
-| [`agents-to-workflows`](migrations/agents-to-workflows.md) | 0.18.9 | A root `skills/` folder to the `default` skill set; `agents` to `workflows` and skill sets | breaking |
-| [`settings-to-config-file`](migrations/settings-to-config-file.md) | 0.15.0 | Settings in the environment moved into `publisher.config.json` | optional |
+| [`preaggregate-to-rollup`](migrations/preaggregate-to-rollup.md) | 0.15.0, 0.18.7 | `#(rollup)` replaces `#(preaggregate)` and `#@ preaggregate` | breaking |
+| [`setting-names`](migrations/setting-names.md) | 0.15.0 | deprecated setting names to derived names | breaking |
+| [`retired-settings`](migrations/retired-settings.md) | 0.18.0, 0.18.7, 0.18.8 | settings that were removed | breaking |
+| [`package-versioning`](migrations/package-versioning.md) | 0.18.8 | every package is a published version | breaking |
+| [`patch-location-to-publish`](migrations/patch-location-to-publish.md) | 0.18.8 | new package content is a publish | breaking |
+| [`agents-to-workflows`](migrations/agents-to-workflows.md) | 0.18.9 | skill sets and workflows replace package agents | breaking |
+| [`settings-to-config-file`](migrations/settings-to-config-file.md) | 0.15.0 | settings in `publisher.config.json`, secrets in the environment | optional |
+
+<!-- settings-migration:checks:end -->

@@ -16,9 +16,10 @@ Every server setting can be given three ways: a flag, a variable, or its key in 
 
 ## Detect
 
-Every `PUBLISHER_*` variable and `--` flag in scope that names a setting (the [configuration reference](https://github.com/malloydata/publisher/blob/main/docs/configuration.md#environment-variables--cli-flags) lists them). Leave out:
+Every `PUBLISHER_*` variable and `--` flag in scope that names a setting, found by name (SKILL.md, *Read setting names, not files*) and never by opening the files whole (the [configuration reference](https://github.com/malloydata/publisher/blob/main/docs/configuration.md#environment-variables--cli-flags) lists them). Leave out:
 
 - the settings in the table below;
+- the settings SKILL.md lists as never read: a move would read their values;
 - deprecated names: run `setting-names` first;
 - variables that a `publisher.config.json` value references as `${VAR}`.
 

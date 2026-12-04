@@ -14,8 +14,8 @@ SPDX-License-Identifier: MIT
 
 ## Detect
 
-1. Search the files in scope for every variable, flag and file key in the table below. For a file key that names a block (`retrieval.egress`, `retrieval.indexing`), the whole block is retired. Report file, line and name.
-2. Read the value of each one found to choose its row in **Fix**. Report the decision, never the value: "`PUBLISHER_MATERIALIZE_ENABLED` turns materialization off in `.env:4`, so v2 starts building".
+1. Search the files in scope for every variable, flag and file key in the table below, by name (SKILL.md, *Read setting names, not files*); never open these files whole. For a file key that names a block (`retrieval.egress`, `retrieval.indexing`), the whole block is retired. Report file, line and name.
+2. Read the value of each one found, that setting's line alone, to choose its row in **Fix**. Report the decision, never the value: "`PUBLISHER_MATERIALIZE_ENABLED` turns materialization off in `.env:4`, so v2 starts building".
 3. **`persist.storageMode` set nowhere.** Its default was `off`, so a deployment that never set it starts building and serving its `storage=` sources. If no file in scope sets `persist.storageMode`, `PUBLISHER_PERSIST_STORAGE_MODE`, `PERSIST_STORAGE_MODE` or `--persist-storage-mode`, and a `.malloy` file in scope has `storage=` on a `#(materialize)`, `#(rollup)` or `#@ persist` line, report each such file and line under the `persist.storageMode` row.
 
 <!-- settings-migration:retired:start (generated from packages/server/src/settings/registry; run `bun run generate-settings-reference` in packages/server) -->

@@ -16,7 +16,7 @@ Every setting has one name derived from its key: the variable is `PUBLISHER_` pl
 
 ## Detect
 
-Search the files in scope for every name in the **Deprecated names** column: as a variable (`NAME=`, `NAME:` in YAML, `-e NAME`, `env:` entries), as a flag in a start command, and, for a name marked (file), as a key in `publisher.config.json`. Report file, line and name, never the value.
+Search the files in scope for every name in the **Deprecated names** column: as a variable (`NAME=`, `NAME:` in YAML, `-e NAME`, `env:` entries), as a flag in a start command, and, for a name marked (file), as a key in `publisher.config.json`. Search by name, with the patterns in SKILL.md's *Read setting names, not files*; never open these files whole. Report file, line and name, never the value. Read a value only where the **Carrying the value across** column needs it, that setting's line alone.
 
 If the same setting is set under a deprecated name and its derived name with different values, startup already fails; report both lines.
 

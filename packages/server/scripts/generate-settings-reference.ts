@@ -2,21 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Rewrites the generated settings table in docs/configuration.md,
- * publisher.config.json.example at the repo root, and the settings tables of
- * the malloy-migrate skill's migration files, from the registry
- * (src/settings/registry). src/settings/reference.spec.ts (the doc and the
- * example) and src/settings/migrate_skill.spec.ts (the skill's tables) fail
- * until this has been run after a registry change. A skill file it rewrites is
+ * Rewrites the generated settings table in docs/configuration.md and
+ * publisher.config.json.example at the repo root from the registry
+ * (src/settings/registry), and the malloy-migrate skill's generated blocks
+ * (src/settings/migrate_skill.ts): its settings tables, from the registry, and
+ * SKILL.md's Checks table, from its checks. src/settings/reference.spec.ts (the
+ * doc and the example) and src/settings/migrate_skill.spec.ts (the skill) fail
+ * until this has been run after a change to either. A skill file it rewrites is
  * embedded in the MCP skills bundle, so it rebuilds that too.
  */
 import { spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { MIGRATION_TABLES } from "../src/settings/migrate_skill";
 import {
    exampleConfigText,
-   MIGRATION_TABLES,
    REFERENCE_END,
    REFERENCE_START,
    withGeneratedBlock,
@@ -61,13 +62,13 @@ if (process.argv[2] === undefined) {
       const file = path.join(repo, migration.file);
       const was = fs.readFileSync(file, "utf8");
       if (!was.includes(migration.start) || !was.includes(migration.end)) {
-         throw new Error(`${file} has no generated settings table to rewrite`);
+         throw new Error(`${file} has no generated block to rewrite`);
       }
       const now = withGeneratedBlock(
          was,
          migration.start,
          migration.end,
-         migration.table(),
+         migration.table(repo),
       );
       if (was !== now) {
          fs.writeFileSync(file, now);

@@ -85,42 +85,9 @@ export function withGeneratedBlock(
 }
 
 /**
- * The tables the `malloy-migrate` skill's migration files carry, so the
- * rewrites it offers are the registry's and cannot drift from it:
- * migrate_skill.spec.ts fails until `bun run generate-settings-reference` has
- * rewritten them after a registry change.
+ * The tables below are the `malloy-migrate` skill's: migrate_skill.ts places
+ * them in its files, so the rewrites it offers are the registry's.
  */
-export interface MigrationTable {
-   /** The skill file, relative to the repo root. */
-   file: string;
-   start: string;
-   end: string;
-   table: () => string;
-}
-
-const generatedMarker = (name: string): string =>
-   `<!-- settings-migration:${name}:start (generated from packages/server/src/settings/registry; run \`bun run generate-settings-reference\` in packages/server) -->`;
-
-export const MIGRATION_TABLES: readonly MigrationTable[] = [
-   {
-      file: "skills/malloy-migrate/migrations/setting-names.md",
-      start: generatedMarker("renamed"),
-      end: "<!-- settings-migration:renamed:end -->",
-      table: renamedSettingsTable,
-   },
-   {
-      file: "skills/malloy-migrate/migrations/retired-settings.md",
-      start: generatedMarker("retired"),
-      end: "<!-- settings-migration:retired:end -->",
-      table: retiredSettingsTable,
-   },
-   {
-      file: "skills/malloy-migrate/migrations/settings-to-config-file.md",
-      start: generatedMarker("environment-only"),
-      end: "<!-- settings-migration:environment-only:end -->",
-      table: environmentOnlySettingsTable,
-   },
-];
 
 /**
  * Every setting still read under a deprecated name, with the names to use
