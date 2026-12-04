@@ -996,7 +996,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "An extract reads from every connection type but MotherDuck",
          "DuckLake is an origin only for a chained extract",
-         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL alone in its normalized form",
+         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
          "| `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |",
          "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
@@ -1903,8 +1903,8 @@ describe("the extracts contract", () => {
          // 3: every relayed fix needs confirmation.
          "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
          // 6: fixed messages, the mapping, detail logged only.
-         "`could not connect to the remote`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>`, `the remote answered more than it may` and `the remote answered something other than a description`",
-         "Only a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED` maps instead to `extract-origin-unsupported`",
+         "followed by one of nine fixed messages: `the proxy names no remote connection`, `could not connect to the remote`, `the remote did not answer within the describe's timeout`, `the remote answered more than it may`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote refused its connection as an origin`, `the remote answered <status>` and `the remote answered something other than a description`.",
+         "a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, which maps instead to `extract-origin-unsupported`",
          "Every other failure maps to `extract-origin-unreachable`.",
          "The detail (the URL, with its userinfo and query dropped, a status, a body excerpt, a driver's text) is logged on the client's server only, never handed on.",
          "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
@@ -1919,7 +1919,7 @@ describe("the extracts contract", () => {
       // 7: a URL's identity drops userinfo and refuses a query or fragment.
       const d = flat(docs);
       expect(d).toContain(
-         "a file read by URL, by the URL alone in its normalized form (scheme and host lower-cased, characters percent-encoded) with any userinfo stripped, as a warehouse table is by its name, and a URL that does not parse, or one with a query string or a fragment, refused (`extract-origin-unsupported`)",
+         "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
       );
       expect(d).not.toContain("by the URL only");
       const unsupported = flat(
@@ -1934,7 +1934,7 @@ describe("the extracts contract", () => {
          "Retrying fails the same; extract from the data's own warehouse, or on the remote itself",
       );
       expect(d).toContain(
-         "a DuckDB file read by URL identified by the URL alone in its normalized form, its userinfo stripped, and a URL that does not parse, or one with a query string or fragment, refused as `extract-origin-unsupported`",
+         "a DuckDB file read by URL identified as the identity table above says",
       );
    });
 
@@ -2016,14 +2016,14 @@ describe("the extracts contract", () => {
             "a timestamp, a timestamptz, a Malloy `number`, or a string",
          );
          expect(watermark).toContain(
-            "or on BigQuery when the plan does not know whether its origin type is `DATETIME` (a known `DATETIME` renders a `DATETIME` literal). A `number` bound is rendered from the value's exact text.",
+            "On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '\u2026+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '\u2026'`.",
          );
          expect(watermark).not.toContain("integer or");
       }
       for (const phrase of [
          "a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact)",
-         "On BigQuery a naive `timestamp` watermark whose origin type the plan knows is `DATETIME` renders a `DATETIME` literal, and one whose origin type is not known refuses the extract at load",
-         "whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly",
+         "On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '\u2026+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '\u2026'` bound; any other BigQuery type is refused by its type",
+         "a Malloy `number` column, its bound rendered from the exact text of the value",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -2080,15 +2080,15 @@ describe("the extracts contract", () => {
          "so it is neither hashed nor dropped`. For a URL that does not parse,",
          // A9
          "A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark.",
-         "is a timestamp whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly",
+         "so it is neither hashed nor dropped`. For a URL that does not parse,",
       ]) {
          expect(d).toContain(phrase);
       }
       // A4, L5: which edits relay, and every note the client's own.
       for (const text of [d, ...describes]) {
          for (const rule of [
-            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` and `extract-watermark-unsupported`, and a cast in the same fix must be a text cast.",
-            "Each edit's `column` must be the root of the finding's `location.column`, and a fix holds at most one `set_query_column`.",
+            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy), and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`.",
+            "Every edit's `column` is an asked name and the root of the finding's `location.column`, and a fix holds at most one `set_query_column`.",
             "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
             "The `float8` gate trusts the remote's `originType` (#2218's L5); the client's own note and the forced confirmation cover it.",
          ]) {
@@ -2102,6 +2102,82 @@ describe("the extracts contract", () => {
       for (const schemas of [v0, v1]) {
          expect(flat(schemas.ExtractInstruction.description)).toContain(
             "A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark",
+         );
+      }
+   });
+
+   it("the last texts from #2218 at 319d8f9f8: URL identity, the nine proxy messages, the compare rule, BigQuery watermarks", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const describes = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+      ];
+      const all = [
+         d,
+         ...describes,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      for (const text of all) {
+         for (const gone of [
+            "scheme and host lower-cased, characters percent-encoded",
+            "one of six fixed messages",
+            "`extract-collation-unacknowledged` and `extract-watermark-unsupported`, and a cast",
+            "the plan does not know",
+            "whose origin type the plan knows",
+         ]) {
+            expect(text).not.toContain(gone);
+         }
+      }
+      // A3: a URL's identity.
+      for (const phrase of [
+         "a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`)",
+         "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
+         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never normalized, and otherwise its identity is `new URL(url).toString()`",
+         "`<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`",
+         "`<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      // A2 and the compare rule, in the docs and both describe routes.
+      for (const text of [d, ...describes]) {
+         for (const rule of [
+            "A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of nine fixed messages",
+            "`the proxy names no remote connection`",
+            "`the remote did not answer within the describe's timeout`",
+            "`the remote refused its connection as an origin`",
+            "Each is `extract-origin-unreachable` but the refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, which maps instead to `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract cannot read from`",
+            "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
+            "`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy",
+            "a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`",
+            "`the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently`",
+            '`casts to text and declares the column compare="exact": the copy compares the stored values exactly, which can answer differently from the origin\'s comparison`',
+         ]) {
+            expect(text).toContain(rule);
+         }
+      }
+      // BigQuery watermarks (Malloy 0.0.441's standardsql dialect).
+      expect(d).toContain(
+         "On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '…+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '…'` bound; any other BigQuery type is refused by its type",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            "On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`.",
          );
       }
    });
