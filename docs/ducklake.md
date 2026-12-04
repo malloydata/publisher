@@ -470,8 +470,10 @@ a stream in batches:
   snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
   `snapshotId` of the load that committed in `detail` when known (when a later compaction took the load's files and lost them, the message names that compaction's snapshot and there is no `detail`), and so is every later load of the
   table, and a retry with the same `Idempotency-Key`, until the table is restored: have it exported from the
-  snapshot before the load's (`detail.snapshotId - 1`, the last known good), then rebuild it from that
-  export. The export happens outside Publisher: DuckLake reads a table as of a snapshot
+  last known good snapshot (`detail.snapshotId - 1`, or the one the message names when there is no
+  `detail`), then rebuild it from that export. A resend of a `{source}` copy that created the table and
+  lost its files says instead to delete the table and send the copy again, since there is no earlier
+  snapshot of it. The export happens outside Publisher: DuckLake reads a table as of a snapshot
   (`AT (VERSION => n)`), so attach the catalog with DuckDB and write that read to a Parquet file under the
   catalog's data path. A `{source}` table PUT of that file then replaces the table. The export holds the
   table's rows in plain Parquet, even in an encrypted catalog, so delete it once the PUT answers. The
@@ -527,7 +529,7 @@ included when a destination builds there, and a table that does not exist is `40
 
 A compaction commits up to three snapshots: the flush's own (no author or message, and only when the table
 held inlined rows), then the rewrite's and the merge's, each by `publisher-admin` with the message `compact
-<schema>.<table>`. None carries a load record, so `GET …/loads` never lists one. Each step commits on its
+<schema>.<table>`, both names in lower case. None carries a load record, so `GET …/loads` never lists one. Each step commits on its
 own, so a `409 LOAD_CONFLICT` at the merge comes after the rewrite committed, and a retry is safe: it does
 only what remains. The files it replaced stay readable at an earlier snapshot until `DELETE …/snapshots`
 reclaims them. If a commit's reply is lost and DuckLake then deletes the files it wrote (DuckLake issue

@@ -2070,7 +2070,7 @@ export interface CompactionResult {
  * Compacts one table: flushes the rows it holds inlined in the catalog
  * database, rewrites the data files whose deletes pass DuckLake's threshold,
  * then merges adjacent small files. Each step that changes the table commits as
- * `publisher-admin` with the message `compact <schema>.<table>` and no record,
+ * `publisher-admin` with the message `compact <schema>.<table>`, names in lower case, and no record,
  * so no load reader matches it. The caller holds the table's lock.
  */
 export async function compactStorageTable(params: {

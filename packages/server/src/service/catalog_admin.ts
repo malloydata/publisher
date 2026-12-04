@@ -1921,7 +1921,7 @@ export class CatalogAdmin {
          tableName: table,
       };
       try {
-         // A later load's or compaction's files are its own: a gone one must not fail this replay, nor send it to a restore from before this write.
+         // Bounded at the next load or compaction, so a later write's missing files never name this one or a restore from before it.
          const [next] = await readLoads(lock.pg, name, schema, table, {
             above: snapshotId,
             oldestFirst: true,
@@ -1946,7 +1946,7 @@ export class CatalogAdmin {
             ends.length > 0 ? Math.min(...ends) - 1 : undefined,
          );
          if (files === "missing") throw loadFilesLost(committed);
-         // A compaction that ended every file the write left live took them into its own, which stand for them, up to the next load's.
+         // No file of the write is live, so a later write ended them; a later compaction's missing files still mean a broken table, named by the compaction.
          if (files === "none" && compaction !== undefined) {
             const [after] =
                next && compaction < next.load.snapshotId

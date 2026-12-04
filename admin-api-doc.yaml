@@ -491,7 +491,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`, and its message names the snapshot the copy committed; have the table exported from the snapshot before the one that lost its files, then rebuild it from that export. When the copy created the table there is no such snapshot: delete the table, then send the copy again
+            A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`. Its message names the snapshot the copy committed, or a later compaction's when that compaction took the copy's files and lost them, and the last known good snapshot before it; have the table exported from that last known good snapshot, then rebuild it from that export. When the message names the copy and the copy created the table there is no such snapshot, and the message says so: delete the table, then send the copy again
           content:
             application/json:
               schema:
@@ -643,8 +643,9 @@ paths:
         1985), or a plain `500` otherwise, including a failed flush whose files
         are present (the retry flushes what it left inlined). A table whose
         files are missing answers `LOAD_FILES_LOST` to every load of it until it
-        is rebuilt: have the table exported from the snapshot before the
-        load's (`detail.snapshotId - 1`), then rebuild it from that export; a
+        is rebuilt: have the table exported from the last known good snapshot
+        (`detail.snapshotId - 1`, or the one the message names when there is
+        no `detail`), then rebuild it from that export; a
         retry does not cure it. Until then `GET …/loads/{id}` still shows the
         load as committed, and snapshots before its `snapshotId` should not be
         expired.
@@ -751,7 +752,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known; when a later compaction took the load's files and lost them, the message names that compaction's snapshot instead and there is no `detail`. Have the table exported from the snapshot before the load's (`detail.snapshotId - 1`), then rebuild it from that export; a retry doesn't cure it
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known; when a later compaction took the load's files and lost them, the message names that compaction's snapshot instead and there is no `detail`. Have the table exported from the last known good snapshot, which the message names (`detail.snapshotId - 1` when there is a `detail`), then rebuild it from that export; a retry doesn't cure it
           content:
             application/json:
               schema:
@@ -874,7 +875,8 @@ paths:
         own that carries no author or message, as a load's flush does. The
         rewrite and the merge each commit one when they change anything (at
         most three snapshots a call), with the author `publisher-admin` and the
-        message `compact <schema>.<table>` and no record, so `GET …/loads`
+        message `compact <schema>.<table>` (both names in lower case) and no
+        record, so `GET …/loads`
         never lists them. The files it replaced stay readable at an earlier
         snapshot until a snapshot delete reclaims them. `fileCount` and
         `deleteFileCount` on the table's summary say when a table needs it.
@@ -1796,11 +1798,13 @@ components:
             needs are missing from storage, so reads of it fail, and so does any
             load of it until it is rebuilt (have the table exported from the
             snapshot before the one that lost its files, then rebuild it from
-            that export); a retry does not cure it. A write whose commit reply
-            was lost can leave this: the commit landed, then DuckLake deleted
-            its files (DuckLake issue 1985). When the load that committed is
-            known, `detail` is a `FilesLostDetail`; a compaction has no load, so
-            its message names the snapshot instead. A retry with the same
+            that export; when a copy that created the table lost them, delete
+            the table and send the copy again); a retry does not cure it. A
+            write whose commit reply was lost can leave this: the commit landed,
+            then DuckLake deleted its files (DuckLake issue 1985). When the
+            files are a known load's own, `detail` is a `FilesLostDetail`;
+            otherwise (a copy, or a compaction, including one that took a
+            load's files) the message names the snapshot instead. A retry with the same
             `Idempotency-Key` answers it too, until the rebuild.
             Treat an unrecognized value as absent.
         detail:
@@ -1921,7 +1925,7 @@ components:
 
     FilesLostDetail:
       type: object
-      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. A restore needs its `snapshotId`, the snapshot whose commit lost its files; the table is exported from the snapshot before it (`snapshotId - 1`, the last known good) and rebuilt from that export. Absent when no committed load is known (a load that found the table already broken, or a compaction)
+      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. A restore needs its `snapshotId`, the snapshot whose commit lost its files; the table is exported from the snapshot before it (`snapshotId - 1`, the last known good) and rebuilt from that export. Absent when the missing files are not a known load's own (a load that found the table already broken, or a compaction, including one that took an earlier load's files and lost them)
       required: [id, snapshotId]
       properties:
         id:
