@@ -465,7 +465,10 @@ export class CatalogAdmin {
       if (typeof encrypted !== "boolean") {
          throw badRequest("'encrypted' must be a boolean.");
       }
-      const limit = optionalLimit(request.dataInliningRowLimit);
+      const limit = optionalLimit(
+         request.dataInliningRowLimit,
+         "dataInliningRowLimit",
+      );
       const grace = optionalGrace(request.fileDeletionGrace);
       const schemas = request.schemas ?? [];
       if (!Array.isArray(schemas)) {
@@ -523,7 +526,10 @@ export class CatalogAdmin {
       request: { dataInliningRowLimit?: unknown; fileDeletionGrace?: unknown },
    ): Promise<Catalog> {
       refuseUnderSimulation("changing a catalog");
-      const limit = optionalLimit(request.dataInliningRowLimit);
+      const limit = optionalLimit(
+         request.dataInliningRowLimit,
+         "dataInliningRowLimit",
+      );
       const grace = optionalGrace(request.fileDeletionGrace);
       await this.withAttached(name, "write", (s) =>
          setOptions(s, name, { limit, grace }),
@@ -1962,15 +1968,11 @@ function loadRequest(value: unknown): LoadRequest {
    if (mode === "merge" && key.length === 0) {
       throw badRequest("A merge needs a 'key'.");
    }
-   if (maxDeletedRows !== undefined) {
-      nonNegativeInteger(maxDeletedRows, "maxDeletedRows");
+   optionalLimit(maxDeletedRows, "maxDeletedRows");
+   if (maxReplacedRows !== undefined && mode === "replace") {
+      throw badRequest("'maxReplacedRows' applies only to a merge.");
    }
-   if (maxReplacedRows !== undefined) {
-      if (mode === "replace") {
-         throw badRequest("'maxReplacedRows' applies only to a merge.");
-      }
-      nonNegativeInteger(maxReplacedRows, "maxReplacedRows");
-   }
+   optionalLimit(maxReplacedRows, "maxReplacedRows");
    const { missingColumns } = body;
    if (
       missingColumns !== undefined &&
@@ -2027,12 +2029,6 @@ function loadText(value: unknown, what: string, max: number): string {
       throw badRequest(`'${what}' may not contain a statement separator.`);
    }
    return value;
-}
-
-function nonNegativeInteger(value: unknown, what: string): void {
-   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-      throw badRequest(`'${what}' must be a non-negative integer.`);
-   }
 }
 
 /** A replace's `scope`: a column, and the values of it the replace makes the table equal to the objects among. */
@@ -2314,7 +2310,7 @@ async function readLoadRows(
                committedAt: String(row.committed_at),
                mode: record.mode,
                ...record.result,
-               // A load recorded before stale rows were dropped dropped none.
+               // A load recorded before stale rows were dropped none.
                rowsStale: record.result.rowsStale ?? 0,
             },
             requestDigest: record.requestDigest,
@@ -2454,12 +2450,10 @@ async function requireSchema(
    }
 }
 
-function optionalLimit(value: unknown): number | undefined {
+function optionalLimit(value: unknown, what: string): number | undefined {
    if (value === undefined) return undefined;
-   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-      throw badRequest(
-         "'dataInliningRowLimit' must be a non-negative integer.",
-      );
+   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw badRequest(`'${what}' must be a non-negative integer.`);
    }
    return value;
 }

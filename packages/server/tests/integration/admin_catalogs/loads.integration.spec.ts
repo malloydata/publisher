@@ -2036,6 +2036,41 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ]);
       });
 
+      it("keeps the stored row of an in-scope key whose staged row is stale, neither deleting nor replacing it", async () => {
+         await merge(
+            "sc_stale",
+            [
+               await parquet(
+                  "SELECT * FROM (VALUES (1, 'a', 5), (2, 'a', 5), (3, 'c', 5)) t(id, region, c)",
+               ),
+            ],
+            { cursor: "c" },
+         );
+         const object = await parquet(
+            "SELECT * FROM (VALUES (1, 'a', 3), (2, 'a', 7)) t(id, region, c)",
+         );
+         expect(
+            await replaceIn("sc_stale", object, { cursor: "c" }),
+         ).toMatchObject({
+            rowsStale: 1,
+            rowsReplaced: 1,
+            rowsDeleted: 0,
+            rowsInserted: 0,
+            rowCount: 3,
+            cursorMax: "7",
+         });
+         expect(
+            await rowsOf(
+               "sc_stale",
+               "id::INTEGER AS id, region, c::INTEGER AS c",
+            ),
+         ).toEqual([
+            { id: 1, region: "a", c: 5 },
+            { id: 2, region: "a", c: 7 },
+            { id: 3, region: "c", c: 5 },
+         ]);
+      });
+
       it("counts the delete limit against the whole table", async () => {
          await seeded("sc_limit");
          const object = await parquet("SELECT 1 AS id, 'a' AS region");

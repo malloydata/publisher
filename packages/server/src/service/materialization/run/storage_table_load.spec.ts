@@ -2155,6 +2155,24 @@ describe("a define, and the first load after it", () => {
          expect(again.committedAfter).toBeUndefined();
       });
    });
+
+   it("refuses a scope on a merge and on a keyless replace, before reading anything", async () => {
+      const session = await attached();
+      const scope = { column: "id", values: ["1"] };
+      await expect(
+         mergeIntoTable(session, {
+            ...mergeParams("t", ["unread.parquet"]),
+            scope,
+         }),
+      ).rejects.toThrow("A scope applies only to a keyed replace.");
+      await expect(
+         mergeIntoTable(session, {
+            ...mergeParams("t", ["unread.parquet"], { key: [] }),
+            mode: "replace",
+            scope,
+         }),
+      ).rejects.toThrow("A scope applies only to a keyed replace.");
+   });
 });
 
 describe("a create another transaction won, or a schema another dropped", () => {

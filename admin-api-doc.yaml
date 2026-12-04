@@ -519,9 +519,11 @@ paths:
         change. When some row does change, a keyed load rewrites only the rows
         it changes, and a keyless replace rewrites the whole table, so there
         `rowsUnchanged` counts the rows matched, not rows left in place.
-        Of two rows of one key, the later one wins: the later object in
-        `objects`, then the later row of an object. A key stored more than once
-        is rewritten once.
+        With a `cursor`, a row of the objects whose key is stored with a
+        greater cursor value is dropped first (`rowsStale`), against the stored
+        row alone. Of the remaining rows of one key, the later one wins: the
+        later object in `objects`, then the later row of an object. A key
+        stored more than once is rewritten once.
 
         The objects are checked against the table's columns before anything is
         written. A column the table lacks is added, even when no row changes.
@@ -668,7 +670,7 @@ paths:
         "422":
           description: |
             The load was refused, and nothing was written: the objects' columns do not
-            match the table's (`LOAD_COLUMN_MISMATCH`, with `detail`), a replace would delete more
+            match the table's (`LOAD_COLUMN_MISMATCH`, with `detail`), a load would delete more
             rows than allowed (`LOAD_DELETE_LIMIT_EXCEEDED`, with `detail`), a merge would
             rewrite more rows than allowed (`LOAD_REPLACE_LIMIT_EXCEEDED`, with `detail`), an object could
             not be read (`OBJECT_UNREADABLE`, naming the object by its index, not its URI), or the
@@ -1256,7 +1258,13 @@ components:
         cursor:
           type: string
           pattern: "^[a-z_][a-z0-9_]*$"
-          description: An integer, DATE or TIMESTAMP column whose greatest value among the rows loaded is reported
+          description: |
+            An integer, DATE or TIMESTAMP column. Its greatest value among the
+            rows kept is reported as `cursorMax`. When the table has the column
+            too, a keyed load drops each row of the objects whose key is stored
+            with a strictly greater value, counted in `rowsStale`; a keyed
+            replace never deletes that stored row either. A NULL on either side
+            is never stale
         maxDeletedRows:
           type: integer
           minimum: 0
@@ -1299,9 +1307,10 @@ components:
             `'2026-13-01'` is no DATE). A staged row with a NULL or other
             value in the column, or a staged key already stored with a value
             outside `values`, refuses the load, so no key is ever stored twice.
-            `rowCount`, `rowsUnchanged` and the delete limit's `rowsBefore` stay
-            whole-table counts; a stored row outside the scope is never
-            deleted or counted in `rowsDeleted`
+            `rowCount` and the delete limit's `rowsBefore` stay whole-table
+            counts; `rowsUnchanged` counts the objects' rows already stored. A
+            stored row outside the scope is never deleted or counted in
+            `rowsDeleted`
           properties:
             column:
               type: string
@@ -1312,6 +1321,8 @@ components:
               maxItems: 1000
               items:
                 type: string
+                pattern: '^[^\u0000]*$'
+                description: A value, as text; a text holding Malloy's statement separator is refused
           additionalProperties: false
         author:
           type: string
@@ -1386,7 +1397,8 @@ components:
             The greatest value of the request's `cursor` over the rows the load
             kept, as text: an integer in decimal, exact past 2^53; a DATE as
             `YYYY-MM-DD`; a TIMESTAMP as ISO 8601, in UTC with a `Z` when it has
-            a time zone. Null when no `cursor` was given or every value is NULL.
+            a time zone. Null when no `cursor` was given, every value is NULL, or
+            every row of the objects was stale and none was kept.
         cursorType:
           type: string
           description: The cursor column's type as DuckDB names it (`BIGINT`, `DATE`, `TIMESTAMP WITH TIME ZONE`); present when a `cursor` was given, except for a cursor every object types NULL on a table's first load, which has no type
@@ -1654,7 +1666,7 @@ components:
         wouldDelete:
           type: integer
           format: int64
-          description: The stored rows the replace would delete
+          description: The stored rows the load would delete
         rowsBefore:
           type: integer
           format: int64

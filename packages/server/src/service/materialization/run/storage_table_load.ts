@@ -1869,6 +1869,10 @@ export async function mergeIntoTable(
    params: KeyedLoadParams,
 ): Promise<LoadOutcome> {
    const { destinationName, schemaName, tableName } = params;
+   // The keyless delete and a merge's plan do not bound themselves to a scope, so an unvalidated one must not reach them.
+   if (params.scope && (params.mode !== "replace" || params.key.length === 0)) {
+      throw new Error("A scope applies only to a keyed replace.");
+   }
    await session.runSQL("SET ducklake_default_data_inlining_row_limit = 0");
    await pinSessionToUTC(session);
    const target = [destinationName, schemaName, tableName].map(q).join(".");
