@@ -228,6 +228,7 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "./deprecated/lints";
+import { filterNoteWarnings } from "./filter_note_warnings";
 import {
    arrayQueryJoinRefusal,
    arrayQueryJoins,
@@ -2709,6 +2710,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
+         ...filterNoteWarnings(this.models),
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),

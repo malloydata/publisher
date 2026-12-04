@@ -1,0 +1,87 @@
+{
+  "release": "0.18.10",
+  "builtAt": "2026-12-03",
+  "served": {
+    "boot": {
+      "state": "ready",
+      "ms": 2158,
+      "line": "PUBLISHER_READY url=http://127.0.0.1:52378 mcp=http://127.0.0.1:52379 environments=1 packages=1 load_errors=0"
+    },
+    "createEnv": {
+      "status": 200,
+      "body": "{\"resource\":\"/api/v0/environments/apienv\",\"name\":\"apienv\",\"location\":\"/private/tmp/publisher-fixtures/fixture-0.18.10-mx747t4e/root/publisher_data/apienv\",\"readme\":\"\",\"connections\":[{\"name\":\"apipg\",\"t…"
+    },
+    "publish": {
+      "status": 200,
+      "body": "{\"name\":\"apipkg\",\"description\":\"apipkg probe\",\"location\":\"/private/tmp/publisher-fixtures/fixture-0.18.10-mx747t4e/apipkg\",\"resource\":\"/api/v0/environments/apienv/packages/apipkg\",\"queryableSources\":\"…"
+    },
+    "materialize": {
+      "id": "1796275775463-koqtm1947",
+      "status": "MANIFEST_FILE_READY",
+      "rec": {
+        "status": 200,
+        "body": "{\"id\":\"1796275775463-koqtm1947\",\"environmentId\":\"1796275774950-kq3vg44g8\",\"packageName\":\"cfgpkg\",\"status\":\"MANIFEST_FILE_READY\",\"manifest\":{\"builtAt\":\"2026-12-03T05:29:35.552Z\",\"entries\":{\"988590ddebaabf0cf839a3aa0b14af9679679f31ae20beb5316bbdad18a139b3\":{\"sourceEntityId\":\"988590ddebaabf0cf839a3aa0b…"
+      }
+    },
+    "read": {
+      "envs": [
+        "apienv",
+        "cfg"
+      ],
+      "cfg": {
+        "packages": [
+          "cfgpkg@1.0.0"
+        ],
+        "connections": [
+          "cfgpg"
+        ]
+      },
+      "apienv": {
+        "packages": [
+          "apipkg@1.0.0"
+        ],
+        "connections": [
+          "apipg"
+        ]
+      },
+      "materializations": [
+        "17962757:MANIFEST_FILE_READY"
+      ],
+      "queryCfg": {
+        "status": 200,
+        "body": [
+          {
+            "answer": 1
+          },
+          {
+            "answer": 2
+          }
+        ]
+      },
+      "queryCfgPersisted": {
+        "status": 200,
+        "body": [
+          {
+            "grp": "a",
+            "total": 1
+          },
+          {
+            "grp": "b",
+            "total": 2
+          }
+        ]
+      },
+      "queryApi": {
+        "status": 200,
+        "body": [
+          {
+            "answer": 10
+          },
+          {
+            "answer": 11
+          }
+        ]
+      }
+    }
+  }
+}

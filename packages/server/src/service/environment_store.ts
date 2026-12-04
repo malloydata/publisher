@@ -101,6 +101,7 @@ import {
    isLocalPath,
    PackageSources,
    type PackageSourceClients,
+   gitHubTreeRef,
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
@@ -1297,8 +1298,18 @@ export class EnvironmentStore
          this.initError = redactSignedUrlParams(
             redactPgSecrets(messageWithFilesystemCause(error)),
          );
-         const errorData = extractErrorDataFromError(error);
-         logger.error("Error initializing environment store", errorData);
+         // A store the migration runner refused is an operator's outcome with a
+         // coded reason, not a crash: logged once, without a stack trace.
+         const code = (error as { code?: unknown } | null)?.code;
+         if (typeof code === "string" && code.startsWith("PUBLISHER_STORE_")) {
+            logger.error("publisher.db refused at startup", {
+               code,
+               reason: this.initError,
+            });
+         } else {
+            const errorData = extractErrorDataFromError(error);
+            logger.error("Error initializing environment store", errorData);
+         }
          try {
             // The failure counterpart of PUBLISHER_READY, so a waiting script
             // fails fast. Redacted for the same reason as above.
@@ -2802,12 +2813,14 @@ export class EnvironmentStore
             );
          }
 
-         // GitHub locations group by repository, in HTTPS form.
+         // GitHub locations group by repository and ref, in HTTPS form, so
+         // packages at one ref share a clone and different refs do not.
          let locationKey = _package.location;
          if (isGitHubURL(_package.location)) {
             const githubInfo = parseGitHubUrl(_package.location);
             if (githubInfo) {
-               locationKey = `https://github.com/${githubInfo.owner}/${githubInfo.repoName}`;
+               const ref = gitHubTreeRef(_package.location);
+               locationKey = `https://github.com/${githubInfo.owner}/${githubInfo.repoName}${ref ? `/tree/${ref}` : ""}`;
             }
          }
 

@@ -7235,6 +7235,15 @@ components:
             `deprecated-filter-annotation`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
+            `filter-annotation-invalid`: a `#(filter)` annotation that does
+            not parse; it is ignored and the source's other filters still
+            apply (`warn`), or, when it is `required` or `implicit`, the
+            source answers no query until it is fixed (`error`); one per annotation, `model`
+            naming its file and `subject` the source.
+            `filter-annotation-not-read`: a `#(filter)` annotation written
+            where filters are not read (on the source's name rather than
+            above its statement), so it does not apply (`warn`); one per
+            annotation, `model` naming its file and `subject` the source.
             `deprecated-preaggregate-annotation`: a measure declaring
             `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
             whose v2 spelling is `#(rollup)`; the message names the

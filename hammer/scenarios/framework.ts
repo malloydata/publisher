@@ -65,9 +65,27 @@ export interface ServerControl {
     * materialization store unless `init:true` — restart-survival tests. Pass
     * `name` to target a specific publisher.
     */
-   reboot(opts?: { name?: string; init?: boolean }): Promise<Rest>;
+   reboot(opts?: {
+      name?: string;
+      init?: boolean;
+      /** Let the boot refuse its store (up, not ready); see `refusalOf`. */
+      allowRefusal?: boolean;
+   }): Promise<Rest>;
    /** The REST client of an already-running publisher (for cross-publisher steps). */
    restOf(name: string): Rest;
+   /** The PUBLISHER_INIT_FAILED line of the publisher's last boot, if it refused its store. */
+   refusalOf(name?: string): string | undefined;
+   /** Stop a publisher, keeping its server root, so its store can be read or edited. */
+   stopPublisher(name?: string): Promise<void>;
+   /** Whether the publisher is running. */
+   isRunning(name?: string): boolean;
+   /** The publisher's `publisher.db`. */
+   storePathOf(name?: string): string;
+   /**
+    * Move the publisher's server root to another directory (a volume attached
+    * at a different mount point); its next boot takes different ports.
+    */
+   moveStore(name?: string): Promise<{ from: string; to: string }>;
 }
 
 export interface ScenarioContext extends ServerControl {
