@@ -23,6 +23,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { classifyToolError } from "../../mcp/handler_utils";
 import { createModelRuntime } from "../model_runtime";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
@@ -2015,9 +2016,20 @@ describe("a declaring file's text a compile on this thread reads", () => {
       const variant = await createModelRuntime(dir, "s.malloy", config, {
          overlay: new Map([[declaring, edited]]),
       });
-      await expect(
-         variant.runtime.loadModel(variant.modelURL).getModel(),
-      ).rejects.toThrow(/is not the text its extracts were bound from/);
+      const refused = await variant.runtime
+         .loadModel(variant.modelURL)
+         .getModel()
+         .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ExtractRerootTextChangedError);
+      // Answered as a model that does not compile here, saying why.
+      const message =
+         "s.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package";
+      expect(
+         internalErrorToHttpError(refused as Error, { log: false }),
+      ).toEqual({ status: 424, json: { code: 424, message } });
+      expect(
+         classifyToolError("compile", "e/stale", refused).message,
+      ).toContain(message);
       // A variant's copy of it, holding the text the scan read, re-roots.
       const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
       const copy = await createModelRuntime(dir, copyPath, config, {

@@ -86,6 +86,7 @@ import {
    ExtractSqlRefusedError,
    ExtractUnavailableError,
    type ExtractUnavailableReason,
+   ModelCompilationError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -2323,13 +2324,14 @@ function sameButBlankedNotes(text: string, rerooted: string): boolean {
  * A compile asked for package file `modelPath`'s text re-rooted, but the
  * text is not what the package's extract scan read (an edit not yet
  * reloaded, a variant's rewrite of it): its extract targets cannot be
- * re-rooted, and it is never compiled live.
+ * re-rooted, and it is never compiled live. Answered as a model that does
+ * not compile in the package's current state: 424.
  */
-export class ExtractRerootTextChangedError extends Error {
+export class ExtractRerootTextChangedError extends ModelCompilationError {
    constructor(readonly modelPath: string) {
-      super(
-         `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live`,
-      );
+      super({
+         message: `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package`,
+      });
       this.name = "ExtractRerootTextChangedError";
    }
 }
