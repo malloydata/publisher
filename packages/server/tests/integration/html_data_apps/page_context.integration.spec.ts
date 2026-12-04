@@ -666,6 +666,28 @@ describe("data-app page context and versioned static URLs", () => {
       }
    });
 
+   it("refuses a path outside public/ with 400 even when ?versionId= names an archived version", async () => {
+      const lifecycle = (archiveStatus: string) =>
+         fetch(
+            `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${VER}/versions/0.5.0`,
+            {
+               method: "PATCH",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({ archiveStatus }),
+            },
+         );
+      expect((await lifecycle("archive")).status).toBe(200);
+      try {
+         const res = await noFollow(
+            short("..%2f..%2fpublisher.html?versionId=0.5.0"),
+         );
+         expect(res.status).toBe(400);
+         await res.text();
+      } finally {
+         expect((await lifecycle("unarchive")).status).toBe(200);
+      }
+   });
+
    // ── the short form ───────────────────────────────────────────────
 
    it("serves a page load at the short URL directly, from latest and revalidated", async () => {
