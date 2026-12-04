@@ -193,7 +193,10 @@ async function acquireUnlessAborted(
       .then((release) => {
          ticket.granted();
          return async (succeeded: boolean) => {
-            if (succeeded) await ticket.finishing(inHoldOf(connection));
+            const finishing = succeeded
+               ? ticket.finishing(inHoldOf(connection))
+               : undefined;
+            if (finishing) await finishing;
             ticket.released();
             release();
          };
@@ -236,14 +239,29 @@ async function exclusive<T>(
       throw error;
    }
    ticket.granted();
+   let result: T;
    try {
-      const result = await fn();
-      await ticket.finishing(inHoldOf(connection));
-      return result;
-   } finally {
+      result = await fn();
+   } catch (error) {
       ticket.released();
       release();
+      throw error;
    }
+   // The result goes back now; the session is handed on only once the run's
+   // own work on it after the statement (statement_timing.ts's
+   // `beforeRelease`) is done, so that work delays the next statement on
+   // the session, never this one's caller. `finishing` never rejects.
+   const finishing = ticket.finishing(inHoldOf(connection));
+   if (!finishing) {
+      ticket.released();
+      release();
+      return result;
+   }
+   void finishing.then(() => {
+      ticket.released();
+      release();
+   });
+   return result;
 }
 
 /** Runs its argument as part of a hold of `connection`'s gate: a statement it runs there passes straight through. */
@@ -347,7 +365,9 @@ export function installDuckDBStatementGate(): void {
          }
       } finally {
          hold.held = false;
-         await release(succeeded);
+         // Not awaited: the stream's caller does not wait for the work after
+         // it, which holds the session until it is done.
+         void release(succeeded);
       }
    };
    active = true;

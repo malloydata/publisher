@@ -38,7 +38,11 @@ import {
    type ErrorKind,
 } from "../errors";
 import { logger, traceIdOf } from "../logger";
-import type { StorageRead, StorageReadUnavailable } from "./storage_read";
+import type {
+   StorageRead,
+   StorageReadOutcome,
+   StorageReadUnavailable,
+} from "./storage_read";
 import { redactConnectionSecretShapes } from "../pg_helpers";
 import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
@@ -612,8 +616,12 @@ export interface QueryAudit {
    scannedBytes?: number;
    path?: AccessPath;
    pathUnavailable?: true;
-   storageRead?: StorageRead;
-   storageReadUnavailable?: StorageReadUnavailable;
+   /**
+    * The run's `storageRead`, or why there is none. It settles a few
+    * milliseconds after the response, so an `ok` record that carries one is
+    * emitted when it settles; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /** What a route knows before it runs the request. */
@@ -705,14 +713,17 @@ export async function withAccessRecord<T>(
       });
       throw error;
    }
-   emitBestEffort(() => ({
+   // Read now, so a record held back for its storage read still says how
+   // long the request took.
+   const tookMs = durationMs();
+   const okRecord = (storageRead?: StorageReadOutcome): AccessRecord => ({
       event: "access",
       ...base,
       ...(audit.version ? { version: audit.version } : {}),
       ...audit.summary,
       outcome: "ok",
       status: 200,
-      durationMs: durationMs(),
+      durationMs: tookMs,
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
          : {}),
@@ -725,11 +736,18 @@ export async function withAccessRecord<T>(
          : {}),
       ...(audit.path !== undefined ? { path: audit.path } : {}),
       ...(audit.pathUnavailable ? { pathUnavailable: true as const } : {}),
-      ...(audit.storageRead ? { storageRead: audit.storageRead } : {}),
-      ...(audit.storageReadUnavailable
-         ? { storageReadUnavailable: audit.storageReadUnavailable }
-         : {}),
-   }));
+      ...(storageRead ?? {}),
+   });
+   if (audit.storageRead) {
+      // The response does not wait for the storage read; the record does.
+      const pending = audit.storageRead;
+      void pending.then(
+         (outcome) => emitBestEffort(() => okRecord(outcome)),
+         () => emitBestEffort(() => okRecord()),
+      );
+   } else {
+      emitBestEffort(() => okRecord());
+   }
    return result;
 }
 

@@ -120,7 +120,7 @@ const url = (file: string) => `http://127.0.0.1:${server.port}/${file}`;
 /** A destination instance with its read log on, and `sessions` sessions of it. */
 async function destination(
    sessions: number,
-): Promise<{ key: string; sessions: DuckDBConnection[] }> {
+): Promise<{ key: string; tag: string; sessions: DuckDBConnection[] }> {
    const tag = randomUUID();
    const primary = ownDuckDB("lake-0", tag);
    await primary.runSQL("INSTALL httpfs");
@@ -140,7 +140,7 @@ async function destination(
       all.map((s) => s.runSQL("SELECT current_connection_id() AS id")),
    ).then((r) => r.map((x) => String((x.rows[0] as { id: unknown }).id)));
    if (two !== undefined) expect(two).not.toBe(one);
-   return { key: `lake\u0000${tag}`, sessions: all };
+   return { key: `lake\u0000${tag}`, tag, sessions: all };
 }
 
 /** Run `sql` on `session` as a served read is run, and read its storageRead. */
@@ -157,6 +157,7 @@ async function measured(
          return session.runSQL(sql);
       });
       await result;
+      await ticket.settled();
       outcome = ticket.outcome(timing);
    } finally {
       ticket.end();
@@ -307,18 +308,20 @@ describe("a storage read's numbers", () => {
          return plain.runSQL("SELECT 1");
       });
       await result;
+      await ticket.settled();
       ticket.end();
       expect(ticket.outcome(timing)).toEqual({
          storageReadUnavailable: "not_logged",
       });
    });
 
-   it("are read before the session runs the next statement queued on it", async () => {
+   it("are read after the statement answers, before the next statement on its session", async () => {
       const { key, sessions } = await destination(1);
       const ticket = await beginStorageRead(key);
       // The read's statement takes the session first; the next one queues on
-      // it at once, so a log read after the gate is released would wait for
-      // all of the next statement.
+      // it at once. The log is read after the statement has answered but
+      // before the next statement is granted the session: a read after the
+      // gate is released would wait for all of the next statement.
       const { timing, result } = withStatementTiming(() => {
          ticket.watch();
          return sessions[0].runSQL(
@@ -330,8 +333,10 @@ describe("a storage read's numbers", () => {
          .runSQL("SELECT count(DISTINCT hash(i)) FROM range(20000000) t(i)")
          .then(() => (nextDone = true));
       await result;
-      // The read's rows were read inside its hold, before the next statement
-      // was granted the session.
+      // The statement answered while its session was still held for the
+      // log read: the caller does not wait for it.
+      expect(timing.holds?.[0]?.releasedAt).toBeUndefined();
+      await ticket.settled();
       expect(nextDone).toBe(false);
       const outcome = ticket.outcome(timing);
       ticket.end();
@@ -339,6 +344,25 @@ describe("a storage read's numbers", () => {
          storageRead: { rowGroupsRead: 20, filesRead: 1 },
       });
       await next;
+   });
+
+   it("are read on a session whose first statement is the read's own", async () => {
+      const { key, tag } = await destination(1);
+      // Joins the logged instance but has run nothing, so the read's
+      // statement also runs the session's setup, each setup statement a hold
+      // of its own. A hook that waited on that setup would never return.
+      const fresh = ownDuckDB("lake-fresh", tag);
+      const read = measured(
+         key,
+         fresh,
+         `SELECT sum(i) FROM '${url("b.parquet")}?q=${randomUUID()}'`,
+      );
+      const timedOut = new Promise<"timed out">((resolve) =>
+         setTimeout(() => resolve("timed out"), 4_000),
+      );
+      const outcome = await Promise.race([read, timedOut]);
+      expect(outcome).not.toBe("timed out");
+      expect(outcome).toMatchObject({ rowGroupsRead: 20, filesRead: 1 });
    });
 
    it("are whole for a read that begins while the log is being emptied", async () => {

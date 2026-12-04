@@ -53,8 +53,7 @@ import { withStatementTiming, type StatementTiming } from "./statement_timing";
 import {
    beginStorageRead,
    storageReadStatsEnabled,
-   type StorageRead,
-   type StorageReadUnavailable,
+   type StorageReadOutcome,
 } from "./storage_read";
 
 /**
@@ -90,10 +89,11 @@ export interface PreparedRun {
    /**
     * What the statement cost the storage destination it ran on
     * (storage_read.ts), when it ran on one and `duckdb.storageReadStats` is
-    * on; `storageReadUnavailable` says why a run on one has none.
+    * on: the block, or why there is none. It settles after the run
+    * resolves, since the log is read once the result is handed back, while
+    * the run still holds its session; never rejects.
     */
-   storageRead?: StorageRead;
-   storageReadUnavailable?: StorageReadUnavailable;
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /**
@@ -222,17 +222,25 @@ async function prepareAndRunUntraced(
       } else {
          result = await execute();
       }
-      const read = ticket && timing ? ticket.outcome(timing) : undefined;
+      const measured = timing;
       return {
          result,
          rowLimit,
          rowLimitSource,
          queryMetadata,
          ...(pending ? { usage: pending } : {}),
-         ...(read ?? {}),
+         ...(ticket && measured
+            ? {
+                 storageRead: ticket
+                    .settled()
+                    .then(() => ticket.outcome(measured)),
+              }
+            : {}),
       };
    } finally {
-      ticket?.end();
+      // In flight until the run's log reads are done, which may be after the
+      // run resolved: a truncation must not start while one is still to run.
+      void ticket?.settled().then(() => ticket.end());
    }
 }
 

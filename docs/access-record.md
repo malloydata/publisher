@@ -111,10 +111,11 @@ when the destination's instance opens, Publisher turns on DuckDB's own log for H
 Parquet row-group reads and file operations. DuckDB tags each HTTP request and row-group read with
 the session that made it. The statement gate runs one statement at a time per session and records
 when the query held its session, so the rows of that session inside that span are the query's
-alone. As each of the query's statements ends, and before the session is handed to the next
-statement queued on it, one statement on the same session reads them back, so the read never waits
-behind another query. When the query is the destination's only read in flight, the log is emptied
-there too.
+alone. As each of the query's statements ends, its result goes back at once, and the query keeps its
+session while one statement on it reads those rows back; the session is then handed to the next
+statement queued on it. When the query is the destination's only read in flight, the log is emptied
+there too. The response does not wait for either; the access record does, and is written a few
+milliseconds after the response.
 
 **What it leaves out.** Two numbers are not in the block because DuckDB 1.5 never gives them.
 Peak memory is measured per query only by DuckDB's profiler, and a session's profiler cannot be
@@ -124,8 +125,8 @@ are not logged or counted; only misses reach the network, and those are `cacheBy
 will be added when DuckDB can report it.
 
 **Its cost.** Measured over a 45M-row stored table of 366 row groups, reading a query's rows back
-took 5 to 12 ms and emptying the log 2 to 8 ms, both inside the request, on the session the query
-held. Query times with it on and off were within run-to-run noise, cold and warm.
+took 5 to 12 ms and emptying the log 2 to 8 ms. Both run after the response, while the query still
+holds its session, so the caller does not wait for them; the next statement on that session does.
 It runs on every query rather than a sample, so that the slow query is always the measured one.
 `duckdb.storageReadStats` turns it off ([configuration.md](configuration.md)): off, nothing is
 logged or read and no record carries `storageRead`.

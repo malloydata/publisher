@@ -1387,7 +1387,7 @@ function packageOwnerOf(run: InstructedRun): string {
  * on. Undefined otherwise, or when they cannot be read.
  */
 async function storedTableFactsOf(
-   run: Pick<InstructedRun, "environment">,
+   run: Pick<InstructedRun, "environment" | "signal">,
    entry: Pick<ManifestEntry, "storageDestinationName" | "physicalTableName">,
 ): Promise<StoredTableFacts | undefined> {
    const destinationName = entry.storageDestinationName;
@@ -1405,6 +1405,7 @@ async function storedTableFactsOf(
       destinationConnection,
       environmentPath: run.environment.getEnvironmentPath(),
       physicalTableName: entry.physicalTableName,
+      ...(run.signal ? { signal: run.signal } : {}),
    });
 }
 

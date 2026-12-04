@@ -1589,9 +1589,6 @@ export class ModelServing {
       // that says live with nothing considered, which records no `path`.
       if (!path) audit.pathUnavailable = true;
       if (ran.run.storageRead) audit.storageRead = ran.run.storageRead;
-      if (ran.run.storageReadUnavailable) {
-         audit.storageReadUnavailable = ran.run.storageReadUnavailable;
-      }
       ran.run.usage?.emit(servedBytes);
       return {
          result: wrappedResult,

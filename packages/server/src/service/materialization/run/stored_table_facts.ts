@@ -26,16 +26,9 @@ import {
    destinationSchemaOf,
 } from "../domain/storage_table_path";
 import { withDestinationSession } from "./materialization_build_session";
+import type { StoredTableFacts } from "./run_telemetry";
 
-/** `storedTable` on a build event. */
-export interface StoredTableFacts {
-   /** Live Parquet data files. */
-   files: number;
-   /** Their bytes, as the catalog records them. */
-   bytes: number;
-   /** Row groups over those files; null when a file's footer could not be read. */
-   rowGroups: number | null;
-}
+export type { StoredTableFacts };
 
 function rowsOf(result: unknown): Record<string, unknown>[] {
    const rows = (result as { rows?: unknown } | null)?.rows;
@@ -126,6 +119,8 @@ export async function readStoredTableFacts(params: {
    destinationConnection: ApiConnection;
    environmentPath: string;
    physicalTableName: string;
+   /** The build's cancel signal: a cancel interrupts the read. */
+   signal?: AbortSignal;
 }): Promise<StoredTableFacts | undefined> {
    const { schema, table } = storedTableName(
       params.physicalTableName,
@@ -138,7 +133,11 @@ export async function readStoredTableFacts(params: {
             destinationConnection: params.destinationConnection,
             environmentPath: params.environmentPath,
          },
-         { purpose: "view", readOnly: true },
+         {
+            purpose: "view",
+            readOnly: true,
+            ...(params.signal ? { signal: params.signal } : {}),
+         },
          (session) =>
             readStoredTableFactsOn(
                session,

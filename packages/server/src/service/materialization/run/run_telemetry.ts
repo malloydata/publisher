@@ -21,7 +21,6 @@
  * a run records, re-exported: the rest of `run/` imports no metric itself.
  */
 
-import type { StoredTableFacts } from "./stored_table_facts";
 import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
@@ -93,6 +92,18 @@ export {
    recordTableCollision,
    recordUpstreamReadUnchecked,
 } from "../../../materialization_metrics";
+
+/**
+ * `storedTable` on a build event: a stored table's live Parquet files, their
+ * bytes as the catalog records them, and their row groups (null when a
+ * file's footer could not be read). Read by stored_table_facts.ts; defined
+ * here, beside the event, so the event's module imports nothing of the read.
+ */
+export interface StoredTableFacts {
+   files: number;
+   bytes: number;
+   rowGroups: number | null;
+}
 
 /** What started a run, on `materialization.run.started`. */
 export const RUN_TRIGGERS = [

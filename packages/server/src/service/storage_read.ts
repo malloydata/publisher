@@ -24,10 +24,12 @@
  *    headers), `PhysicalOperator` (one row per Parquet row group read, with
  *    its file) and `FileSystem` (one row per file operation, temp-file writes
  *    included, at `trace`).
- * 2. As each statement of the query ends, while the gate still holds its
- *    session ({@link StatementTiming.beforeRelease}), one statement on that
- *    session selects its rows inside the hold. A read after the gate is
- *    released would queue behind the next statement on the session.
+ * 2. As each statement of the query ends, its result goes back at once,
+ *    and while the gate still holds its session
+ *    ({@link StatementTiming.beforeRelease}) one statement on that session
+ *    selects its rows inside the hold. The caller does not wait for it; the
+ *    next statement on the session does. A read after the gate is released
+ *    would instead queue behind that next statement.
  * 3. When the query is the destination's only read in flight, the log is
  *    emptied there too (`truncate_duckdb_logs`), so it holds only the rows of
  *    reads still to be measured.
@@ -51,7 +53,7 @@
 
 import { logger } from "../logger";
 import { settings } from "../settings";
-import { duckDBInstanceOf, runInternalSQL } from "./duckdb_lockdown";
+import { duckDBInstanceOf, runAsInternalStatement } from "./duckdb_lockdown";
 import {
    currentStatementTiming,
    type SessionHold,
@@ -123,6 +125,24 @@ const loggedInstances = new WeakSet<object>();
 
 interface RunsSql {
    runSQL(sql: string): Promise<unknown>;
+}
+
+/**
+ * db-duckdb's statement runner below `runSQL`. A hook statement uses it, not
+ * `runSQL`: `runSQL` first awaits the connection's setup, and a statement of
+ * that setup may be the very one whose hold is ending, so waiting on it would
+ * never return.
+ */
+interface RunsDuckDBQuery {
+   runDuckDBQuery(sql: string): Promise<unknown>;
+}
+
+/**
+ * Run Publisher's own `sql` on `session` below `runSQL`, marked internal: the
+ * locked instance refuses the logging functions to any other statement.
+ */
+function runOwn(session: RunsDuckDBQuery, sql: string): Promise<unknown> {
+   return runAsInternalStatement(sql, () => session.runDuckDBQuery(sql));
 }
 
 /** Whether storage reads are measured (`duckdb.storageReadStats`). */
@@ -205,9 +225,15 @@ export interface StorageReadTicket {
     * body, where its statement timing is current.
     */
    watch(): void;
-   /** The run's block, or why there is none, once its statements settled. */
+   /**
+    * Settles once every log read of the run's holds so far is done. Each
+    * runs after its statement resolved, so after the run itself may have.
+    * Never rejects.
+    */
+   settled(): Promise<void>;
+   /** The run's block, or why there is none, once {@link settled}. */
    outcome(timing: StatementTiming): StorageReadOutcome;
-   /** End the read. */
+   /** End the read, once {@link settled}. */
    end(): void;
 }
 
@@ -250,19 +276,17 @@ export async function beginStorageRead(
       read: new Set(),
       failed: false,
    };
-   const beforeRelease = async (
+   const reads: Promise<void>[] = [];
+   const readHold = async (
       hold: SessionHold,
       inHold: <T>(fn: () => Promise<T>) => Promise<T>,
    ): Promise<void> => {
       if (!isStorageReadLogged(hold.connection)) return;
-      const session = hold.connection as RunsSql;
+      const session = hold.connection as RunsDuckDBQuery;
       try {
          const row = firstRow(
             await inHold(() =>
-               runInternalSQL(
-                  session,
-                  storageReadSql(hold.grantedAt, wallClockMs()),
-               ),
+               runOwn(session, storageReadSql(hold.grantedAt, wallClockMs())),
             ),
          );
          if (!row) throw new Error("the log read returned no row");
@@ -286,7 +310,7 @@ export async function beginStorageRead(
       // it now, while the hold keeps the session from anything else.
       if (state.inFlight !== 1 || state.truncation) return;
       state.truncation = inHold(() =>
-         runInternalSQL(session, "CALL truncate_duckdb_logs()"),
+         runOwn(session, "CALL truncate_duckdb_logs()"),
       ).then(
          () => {},
          (error: unknown) => {
@@ -301,8 +325,28 @@ export async function beginStorageRead(
       await state.truncation;
       state.truncation = undefined;
    };
+   // Registered synchronously, as the gate calls it, so `settled` sees a
+   // read that has begun even when the run resolved in the same turn.
+   const beforeRelease = (
+      hold: SessionHold,
+      inHold: <T>(fn: () => Promise<T>) => Promise<T>,
+   ): Promise<void> => {
+      const read = readHold(hold, inHold).catch(() => {});
+      reads.push(read);
+      return read;
+   };
    let ended = false;
    return {
+      async settled() {
+         // A read may start while earlier ones run: a later statement of the
+         // run is granted the session only after the one before is read.
+         let seen = 0;
+         while (seen < reads.length) {
+            const upTo = reads.length;
+            await Promise.all(reads.slice(seen, upTo));
+            seen = upTo;
+         }
+      },
       watch() {
          const timing = currentStatementTiming();
          if (timing) timing.beforeRelease = beforeRelease;

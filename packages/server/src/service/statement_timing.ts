@@ -55,9 +55,12 @@ export interface StatementTiming {
    /**
     * Run as each of this run's holds ends, while the gate is still held and
     * before the next statement queued on the session is granted it, so work
-    * on the session here waits for nothing. `inHold` runs its argument as
-    * part of the hold: a statement it runs on the session passes the gate.
-    * Only after a statement that succeeded. Must not throw.
+    * on the session here waits for nothing. The statement's result has
+    * already gone back to its caller, which does not wait for it: the next
+    * statement on the session does. `inHold` runs its argument as part of
+    * the hold: a statement it runs on the session passes the gate. Only
+    * after a statement that succeeded. Called synchronously by the gate as
+    * the statement resolves. Must not throw.
     */
    beforeRelease?: (
       hold: SessionHold,
@@ -216,8 +219,14 @@ function maxOf(a: number | undefined, b: number): number {
 /** One gate acquire, from its request: the gate calls exactly one of `granted` or `abandoned`, then `released` after a grant. */
 export interface GateTicket {
    granted(): void;
-   /** The run's {@link StatementTiming.beforeRelease}, for this hold. Never throws. */
-   finishing(inHold: <T>(fn: () => Promise<T>) => Promise<T>): Promise<void>;
+   /**
+    * The run's {@link StatementTiming.beforeRelease} for this hold, or
+    * undefined when there is none to run, so the gate releases at once as it
+    * always has. Never rejects.
+    */
+   finishing(
+      inHold: <T>(fn: () => Promise<T>) => Promise<T>,
+   ): Promise<void> | undefined;
    abandoned(): void;
    released(): void;
 }
@@ -261,12 +270,13 @@ export function gateRequested(connection: object): GateTicket {
          hold = { connection, grantedAt: wallClockMs() };
          (timing.holds ??= []).push(hold);
       },
-      async finishing(inHold) {
-         if (done || !hold || !timing?.beforeRelease) return;
+      finishing(inHold) {
+         if (done || !hold || !timing?.beforeRelease) return undefined;
          try {
-            await timing.beforeRelease(hold, inHold);
-         } catch {
             // Its own failure is its own to record; the statement stands.
+            return timing.beforeRelease(hold, inHold).catch(() => {});
+         } catch {
+            return undefined;
          }
       },
       abandoned: leave,
