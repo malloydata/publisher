@@ -1,0 +1,482 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A retired `storage=` declaration bound as its generated extract, in
+ * process, over a DuckDB origin and a DuckLake destination on local files:
+ * the extract it is planned as (`generatedFrom`), the text its file compiles
+ * as, what its binder infers from the origin's describe, the warning it
+ * raises, and each derivation that fails the package's load. The Postgres
+ * case, built and read end to end, is
+ * tests/integration/extracts/storage_rewrite.integration.spec.ts.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { MalloyConfig, type Connection } from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { managedSchemas, recordConnectionType } from "../connection_type";
+import { recordManagedScope } from "../dialects/ducklake_catalog";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import type { describeExtractColumns } from "./describe_extract";
+import {
+   ExtractBinder,
+   ExtractBoundConnection,
+   ExtractDeclarationError,
+   type ExtractEnvironment,
+   type ExtractManifestEntry,
+} from "./extract_binding";
+import { generatedTableName } from "./storage_rewrite";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-bind-"));
+const lake = path.join(tmp, "data") + "/";
+const catalog = {
+   postgresConnection: {
+      host: "catalog.test",
+      port: 5432,
+      databaseName: "lake",
+   },
+};
+const managedConfig = {
+   name: "credible",
+   type: "ducklake",
+   managed: true,
+   ducklakeConnection: { catalog, storage: { bucketUrl: lake } },
+};
+/** The destination `storage="lake"` names, over `credible`'s catalog. */
+const lakeConfig = {
+   name: "lake",
+   type: "ducklake",
+   ducklakeConnection: {
+      catalog,
+      storage: { bucketUrl: lake },
+      destinationSchema: "extracts",
+   },
+};
+
+let destination: DuckDBConnection;
+let origin: DuckDBConnection;
+let managed: Connection;
+let bigquery: Connection;
+let destinations: MalloyConfig;
+
+const env = (
+   connections: object[] = [managedConfig],
+   describe: Describe = describing(),
+): ExtractEnvironment => ({
+   environmentName: "e",
+   snapshotsChanging,
+   destinations: () => [lakeConfig as never],
+   connections: () => connections as never,
+   describe,
+   destinationConfig: () => destinations,
+});
+
+type Describe = typeof describeExtractColumns;
+type Description = Awaited<ReturnType<Describe>>;
+
+/** A describe that finds what `description` says, whatever it is asked. */
+const describing =
+   (description: Partial<Description> = {}): Describe =>
+   async () => ({ columns: [], findings: [], notices: [], ...description });
+
+function packageDir(files: Record<string, string>): string {
+   const dir = fs.mkdtempSync(path.join(tmp, "pkg-"));
+   for (const [file, text] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, file), text);
+   }
+   return dir;
+}
+
+function binderFor(
+   files: Record<string, string> | string,
+   options: { describe?: Describe; connections?: object[] } = {},
+): ExtractBinder {
+   const dir = typeof files === "string" ? files : packageDir(files);
+   return new ExtractBinder(
+      { packageName: path.basename(dir), packagePath: dir },
+      env(options.connections, options.describe),
+      async (n) => {
+         if (n === "credible") return managed;
+         if (n === "pg") return origin;
+         if (n === "bq") return bigquery;
+         throw new Error(`no connection ${n}`);
+      },
+   );
+}
+
+const table = (modelPath: string, name: string) =>
+   generatedTableName(modelPath, { name });
+
+/** The load error `p` rejects with, as its text. */
+const loadError = async (p: Promise<unknown>) => {
+   const error = await p.then(
+      () => undefined,
+      (e: unknown) => e,
+   );
+   expect(error).toBeInstanceOf(ExtractDeclarationError);
+   return (error as Error).message;
+};
+
+const ORDERS = `#(materialize) storage="lake" freshness.window="1h"
+source: orders is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  measure: n is count()
+}
+
+source: totals is orders extend { measure: total is amount.sum() }
+`;
+
+/** A named query target, which main plans today; a source target's plan waits on #2199. */
+const ORDER_ROWS = `#@ persist storage="lake" freshness.window="1h"
+query: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+`;
+
+beforeAll(async () => {
+   destination = new DuckDBConnection("lake_dest", ":memory:");
+   await destination.runSQL("INSTALL ducklake");
+   await destination.runSQL("LOAD ducklake");
+   await destination.runSQL(
+      `ATTACH 'ducklake:${path.join(tmp, "meta.ducklake")}' AS lake (DATA_PATH '${lake}')`,
+   );
+   await destination.runSQL("CREATE SCHEMA lake.extracts");
+   const config = new MalloyConfig({ connections: {} });
+   config.wrapConnections(() => ({
+      lookupConnection: async () => destination,
+   }));
+   destinations = config;
+   origin = new DuckDBConnection("pg", ":memory:");
+   await origin.runSQL(
+      "CREATE OR REPLACE TABLE src_orders_r AS SELECT 1::BIGINT AS id, 'Acme' AS name, 2.5::DECIMAL(10,2) AS amount, 'a' AS tenant",
+   );
+   managed = recordConnectionType(
+      new DuckDBConnection("credible", ":memory:"),
+      "ducklake",
+      { managed: true, schemas: managedSchemas(), config: managedConfig },
+   );
+   recordManagedScope(managed, "credible", [`${lake}main/`]);
+   bigquery = recordConnectionType(
+      {
+         name: "bq",
+         dialectName: "standardsql",
+         getDigest: () => "bq",
+         fetchSchemaForTables: async (tables: Record<string, string>) => ({
+            schemas: Object.fromEntries(
+               Object.entries(tables).map(([k, t]) => [
+                  k,
+                  {
+                     type: "table",
+                     name: k,
+                     dialect: "standardsql",
+                     connection: "bq",
+                     tablePath: t,
+                     fields: [{ name: "id", type: "number" }],
+                  },
+               ]),
+            ),
+            errors: {},
+         }),
+         fetchSchemaForSQLStruct: async () => ({ error: "no" }),
+      } as unknown as Connection,
+      "bigquery",
+      {
+         config: {
+            name: "bq",
+            type: "bigquery",
+            bigqueryConnection: { defaultProjectId: "acme-data" },
+         },
+      },
+   );
+});
+
+afterAll(async () => {
+   await destination?.close();
+   await origin?.close();
+   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+describe("a rewritten storage= declaration, bound", () => {
+   it("is planned as a generated extract into the managed connection over its destination's catalog", async () => {
+      const binder = binderFor({ "m.malloy": ORDER_ROWS });
+      await binder.adopt(await binder.scan());
+      const [planned] = await binder.planExtracts();
+      expect(planned).toMatchObject({
+         target: `credible.${table("m.malloy", "order_rows")}`,
+         queryName: "order_rows",
+         modelPath: "m.malloy",
+         destination: { name: "lake", schema: "extracts" },
+         originConnection: "pg",
+         freshnessWindow: "1h",
+         generatedFrom: {
+            modelPath: "m.malloy",
+            annotation: "persist",
+            queryName: "order_rows",
+         },
+      });
+      expect(planned.address).toMatch(
+         new RegExp(
+            `^${table("m.malloy", "order_rows").toLowerCase()}__x[0-9a-f]{16}$`,
+         ),
+      );
+      expect(binder.noticeWarnings()).toEqual([
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "order_rows",
+            message: `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+         },
+      ]);
+   });
+
+   // Waits on #2199: a query-shaped source target is planned only once its
+   // build SQL is compiled from the extract query's own name.
+   it.skip("plans a rewritten source as a generated extract (waits on #2199)", async () => {
+      const binder = binderFor({ "m.malloy": ORDERS });
+      await binder.adopt(await binder.scan());
+      const [planned] = await binder.planExtracts();
+      expect(planned).toMatchObject({
+         target: `credible.${table("m.malloy", "orders")}`,
+         generatedFrom: {
+            modelPath: "m.malloy",
+            annotation: "materialize",
+            sourceName: "orders",
+         },
+      });
+   });
+
+   it("compiles its file's text on disk as the rewritten text, the target re-rooted on its copy", async () => {
+      const binder = binderFor({ "m.malloy": ORDERS });
+      await binder.adopt(await binder.scan());
+      const compiled = await binder.rerootedText("m.malloy", ORDERS);
+      const lines = compiled.split("\n");
+      expect(lines[0]).toBe(
+         `#(extract) into="credible.${table("m.malloy", "orders")}" freshness.window="1h"`,
+      );
+      expect(lines[1]).toBe(
+         `source: orders is credible.table('${table("m.malloy", "orders")}') extend {`,
+      );
+      expect(lines.length).toBe(ORDERS.split("\n").length);
+      expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
+      // An edit not yet scanned never compiles live.
+      await expect(
+         binder.rerootedText("m.malloy", ORDERS.replace("1h", "2h")),
+      ).rejects.toThrow("is not the text its extracts were bound from");
+   });
+
+   it('infers compare="exact" and a numeric cast from its describe, and names them in its warning', async () => {
+      const binder = binderFor(
+         { "m.malloy": ORDER_ROWS },
+         {
+            describe: describing({
+               columns: ["id", "name", "amount"].map((name) => ({
+                  name,
+                  originType: "x",
+                  strings: [],
+               })),
+               findings: [
+                  {
+                     code: "extract-collation-unacknowledged",
+                     severity: "error",
+                     location: { column: "name" },
+                     message: "name compares case-insensitively",
+                     why: "why",
+                     fix: [],
+                  },
+                  {
+                     code: "extract-numeric-unconstrained",
+                     severity: "error",
+                     location: { column: "amount" },
+                     message: "amount is numeric",
+                     why: "why",
+                     fix: [
+                        {
+                           requiresConfirmation: true,
+                           edits: [
+                              {
+                                 kind: "set_query_column",
+                                 column: "amount",
+                                 expression: 'amount::"DECIMAL(38,9)"',
+                              },
+                           ],
+                        },
+                     ],
+                  },
+               ],
+            }),
+         },
+      );
+      const scan = await binder.scan();
+      await binder.adopt(scan);
+      const [d] = scan.declarations;
+      expect(d.exactCompare).toEqual(["name"]);
+      expect(d.queryText).toBe(
+         `order_rows is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
+      );
+      const [planned] = await binder.planExtracts();
+      expect(planned.exactCompare).toEqual(["name"]);
+      expect(planned.sql).toContain("DECIMAL(38,9)");
+      expect(binder.noticeWarnings()[0].message).toBe(
+         [
+            `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            'compare="exact" is inferred on name: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
+            "amount is cast to DECIMAL(38,9): the origin gives it no fixed scale.",
+         ].join(" "),
+      );
+   });
+
+   it("fails the load when its describe refuses it for its text", async () => {
+      const message = await loadError(
+         binderFor(
+            { "m.malloy": ORDERS },
+            {
+               describe: describing({
+                  findings: [
+                     {
+                        code: "extract-origin-unsupported",
+                        severity: "error",
+                        location: {},
+                        message:
+                           "pg is a duckdb connection, which an extract cannot read from",
+                        why: "why",
+                        fix: [],
+                     },
+                  ],
+               }),
+            },
+         ).scan(),
+      );
+      expect(message).toContain(
+         "m.malloy:2: [extract-origin-unsupported] pg is a duckdb connection, which an extract cannot read from: change orders's own query, or drop storage= from it",
+      );
+   });
+
+   it("fails the load for a finding of the origin's state, unless a generation is bound at its address", async () => {
+      const unreachable = describing({
+         findings: [
+            {
+               code: "extract-origin-unreachable",
+               severity: "error",
+               location: {},
+               message: "pg could not describe orders: down",
+               why: "why",
+               fix: [],
+            },
+         ],
+      });
+      expect(
+         await loadError(
+            binderFor({ "m.malloy": ORDERS }, { describe: unreachable }).scan(),
+         ),
+      ).toContain(
+         "m.malloy:2: [extract-origin-unreachable] pg could not describe orders: down",
+      );
+      // The same package, with its generation bound: it keeps serving.
+      const dir = packageDir({ "m.malloy": ORDERS });
+      const healthy = binderFor(dir);
+      const bound = (await healthy.lookup(
+         "credible",
+         await healthy.scan(),
+      )) as ExtractBoundConnection;
+      const address = [...bound.addresses][0];
+      const target = `credible.${table("m.malloy", "orders")}`;
+      const binder = binderFor(dir, { describe: unreachable });
+      const entries: ExtractManifestEntry[] = [
+         {
+            physicalTableName: `${address}__g1`,
+            storageDestinationName: "lake",
+            dataAsOf: new Date().toISOString(),
+            extract: { target, address, generation: 1, snapshot: 1 },
+         },
+      ];
+      binder.setManifestEntries(() => entries);
+      const scan = await binder.scan();
+      expect(scan.declarations[0].rewrite?.originFinding).toEqual({
+         code: "extract-origin-unreachable",
+         message: "pg could not describe orders: down",
+         why: "why",
+      });
+   });
+
+   it("fails the load when an access gate reads a column it would infer exact", async () => {
+      const message = await loadError(
+         binderFor(
+            {
+               "m.malloy": `#(access_filter) tenant = 'a'
+#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
+`,
+            },
+            {
+               describe: describing({
+                  findings: [
+                     {
+                        code: "extract-collation-unacknowledged",
+                        severity: "error",
+                        location: { column: "tenant" },
+                        message: "tenant compares case-insensitively",
+                        why: "why",
+                        fix: [],
+                     },
+                  ],
+               }),
+            },
+         ).scan(),
+      );
+      expect(message).toContain(
+         "m.malloy:3: [extract-collation-unacknowledged] orders's access gate reads tenant",
+      );
+   });
+
+   it("fails the load when its copied query reads a given", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `##! experimental.givens
+given: T :: string
+
+#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { where: tenant = $T; select: id }
+`,
+         }).scan(),
+      );
+      expect(message).toContain(
+         "m.malloy:5: [extract-caller-dependent] orders reads the given $T",
+      );
+   });
+
+   it("fails the load when it reads a table not named in full, which only a BigQuery project fills", async () => {
+      expect(
+         await loadError(
+            binderFor({
+               "m.malloy": `#(materialize) storage="lake"
+source: orders is pg.table('src_orders_r') -> { select: id }
+`,
+            }).scan(),
+         ),
+      ).toContain(
+         "m.malloy:2: [extract-table-unqualified] orders reads src_orders_r on pg without naming its schema",
+      );
+      const binder = binderFor({
+         "m.malloy": `#(materialize) storage="lake"
+source: orders is bq.table('sales.orders') -> { select: id }
+`,
+      });
+      const scan = await binder.scan();
+      await binder.adopt(scan);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      expect(bound.loadVerdicts().map((v) => v.refusal)).toEqual([undefined]);
+      expect(binder.noticeWarnings()[0].message).toContain(
+         "sales.orders is read in project acme-data, the connection's default.",
+      );
+   });
+
+   it("fails the load when no managed DuckLake connection is over its destination's catalog", async () => {
+      expect(
+         await loadError(
+            binderFor({ "m.malloy": ORDERS }, { connections: [] }).scan(),
+         ),
+      ).toContain(
+         "m.malloy:2: [extract-destination-unconfigured] lake has no managed DuckLake connection over its catalog: add one",
+      );
+   });
+});

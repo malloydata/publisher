@@ -55,6 +55,17 @@ import {
 } from "../materialization/domain/freshness";
 import { identifier } from "../malloy_text";
 import { parseRouteTag } from "../motly";
+import {
+   MAY_DECLARE_STORAGE,
+   rewriteStorage,
+   type GeneratedFrom,
+   type StorageDefinition,
+   type StorageFile,
+   type StorageNote,
+   type StorageRewriteContext,
+   type StorageRewritten,
+   type StorageWarning,
+} from "./storage_rewrite";
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
@@ -100,6 +111,31 @@ export interface ExtractDeclaration {
    viewName?: string;
    /** The output columns declared `#(column) compare="exact"`. */
    exactCompare: string[];
+   /**
+    * The retired `storage=` declaration it was generated from at load
+    * (storage_rewrite.ts), when it was: its extract query exists in no file,
+    * and a finding that refuses it fails the package's load.
+    */
+   generatedFrom?: GeneratedFrom;
+   /**
+    * The names a query-shaped source target's access gates, and its
+    * extension's given-reading `where:`, read: a generated extract refuses
+    * an inferred `compare="exact"` on any of them.
+    */
+   gateReads?: string[];
+   /**
+    * What a generated extract inferred from its origin at load, once its
+    * binder derived it: named in its `storage-rewritten` warning.
+    */
+   rewrite?: {
+      exact: string[];
+      casts: { column: string; type: string }[];
+      orderings: string[];
+      /** BigQuery tables it reads without a project, read in the connection's default. */
+      projects: { connection: string; table: string; project: string }[];
+      /** A finding from the origin's state its bound generation outlasts. */
+      originFinding?: { code: string; message: string; why?: string };
+   };
    /**
     * Its freshness window, resolved most specific first: the tag's
     * `freshness.window=`, the model file's, then the package's. Absent when
@@ -212,6 +248,16 @@ export interface ExtractScan {
     * replaced text's line breaks. Never written to disk.
     */
    rewrites?: ReadonlyMap<string, readonly TextEdit[]>;
+   /**
+    * The text on disk (or in the overlay) of each file whose retired
+    * `storage=` declarations were rewritten: {@link texts} holds the
+    * rewritten text, which is what is scanned and compiled.
+    */
+   originals?: ReadonlyMap<string, string>;
+   /** Each retired `storage=` declaration rewritten into a generated extract. */
+   storageRewritten?: StorageRewritten[];
+   /** The rewrite's own warnings (a rollup's dropped `storage=`). */
+   storageWarnings?: StorageWarning[];
 }
 
 /** One edit of a file's text: `start` to `end` replaced by `text`. */
@@ -453,13 +499,28 @@ function dedentBlockLines(lines: string[]): string {
  * as written, a block note its opener and its dedented body, line ends LF.
  */
 function noteTexts(
+   file: ParsedFile,
    tags: ParseNode | undefined,
-): { text: string; line: number }[] {
+): StorageNote[] {
    return callList(tags, "annotation").map((note) => {
       const line = (note.start?.line ?? 1) - 1;
+      // Its span, up to its line break, which a line note's token holds.
+      const start = note.start ? file.at(note.start.start) : 0;
+      const end =
+         start +
+         (note.start && note.stop
+            ? file.text
+                 .slice(start, file.at(note.stop.stop + 1))
+                 .replace(/\r?\n$/, "").length
+            : 0);
       const plain = call<unknown>(note, "ANNOTATION");
       if (plain) {
-         return { text: terminalText(plain).replace(/\r\n/g, "\n"), line };
+         return {
+            text: terminalText(plain).replace(/\r\n/g, "\n"),
+            line,
+            start,
+            end,
+         };
       }
       const block = call<ParseNode>(note, "blockAnnotation");
       const begin = terminalText(call(block, "BLOCK_ANNOTATION_BEGIN"));
@@ -467,7 +528,7 @@ function noteTexts(
       const text = (begin + dedentBlockLines(body))
          .replace(/\r?\n$/, "")
          .replace(/\r\n/g, "\n");
-      return { text, line };
+      return { text, line, start, end };
    });
 }
 
@@ -491,8 +552,10 @@ interface Definition {
    /** Its expression's first token (a query's or a source's), for a call at its head. */
    exprStart?: number;
    /** Its notes: the block's, then its own, then those around `is`. */
-   blockNotes: { text: string; line: number }[];
-   notes: { text: string; line: number }[];
+   blockNotes: StorageNote[];
+   notes: StorageNote[];
+   /** A source's expression (`sqExplore`'s), for the shape a rewrite reads. */
+   expr?: ParseNode;
    /** The name its expression starts from, when it starts from a name. */
    head?: string;
    /** How the expression goes on from that name. */
@@ -607,7 +670,7 @@ function statementsOf(file: ParsedFile): FileStatements {
       const defineQuery = call<ParseNode>(statement, "defineQuery");
       const queryDefs = call<ParseNode>(defineQuery, "topLevelQueryDefs");
       if (queryDefs) {
-         const blockNotes = noteTexts(call(queryDefs, "tags"));
+         const blockNotes = noteTexts(file, call(queryDefs, "tags"));
          for (const def of callList(queryDefs, "topLevelQueryDef")) {
             const isDefine = call<ParseNode>(def, "isDefine");
             const nameNode = call<ParseNode>(call(def, "queryName"), "id");
@@ -618,8 +681,10 @@ function statementsOf(file: ParsedFile): FileStatements {
                ...positionsOf(file, statement, nameNode, call(def, "sqExpr")),
                blockNotes,
                notes: [
-                  ...noteTexts(call(def, "tags")),
-                  ...callList(isDefine, "tags").flatMap((t) => noteTexts(t)),
+                  ...noteTexts(file, call(def, "tags")),
+                  ...callList(isDefine, "tags").flatMap((t) =>
+                     noteTexts(file, t),
+                  ),
                ],
                ...headOf(file, call(def, "sqExpr")),
             });
@@ -628,7 +693,7 @@ function statementsOf(file: ParsedFile): FileStatements {
       }
       const defineSource = call<ParseNode>(statement, "defineSourceStatement");
       if (defineSource) {
-         const blockNotes = noteTexts(call(defineSource, "tags"));
+         const blockNotes = noteTexts(file, call(defineSource, "tags"));
          for (const def of callList(
             call(defineSource, "sourcePropertyList"),
             "sourceDefinition",
@@ -645,10 +710,13 @@ function statementsOf(file: ParsedFile): FileStatements {
                ...positionsOf(file, statement, nameNode, expr),
                blockNotes,
                notes: [
-                  ...noteTexts(call(def, "tags")),
-                  ...callList(isDefine, "tags").flatMap((t) => noteTexts(t)),
+                  ...noteTexts(file, call(def, "tags")),
+                  ...callList(isDefine, "tags").flatMap((t) =>
+                     noteTexts(file, t),
+                  ),
                ],
                ...(queryNode ? { queryNode } : {}),
+               ...(expr ? { expr } : {}),
                ...headOf(file, expr),
             });
             definitions.push(...viewsOf(file, def, name));
@@ -735,7 +803,7 @@ function viewsOf(
       if (depth > 64) return;
       const list = call<ParseNode>(node, "subQueryDefList");
       if (list) {
-         const blockNotes = noteTexts(call(node, "tags"));
+         const blockNotes = noteTexts(file, call(node, "tags"));
          for (const def of callList(list, "exploreQueryDef")) {
             const isDefine = call<ParseNode>(def, "isDefine");
             const nameNode = call<ParseNode>(
@@ -752,8 +820,10 @@ function viewsOf(
                   : {}),
                blockNotes,
                notes: [
-                  ...noteTexts(call(def, "tags")),
-                  ...callList(isDefine, "tags").flatMap((t) => noteTexts(t)),
+                  ...noteTexts(file, call(def, "tags")),
+                  ...callList(isDefine, "tags").flatMap((t) =>
+                     noteTexts(file, t),
+                  ),
                ],
             });
          }
@@ -839,6 +909,11 @@ export interface ExtractScanInput {
     * disk: a what-if compile's replacement and overlay.
     */
    overlay?: ReadonlyMap<string, string>;
+   /**
+    * Rewrite each retired `storage=` declaration into a generated extract
+    * (storage_rewrite.ts), over the managed connections it names.
+    */
+   storage?: StorageRewriteContext;
 }
 
 /**
@@ -875,7 +950,13 @@ export async function scanExtracts(
    let declares = false;
    for (const abs of all) {
       const text = await read(abs);
-      if (text !== undefined && MAY_DECLARE.test(text)) declares = true;
+      if (
+         text !== undefined &&
+         (MAY_DECLARE.test(text) ||
+            (input.storage !== undefined && MAY_DECLARE_STORAGE.test(text)))
+      ) {
+         declares = true;
+      }
    }
    // A notebook's cells are compiled with the package but never bound: an
    // extract declared in one would read its target's name live.
@@ -925,18 +1006,133 @@ export async function scanExtracts(
    };
    for (const abs of all) await load(abs);
 
+   // The retired storage= declarations, rewritten into generated extracts
+   // in the text the scan reads and the compile reads, never on disk.
+   const storage = input.storage
+      ? rewriteStorage(
+           [...parsed.values()]
+              .filter((s): s is FileStatements => !!s)
+              .map(storageFileOf),
+           input.storage,
+        )
+      : undefined;
+   const originals = new Map<string, string>();
+   for (const [modelPath, edits] of storage?.edits ?? []) {
+      const abs = path.resolve(root, modelPath);
+      const before = parsed.get(abs);
+      if (!before) continue;
+      let text = before.file.text;
+      for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+         text = text.slice(0, e.start) + e.text + text.slice(e.end);
+      }
+      const file = parseFile(before.file.url, modelPath, text);
+      if (!file) continue;
+      originals.set(modelPath, before.file.text);
+      parsed.set(abs, statementsOf(file));
+   }
+   const generated = new Map(
+      (storage?.rewritten ?? []).map((r) => [
+         `${r.modelPath}\u0000${r.line}`,
+         r.generatedFrom,
+      ]),
+   );
+
    const scan = declarationsOf(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
       await packageWindowOf(root),
+      generated,
    );
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
-   const findings = [...notebooks, ...scan.findings].sort(
+   const findings = [
+      ...notebooks,
+      ...(storage?.findings ?? []),
+      ...scan.findings,
+   ].sort(
       (x, y) =>
          compareCodepoints(x.modelPath, y.modelPath) ||
          (x.line ?? -1) - (y.line ?? -1),
    );
-   return { ...scan, findings };
+   return {
+      ...scan,
+      findings,
+      ...(originals.size > 0 ? { originals } : {}),
+      ...(storage?.rewritten.length
+         ? { storageRewritten: storage.rewritten }
+         : {}),
+      ...(storage?.warnings.length
+         ? { storageWarnings: storage.warnings }
+         : {}),
+   };
+}
+
+/** `statements` as the storage= rewrite reads them (storage_rewrite.ts). */
+function storageFileOf(statements: FileStatements): StorageFile {
+   const { file } = statements;
+   const allNotes: StorageNote[] = [];
+   for (const token of file.tokens) {
+      if ((token.channel ?? 0) !== 0 || file.symbol(token) !== "ANNOTATION") {
+         continue;
+      }
+      const text = (token.text ?? "").replace(/\r?\n$/, "");
+      const start = file.at(token.start);
+      allNotes.push({
+         text,
+         line: token.line - 1,
+         start,
+         end: start + text.length,
+      });
+   }
+   return {
+      modelPath: file.modelPath,
+      text: file.text,
+      allNotes,
+      definitions: statements.definitions.map(
+         (def): StorageDefinition => ({
+            name: def.name,
+            kind: def.kind,
+            ...(def.parent !== undefined ? { parent: def.parent } : {}),
+            line: (def.node.start?.line ?? 1) - 1,
+            blockNotes: def.blockNotes,
+            notes: def.notes,
+            ...(def.kind === "source"
+               ? { shape: sourceShapeOf(file, def) }
+               : {}),
+            ...(def.head !== undefined ? { head: def.head } : {}),
+            span: {
+               start: def.node.start ? file.at(def.node.start.start) : 0,
+               end: def.node.stop ? file.at(def.node.stop.stop + 1) : 0,
+            },
+         }),
+      ),
+   };
+}
+
+/**
+ * A source's shape, as the storage= rewrite reads it: written as a query; a
+ * table or `.sql()` read, through any `extend` or parentheses, with where it
+ * ends; or anything else.
+ */
+function sourceShapeOf(
+   file: ParsedFile,
+   def: Definition,
+): StorageDefinition["shape"] {
+   if (def.queryNode) return "query";
+   let node = def.expr;
+   for (let depth = 0; node && depth < 64; depth++) {
+      if (call(node, "exploreTable") || call(node, "sqlSource")) {
+         return node.stop ? { tableEnd: file.at(node.stop.stop + 1) } : "other";
+      }
+      const inner = callList(node, "sqExpr");
+      if (
+         inner.length !== 1 ||
+         !(call(node, "exploreProperties") || call(node, "OPAREN"))
+      ) {
+         return "other";
+      }
+      node = inner[0];
+   }
+   return "other";
 }
 
 /**
@@ -1123,6 +1319,46 @@ function givensOutsideCopiedQuery(
       if (symbol === "GIVEN_REF") out.add(text.replace(/^\$/, ""));
    }
    return out;
+}
+
+/**
+ * The names `def`'s access gates and its extension's given-reading `where:`
+ * read: every identifier in their text, so a name is never missed (a
+ * keyword read as one refuses nothing a column of that name would not).
+ */
+function gateReadsOf(file: FileStatements, def: Definition): string[] {
+   const names = new Set<string>();
+   const read = (text: string) => {
+      for (const m of text.matchAll(/`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*)/g)) {
+         names.add((m[1] ?? m[2]).toLowerCase());
+      }
+   };
+   const notes = [...def.blockNotes, ...def.notes];
+   for (const route of [
+      ...gateRoutesOf(file.file, [], notes),
+      ...file.modelGates,
+   ]) {
+      for (const n of notes) {
+         if (gateRoutesOf(file.file, [], [n]).includes(route)) {
+            read(n.text.replace(/^#\S*\)/, ""));
+         }
+      }
+   }
+   const query = def.queryNode;
+   for (const node of parseNodesOf(def.node)) {
+      if (!call(node, "WHERE") || !node.start || !node.stop) continue;
+      if (
+         query?.start &&
+         query.stop &&
+         node.start.tokenIndex >= query.start.tokenIndex &&
+         node.stop.tokenIndex <= query.stop.tokenIndex
+      ) {
+         continue;
+      }
+      const text = textOf(file.file, node);
+      if (text.includes("$")) read(text.replace(/^where\s*:/i, ""));
+   }
+   return [...names].sort();
 }
 
 /** Every parse node under `node`, `node` included. */
@@ -1592,6 +1828,8 @@ function rerootOf(
 function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
+   /** The retired storage= declarations rewritten into extracts, by file and line. */
+   generated: ReadonlyMap<string, GeneratedFrom> = new Map(),
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
@@ -1810,6 +2048,15 @@ function declarationsOf(
                       def.name,
                    );
          }
+         const generatedFrom = generated.get(
+            `${file.file.modelPath}\u0000${line}`,
+         );
+         const gateSource =
+            target.kind === "view"
+               ? sourceOf(def)
+               : target.kind === "source"
+                 ? def
+                 : undefined;
          const declaration: ExtractDeclaration = {
             modelPath: file.file.modelPath,
             queryName: q,
@@ -1819,6 +2066,12 @@ function declarationsOf(
             ...declared,
             ...(window !== undefined ? { freshnessWindow: window } : {}),
             exactCompare,
+            ...(generatedFrom
+               ? {
+                    generatedFrom,
+                    gateReads: gateSource ? gateReadsOf(file, gateSource) : [],
+                 }
+               : {}),
             queryText,
             compileQueryName:
                target.kind === "query" ? def.name : EXTRACT_QUERY_NAME,
@@ -1957,9 +2210,19 @@ function declarationsOf(
    for (const file of files) {
       for (const def of file.definitions) {
          if (def.kind === "view" || !storesATable(file.file, def)) continue;
-         if (targetOfDef.has(`${file.file.modelPath}\u0000${def.name}`)) {
+         const own = targetOfDef.get(`${file.file.modelPath}\u0000${def.name}`);
+         // A rollup on a source rewritten from storage=: its table would be
+         // built over the extract's copy, which a refresh does not rebuild.
+         if (own?.generatedFrom) {
+            readerStored.push({
+               modelPath: file.file.modelPath,
+               sourceName: def.name,
+               line: (def.node.start?.line ?? 1) - 1,
+               message: `${def.name} stores a table over ${def.name}, which reads the extract into ${own.connection}.${own.target}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from ${def.name}`,
+            });
             continue;
          }
+         if (own) continue;
          const read = readerOf(def, file, new Set([def]));
          if (!read) continue;
          readerStored.push({

@@ -1,0 +1,622 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The retired `storage=` declarations, rewritten at load into generated
+ * extracts (docs/extracts.md, "Rewritten `storage=` declarations").
+ *
+ * `#(materialize) storage=` on a source and `#@ persist storage=` on a
+ * source, a view or a named query each become an `#(extract)` note in place
+ * of the declaration's own, so the extract scan reads a target re-rooted on
+ * its copy, never answered live. The edits are to the text a compile reads,
+ * never to the file: each replaces a note on its own line, or adds
+ * `-> { select: * }` after a table-shaped source's table on its line, so no
+ * line moves.
+ *
+ * - `into=` names the managed DuckLake connection over the destination's
+ *   catalog, and the table `<file>__<target>__<4 hex of the model path>`, or
+ *   `name=`'s leaf when one is declared.
+ * - `freshness.window=`, `refresh=`, `watermark=`, `merge_key=` and
+ *   `lookback=` carry over. `freshness.fallback=` and `queryMetadata=` are
+ *   not applied (an extract is never answered live), each named in the
+ *   declaration's `storage-rewritten` warning, as is `#@ -persist` on a
+ *   source built on it, which reads the copy.
+ * - A `#(rollup) storage=` or `#@ preaggregate storage=` over a source that
+ *   is not rewritten drops `storage=`, with a warning: it becomes a
+ *   database-tier rollup in its base's warehouse.
+ *
+ * A declaration it cannot convert is a finding, and every finding fails the
+ * package's load: a destination with no managed DuckLake connection over its
+ * catalog, `inline=`, and a table-shaped source that extends another source.
+ *
+ * Pure: the scan gives it each file's definitions and notes as it parsed
+ * them, and the managed connection over each destination.
+ */
+
+import { createHash } from "crypto";
+import { Annotations } from "@malloydata/malloy";
+import type { Tag } from "@malloydata/malloy-tag";
+import { parseRouteTag } from "../motly";
+
+/** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
+export interface StorageNote {
+   text: string;
+   line: number;
+   start: number;
+   end: number;
+}
+
+/** A definition as the rewrite reads it. */
+export interface StorageDefinition {
+   name: string;
+   kind: "query" | "source" | "view";
+   /** A view's source. */
+   parent?: string;
+   /** 0-based line of its definition. */
+   line: number;
+   blockNotes: StorageNote[];
+   notes: StorageNote[];
+   /**
+    * A source's shape: written as a query; a table or `.sql()` read (with
+    * or without an `extend`), with the UTF-16 offset just past that read;
+    * or anything else (an `extend` or refinement of another source).
+    */
+   shape?: "query" | { tableEnd: number } | "other";
+   /** The name a source's expression starts from, when it starts from one. */
+   head?: string;
+   /** Its UTF-16 span: the notes inside it are its fields' and views'. */
+   span: { start: number; end: number };
+}
+
+/** One file as the rewrite reads it. */
+export interface StorageFile {
+   modelPath: string;
+   text: string;
+   definitions: StorageDefinition[];
+   /** Every note in the file, nested ones included (a field's, a view's). */
+   allNotes: StorageNote[];
+}
+
+/** What the rewrite reads of the environment. */
+export interface StorageRewriteContext {
+   /** The managed DuckLake connection over destination `destination`'s catalog, if any. */
+   managedOver(destination: string): string | undefined;
+}
+
+/** The retired declaration a generated extract comes from (`ExtractPlan.generatedFrom`). */
+export interface GeneratedFrom {
+   modelPath: string;
+   annotation: "materialize" | "persist";
+   queryName?: string;
+   sourceName?: string;
+   viewName?: string;
+}
+
+/** One rewritten declaration. */
+export interface StorageRewritten {
+   modelPath: string;
+   /** 0-based line of its definition. */
+   line: number;
+   name: string;
+   /** The target as a message names it: `q`, `s.v` or `s`. */
+   subject: string;
+   destination: string;
+   /** The `into=` value: `<managed connection>.<table>`. */
+   into: string;
+   generatedFrom: GeneratedFrom;
+   /** What it declared that the extract does not apply, each a warning part. */
+   notApplied: string[];
+}
+
+/** A finding that fails the load, in the extract scan's shape. */
+export interface StorageFinding {
+   code: string;
+   modelPath: string;
+   line: number;
+   message: string;
+}
+
+/** A load warning the rewrite raises on its own (a rollup's dropped `storage=`). */
+export interface StorageWarning {
+   code: string;
+   modelPath: string;
+   subject: string;
+   message: string;
+}
+
+export interface StorageRewriteResult {
+   /** Each changed file's edits, in its text's UTF-16 offsets. */
+   edits: Map<string, { start: number; end: number; text: string }[]>;
+   rewritten: StorageRewritten[];
+   findings: StorageFinding[];
+   warnings: StorageWarning[];
+}
+
+/** Cheap: whether a file's text could hold a `storage=` declaration at all. */
+export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
+
+/** The keys an extract carries over as written. */
+const CARRIED = ["refresh", "watermark", "merge_key", "lookback"] as const;
+
+/** The keys the rewrite reads itself, and never carries. */
+const READ = new Set([
+   "persist",
+   "storage",
+   "name",
+   "freshness",
+   "queryMetadata",
+   "inline",
+   ...CARRIED,
+]);
+
+function annotationsOf(notes: StorageNote[]): Annotations {
+   return new Annotations({
+      notes: notes.map((n) => ({
+         text: n.text,
+         at: {
+            url: "internal://storage.malloy",
+            range: {
+               start: { line: n.line, character: 0 },
+               end: { line: n.line, character: 0 },
+            },
+         },
+      })),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+}
+
+/** Whether `note` belongs to `route` (`materialize`, or `@` for a `#@` line). */
+function onRoute(note: StorageNote, route: string): boolean {
+   if (route === "@") return /^#@/.test(note.text);
+   return annotationsOf([note]).forRoute(route).length > 0;
+}
+
+/** `route`'s tag over `notes`, or undefined when none is on it or it does not parse. */
+function routeTag(notes: StorageNote[], route: string): Tag | undefined {
+   const on = notes.filter((n) => onRoute(n, route));
+   if (on.length === 0) return undefined;
+   try {
+      const parsed = parseRouteTag(annotationsOf(on), route);
+      if (parsed.log.some((m) => m.severity === "error")) return undefined;
+      return parsed.tag;
+   } catch {
+      return undefined;
+   }
+}
+
+/** A name part as `into=` reads it: letters, digits and underscores, never a leading digit. */
+function plainPart(text: string): string {
+   const plain = text.replace(/[^A-Za-z0-9_]/g, "_");
+   return /^[A-Za-z_]/.test(plain) ? plain : `_${plain}`;
+}
+
+/** The table a declaration with no `name=` extracts into: `<file>__<target>__<4 hex of the model path>`. */
+export function generatedTableName(
+   modelPath: string,
+   target: { name: string; parent?: string },
+): string {
+   const base = modelPath.replace(/^.*\//, "").replace(/\.malloy$/, "");
+   const named = target.parent
+      ? `${plainPart(target.parent)}__${plainPart(target.name)}`
+      : plainPart(target.name);
+   const hex = createHash("sha256").update(modelPath).digest("hex").slice(0, 4);
+   return `${plainPart(base)}__${named}__${hex}`;
+}
+
+/** A tag value as `#(extract)` takes it: a double-quoted string. */
+const quoted = (value: string) => JSON.stringify(value);
+
+/** What one definition declares on `storage=`, or undefined when it declares none. */
+function storageDeclaration(def: StorageDefinition):
+   | {
+        annotation: "materialize" | "persist";
+        route: string;
+        tag: Tag;
+        /** Where its keys are: the tag itself, or `persist { … }` inside it. */
+        at: (key: string, ...rest: string[]) => string | undefined;
+        has: (key: string, ...rest: string[]) => boolean;
+        destination: string;
+     }
+   | undefined {
+   const notes = [...def.blockNotes, ...def.notes];
+   const materialize = routeTag(notes, "materialize");
+   if (materialize?.has("storage")) {
+      const destination = materialize.text("storage")?.trim();
+      if (destination) {
+         return {
+            annotation: "materialize",
+            route: "materialize",
+            tag: materialize,
+            at: (...path) => materialize.text(...path),
+            has: (...path) => materialize.has(...path),
+            destination,
+         };
+      }
+   }
+   const persist = routeTag(notes, "@");
+   if (persist?.has("persist")) {
+      const nested = persist.has("persist", "storage");
+      const destination = (
+         nested ? persist.text("persist", "storage") : persist.text("storage")
+      )?.trim();
+      if (destination) {
+         const at = (...path: string[]) =>
+            persist.text("persist", ...path) ?? persist.text(...path);
+         const has = (...path: string[]) =>
+            persist.has("persist", ...path) || persist.has(...path);
+         return {
+            annotation: "persist",
+            route: "@",
+            tag: persist,
+            at,
+            has,
+            destination,
+         };
+      }
+   }
+   return undefined;
+}
+
+/** The keys of `tag` (and of its `persist { … }`) the rewrite does not read itself. */
+function otherKeys(tag: Tag, annotation: "materialize" | "persist"): string[] {
+   const keys = new Set<string>();
+   const read = (t: Tag | undefined) => {
+      if (!t) return;
+      for (const [k] of t.entries()) if (t.has(k) && !READ.has(k)) keys.add(k);
+   };
+   read(tag);
+   if (annotation === "persist") read(tag.tag("persist"));
+   return [...keys].sort();
+}
+
+/**
+ * The `#(extract)` note a declaration is rewritten to, and what it does not
+ * apply; or why it cannot be rewritten.
+ */
+function extractNote(
+   decl: NonNullable<ReturnType<typeof storageDeclaration>>,
+   into: string,
+): { note: string; notApplied: string[] } | { problem: string } {
+   if (decl.has("inline")) {
+      return {
+         problem:
+            "its inline= cannot be rewritten into an extract yet: drop inline= (join the source to an extract of its own), or drop storage=",
+      };
+   }
+   const parts = [`#(extract) into=${quoted(into)}`];
+   const window = decl.at("freshness", "window");
+   if (window !== undefined) parts.push(`freshness.window=${quoted(window)}`);
+   for (const key of CARRIED) {
+      const value = decl.at(key);
+      if (value !== undefined) parts.push(`${key}=${quoted(value)}`);
+   }
+   // Anything else is carried as written, so #(extract) refuses what it
+   // does not read (extract-unknown-key) rather than drop it unread.
+   for (const key of otherKeys(decl.tag, decl.annotation)) {
+      const value = decl.at(key);
+      parts.push(value !== undefined ? `${key}=${quoted(value)}` : key);
+   }
+   const notApplied: string[] = [];
+   const fallback = decl.at("freshness", "fallback");
+   if (fallback !== undefined) {
+      notApplied.push(
+         `freshness.fallback="${fallback}" is not applied: an extract is never answered live`,
+      );
+   }
+   if (decl.has("queryMetadata")) {
+      notApplied.push(
+         "queryMetadata= is not applied: an extract's build carries none",
+      );
+   }
+   return { note: parts.join(" "), notApplied };
+}
+
+/** `text`'s span blanked, its line breaks kept. */
+const blank = (text: string) => text.replace(/[^\r\n]/g, " ");
+
+/** `note` replaced by `text`, padded with its own line breaks so no line moves. */
+function replaceNote(file: StorageFile, note: StorageNote, text: string) {
+   const old = file.text.slice(note.start, note.end);
+   const breaks = old.match(/\r?\n/g)?.join("") ?? "";
+   return { start: note.start, end: note.end, text: text + breaks };
+}
+
+/** A rollup note's `storage=` key, as written: what the rewrite drops. */
+const ROLLUP_STORAGE =
+   /\s*\bstorage\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s)\]}]+)/;
+
+/** Whether `note` declares a rollup: `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`. */
+function isRollupNote(note: StorageNote): boolean {
+   return (
+      /^#@\s*preaggregate\b/.test(note.text) ||
+      onRoute(note, "rollup") ||
+      onRoute(note, "preaggregate")
+   );
+}
+
+/** Rewrite every `storage=` declaration in `files` (see the module comment). */
+export function rewriteStorage(
+   files: readonly StorageFile[],
+   ctx: StorageRewriteContext,
+): StorageRewriteResult {
+   const result: StorageRewriteResult = {
+      edits: new Map(),
+      rewritten: [],
+      findings: [],
+      warnings: [],
+   };
+   const edit = (
+      modelPath: string,
+      e: { start: number; end: number; text: string },
+   ) => {
+      let list = result.edits.get(modelPath);
+      if (!list) result.edits.set(modelPath, (list = []));
+      list.push(e);
+   };
+   /** Rewritten sources, by file and name, for their readers' `#@ -persist`. */
+   const rewrittenSources = new Map<string, StorageRewritten>();
+   for (const file of files) {
+      for (const def of file.definitions) {
+         const decl = storageDeclaration(def);
+         if (!decl) continue;
+         const subject =
+            def.kind === "view" ? `${def.parent}.${def.name}` : def.name;
+         const fail = (code: string, message: string) =>
+            result.findings.push({
+               code,
+               modelPath: file.modelPath,
+               line: def.line,
+               message,
+            });
+         const retired = `${subject}'s storage="${decl.destination}" is retired`;
+         const managed = ctx.managedOver(decl.destination);
+         if (managed === undefined) {
+            fail(
+               "extract-destination-unconfigured",
+               `${decl.destination} has no managed DuckLake connection over its catalog: add one`,
+            );
+            continue;
+         }
+         if (def.kind === "source" && def.shape === "other") {
+            fail(
+               "extract-not-query",
+               `${retired}, and ${def.name} is not a query or a table read${def.head ? ` (it extends ${def.head})` : ""}, which a generated extract cannot copy: write it as a query, as source: ${def.name} is … -> { select: … }, or drop storage=`,
+            );
+            continue;
+         }
+         const leaf = decl.at("name")?.split(".").pop();
+         const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
+         const note = extractNote(decl, into);
+         if ("problem" in note) {
+            fail("extract-invalid", `${retired}, and ${note.problem}`);
+            continue;
+         }
+         // The declaration's own notes on its route: the first becomes the
+         // extract's, the rest are blanked.
+         const own = [...def.blockNotes, ...def.notes].filter((n) =>
+            onRoute(n, decl.route),
+         );
+         own.forEach((n, i) =>
+            edit(
+               file.modelPath,
+               i === 0
+                  ? replaceNote(file, n, note.note)
+                  : {
+                       start: n.start,
+                       end: n.end,
+                       text: blank(file.text.slice(n.start, n.end)),
+                    },
+            ),
+         );
+         if (
+            def.kind === "source" &&
+            typeof def.shape === "object" &&
+            "tableEnd" in def.shape
+         ) {
+            edit(file.modelPath, {
+               start: def.shape.tableEnd,
+               end: def.shape.tableEnd,
+               text: " -> { select: * }",
+            });
+         }
+         const rewritten: StorageRewritten = {
+            modelPath: file.modelPath,
+            line: def.line,
+            name: def.name,
+            subject,
+            destination: decl.destination,
+            into,
+            generatedFrom: {
+               modelPath: file.modelPath,
+               annotation: decl.annotation,
+               ...(def.kind === "query"
+                  ? { queryName: def.name }
+                  : def.kind === "view"
+                    ? { sourceName: def.parent!, viewName: def.name }
+                    : { sourceName: def.name }),
+            },
+            notApplied: note.notApplied,
+         };
+         result.rewritten.push(rewritten);
+         if (def.kind === "source") {
+            rewrittenSources.set(
+               `${file.modelPath}\u0000${def.name}`,
+               rewritten,
+            );
+         }
+      }
+   }
+   const rewrittenNamed = (name: string) =>
+      [...rewrittenSources.values()].find((r) => r.name === name);
+   for (const file of files) {
+      for (const def of file.definitions) {
+         if (def.kind !== "source") continue;
+         const base = rewrittenSources.get(
+            `${file.modelPath}\u0000${def.name}`,
+         );
+         // A reader's `#@ -persist`: it reads the copy all the same.
+         const optOut = [...def.blockNotes, ...def.notes].some((n) =>
+            /^#@\s*-persist\b/.test(n.text),
+         );
+         const over =
+            def.head !== undefined ? rewrittenNamed(def.head) : undefined;
+         if (optOut && over && !base) {
+            over.notApplied.push(
+               `#@ -persist on ${def.name} is not applied: ${def.name} reads the copy`,
+            );
+         }
+         if (base) continue;
+         // A rollup's storage= over a base that is not rewritten.
+         for (const n of file.allNotes) {
+            if (n.start < def.span.start || n.end > def.span.end) continue;
+            if (!isRollupNote(n)) continue;
+            const text = file.text.slice(n.start, n.end);
+            const found = ROLLUP_STORAGE.exec(text);
+            if (!found) continue;
+            const kept =
+               text.slice(0, found.index) +
+               text.slice(found.index + found[0].length);
+            edit(file.modelPath, {
+               start: n.start,
+               end: n.end,
+               text: kept + " ".repeat(text.length - kept.length),
+            });
+            result.warnings.push({
+               code: "storage-rewritten",
+               modelPath: file.modelPath,
+               subject: def.name,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name} declares storage=, which is retired: it is built in ${def.name}'s own warehouse instead`,
+            });
+         }
+      }
+   }
+   return result;
+}
+
+/** What a generated extract infers from its origin's describe (docs/extracts.md). */
+export interface StorageInference {
+   /** Output columns given `compare="exact"`: case-insensitive at the origin, or unread. */
+   exact: string[];
+   /** Unconstrained numerics, each cast to the type its describe offers. */
+   casts: { column: string; type: string }[];
+   /** Columns whose ordering changes once extracted (`extract-collation-order`). */
+   orderings: string[];
+   /** What still refuses it: each fails the load (or, from the origin's state, outlasts a bound generation). */
+   refusals: { code: string; message: string; why?: string }[];
+}
+
+/** What the rewrite reads of an origin's describe (describe_extract.ts's `ExtractDescription`). */
+export interface GeneratedDescription {
+   readonly columns: readonly { readonly name: string }[];
+   readonly findings: readonly {
+      readonly code: string;
+      readonly message: string;
+      readonly why: string;
+      readonly location: { readonly column?: string };
+      readonly fix: readonly {
+         readonly edits: readonly {
+            readonly kind: string;
+            readonly column: string;
+            readonly expression?: string;
+         }[];
+      }[];
+   }[];
+   readonly notices: readonly { readonly path: string }[];
+}
+
+/** An output column a finding or notice names, from its path (`rec.field`, `tags[]`). */
+const rootColumn = (path: string) => path.split(/[.[]/)[0];
+
+/**
+ * What a generated extract infers from its describe: `compare="exact"` on
+ * each column the describe would refuse as unacknowledged, a cast on each
+ * unconstrained numeric (the cast the describe's fix offers), and every
+ * other finding as a refusal. A column `gateReads` names (an access gate, or
+ * a given-reading `where:` kept on the re-root) is never inferred exact: a
+ * deny-list term would fail open over it, so it is a refusal.
+ */
+export function inferFromDescribe(
+   description: Pick<GeneratedDescription, "findings" | "notices">,
+   subject: string,
+   gateReads: readonly string[] = [],
+): StorageInference {
+   const out: StorageInference = {
+      exact: [],
+      casts: [],
+      orderings: [],
+      refusals: [],
+   };
+   const gated = new Set(gateReads.map((g) => g.toLowerCase()));
+   for (const f of description.findings) {
+      const column = f.location.column
+         ? rootColumn(f.location.column)
+         : undefined;
+      if (f.code === "extract-collation-unacknowledged" && column) {
+         if (gated.has(column.toLowerCase())) {
+            out.refusals.push({
+               code: f.code,
+               message: `${subject}'s access gate reads ${column}, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change ${column}'s collation at the origin, keep the gate off ${column}, or drop storage= from ${subject}`,
+               why: f.why,
+            });
+         } else if (!out.exact.includes(column)) {
+            out.exact.push(column);
+         }
+         continue;
+      }
+      const cast = f.fix
+         .flatMap((x) => x.edits)
+         .find((e) => e.kind === "set_query_column")
+         ?.expression?.match(/::"([^"]+)"$/)?.[1];
+      if (f.code === "extract-numeric-unconstrained" && column && cast) {
+         out.casts.push({ column, type: cast });
+         continue;
+      }
+      out.refusals.push({ code: f.code, message: f.message, why: f.why });
+   }
+   for (const n of description.notices) {
+      const column = rootColumn(n.path.replace(/^[^.]*\./, ""));
+      if (!out.exact.includes(column) && !out.orderings.includes(column)) {
+         out.orderings.push(column);
+      }
+   }
+   return out;
+}
+
+/**
+ * A rewritten declaration's `storage-rewritten` warning: `<file>:<line>:
+ * [storage-rewritten] <subject>'s storage="<dest>" is retired: it is read
+ * only from its extract into <managed>.<target>, never live.`, then each
+ * part that applies.
+ */
+export function storageRewrittenWarning(
+   rewritten: StorageRewritten,
+   inferred: Pick<StorageInference, "exact" | "casts" | "orderings"> & {
+      /** BigQuery tables read without a project, each given the connection's. */
+      projects?: { table: string; project: string }[];
+   },
+): string {
+   const parts = [
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}'s storage="${rewritten.destination}" is retired: it is read only from its extract into ${rewritten.into}, never live.`,
+   ];
+   if (inferred.exact.length > 0) {
+      parts.push(
+         `compare="exact" is inferred on ${inferred.exact.join(", ")}: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.`,
+      );
+   }
+   if (inferred.orderings.length > 0) {
+      parts.push(
+         `${inferred.orderings.join(", ")} order${inferred.orderings.length === 1 ? "s" : ""} by code point in the copy, not by the origin's collation.`,
+      );
+   }
+   for (const c of inferred.casts) {
+      parts.push(
+         `${c.column} is cast to ${c.type}: the origin gives it no fixed scale.`,
+      );
+   }
+   for (const p of inferred.projects ?? []) {
+      parts.push(
+         `${p.table} is read in project ${p.project}, the connection's default.`,
+      );
+   }
+   parts.push(...rewritten.notApplied.map((n) => `${n}.`));
+   return parts.join(" ");
+}

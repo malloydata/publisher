@@ -177,6 +177,18 @@ function keyProject(keyJson: string | undefined): string | undefined {
    }
 }
 
+/**
+ * A BigQuery connection's data project, which its identity names and an
+ * unqualified table resolves in: `defaultProjectId`, else its key's
+ * `project_id`; undefined when it names none.
+ */
+export function bigQueryDataProject(
+   config: ApiConnection | undefined,
+): string | undefined {
+   const b = config?.bigqueryConnection;
+   return b?.defaultProjectId ?? keyProject(b?.serviceAccountKeyJson);
+}
+
 type AttachedDatabase = NonNullable<
    NonNullable<ApiConnection["duckdbConnection"]>["attachedDatabases"]
 >[number];
@@ -386,11 +398,9 @@ function locatingFields(
          );
       }
       case "bigquery": {
-         const b = config.bigqueryConnection;
          // The data project; never the billing project or location, as
          // Credible's fingerprinter.
-         const project =
-            b?.defaultProjectId ?? keyProject(b?.serviceAccountKeyJson);
+         const project = bigQueryDataProject(config);
          return (
             requires(
                { defaultProjectId: project },
