@@ -150,6 +150,12 @@ source: r_sales is pg.table('public.orders') -> {
 }
 `;
 
+/** A named query target and a reader built on it, for stored sources to read. */
+const STORED_A = `#(extract) into="credible.st_q"
+query: st_q is pg.table('public.orders') -> { select: id, account_id, name, amount }
+source: st_reader is st_q extend { measure: revenue is amount.sum() }
+`;
+
 /** A second file building on readers.malloy's targets. */
 const READERS2 = `import "readers.malloy"
 
@@ -595,6 +601,31 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
          served: { "served.malloy": SERVED },
+         // Stored sources in a file that reads an extract's readers: one
+         // joining a reader in an extension, one stored over a reader.
+         stored: {
+            "a.malloy": STORED_A,
+            "b.malloy": `##! experimental.persistence
+import "a.malloy"
+
+#(materialize) storage="credible"
+source: st_kept is credible.table('customers') extend { primary_key: id }
+
+source: st_kept_x is st_kept extend {
+  join_many: o is st_reader on id = o.account_id
+  measure: n is o.count()
+}
+`,
+         },
+         stored_over: {
+            "a.malloy": STORED_A,
+            "b.malloy": `##! experimental.persistence
+import "a.malloy"
+
+#(materialize) storage="credible"
+source: st_over is st_reader extend { primary_key: id }
+`,
+         },
          readers: {
             "readers.malloy": READERS,
             "readers2.malloy": READERS2,
@@ -688,6 +719,8 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "readers",
                "gated",
                "xconn",
+               "stored",
+               "stored_over",
             ],
             { PUBLISHER_WATCH: ENV },
          );
@@ -1423,6 +1456,80 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   { acct_orders: 22, revenue: 7 },
                ],
             );
+         });
+
+         /** Run `pkg`'s materializations to an end: its last status and error. */
+         async function materialize(
+            pkg: string,
+         ): Promise<{ status: string; error?: string; built?: number }> {
+            const started = await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}/materializations`,
+               {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: "{}",
+               },
+            );
+            const run0 = (await started.json()) as { id?: string };
+            expect(started.status).toBeLessThan(300);
+            let last: {
+               status?: string;
+               error?: string;
+               metadata?: { sourcesBuilt?: number };
+            } = {};
+            await pollUntil(async () => {
+               const res = await fetch(
+                  `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}/materializations/${run0.id}`,
+               );
+               last = (await res.json()) as typeof last;
+               return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
+                  last.status ?? "",
+               );
+            }, 120_000);
+            return {
+               status: last.status ?? "",
+               error: last.error ?? undefined,
+               built: last.metadata?.sourcesBuilt,
+            };
+         }
+
+         it("builds a stored source in a file whose extension joins an extract's reader, the join answered from the copy", async () => {
+            const built = await materialize("stored");
+            expect([built.status, built.error]).toEqual([
+               "MANIFEST_FILE_READY",
+               undefined,
+            ]);
+            const joined =
+               "run: st_kept_x -> { group_by: o.name; aggregate: n; order_by: name }";
+            await allNotBuilt("stored", "b.malloy", [joined]);
+            const table = generationTable("stored", "credible.st_q", 1);
+            await asBuild(table, ORDERS_SQL(table));
+            await bindGeneration("stored", "credible.st_q", 1);
+            expect(await answered("stored", "b.malloy", joined)).toEqual([
+               { name: "COPY", n: 1 },
+               { name: "COPY2", n: 1 },
+            ]);
+         });
+
+         // A stored source over a reader is phase 4's (extract-reader-stored):
+         // today the plan builds no table for it, and its queries answer
+         // from the copy through the bound model, never the origin.
+         it("builds no table for a stored source over an extract's reader, and answers it from the copy", async () => {
+            const call = "run: st_over -> { group_by: name; order_by: name }";
+            const before = await materialize("stored_over");
+            expect([before.status, before.error, before.built]).toEqual([
+               "MANIFEST_FILE_READY",
+               undefined,
+               0,
+            ]);
+            await allNotBuilt("stored_over", "b.malloy", [call]);
+            const table = generationTable("stored_over", "credible.st_q", 1);
+            await asBuild(table, ORDERS_SQL(table));
+            await bindGeneration("stored_over", "credible.st_q", 1);
+            expect(await answered("stored_over", "b.malloy", call)).toEqual([
+               { name: "COPY" },
+               { name: "COPY2" },
+            ]);
          });
 
          /** `call` on gated.malloy with `givens`. */

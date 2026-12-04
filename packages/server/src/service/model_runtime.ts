@@ -10,7 +10,8 @@ import {
    type QueryMaterializer,
    Runtime,
 } from "@malloydata/malloy";
-import { pathToFileURL } from "url";
+import * as path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { DataStyles } from "@malloydata/render";
 import * as fs from "fs/promises";
@@ -29,6 +30,7 @@ import {
 } from "../utils";
 import { parseMalloynb } from "./deprecated/malloynb";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
+import { extractBinderOf } from "./extracts/extract_binding";
 import {
    compileNotebookCells,
    type RunnableNotebookCell,
@@ -63,6 +65,12 @@ export async function createModelRuntime(
    /** The bytes the compiler read for the model's own `url`, first read
     *  winning; undefined until a compile has read it, and for any other url. */
    compiledTextFor: (url: URL) => string | undefined;
+   /**
+    * The text the compiler was handed for the model's own `url` when an
+    * extract's re-root rewrote it (so the IR's locations index it, not
+    * {@link compiledTextFor}'s); undefined when it was read as it is.
+    */
+   rerootedTextFor: (url: URL) => string | undefined;
 }> {
    // Contain the caller-supplied model path inside the package directory;
    // a path that resolves outside it is reported as a missing model, which
@@ -130,19 +138,40 @@ export async function createModelRuntime(
                  (await diskReader.readURL(url)),
            }
          : diskReader;
+   // Every package file compiles as the package's load compiles it: an
+   // extract's target answered from its stored copy, never live
+   // (extracts/extract_binding.ts, rerootedText). The build plan, the
+   // served copy's and the legs' compiles read through here too.
+   const binder = extractBinderOf(malloyConfig);
+   const asCompiled = async (url: URL, text: string): Promise<string> => {
+      if (!binder || url.protocol !== "file:") return text;
+      const relative = path
+         .relative(packagePath, fileURLToPath(url))
+         .split(path.sep)
+         .join("/");
+      if (relative.startsWith("..")) return text;
+      return binder.rerootedText(relative, text);
+   };
    // Only the model's own text: the Runtime lives as long as the Model, and imports' text is never asked for.
    let modelText: string | undefined;
+   let rerootedModelText: string | undefined;
    const urlReader = new HackyDataStylesAccumulator({
       readURL: async (url: URL) => {
          const contents = await inner.readURL(url);
+         const text =
+            typeof contents === "string" ? contents : contents.contents;
+         const compiled = await asCompiled(url, text);
          if (
             modelText === undefined &&
             url.toString() === modelURL.toString()
          ) {
-            modelText =
-               typeof contents === "string" ? contents : contents.contents;
+            modelText = text;
+            if (compiled !== text) rerootedModelText = compiled;
          }
-         return contents;
+         if (compiled === text) return contents;
+         return typeof contents === "string"
+            ? compiled
+            : { ...contents, contents: compiled };
       },
    });
 
@@ -164,6 +193,8 @@ export async function createModelRuntime(
       modelType,
       compiledTextFor: (url: URL) =>
          url.toString() === modelURL.toString() ? modelText : undefined,
+      rerootedTextFor: (url: URL) =>
+         url.toString() === modelURL.toString() ? rerootedModelText : undefined,
    };
 }
 

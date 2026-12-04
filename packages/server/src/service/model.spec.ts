@@ -79,6 +79,7 @@ describe("service/model", () => {
          dataStyles: {},
          modelType: "model",
          compiledTextFor: () => undefined,
+         rerootedTextFor: () => undefined,
       });
 
       sinon.stub(Model, "getModelMaterializer").resolves({
