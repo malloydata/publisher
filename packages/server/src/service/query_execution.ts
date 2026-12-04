@@ -185,10 +185,13 @@ async function prepareAndRunUntraced(
          abortSignal: run.abortSignal,
          queryMetadata,
       });
+   // Keyed by environment and destination name, not catalog: the
+   // generations of one destination share its DuckDB instance (and so its
+   // log), and an environment's instances are its own.
    const ticket =
       destination && storageReadStatsEnabled()
          ? await beginStorageRead(
-              `${destination.connection}\u0000${destination.catalog ?? ""}`,
+              `${usage?.environment ?? ""}\u0000${destination.connection}`,
            )
          : undefined;
    let session: object | undefined;

@@ -14,7 +14,7 @@ import {
 } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
-import { withStatementTiming } from "./statement_timing";
+import { wallClockMs, withStatementTiming } from "./statement_timing";
 import {
    beginStorageRead,
    enableStorageReadLogging,
@@ -274,6 +274,23 @@ describe("a storage read's numbers", () => {
          "SELECT count(*) AS n FROM duckdb_logs",
       );
       expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
+   });
+
+   it("cut each hold by a clock that agrees with DuckDB's to the microsecond", async () => {
+      const session = ownDuckDB("clock", randomUUID());
+      await session.runSQL("SELECT 1");
+      for (let i = 0; i < 20; i++) {
+         const before = wallClockMs();
+         const rows = await session.runSQL(
+            "SELECT epoch_us(get_current_timestamp()) AS us",
+         );
+         const after = wallClockMs();
+         const us = Number((rows.rows[0] as { us: unknown }).us);
+         // DuckDB read its clock between our two reads, so its microsecond
+         // falls between them: a whole-millisecond clock would miss it.
+         expect(us).toBeGreaterThanOrEqual(Math.floor(before * 1000));
+         expect(us).toBeLessThanOrEqual(Math.ceil(after * 1000));
+      }
    });
 
    it("say not_logged for a session whose instance does not log", async () => {

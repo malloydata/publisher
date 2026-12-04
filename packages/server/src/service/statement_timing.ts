@@ -46,12 +46,48 @@ export interface StatementTiming {
    sessionInFlight?: number;
    /**
     * Each hold of a session's gate the run took, in grant order: the session
-    * and the wall-clock span it held the gate for (`Date.now()`, so it
-    * compares with DuckDB's log timestamps). Only this run's statement runs on
+    * and the wall-clock span it held the gate for ({@link wallClockMs}, so
+    * it compares with DuckDB's log timestamps, to the microsecond). Only this run's statement runs on
     * that session inside the span, so a per-session log read can be cut to it
     * (storage_read.ts).
     */
    holds?: SessionHold[];
+}
+
+/** `Date.now()` minus `performance.now()`, found at a tick of `Date.now()`. */
+let clockOffset: number | undefined;
+
+/**
+ * The offset at the moment `Date.now()` next ticks, so it is exact to the
+ * loop's few microseconds rather than to a whole millisecond. Spins for at
+ * most a millisecond: once per process, and again only after the wall clock
+ * is stepped.
+ */
+function syncClock(): number {
+   const start = Date.now();
+   for (;;) {
+      const p = performance.now();
+      const wall = Date.now();
+      if (wall !== start) return wall - p;
+   }
+}
+
+/**
+ * The wall-clock time in milliseconds with a microsecond fraction: the clock
+ * DuckDB stamps its log with, which `Date.now()` gives only to the whole
+ * millisecond. Monotonic between wall-clock steps; a step (the estimate
+ * leaving the millisecond `Date.now()` reports) syncs it again.
+ */
+export function wallClockMs(): number {
+   const wall = Date.now();
+   clockOffset ??= syncClock();
+   let now = clockOffset + performance.now();
+   // The tolerance covers a tick between the two reads.
+   if (now < wall - 0.05 || now >= wall + 1.05) {
+      clockOffset = syncClock();
+      now = clockOffset + performance.now();
+   }
+   return now;
 }
 
 /** One hold of a session's statement gate. */
@@ -177,7 +213,7 @@ export function gateRequested(connection: object): GateTicket {
    const leave = () => {
       if (done) return;
       done = true;
-      if (hold) hold.releasedAt = Date.now();
+      if (hold) hold.releasedAt = wallClockMs();
       sessionLoad.set(
          connection,
          Math.max(0, (sessionLoad.get(connection) ?? 1) - 1),
@@ -194,7 +230,7 @@ export function gateRequested(connection: object): GateTicket {
             timing.session = sessionId(connection);
             timing.instance = instanceOf(connection);
          }
-         hold = { connection, grantedAt: Date.now() };
+         hold = { connection, grantedAt: wallClockMs() };
          (timing.holds ??= []).push(hold);
       },
       abandoned: leave,

@@ -47,7 +47,11 @@
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { duckDBInstanceOf, runInternalSQL } from "./duckdb_lockdown";
-import type { SessionHold, StatementTiming } from "./statement_timing";
+import {
+   type SessionHold,
+   type StatementTiming,
+   wallClockMs,
+} from "./statement_timing";
 
 /** The `storageRead` block of an access record. */
 export interface StorageRead {
@@ -159,8 +163,9 @@ export function isStorageReadLogged(connection: object): boolean {
 
 /**
  * Reads in flight per destination, and the truncation running on it. Keyed by
- * the destination's name and catalog: its sessions share one instance (a
- * drain can briefly hold two, which only delays a truncation).
+ * environment and destination name: the destination's sessions, of every
+ * generation, share one instance. Two instances under one key (a drain that
+ * could not share) only delay a truncation.
  */
 const destinations = new Map<
    string,
@@ -238,13 +243,21 @@ function lit(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** `timestamp` inside one of `holds`, in DuckDB's epoch milliseconds. */
+/**
+ * `timestamp` in the half-open span [from, to), in epoch microseconds, the
+ * precision DuckDB stamps its log with. Half-open and finer than a
+ * millisecond, so back-to-back statements on one session, whose spans meet,
+ * never both count a row.
+ */
+function withinSpan(from: number, to: number): string {
+   const us = (ms: number) => Math.round(ms * 1000);
+   return `(epoch_us("timestamp") >= ${us(from)} AND epoch_us("timestamp") < ${us(to)})`;
+}
+
+/** `timestamp` inside one of `holds`. */
 function withinHolds(holds: readonly SessionHold[], now: number): string {
    return holds
-      .map(
-         (h) =>
-            `(epoch_ms("timestamp") BETWEEN ${Math.floor(h.grantedAt)} AND ${Math.ceil(h.releasedAt ?? now)})`,
-      )
+      .map((h) => withinSpan(h.grantedAt, h.releasedAt ?? now))
       .join(" OR ");
 }
 
@@ -265,7 +278,7 @@ export function storageReadSql(
    const rowGroup = `type = 'PhysicalOperator' AND ${mine} AND contains(message, ${lit("'event': ReadRowGroup")})`;
    const file = `regexp_extract(message, ${lit("'info': \\{file=(.*), row_group_id=")}, 1)`;
    const spill =
-      `type = 'FileSystem' AND epoch_ms("timestamp") BETWEEN ${Math.floor(span.from)} AND ${Math.ceil(span.to)} ` +
+      `type = 'FileSystem' AND ${withinSpan(span.from, span.to)} ` +
       `AND json_extract_string(message, '$.op') = 'WRITE' ` +
       `AND contains(json_extract_string(message, '$.path'), 'duckdb_temp_')`;
    return (
@@ -320,7 +333,7 @@ export async function readStorageRead(
       };
    }
    const session = holds[0].connection;
-   const now = Date.now();
+   const now = wallClockMs();
    const span = {
       from: Math.min(...holds.map((h) => h.grantedAt)),
       to: Math.max(...holds.map((h) => h.releasedAt ?? now)),
