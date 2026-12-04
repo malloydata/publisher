@@ -269,6 +269,9 @@ function trendChart(body, points, { label, value, name = 'Value', also = null, l
 
 // ---- Overview ----
 // A replay in the numbers a person feels: per query, each counted as often as the workload runs it.
+// A replay that measured something: not aborted, and fewer than half its queries failed (history_model.py USABLE_REPLAY).
+const usable = (m) => isTrue(m.usable_replay)
+const notMeasured = (m) => (m.queries ? `${m.failed ?? 0} of ${m.queries} queries errored; not a measurement` : 'No query time recorded; not a measurement')
 const latencyWords = (m) => (m && m.p50_ms != null ? `typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)} or more` : null)
 const NO_REPLAY = 'Latency: no replay has been measured for this package yet. A measure-latency or improve-latency run records one.'
 const NO_CHECK = 'Quality: no check has come out valid yet, so there is no quality number. A run’s page says why each of its checks failed.'
@@ -325,7 +328,7 @@ function overview() {
       kicker: 'Quality and latency now', span: 12, period: false, allowEmpty: true, reserve: 380, queries: () => [Q.quality, Q.latency, Q.recent],
       what: `The quality number comes from the latest valid check of a model people use (never a candidate’s draft). ${RULE_OF_TEN} So the app picks, in this order: the questions people asked in the ${RECENT_DAYS} days before the check, on the holdout and test questions only (a question passes when both tries answered it right), when the check scored ${MIN_HEADLINE} or more of them; else the test split, when it has ${MIN_HEADLINE} or more questions; else every split together. It says which it used and why, with the count and the 95% range. The latency numbers are per query, from the latest replay: the typical query is the time half the queries finish within, and the slowest 5% is the time one query in twenty takes or exceeds. A query the workload runs ten times counts ten times.`,
       headline: ([q, l, rc]) => {
-        const t = l.filter((x) => x.p50_ms != null).at(-1)
+        const t = l.filter(usable).at(-1)
         return [qualityWords(qualityHeadline(q, recentPoints(rc))), ' ', t ? [b(`Typical query ${secs(t.p50_ms)}`), `; the slowest 5% take ${secs(t.p95_ms)} or more.`] : 'Latency: no replay has been measured yet.'].flat()
       },
       draw: ([q, l, rc], body) => {
@@ -335,7 +338,7 @@ function overview() {
         if (H.from === 'none') left.append(h('p', { class: 'lead2__none', text: NO_CHECK }))
         else if (H.from === 'recent') recentFigure(left, H.r, recent.filter((x) => x.n >= MIN_HEADLINE).at(-2), seriesOf(q, q.some((x) => x.split === 'test') ? 'test' : 'all'))
         else splitFigure(left, H, q)
-        const reps = l.filter((x) => x.p50_ms != null)
+        const reps = l.filter(usable)
         const t = reps.at(-1)
         const right = h('div', {}, h('p', { class: 'kicker', text: 'Latency · the typical query' }))
         if (!t) right.append(h('p', { class: 'lead2__none', text: NO_REPLAY }))
@@ -376,12 +379,12 @@ function overview() {
     }),
     block({
       kicker: 'What changed', span: 12, period: false, allowEmpty: true, reserve: 150, queries: () => [Q.candidates],
-      what: 'Every candidate that was kept or went further (a pull request, merged, published), newest first, with its effect and its pull request. Rejected, inconclusive and undecided candidates are counted; the Candidates page lists them with why.',
+      what: 'Every candidate that was kept or went further (a pull request, merged, published, confirmed), newest first, with its effect and its pull request. Proposed, rejected, inconclusive and undecided candidates are counted; the Candidates page lists them with why.',
       headline: ([rows]) => {
         const kept = rows.filter(isKept)
         const n = (st) => rows.filter((c) => c.status === st).length
         if (!rows.length) return 'No candidate has been tried yet.'
-        return [b(plural(kept.length, 'candidate')), ` kept or in a pull request; ${n('rejected')} rejected, ${n('inconclusive')} inconclusive, ${rows.filter((c) => c.undecided).length} left undecided.`]
+        return [b(plural(kept.length, 'candidate')), ` kept or in a pull request; ${n('predicted')} proposed and waiting for a person, ${n('rejected')} rejected, ${n('inconclusive')} inconclusive, ${rows.filter((c) => c.undecided || c.status === 'undecided').length} left undecided.`]
       },
       draw: ([rows], body) => {
         const kept = rows.filter(isKept)
@@ -392,7 +395,8 @@ function overview() {
     runsTable({ kicker: 'Recent runs', limit: 8 }),
   )]
 }
-const isKept = (c) => ['kept', 'pr_opened', 'merged', 'published', 'confirmed', 'predicted'].includes(c.status)
+// Kept, or further along. A `predicted` candidate is only proposed: a person has not published it yet.
+const isKept = (c) => ['kept', 'pr_opened', 'merged', 'published', 'confirmed'].includes(c.status)
 const RECENT_DAYS = 7  // history_model.RECENT_DAYS: the window the recently_asked view reads; each row carries it too
 // The recently-asked rows of the checks a quality number counts from: valid, of a model people use.
 const recentPoints = (rows) => arr(rows).filter((r) => r.verdict === 'VALID' && r.role !== 'candidate')
@@ -441,14 +445,14 @@ function runsTable({ kicker, limit = null }) {
   return tableBlock({
     kicker, queries: () => [Q.runs], open: { entity: 'run', key: 'workflow_run_id' }, sort: { key: 'started_at', desc: true },
     what: 'One row for each workflow run: what it ran, when, on which version of the package, and what it found, in one sentence. A quality number is counted only from a valid check, as the lower to the higher of its two tries; an improve run says its baseline. A latency number is its replay’s typical query and slowest 5%. A run that ended without doing anything (it was cut off, or stopped before it measured) is kept under a toggle, below the others.',
-    rows: ([rows]) => rows.slice(0, limit ?? rows.length).map((w) => ({ ...w, result: runOutcome(w), kinds_run: arr(w.kinds).map((k) => k.kind) })),
+    rows: ([rows]) => rows.slice(0, limit ?? rows.length).map((w) => ({ ...w, result: runOutcome(w), where: runPlaces(w), kinds_run: arr(w.kinds).map((k) => k.kind) })),
     empty: 'No workflow run has been recorded for this package yet. Each optimize workflow records its run here as it starts.',
     fold: { test: stoppedEarly, summary: (n) => `Show ${plural(n, 'run')} that stopped early` },
     filter: limit ? null : { label: 'Show runs that', initial: 'all', none: (o) => `No run ${o.label.toLowerCase()} yet.`, options: [{ key: 'all', label: 'Did anything', test: () => true },
       ...['measure_quality', 'improve_quality', 'measure_latency', 'improve_latency'].map((k) => ({ key: k, label: KIND_WORDS[k], test: (w) => w.kinds_run.includes(k) }))] },
     columns: [
       { key: 'workflow_run_id', label: 'Run, and when it started (UTC)', format: runName },
-      { key: 'origin', label: 'Where it ran', format: (o) => (o === 'hosted' ? 'Hosted' : 'Local') }, { key: 'base_version', label: 'Package version' }, { key: 'result', label: 'What it found' },
+      { key: 'where', label: 'Where it ran' }, { key: 'base_version', label: 'Package version' }, { key: 'result', label: 'What it found' },
     ],
   })
 }
@@ -465,7 +469,7 @@ const isConfirmCheck = (k, ms) => arr(ms).some((m) => isTrue(m.confirms_kept) &&
 const triedModel = (k, ms = []) => (isConfirmCheck(k, ms) ? 'Every kept edit, on every question: the confirm check' : k.role === 'candidate' ? candidateName(k.candidate_id) : k.role === 'confirm' ? 'The published version, after the candidate was merged' : k.role === 'baseline' ? 'The published model, before any edit' : 'The published model')
 const TRY = { a: 'try 1', b: 'try 2' }
 // One measurement's result in a few words.
-const measurementResult = (m) => (m.kind === 'quality' ? (m.passed == null ? 'Not scored' : `${of(m.passed, m.questions)} right`) : `${cap(latencyWords(m) ?? 'no time recorded')}${m.failed ? `; ${m.failed} of ${m.queries} failed` : ''}`)
+const measurementResult = (m) => (m.kind === 'quality' ? (m.passed == null ? 'Not scored' : `${of(m.passed, m.questions)} right`) : !usable(m) ? cap(notMeasured(m)) : `${cap(latencyWords(m) ?? 'no time recorded')}${m.failed ? `; ${m.failed} of ${m.queries} failed` : ''}`)
 /**
  * A row of the run's measurements table: one measurement, or one try that was measured in parts, shown as one
  * measurement ("72 of 82 right, measured in 2 parts") with its parts inside it.
@@ -499,7 +503,7 @@ function runPage(s) {
           const ms = arr(d.measurements).filter((m) => m.run_id)
           const evals = ms.filter((m) => m.kind === 'quality')
           put(body, w.request ? [h('p', { class: 'asked', text: `Asked: ${requestSummary(w)}` }), more('The full text of what it was asked', fullText(withoutMoney(w.request)), w.request !== withoutMoney(w.request) ? missing('An amount of money in the text is left out: this app shows cost in time, tokens and bytes.') : null)] : missing('What it was asked was not stored with this run.'),
-            facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', w.origin === 'hosted' ? 'Hosted' : 'Local'], ['Package version it started from', w.base_version], ['optimize-agents version', w.agents_version],
+            facts([['Started (UTC)', when(w.started_at)], ['Last activity', when(w.ended_at)], ['Where it ran', runPlaces(w)], ['Package version it started from', w.base_version], ['optimize-agents version', w.agents_version],
               ['Time spent measuring', dur(sum(ms, 'seconds'))], ['Answerer turns', sum(evals, 'turns_total')], ['Answerer tokens', evals.length ? tokenWords(sum(evals, 'input_tokens'), sum(evals, 'output_tokens')) ?? NO_TOKENS : null]]),
             h('ul', { class: 'story' }, runStory(d, w, rs[6])))
         },
@@ -671,7 +675,7 @@ function candidatesPage() {
       kicker: CANDIDATES, queries: () => [Q.candidates, Q.story], open: { entity: 'candidate', key: 'candidate_id' },
       what: 'One row for each candidate, newest first: what it is, where it got to, its effect, why it ended that way, and its pull request. A quality candidate’s effect is how many questions it got right over the whole set, before → with it, for each of its two tries. Why is written from the keep rule’s evidence.',
       rows: ([rows, story]) => rows.map((c) => candidateRow(c, story)), empty: 'No edit to the package has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.',
-      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'rejected', label: 'Rejected', test: is('rejected') },
+      filter: { label: 'Show', initial: 'all', none: (o) => `No candidate is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'kept', label: 'Kept or further', test: isKept }, { key: 'proposed', label: 'Proposed', test: is('predicted') }, { key: 'rejected', label: 'Rejected', test: is('rejected') },
         { key: 'inconclusive', label: 'Inconclusive', test: is('inconclusive') }, { key: 'undecided', label: 'Left undecided', test: (c) => c.undecided || c.status === 'undecided' }] },
       columns: [...CANDIDATE_COLUMNS, { key: 'run', label: 'Run' }],
     }))]
@@ -722,18 +726,28 @@ function candidatePage(s) {
       }),
       block({
         kicker: 'Its measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.candidateRuns(id)],
-        what: 'Every measurement the keep rule read for this candidate: the tries on the model it started from, its own tries, its reruns of chosen questions, a confirm check of every kept edit on every question, and a confirm replay of the published version.',
+        what: 'Every measurement the keep rule read for this candidate: the tries on the model it started from, its own tries, its reruns of chosen questions, a confirm check of every kept edit on every question, each confirm replay of it once published, and the baseline replayed beside each confirm on the same host, which that confirm is compared with.',
         draw: (rs, body) => {
           const runs = arr(rs[0]).filter((r) => r.run_id)
           if (!runs.length) return hide(body)
-          put(body, plainTable(runs, [{ label: 'Measurement', cell: (r) => stamp(r.started_at, r.label) }, { label: 'Result', cell: (r) => (r.p50_ms != null ? latencyWords(r) : `${of(r.passed, r.questions) ?? 'Not scored'}${r.passed == null ? '' : ' right'}`) }], { open: (r) => ['measurement', r.run_id] }))
+          const at = new Map(runs.map((r) => [r.run_id, r.started_at]))
+          const what = (r) => (r.role === 'beside_confirm' ? `The baseline replayed beside the confirm of ${clock(at.get(r.paired_with)) || r.paired_with}` : r.role === 'confirm' ? 'A confirm replay' : r.role === 'baseline' ? 'The baseline it opened with' : r.role === 'candidate' ? 'Its own try' : '')
+          put(body, plainTable(runs, [{ label: 'Measurement', cell: (r) => stamp(r.started_at, r.label) }, { label: 'What it is', cell: what }, { label: 'Result', cell: (r) => (r.kind === 'latency' ? (usable(r) ? latencyWords(r) : notMeasured(r)) : `${of(r.passed, r.questions) ?? 'Not scored'}${r.passed == null ? '' : ' right'}`) }], { open: (r) => ['measurement', r.run_id] }))
         },
       }),
     ),
   ]
 }
+// Where a run ran: each place its measurements say they ran (this machine, a host), else where the run says it ran.
+const isLocalHost = (host) => /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(host)
+function runPlaces(w) {
+  const hosts = String(w?.measured_hosts || '').split('|').filter(Boolean)
+  if (!hosts.length) return w?.origin === 'hosted' ? 'Hosted' : 'Local'
+  const named = [...new Set(hosts.map((x) => (isLocalHost(x) ? 'This machine' : x)))]
+  return named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0]
+}
 // Where a replay ran: this machine, or a host and its environment. A replay recorded before the host was says so.
-const hostWords = (t) => (!t.measured_host ? 'Not recorded' : /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(t.measured_host) ? `This machine${t.measured_environment ? ` (${t.measured_environment})` : ''}`
+const hostWords = (t) => (!t.measured_host ? 'Not recorded' : isLocalHost(t.measured_host) ? `This machine${t.measured_environment ? ` (${t.measured_environment})` : ''}`
   : `${t.measured_host}${t.measured_environment ? `, ${t.measured_environment}` : ''}`)
 const spaced = (list) => String(list || '').split(',').filter(Boolean).join(', ')
 const EVENT_WORDS = { open: 'Opened', kept: 'Kept by the keep rule', rejected: 'Rejected', inconclusive: 'Inconclusive: its targets never failed, but the tries allowed could not show a fix', predicted: 'Proposed, with its prediction',
@@ -754,6 +768,8 @@ function measurementPage(s) {
         what: `One eval run or one replay: the model it ran on, the answerer and judge, the turn limit, and what it took in time, turns and tokens. For an eval run, the pass rate on each split. For a replay, the typical query and the slowest 5%, each query counted as often as the workload runs it, and the bytes the warehouse read. ${RANGE_NOTE}`,
         headline: ([[m], sp]) => {
           if (!m) return 'This measurement is not in the history.'
+          // A replay where most queries failed timed the few that ran: no number (history_model.py USABLE_REPLAY).
+          if (m.kind === 'latency' && !usable(m)) return [b(notMeasured(m)), '. Its times, if any, are of the few queries that ran, so no run takes its number. The errors below say why.']
           if (m.kind === 'latency') return m.p50_ms == null ? 'This replay recorded no query time.' : [b(`Typical query ${secs(m.p50_ms)}`), `; the slowest 5% take ${secs(m.p95_ms)} or more. ${plural(m.queries ?? 0, 'query', 'queries')}${m.failed ? `, ${m.failed} failed` : ''}.`]
           const all = sp.find((x) => x.split === 'all')
           return [b(`${of(m.passed, m.questions) ?? 'None'} right`), all?.low != null ? ` (${range(all.low, all.high)})` : '', m.not_scored ? `; ${m.not_scored} with no verdict` : '', '.']
@@ -761,14 +777,15 @@ function measurementPage(s) {
         draw: ([[m], sp], body) => {
           if (!m) return put(body, state('This measurement is not in the history this version of the app reads. It may have been recorded after this version was built.'))
           put(body, facts([['Kind', m.kind === 'latency' ? 'Replay (latency)' : m.rerun != null ? `Rerun of chosen questions, round ${m.rerun}` : 'Eval run (quality)'],
-            ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the candidate’s edits` : m.base_version ? `Published version ${m.base_version}` : 'The published model'], ['Candidate', m.candidate_id ? link('candidate', m.candidate_id, candidateName(m.candidate_id)) : null],
+            ['Model', m.draft ? `An editable copy of ${m.base_version || 'the published model'}, with the candidate’s edits` : m.test_package_words ? cap(m.test_package_words)
+              : m.published != null && !isTrue(m.published) ? `Local ${m.base_version || 'model'}, not published` : m.base_version ? `${m.published == null ? 'Version' : 'Published version'} ${m.base_version}` : 'The published model'], ['Candidate', m.candidate_id ? link('candidate', m.candidate_id, candidateName(m.candidate_id)) : null],
             ['Which try', m.side ? `${cap(TRY[m.side] || m.side)} of the two on this model` : null], ['Questions it answered', m.kind === 'quality' ? selectionText(m) : null],
             ['Part of the set', m.parts > 1 ? `Part ${m.part} of ${m.parts}: this try measured the set in ${m.parts} parts, ${of(m.try_passed, m.try_questions) ?? 'not scored'}${m.try_passed == null ? '' : ' right'} over the whole try` : null],
             ['Started (UTC)', when(m.started_at)], ['Took', dur(m.seconds)], ['Answerer turns', m.kind === 'quality' ? m.turns_total : null], ['Answerer tokens', m.kind === 'quality' && m.answerer_model != null ? tokenWords(m.input_tokens, m.output_tokens) ?? NO_TOKENS : null],
             ['Answerer', m.answerer_model], ['Judge', m.judge_model], ['Turn limit', m.max_turns], ['Retrieval', m.retrieval_mode], ['Ended as', m.status],
             ['In storage', [m.check_n != null ? `check ${m.check_n}, run ${m.side}` : null, m.slice ? `slice ${m.slice}` : null, m.role ? `role ${m.role}` : null].filter(Boolean).join('; ') || null]]))
           if (m.kind === 'quality' && m.answerer_model == null) put(body, missing('The answerer, judge, turn limit and time were not stored: this was recorded before optimize-agents 0.0.32.'))
-          if (m.kind === 'latency' && m.p50_ms != null) put(body, part('Query times', facts([['Typical query', secs(m.p50_ms)], ['Slowest 5% take', `${secs(m.p95_ms)} or more`], ['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']])),
+          if (m.kind === 'latency' && usable(m)) put(body, part('Query times', facts([['Typical query', secs(m.p50_ms)], ['Slowest 5% take', `${secs(m.p95_ms)} or more`], ['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']])),
             part('What it cost the warehouse', replayBytes(m)))
           if (sp.length) put(body, part('Pass rate by split', h('div', { class: 'rates' }, sp.map((x) => rate(SPLIT_NAME[x.split] || x.split, x))),
             h('p', { class: 'missing', text: 'Dev questions are read to choose an edit. Holdout questions are scored and never read. Test questions are never used to decide: theirs is the honest number.' })))
@@ -1120,9 +1137,9 @@ function latencyPage() {
       block({
         kicker: 'Query time now', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.latency],
         what: `Per-query numbers from each replay, each query counted as often as the workload runs it. The typical query is the time half of them finish within (the median). The slowest 5% is the time one query in twenty takes or exceeds. A replay runs each query cold (no result cache) three times and takes the median. What the workload costs the warehouse is beside it, in bytes read and in time. ${COST_NOTE}`,
-        headline: ([rows]) => { const t = rows.filter((x) => x.p50_ms != null).at(-1); return t ? [b(`Typical query ${secs(t.p50_ms)}`), `; the slowest 5% take ${secs(t.p95_ms)} or more.`] : 'No replay has been measured yet.' },
+        headline: ([rows]) => { const t = rows.filter(usable).at(-1); return t ? [b(`Typical query ${secs(t.p50_ms)}`), `; the slowest 5% take ${secs(t.p95_ms)} or more.`] : 'No replay has been measured yet.' },
         draw: ([rows], body) => {
-          const pts = rows.filter((x) => x.p50_ms != null)
+          const pts = rows.filter(usable)
           const t = pts.at(-1)
           if (!t) return put(body, state(NO_REPLAY))
           put(body, facts([['Typical query', secs(t.p50_ms)], ['Slowest 5% take', `${secs(t.p95_ms)} or more`], ['Feel instant (under 1 second)', pct(t.share_instant ?? 0)], ['Take over 5 seconds', pct(t.share_slow ?? 0)], ['Queries replayed', t.queries], ['Failed', t.failed ? `${t.failed} of ${t.queries}` : 'None'],
@@ -1146,7 +1163,7 @@ function latencyPage() {
       block({
         kicker: 'Every replay', period: false, allowEmpty: true, reserve: 140, headline: null, queries: () => [Q.latency],
         what: 'One row for each replay, newest first, named by when it ran and which model it measured, with its per-query times and the bytes the warehouse read for a day of the workload. Open one for each query’s time.',
-        draw: ([rows], body) => (rows.length ? put(body, plainTable([...rows].reverse(), [{ label: 'Replay', cell: (m) => stamp(m.started_at, m.label) }, { label: 'Typical query', cell: (m) => secs(m.p50_ms) ?? '', num: true }, { label: 'Slowest 5%', cell: (m) => secs(m.p95_ms) ?? '', num: true },
+        draw: ([rows], body) => (rows.length ? put(body, plainTable([...rows].reverse(), [{ label: 'Replay', cell: (m) => stamp(m.started_at, m.label) }, { label: 'Typical query', cell: (m) => (usable(m) ? secs(m.p50_ms) ?? '' : 'Not a measurement'), num: true }, { label: 'Slowest 5%', cell: (m) => secs(m.p95_ms) ?? '', num: true },
           { label: 'Under 1 second', cell: (m) => (m.share_instant == null ? '' : pct(m.share_instant)), num: true }, { label: 'Queries', cell: (m) => m.queries, num: true }, { label: 'Failed', cell: (m) => m.failed || 0, num: true },
           { label: 'Bytes read a day', cell: (m) => (m.bytes_recorded ? bytes(m.bytes_weighted) : NO_BYTES) }, { label: 'Run', cell: (m) => runName(m.workflow_run_id) }], { open: (m) => ['measurement', m.run_id] })) : hide(body)),
       }),

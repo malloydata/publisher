@@ -201,6 +201,9 @@ test('why a candidate was rejected is said from the keep rule’s evidence', () 
   // A reason with no stored evidence takes the model's words; two reasons are both said.
   assert.equal(rejectedWhy({ rejected_because: 'targets_fixed,one_change', rejected_because_words: 'a target still failed on the candidate; something besides the model changed between the runs' }, { targets: null, regressions: [] }),
     'Rejected: a target still failed on the candidate. Also, something besides the model changed between the runs.')
+  // The rule that rejected it leads; a doubted key is said after it, whatever order they were stored in.
+  assert.equal(rejectedWhy({ rejected_because: 'doubted_golden,targets_fixed', rejected_because_words: 'the judge doubted a key; a target still failed on the candidate' }, { targets: null, regressions: [] }),
+    'Rejected: a target still failed on the candidate. Also, the judge doubted a key.')
   assert.equal(rejectedWhy({}, null), 'Rejected; no reason was recorded.')
 })
 test('a try measured in parts is one measurement, with its parts inside', () => {

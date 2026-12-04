@@ -1311,6 +1311,19 @@ class LatencyTest(Base):
             self.assertIn("another model", self.refused("candidate", "--option", "o2", "--title", "t",
                                                         "--baseline-replay", "l-old-1"))
 
+    def test_a_new_replay_of_an_unpublished_package_is_labelled_local(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.R("measure")
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)["measurement_labelled"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select label, host, published from ({body})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "local 0.2.4, not published · replay|host.example:443|false")
+
     def test_options_says_what_it_recorded_and_what_comes_next(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.R("measure")
@@ -2289,6 +2302,43 @@ class LatencyEffectTest(unittest.TestCase):
                             f"from ({body})"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "l-3,l-3b,measured,2100.0,300.0")
+        # Each baseline replayed beside a confirm is listed with the candidate, paired with that confirm.
+        body = history_model.sources(parts, "t")["candidate_runs_all"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select run_id, role, coalesce(paired_with, '') from ({body}) order by run_id"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["l-1|confirm|", "l-2|confirm|", "l-2b|beside_confirm|l-2",
+                                                 "l-3|confirm|", "l-3b|beside_confirm|l-3", "l-4|confirm|",
+                                                 "l-old|baseline|"])
+
+
+class RunLatencyTest(unittest.TestCase):
+    def test_a_run_takes_its_latest_replay_that_measured_something(self):
+        import shutil as sh
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wf = "t_2612040718"
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "workflow", wf, [{"workflow_run_id": wf, "target": "t", "origin": "local"}])
+            # r1 measured every query; r2, later, had 19 of 20 fail.
+            for rid, at, host, errs in (("l-1", "07:18", "localhost:4000", 0), ("l-2", "07:30", "stg.example", 19)):
+                record.write(d, "measurement", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1,
+                                                      "kind": "latency", "status": "complete", "host": host,
+                                                      "started_at": f"2026-12-04T{at}:00+00:00"}])
+                record.write(d, "timing", rid, [{"run_id": rid, "workflow_run_id": wf, "target": "t", "query_id": f"w{i}",
+                                                 "median_ms": 900 + i, "error": "HTTP 500" if i < errs else ""}
+                                                for i in range(20)])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, "t")["run_facts"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select latency_run_id, latency_p50_ms, measured_hosts from ({body})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "l-1|909.0|localhost:4000|stg.example")
 
 
 class MeasurementLabelTest(unittest.TestCase):

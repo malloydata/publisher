@@ -141,9 +141,9 @@ export function effectText(c) {
   if (c.effect_unit === 'ms') {
     // A replay of the published version, in the numbers the latency goal is in.
     const per = [secsChange(c.baseline_p50_ms, c.confirm_p50_ms) && `typical query ${secsChange(c.baseline_p50_ms, c.confirm_p50_ms)}`, secsChange(c.baseline_p95_ms, c.confirm_p95_ms) && `slowest 5% ${secsChange(c.baseline_p95_ms, c.confirm_p95_ms)}`].filter(Boolean)
-    return `${per.length ? per.join(', ') : `${METRIC_WORDS.total_ms}${t}`} on the published version`
+    return `${per.length ? per.join(', ') : `${METRIC_WORDS.total_ms}${t}`} on ${c.confirm_test_package_words || 'the published version'}`
   }
-  return c.effect_from === 'confirm' ? `${t} on the published version` : c.effect_from === 'confirm_check' ? `${t} on every question, with every kept edit` : t
+  return c.effect_from === 'confirm' ? `${t} on ${c.confirm_test_package_words || 'the published version'}` : c.effect_from === 'confirm_check' ? `${t} on every question, with every kept edit` : t
 }
 /** What a stored prediction or replay number measures, said before it. */
 export const METRIC_WORDS = { p95_ms: 'slowest 5% of queries ', p50_ms: 'typical query ', total_ms: 'every query’s time added up ' }
@@ -369,8 +369,11 @@ export function runOutcome(w) {
  * A code with stored evidence is said from the evidence; any other takes the model's words.
  */
 export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
-  const codes = String(c.rejected_because || '').split(',').filter(Boolean)
-  const words = String(c.rejected_because_words || '').split('; ')
+  // The rule that rejected it leads; the judge's doubt about a key is a notice beside it, said second.
+  const pairs = String(c.rejected_because || '').split(',').filter(Boolean).map((code, i) => [code, String(c.rejected_because_words || '').split('; ')[i]])
+  pairs.sort((x, y) => (x[0] === 'doubted_golden') - (y[0] === 'doubted_golden'))
+  const codes = pairs.map((x) => x[0])
+  const words = pairs.map((x) => x[1])
   const t = st?.targets
   const said = codes.map((code, i) => {
     if (code === 'no_regression' && st?.regressions?.length) return `${plural(st.regressions.length, 'question')} that passed every try before failed with it: ${st.regressions.map(regressed).join('; ')}`

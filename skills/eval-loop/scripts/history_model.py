@@ -270,6 +270,17 @@ KIND_STATUS_LABELLED = """select k.*, {kind} as kind_label, {status} as status_l
     from ({{kind_status}}) k""".format(
     kind=label("k.kind", KIND_LABEL), status=label("k.status", STATUS_LABEL), reason=step_reason_sql("k.reason"))
 
+# A candidate's measurements: the ones linked to it, and the baseline replayed
+# beside each confirm (record.py names it after the confirm, with `b`; it is
+# stored as a baseline of the run, linked to no candidate), as `beside_confirm`.
+CANDIDATE_RUNS_ALL = """select *, null::varchar as paired_with from ({candidate_run})
+    union all by name
+    select cr."key" || 'b' as "key", cr.candidate_id, m.run_id, cr.workflow_run_id, cr.target,
+      'beside_confirm' as role, cr.run_id as paired_with
+    from ({candidate_run}) cr
+    join ({measurement}) m on m.run_id = cr.run_id || 'b' and m.role = 'baseline'
+    where cr.role = 'confirm'"""
+
 # What the app calls a candidate. The number is only a prefix: "Candidate 1: season doc".
 CANDIDATE_TITLE = "'Candidate ' || string_split(candidate_id, '_c')[-1] || coalesce(': ' || nullif(title, ''), '')"
 
@@ -376,6 +387,7 @@ CANDIDATE_STATUS = """with ev as (
              and coalesce(m.from_storage, 0) > 0
            group by cr.candidate_id),
     lv as (select lc.candidate_id, lc.confirm_run_id, b.run_id as side_baseline_run_id,
+             c.test_package_words as confirm_test_package_words,
              c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
              b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
            from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
@@ -392,7 +404,7 @@ CANDIDATE_STATUS = """with ev as (
     j as (select c.*, ev.* exclude (candidate_id),
             r.* exclude (candidate_id, confirm_total_ms, confirm_p50_ms, confirm_p95_ms,
                          baseline_total_ms, baseline_p50_ms, baseline_p95_ms),
-            lv.confirm_run_id, lv.side_baseline_run_id,
+            lv.confirm_run_id, lv.side_baseline_run_id, lv.confirm_test_package_words,
             case when c.kind = 'latency' then lv.lv_confirm_total_ms else r.confirm_total_ms end as confirm_total_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p50_ms else r.confirm_p50_ms end as confirm_p50_ms,
             case when c.kind = 'latency' then lv.lv_confirm_p95_ms else r.confirm_p95_ms end as confirm_p95_ms,
@@ -427,7 +439,7 @@ CANDIDATE_STATUS = """with ev as (
       baseline_passed, baseline_out_of, candidate_passed, candidate_out_of, confirm_passed, confirm_out_of,
       baseline_total_ms, candidate_total_ms, confirm_total_ms,
       baseline_p50_ms, baseline_p95_ms, confirm_p50_ms, confirm_p95_ms,
-      confirm_run_id, side_baseline_run_id,
+      confirm_run_id, side_baseline_run_id, confirm_test_package_words,
       effect_kind,
       screened_on_focus,
       case when effect_kind = 'measured' and confirmed_on_draft then 'confirm_check'
@@ -480,9 +492,8 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
             when m.role = 'candidate' then
               'with candidate ' || string_split(m.candidate_id, '_c')[-1] || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
-            when m.role = 'confirm' and nullif(m.package, '') is not null and m.package <> m.target then
-              'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', published as test package '
-              || m.package || coalesce(' ' || nullif(m.base_version, ''), '')
+            when m.role = 'confirm' and {test_package} is not null then
+              'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', published as ' || {test_package}
             when m.role = 'confirm' then
               'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', ' || {version_words}
             when m.rerun is not null then
@@ -496,6 +507,7 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
                when m.side = 'b' then ' · try 2 of 2'
                else '' end)
       || (case when m.selection = 'focus' then ' · focus questions' else '' end) as label,
+      {test_package} as test_package_words,
       case when nullif(m.slice, '') is not null then
         dense_rank() over (partition by m.workflow_run_id, m.check_n, m.side order by m.slice) end as part,
       case when nullif(m.slice, '') is not null then
@@ -507,6 +519,16 @@ MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 
       on w.workflow_run_id = m.workflow_run_id
     left join (select distinct run_id as confirm_run_id from ({candidate_run}) where role = 'confirm') cf
       on cf.confirm_run_id = m.run_id and m.role = 'candidate'"""
+
+# A replay that measured something: not aborted, and fewer than half of its
+# queries failed. One where most failed is no number for a run.
+USABLE_REPLAY = ("m.kind = 'latency' and coalesce(m.status, '') <> 'aborted' and t.p50_ms is not null"
+                 " and coalesce(t.failed, 0) * 2 < coalesce(t.queries, 0)")
+
+# A measurement of a package other than its target (a candidate published as
+# a test package beside the untouched one), in words; null otherwise.
+TEST_PACKAGE_WORDS = """(case when nullif(m.package, '') is not null and m.package <> m.target
+           then 'test package ' || m.package || coalesce(' ' || nullif(m.base_version, ''), '') end)"""
 
 # The version a measurement ran on, in words: published, or a local package
 # served from its folder (not published). A row from before `published` was
@@ -532,7 +554,8 @@ MEASUREMENT_TOTALS = """select m.*,
       case when m.parts > 1 then sum(a.questions) over (partition by m.workflow_run_id, m.check_n, m.side) end
         as try_questions,
       t.queries, t.total_ms, t.failed, t.p50_ms, t.p95_ms, t.share_instant, t.share_slow,
-      t.bytes_once, t.bytes_weighted, t.bytes_recorded, t.from_storage
+      t.bytes_once, t.bytes_weighted, t.bytes_recorded, t.from_storage,
+      coalesce({usable}, false) as usable_replay
     from ({measurement_labelled}) m
     left join (select run_id, count(distinct qid) as questions,
                       count(*) filter (where passed) as passed,
@@ -743,7 +766,7 @@ RUN_FACTS = """select w.workflow_run_id,
       coalesce(k.checks_total, 0) as checks_total,
       k.baseline_low, k.baseline_high, k.baseline_out_of, coalesce(k.baseline_valid, 0) as baseline_valid,
       coalesce(k.baseline_checks, 0) as baseline_checks,
-      m.latency_total_ms, m.latency_queries, m.latency_p50_ms, m.latency_p95_ms,
+      m.latency_total_ms, m.latency_queries, m.latency_p50_ms, m.latency_p95_ms, m.latency_run_id, m.measured_hosts,
       coalesce(m.measurements_taken, 0) as measurements_taken,
       coalesce(f.flip_total, 0) as flip_total,
       coalesce(s.steps_stopped, 0) as steps_stopped, coalesce(s.steps_running, 0) as steps_running,
@@ -766,11 +789,18 @@ RUN_FACTS = """select w.workflow_run_id,
                  count(*) filter (where role = 'baseline' and verdict = 'VALID') as baseline_valid,
                  count(*) filter (where role = 'baseline') as baseline_checks
                from ({check_labelled}) group by workflow_run_id) k using (workflow_run_id)
+    -- a run's latency is its latest replay that measured something: not
+    -- aborted, and fewer than half of its queries failed (one where most
+    -- failed timed the few that ran, and is no headline)
     left join (select workflow_run_id, count(*) as measurements_taken,
-                 min(total_ms) filter (where kind = 'latency') as latency_total_ms,
-                 max(queries) filter (where kind = 'latency') as latency_queries,
-                 min(p50_ms) filter (where kind = 'latency') as latency_p50_ms,
-                 min(p95_ms) filter (where kind = 'latency') as latency_p95_ms
+                 arg_max(run_id, started_at) filter (where usable_replay) as latency_run_id,
+                 arg_max(total_ms, started_at) filter (where usable_replay) as latency_total_ms,
+                 arg_max(queries, started_at) filter (where usable_replay) as latency_queries,
+                 arg_max(p50_ms, started_at) filter (where usable_replay) as latency_p50_ms,
+                 arg_max(p95_ms, started_at) filter (where usable_replay) as latency_p95_ms,
+                 -- where its measurements ran, from the rows that say (`host`): one
+                 -- run may replay here and on a host
+                 string_agg(distinct nullif(host, ''), '|' order by nullif(host, '')) as measured_hosts
                from ({measurement_totals}) group by workflow_run_id) m using (workflow_run_id)
     left join (select workflow_run_id, count(*) as flip_total from ({flip}) group by workflow_run_id) f
       using (workflow_run_id)
@@ -1201,7 +1231,8 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
       base_version, draft, content_hash, retrieval_mode, started_at, ended_at, `seconds`, status,
       answerer_model, judge_model, max_turns, questions, passed, decided, not_scored, try_passed,
       try_questions, turns_total, input_tokens, output_tokens, answers_with_tokens, queries,
-      total_ms, failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded
+      total_ms, failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded,
+      `package`, host, environment, published, test_package_words, from_storage, usable_replay
   }}
   // One workflow run's measurements, filtered by workflow_run_id.
   view: in_run is {{
@@ -1209,7 +1240,7 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
       base_version, started_at, status, rerun, selection, selection_label, selection_requested,
       selection_reason_label, selection_members, confirms_kept,
       passed, decided, questions, try_passed, try_questions, turns_total, input_tokens, output_tokens,
-      total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`
+      total_ms, queries, failed, p50_ms, p95_ms, bytes_weighted, bytes_recorded, `seconds`, usable_replay
     order_by: seq, started_at
     limit: 2000
   }}
@@ -1217,7 +1248,7 @@ source: measurements is {db}.sql(\"\"\"{measurement_totals}\"\"\") extend {{
   view: latency_trend is {{
     where: kind = 'latency'
     select: run_id, label, workflow_run_id, role, candidate_id, base_version, started_at, total_ms, queries,
-      failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded
+      failed, p50_ms, p95_ms, share_instant, share_slow, bytes_once, bytes_weighted, bytes_recorded, usable_replay
     order_by: started_at
     limit: 2000
   }}
@@ -1293,13 +1324,15 @@ source: recently_asked is {db}.sql(\"\"\"{recently_asked}\"\"\") extend {{
   }}
 }}
 
-source: candidate_runs is {db}.sql(\"\"\"{candidate_run}\"\"\") extend {{
+source: candidate_runs is {db}.sql(\"\"\"{candidate_runs_all}\"\"\") extend {{
   primary_key: `key`
   join_one: measurement is measurements on run_id = measurement.run_id
-  // One candidate's measurements, oldest first, filtered by candidate_id.
+  // One candidate's measurements, oldest first, filtered by candidate_id; a
+  // baseline replayed beside a confirm names that confirm in paired_with.
   view: of_candidate is {{
-    group_by: role, run_id, measurement.label, measurement.started_at, measurement.rerun, measurement.passed,
-      measurement.questions, measurement.total_ms, measurement.queries, measurement.p50_ms, measurement.p95_ms
+    group_by: role, run_id, paired_with, measurement.label, measurement.started_at, measurement.rerun, measurement.passed,
+      measurement.questions, measurement.total_ms, measurement.queries, measurement.p50_ms, measurement.p95_ms,
+      measurement.kind, measurement.failed, measurement.usable_replay
     order_by: started_at, run_id
     limit: 500
   }}
@@ -1379,7 +1412,8 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.effect_before, candidate_status.effect_before_of,
       candidate_status.effect_after, candidate_status.effect_after_of,
       candidate_status.baseline_p50_ms, candidate_status.baseline_p95_ms,
-      candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms
+      candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
+      candidate_status.confirm_test_package_words
     order_by: last_event_at desc, candidate_id desc
   }}
   // Candidates tried and not kept, with the rules or reason that stopped
@@ -1569,6 +1603,7 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
       facts.checks_unverified, facts.checks_total,
       facts.baseline_low, facts.baseline_high, facts.baseline_out_of, facts.baseline_valid, facts.baseline_checks,
       facts.latency_total_ms, facts.latency_queries, facts.latency_p50_ms, facts.latency_p95_ms,
+      facts.latency_run_id, facts.measured_hosts,
       facts.measurements_taken, facts.flip_total, facts.steps_stopped, facts.steps_running,
       facts.workflows_done, facts.samples, facts.questions_sampled, facts.options_scored,
       facts.options_faster, facts.options_over_budget
@@ -1593,7 +1628,8 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
         candidates.candidate_status.effect_before_of, candidates.candidate_status.effect_after,
         candidates.candidate_status.effect_after_of, candidates.candidate_status.predicted_metric,
         candidates.candidate_status.baseline_p50_ms, candidates.candidate_status.baseline_p95_ms,
-        candidates.candidate_status.confirm_p50_ms, candidates.candidate_status.confirm_p95_ms
+        candidates.candidate_status.confirm_p50_ms, candidates.candidate_status.confirm_p95_ms,
+        candidates.candidate_status.confirm_test_package_words
       order_by: candidate_id
     }}
     order_by: started_at desc
@@ -1704,10 +1740,11 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("key_history", KEY_HISTORY, "golden_all review")
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
+         test_package=TEST_PACKAGE_WORDS,
          selection_label=label("coalesce(nullif(m.selection, ''), 'all')", SELECTION_LABEL),
          reason_label=label("nullif(regexp_extract(m.selection_params, '\"reason\": \"([a-z_]+)\"', 1), '')",
                             FALLBACK_LABEL))
-    part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing")
+    part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)
     part("timing_detail", TIMING_DETAIL, "timing measurement_labelled")
     part("set_events", SET_EVENTS, "case_all golden_all review")
     part("set_measured", SET_MEASURED, "check")
@@ -1730,6 +1767,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
+    part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
     part("candidate_evidence", CANDIDATE_EVIDENCE, "candidate_run answer candidate case")
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))
     part("run_facts", RUN_FACTS, "workflow check_labelled measurement_totals flip steps log_sample option")
