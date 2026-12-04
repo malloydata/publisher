@@ -62,6 +62,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
+import { duckdbStatementTexts } from "../duckdb_lockdown";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -215,7 +216,9 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * The statements of DuckDB `setupSQL` that decide which database a fully
  * named table is: each `ATTACH` (its target, credentials dropped, and the
  * alias it attaches under) and each `USE`, in order. Read by statement, not
- * by value: a `CREATE SECRET` and its key never enter it.
+ * by value: a `CREATE SECRET` and its key never enter it. Statements are
+ * split by the lexer the DuckDB lockdown reads SQL with, so a `;` or an
+ * `ATTACH` inside a comment or string is never read as a statement.
  */
 export function setupSqlDatasets(
    setupSQL: string | undefined,
@@ -224,8 +227,7 @@ export function setupSqlDatasets(
    if (!setupSQL) return { datasets: [], unread: [] };
    const out: string[] = [];
    const unread: string[] = [];
-   for (const raw of splitStatements(setupSQL)) {
-      const statement = raw.trim();
+   for (const statement of duckdbStatementTexts(setupSQL)) {
       // A setting can change which file a name reads (`file_search_path`,
       // `home_directory`): only those known not to are read past; any other
       // leaves the connection with no identity, never its raw value.
@@ -292,38 +294,6 @@ function localPath(target: string, localRoot: string | undefined): string {
       normalized.startsWith(`${rootNormalized}/`)
       ? `<root>${normalized.slice(rootNormalized.length)}`
       : target;
-}
-
-/** `sql` split on `;` outside quotes and comments. */
-function splitStatements(sql: string): string[] {
-   const out: string[] = [];
-   let current = "";
-   let quote: string | undefined;
-   for (let i = 0; i < sql.length; i++) {
-      const ch = sql[i];
-      if (quote) {
-         current += ch;
-         if (ch === quote) quote = undefined;
-         continue;
-      }
-      if (ch === "'" || ch === '"') {
-         quote = ch;
-         current += ch;
-         continue;
-      }
-      if (ch === "-" && sql[i + 1] === "-") {
-         while (i < sql.length && sql[i] !== "\n") i++;
-         continue;
-      }
-      if (ch === ";") {
-         out.push(current);
-         current = "";
-         continue;
-      }
-      current += ch;
-   }
-   if (current.trim() !== "") out.push(current);
-   return out;
 }
 
 /** Top-level fields that change on any edit, a rotation included, or that say nothing of the data. */

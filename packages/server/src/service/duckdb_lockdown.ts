@@ -890,12 +890,17 @@ export class DuckDBStatementRefusedError extends Error {
    }
 }
 
-/** One lexical token of DuckDB SQL. Comments are kept, as text the gate re-reads. */
-type Token =
-   | { kind: "word"; value: string }
-   | { kind: "string"; value: string }
-   | { kind: "comment"; value: string }
-   | { kind: "punct"; value: string };
+/**
+ * One lexical token of DuckDB SQL, with the span of `sql` it was read from
+ * (`start` inclusive, `end` exclusive). Comments are kept, as text the gate
+ * re-reads.
+ */
+type Token = {
+   kind: "word" | "string" | "comment" | "punct";
+   value: string;
+   start: number;
+   end: number;
+};
 
 /** A character DuckDB allows in an identifier or a dollar-quote tag. */
 const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
@@ -973,14 +978,17 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    const tokens: Token[] = [];
    let i = 0;
    const n = sql.length;
+   const push = (kind: Token["kind"], value: string, start: number) =>
+      tokens.push({ kind, value, start, end: i });
    while (i < n) {
       const c = sql[i];
+      const start = i;
       const comment = commentAt(sql, i);
       if (/\s/.test(c)) {
          i++;
       } else if (comment) {
-         tokens.push({ kind: "comment", value: comment.value });
          i = comment.end;
+         push("comment", comment.value, start);
       } else if (
          c === "'" ||
          ((c === "e" || c === "E") && sql[i + 1] === "'")
@@ -1002,16 +1010,13 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         tokens.push({ kind: "string", value });
+         push("string", value, start);
       } else if (c === "$" && dollarTagAt(sql, i) !== undefined) {
          const tag = dollarTagAt(sql, i)!;
          const end = sql.indexOf(tag, i + tag.length);
          const stop = end < 0 ? n : end;
-         tokens.push({
-            kind: "string",
-            value: sql.slice(i + tag.length, stop),
-         });
          i = end < 0 ? n : end + tag.length;
+         push("string", sql.slice(start + tag.length, stop), start);
       } else if (c === '"') {
          i++;
          let value = "";
@@ -1026,18 +1031,41 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         tokens.push({ kind: "word", value: value.toLowerCase() });
+         push("word", value.toLowerCase(), start);
       } else if (IDENT_START.test(c)) {
-         let j = i + 1;
-         while (j < n && IDENT_CHAR.test(sql[j])) j++;
-         tokens.push({ kind: "word", value: sql.slice(i, j).toLowerCase() });
-         i = j;
+         while (i < n && IDENT_CHAR.test(sql[i])) i++;
+         push("word", sql.slice(start, i).toLowerCase(), start);
       } else {
-         tokens.push({ kind: "punct", value: c });
          i++;
+         push("punct", c, start);
       }
    }
    return tokens;
+}
+
+/**
+ * The statements of `sql`, split at each `;` the lexer reads as punctuation
+ * (never one inside a string, quoted name or comment), each as its source
+ * text with every comment blanked to a space and trimmed. Empty statements
+ * are dropped.
+ */
+export function duckdbStatementTexts(sql: string): string[] {
+   const statements: string[] = [];
+   let text = "";
+   let at = 0;
+   const close = () => {
+      if (text.trim() !== "") statements.push(text.trim());
+      text = "";
+   };
+   for (const token of tokenizeDuckDBSQL(sql)) {
+      text += sql.slice(at, token.start);
+      at = token.end;
+      if (token.kind === "punct" && token.value === ";") close();
+      else text += token.kind === "comment" ? " " : sql.slice(token.start, at);
+   }
+   text += sql.slice(at);
+   close();
+   return statements;
 }
 
 /** The `$tag$` opening a dollar-quoted string at `i`, if one does. */

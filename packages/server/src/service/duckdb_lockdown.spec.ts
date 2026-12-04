@@ -25,6 +25,7 @@ import {
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
+   duckdbStatementTexts,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
    runAsInternalStatement,
@@ -1066,5 +1067,32 @@ describe("azureAllowPrefix", () => {
          azureAllowPrefix("abfss://c@acct.dfs.core.windows.net/dir/file.csv"),
       ).toBe("abfss://c@acct.dfs.core.windows.net/dir/");
       expect(azureAllowPrefix(undefined)).toBeUndefined();
+   });
+});
+
+describe("duckdbStatementTexts", () => {
+   it("splits at each ; outside strings, quoted names and comments, blanking comments", () => {
+      expect(
+         duckdbStatementTexts(
+            [
+               "SET threads=4;;",
+               "ATTACH 'a;b' /* c; */ AS \"x;y\";",
+               "SELECT E'\\'; still', $q$ ; $q$ -- end; here",
+               "\r;  ",
+            ].join("\n"),
+         ),
+      ).toEqual([
+         "SET threads=4",
+         "ATTACH 'a;b'   AS \"x;y\"",
+         "SELECT E'\\'; still', $q$ ; $q$",
+      ]);
+   });
+
+   it("runs an unterminated string or comment to the end", () => {
+      expect(duckdbStatementTexts("USE a; SELECT 'x; y")).toEqual([
+         "USE a",
+         "SELECT 'x; y",
+      ]);
+      expect(duckdbStatementTexts("USE a; /* x; y")).toEqual(["USE a"]);
    });
 });
