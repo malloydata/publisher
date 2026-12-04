@@ -13,6 +13,7 @@ import {
    RunLeasePolicy,
 } from "./duckdb/run_lease";
 import { LEASE_SWEEP_INTERVAL_MS, StorageManager } from "./StorageManager";
+import { materializationLeases } from "./migrations/0020_materialization_leases";
 
 /** A policy on a clock the spec moves, so nothing sleeps. */
 function policyAt(
@@ -226,7 +227,7 @@ describe("a run's lease", () => {
       });
    });
 
-   it("opens a store written without lease columns, adds them, and still settles its interrupted runs", async () => {
+   it("opens a store from the release before the lease columns, applies their migration, and still settles its interrupted runs", async () => {
       const first = await open(policyAt({ ms: Date.now() }));
       const envId = await newEnvironment(first.manager);
       await first.manager.close();
@@ -243,7 +244,14 @@ describe("a run's lease", () => {
          "ALTER TABLE materializations DROP COLUMN lease_expires_at",
       );
       await old.run(
+         "CREATE INDEX idx_materializations_environment_package ON materializations(environment_id, package_name)",
+      );
+      await old.run(
          "CREATE UNIQUE INDEX idx_materializations_active_key ON materializations(active_key)",
+      );
+      // And its ledger, which ends before the lease migration.
+      await old.run(
+         `DELETE FROM schema_migrations WHERE version = ${materializationLeases.id}`,
       );
       await old.run(
          `INSERT INTO materializations (id, environment_id, package_name, status, active_key, created_at, updated_at)

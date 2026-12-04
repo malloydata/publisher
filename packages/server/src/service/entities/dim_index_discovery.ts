@@ -375,8 +375,8 @@ function requiredFilterDimensionsForExplore(explore: MalloyExplore): string[] {
          ),
       ];
    } catch {
-      // A malformed annotation is logged by the extraction; the query path
-      // reads no filters for the source either.
+      // Nothing above parses a note (a malformed one is dropped alone and
+      // logged by the extraction); this guards the field walk.
       return [];
    }
 }

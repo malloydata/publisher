@@ -11,6 +11,7 @@ import { ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createRunLeasePolicy } from "./duckdb/run_lease";
 import { initializeSchema } from "./duckdb/schema";
+import { forgetMigrationLedger } from "../test_helpers/pre_ledger_store";
 
 /**
  * Characterizes the persistence layer end to end against a real in-memory
@@ -531,6 +532,7 @@ describe("initializeSchema", () => {
          `INSERT INTO materializations (id, environment_id, package_name, status, created_at, updated_at)
           VALUES ('m', 'e', 'p', 'FAILED', now(), now())`,
       );
+      await forgetMigrationLedger(db);
       await initializeSchema(db);
       expect(await columnNames(db, "materializations")).toContain("manifest");
       expect(await db.all("SELECT * FROM materializations")).toHaveLength(1);
