@@ -72,6 +72,13 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    (the version before the candidate) and the candidate at the same time,
    right after a refresh, and compare those. A workload's counts of 1 are a
    demo's: never read the measured saving as "not worth the build".
+   When the candidate is published as a separate test package or version
+   on the same host (`<target>_test` on staging, say), compare it with the
+   untouched one replayed at the same moment: `R measure --confirm
+   <candidate> --baseline-package <target>` (and `--baseline-version <v>`
+   to pin one). R replays that package first, records it as a baseline
+   measurement, and compares the confirm with it, so both land in the
+   history app side by side.
 4. **Decide whether the number stands.** Queries that failed or could not be
    replayed make the total smaller than it should be: say how many, and leave
    them out of any comparison.

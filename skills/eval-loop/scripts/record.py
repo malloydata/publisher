@@ -1834,6 +1834,9 @@ def measure_rerun(a, st: State, extra: list[str]) -> int:
 def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: list[str]) -> int:
     if a.quick or a.slice:
         raise Refused("--quick and --slice are for quality runs.", "drop them")
+    if (getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None)) and role != "confirm":
+        raise Refused("--baseline-package and --baseline-version are the baseline a confirm replay is "
+                      "compared with.", "R measure --confirm <candidate> --baseline-package <package>")
     st["replay_n"] = int(st.get("replay_n", 0)) + 1
     label = latency_label(st.wf, st["replay_n"])
     workload = a.workload or a.set_dir / "workload.jsonl"
@@ -1841,6 +1844,13 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
     if role == "confirm":
         mine = st.cands().get(str(cand)) if cid.startswith(st.wf + "_c") else None
         base = (mine or st.get("known", {}).get(cid) or {}).get("baseline")
+        if getattr(a, "baseline_package", None) or getattr(a, "baseline_version", None):
+            # The untouched package (or version) on the same host, replayed
+            # now, right before the candidate: the two run side by side on
+            # the same data, which an old baseline cannot.
+            base = side_by_side_baseline(a, st, label, workload, extra)
+            if base is None:
+                return 1
     elif role != "baseline":
         base = st.get("baseline_replay")
     words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", label,
@@ -1881,6 +1891,27 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
                   f"same time, right after a refresh, to settle them.", file=sys.stderr)
     st.save()
     return rc
+
+
+def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extra: list[str]) -> str | None:
+    """Replay the baseline package or version named by --baseline-package /
+    --baseline-version, as a baseline measurement of this workflow run, and
+    return its label for the confirm replay to compare with. None when it
+    could not be measured."""
+    blabel = f"{label}b"
+    words = ["EVAL", "query-replay", "--set", str(a.set_dir), "--queries", str(workload), "--label", blabel,
+             "--cold", "--repeats", "3",
+             *(["--package", a.baseline_package] if a.baseline_package else []),
+             *(["--target-version", a.baseline_version] if a.baseline_version else []), *extra]
+    what = " ".join(x for x in (a.baseline_package, a.baseline_version and f"version {a.baseline_version}") if x)
+    rc, _, seq = command_step(a, st, words, run_id=blabel, label=f"Baseline replay of {what}, beside the confirm")
+    run = run_dir(a, blabel)
+    if not (run / "run.json").is_file():
+        print(f"# the baseline replay of {what} did not complete (exit {rc}); the confirm was not replayed",
+              file=sys.stderr)
+        return None
+    record_measurement(a, st, run, seq, "latency", "baseline", None, "")
+    return blabel
 
 
 # ---------------------------------------------------------------- check
@@ -3188,6 +3219,12 @@ def parser() -> argparse.ArgumentParser:
                         "questions; naming another selection for it is refused")
     m.add_argument("--slice", default=None, help="quality: one slice of the set (half-a, half-b)")
     m.add_argument("--quick", action="store_true", help="quality: one run, recorded as unverified")
+    m.add_argument("--baseline-package", default=None, metavar="PACKAGE",
+                   help="latency, with --confirm: replay this package on the same host first, as the "
+                        "baseline the confirm is compared with (the untouched package beside a test one)")
+    m.add_argument("--baseline-version", default=None, metavar="VERSION",
+                   help="latency, with --confirm: the baseline is this version (of --baseline-package, "
+                        "else of the target), replayed right before the confirm")
     m.add_argument("--confirm", default=None, metavar="CANDIDATE",
                    help="measure a published candidate: its number in this run, or its id")
     m.add_argument("--rerun", action="store_true",

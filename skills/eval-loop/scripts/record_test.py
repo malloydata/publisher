@@ -1268,6 +1268,29 @@ class LatencyTest(Base):
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
         self.assertIn("confirm", {r["role"] for r in self.rows("opt_candidate_run__")})
 
+    def test_a_confirm_beside_another_package_replays_both_now(self):
+        # A candidate published as a test package on a staging host, and the
+        # untouched package on the same host, replayed side by side.
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
+        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("end")
+        record.utcnow = lambda: datetime.datetime(2030, 1, 1)
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertIn("--baseline-package", self.refused("measure", "--baseline-package", "x"))
+        self.R("measure", "--confirm", f"{wf}_c1", "--baseline-package", TARGET, "--baseline-version", "1")
+        replays = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-2:]
+        base, conf = replays
+        self.assertEqual((base[base.index("--package") + 1], base[base.index("--target-version") + 1]),
+                         (TARGET, "1"))
+        self.assertEqual(conf[conf.index("--baseline") + 1], base[base.index("--label") + 1])
+        roles = {r["run_id"]: r["role"] for r in self.rows("opt_measurement__")}
+        self.assertEqual(roles[base[base.index("--label") + 1]], "baseline")
+        self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+
     def confirm(self, compare):
         """A candidate published, then its confirm replay, whose comparison
         with the baseline is `compare`. Returns the candidate's events."""
