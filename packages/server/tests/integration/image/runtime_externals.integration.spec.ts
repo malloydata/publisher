@@ -1,0 +1,324 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import {
+   bundledPackages,
+   cycloneDx,
+   runtimeLoads,
+} from "../../../bundle_contents";
+import { EXTERNALS } from "../../../externals";
+import {
+   dependencyClosure,
+   type Platform,
+} from "../../../scripts/prune-node-modules";
+
+const roots: string[] = [];
+const tmp = (): string => {
+   const dir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "externals-")),
+   );
+   roots.push(dir);
+   return dir;
+};
+afterEach(() => {
+   for (const dir of roots.splice(0))
+      fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Installs `<root>/node_modules/<name>` with a package.json and an index.js. */
+function pkg(
+   root: string,
+   name: string,
+   manifest: Record<string, unknown> = { version: "1.0.0" },
+): string {
+   const dir = path.join(root, "node_modules", name);
+   fs.mkdirSync(dir, { recursive: true });
+   fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({ name, ...manifest }),
+   );
+   fs.writeFileSync(path.join(dir, "index.js"), "");
+   return dir;
+}
+
+const norm = (p: string): string => p.replaceAll("\\", "/");
+
+describe("runtimeLoads", () => {
+   it("names every package the bundle loads at run time, and nothing else", () => {
+      const code =
+         '__require("@malloydata/malloy"); createRequire(import.meta.url)("a-pkg/package.json"); createRequire3(import.meta.url)("@malloydata/render-validator/package.json"); createRequire4(import.meta.url).resolve("@malloydata/malloy"); createRequire2(entry)("./lang/x"); import.meta.resolve("b-pkg"); import("c-pkg"); __require("fs"); __require("node:path"); __require("./x"); __require("pg-native")';
+      expect(runtimeLoads(code)).toEqual([
+         "@malloydata/malloy",
+         "@malloydata/render-validator",
+         "a-pkg",
+         "b-pkg",
+         "c-pkg",
+         "pg-native",
+      ]);
+   });
+});
+
+describe("bundledPackages and cycloneDx", () => {
+   function fixture(): string {
+      const root = tmp();
+      pkg(root, "a", { version: "1.0.0" });
+      fs.mkdirSync(path.join(root, "node_modules/a/lib"));
+      fs.writeFileSync(path.join(root, "node_modules/a/lib/x.js"), "");
+      pkg(root, "@s/b", { version: "2.0.0" });
+      fs.mkdirSync(path.join(root, "node_modules/@s/b/dist"));
+      fs.writeFileSync(path.join(root, "node_modules/@s/b/dist/y.js"), "");
+      pkg(path.join(root, "node_modules/a"), "c", { version: "3.0.0" });
+      pkg(root, "c", { version: "4.0.0" });
+      pkg(root, "c-alias", { name: "c", version: "4.0.0" });
+      fs.mkdirSync(path.join(root, "packages/pkg"), { recursive: true });
+      fs.writeFileSync(path.join(root, "packages/pkg/i.js"), "");
+      fs.writeFileSync(
+         path.join(root, "packages/pkg/package.json"),
+         JSON.stringify({ name: "@ws/pkg", version: "9.9.9" }),
+      );
+      fs.mkdirSync(path.join(root, "node_modules/@ws"), { recursive: true });
+      fs.symlinkSync(
+         path.join(root, "packages/pkg"),
+         path.join(root, "node_modules/@ws/pkg"),
+         "junction",
+      );
+      fs.mkdirSync(path.join(root, "src"));
+      fs.writeFileSync(path.join(root, "src/server.ts"), "");
+      return root;
+   }
+   const INPUTS = [
+      "node_modules/a/index.js",
+      "node_modules/a/lib/x.js",
+      "node_modules/@s/b/dist/y.js",
+      "node_modules/a/node_modules/c/index.js",
+      "node_modules/c/index.js",
+      "node_modules/c-alias/index.js",
+      "node_modules/@ws/pkg/i.js",
+      "src/server.ts",
+   ];
+   const EXPECTED = [
+      { name: "@s/b", version: "2.0.0" },
+      { name: "a", version: "1.0.0" },
+      { name: "c", version: "3.0.0" },
+      { name: "c", version: "4.0.0" },
+   ];
+
+   it("lists each real name@version once, and skips workspace sources", () => {
+      expect(bundledPackages(INPUTS, fixture())).toEqual(EXPECTED);
+   });
+
+   it("throws for a package.json with no version", () => {
+      const root = tmp();
+      pkg(root, "nover", {});
+      expect(() =>
+         bundledPackages(["node_modules/nover/index.js"], root),
+      ).toThrow(/nover/);
+   });
+
+   it("writes a CycloneDX list with scope-encoded purls", () => {
+      const bom = cycloneDx(bundledPackages(INPUTS, fixture())) as {
+         bomFormat: string;
+         specVersion: string;
+         components: { purl: string }[];
+      };
+      expect(bom.bomFormat).toBe("CycloneDX");
+      expect(bom.specVersion).toBe("1.5");
+      expect(bom.components).toHaveLength(4);
+      expect(bom.components.map((c) => c.purl)).toContain(
+         "pkg:npm/%40s/b@2.0.0",
+      );
+   });
+});
+
+describe("EXTERNALS", () => {
+   it("are all server dependencies, bar the two nobody declares", () => {
+      const manifest = JSON.parse(
+         fs.readFileSync(
+            path.resolve(import.meta.dir, "../../../package.json"),
+            "utf8",
+         ),
+      ) as { dependencies: Record<string, string> };
+      const missing = EXTERNALS.filter(
+         (name) =>
+            name !== "pg-native" &&
+            name !== "@duckdb/node-bindings" &&
+            !(name in manifest.dependencies),
+      );
+      expect(missing).toEqual([]);
+   });
+});
+
+describe("dependencyClosure", () => {
+   const linuxX64: Platform = { platform: "linux", arch: "x64", libc: "glibc" };
+   const names = (closure: ReturnType<typeof dependencyClosure>): string[] =>
+      [...closure.values()].map((p) => `${p.name}@${p.version}`).sort();
+
+   it("follows dependencies, optional and peer dependencies, and nothing else", () => {
+      const root = tmp();
+      pkg(root, "a", {
+         version: "1.0.0",
+         dependencies: { b: "*" },
+         optionalDependencies: { c: "*" },
+         peerDependencies: { d: "*" },
+         devDependencies: { dev: "*" },
+      });
+      for (const n of ["b", "c", "d", "dev", "express"]) pkg(root, n);
+      expect(
+         names(
+            dependencyClosure({ from: root, roots: ["a"], platform: linuxX64 }),
+         ),
+      ).toEqual(["a@1.0.0", "b@1.0.0", "c@1.0.0", "d@1.0.0"]);
+   });
+
+   it("resolves a dependency from its dependent's own node_modules first", () => {
+      const root = tmp();
+      const a = pkg(root, "a", { version: "1.0.0", dependencies: { b: "*" } });
+      pkg(root, "b", { version: "1.0.0" });
+      pkg(a, "b", { version: "2.0.0" });
+      const closure = dependencyClosure({
+         from: root,
+         roots: ["a"],
+         platform: linuxX64,
+      });
+      expect(names(closure)).toEqual(["a@1.0.0", "b@2.0.0"]);
+      expect(
+         [...closure.keys()]
+            .map(norm)
+            .some((d) => d.endsWith("a/node_modules/b")),
+      ).toBe(true);
+   });
+
+   describe("platform optionals", () => {
+      const manifests: Record<string, Record<string, unknown>> = {
+         "bindings-linux-x64": { os: ["linux"], cpu: ["x64"] },
+         "bindings-linux-x64-musl": {
+            os: ["linux"],
+            cpu: ["x64"],
+            libc: ["musl"],
+         },
+         "bindings-linux-arm64": { os: ["linux"], cpu: ["arm64"] },
+      };
+      function bindings(installed: string[]): string {
+         const root = tmp();
+         pkg(root, "bindings", {
+            version: "1.0.0",
+            optionalDependencies: Object.fromEntries(
+               Object.keys(manifests).map((n) => [n, "*"]),
+            ),
+         });
+         for (const n of installed)
+            pkg(root, n, { version: "1.0.0", ...manifests[n] });
+         return root;
+      }
+
+      it("keeps only the binding that matches os, cpu and libc", () => {
+         const root = bindings(Object.keys(manifests));
+         expect(
+            names(
+               dependencyClosure({
+                  from: root,
+                  roots: ["bindings"],
+                  platform: linuxX64,
+               }),
+            ),
+         ).toEqual(["bindings-linux-x64@1.0.0", "bindings@1.0.0"]);
+         expect(
+            names(
+               dependencyClosure({
+                  from: root,
+                  roots: ["bindings"],
+                  platform: { platform: "linux", arch: "arm64", libc: "glibc" },
+               }),
+            ),
+         ).toEqual(["bindings-linux-arm64@1.0.0", "bindings@1.0.0"]);
+      });
+
+      it("throws when libc drops every binding that matches os and cpu", () => {
+         const root = bindings(["bindings-linux-x64-musl"]);
+         expect(() =>
+            dependencyClosure({
+               from: root,
+               roots: ["bindings"],
+               platform: linuxX64,
+            }),
+         ).toThrow(/bindings@1\.0\.0/);
+      });
+
+      it("ignores libc off linux, and reads !x as an exclusion", () => {
+         const root = tmp();
+         pkg(root, "p", {
+            version: "1.0.0",
+            optionalDependencies: { "not-win": "*", "mac-musl": "*" },
+         });
+         pkg(root, "not-win", { version: "1.0.0", os: ["!win32"] });
+         pkg(root, "mac-musl", {
+            version: "1.0.0",
+            os: ["darwin"],
+            libc: ["musl"],
+         });
+         const mac: Platform = {
+            platform: "darwin",
+            arch: "arm64",
+            libc: "glibc",
+         };
+         expect(
+            names(
+               dependencyClosure({ from: root, roots: ["p"], platform: mac }),
+            ),
+         ).toEqual(["mac-musl@1.0.0", "not-win@1.0.0", "p@1.0.0"]);
+         expect(
+            names(
+               dependencyClosure({
+                  from: root,
+                  roots: ["p"],
+                  platform: { platform: "win32", arch: "x64", libc: "glibc" },
+               }),
+            ),
+         ).toEqual(["p@1.0.0"]);
+      });
+   });
+
+   it("leaves out what is never shipped and @types", () => {
+      const root = tmp();
+      pkg(root, "a", {
+         version: "1.0.0",
+         dependencies: { "@duckdb/duckdb-wasm": "*", "@types/node": "*" },
+      });
+      pkg(root, "@duckdb/duckdb-wasm");
+      pkg(root, "@types/node");
+      expect(
+         names(
+            dependencyClosure({ from: root, roots: ["a"], platform: linuxX64 }),
+         ),
+      ).toEqual(["a@1.0.0"]);
+   });
+
+   it("does not throw for a root that is never installed", () => {
+      expect(
+         dependencyClosure({
+            from: tmp(),
+            roots: ["pg-native"],
+            platform: linuxX64,
+         }).size,
+      ).toBe(0);
+   });
+
+   it("throws for a missing root or hard dependency, naming who needed it", () => {
+      expect(() =>
+         dependencyClosure({
+            from: tmp(),
+            roots: ["absent"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/absent, needed by the bundle, is not installed/);
+      const root = tmp();
+      pkg(root, "a", { version: "1.0.0", dependencies: { b: "*" } });
+      expect(() =>
+         dependencyClosure({ from: root, roots: ["a"], platform: linuxX64 }),
+      ).toThrow(/b, needed by a, is not installed/);
+   });
+});

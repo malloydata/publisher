@@ -3,11 +3,15 @@
 
 import { build } from "bun";
 import fs from "fs";
+import path from "path";
+import { bundledPackages, cycloneDx, runtimeLoads } from "./bundle_contents";
+import { EXTERNALS } from "./externals";
+import { dependencyClosure } from "./scripts/prune-node-modules";
 
 fs.rmSync("./dist", { recursive: true, force: true });
 fs.mkdirSync("./dist");
 
-await build({
+const result = await build({
    // package_load_worker.ts is bundled as a SEPARATE entrypoint so it
    // can be loaded by `new Worker(...)` at runtime. It must NOT be
    // inlined into server.mjs (workers can't share module state with
@@ -20,35 +24,8 @@ await build({
    outdir: "./dist",
    target: "node",
    format: "esm",
-   external: [
-      "@malloydata/db-duckdb",
-      // The DuckDB engine binding (used by the storage layer). Externalized,
-      // not bundled, because its loader require()s platform-specific native
-      // .node files for every OS via a runtime switch; the bundler can't
-      // statically resolve the ones absent on the build host. Left as a
-      // runtime require resolved from node_modules, like the Malloy drivers.
-      "@duckdb/node-api",
-      "@duckdb/node-bindings",
-      "@malloydata/malloy",
-      // Externalized alongside malloy itself: malloy loads its own copy of the
-      // tag parser at runtime, so bundling a second one ships two independent
-      // copies of the same Tag implementation in every entrypoint.
-      "@malloydata/malloy-tag",
-      "@malloydata/malloy-sql",
-      "@malloydata/render",
-      "@malloydata/db-bigquery",
-      "@malloydata/db-mysql",
-      "@malloydata/db-postgres",
-      // pg's optional native binding, required only when `native` is asked for; never installed.
-      "pg-native",
-      "@malloydata/db-snowflake",
-      "@malloydata/db-sqlserver",
-      "@malloydata/db-trino",
-      "@malloydata/db-databricks",
-      "@google-cloud/storage",
-      "@azure/identity",
-      "@azure/storage-blob",
-   ],
+   external: [...EXTERNALS],
+   metafile: true,
 });
 
 // `dist/app` is what the server actually serves the SPA from at runtime (see
@@ -138,15 +115,63 @@ fs.chmodSync(serverJsPath, "755");
 // any reach the scans cannot see, computed access included, because a bundle
 // that keeps the export keeps its name. It runs last, once the outputs carry
 // their final .mjs names.
+//
+// The same scan holds the image to its contract: it installs only EXTERNALS, so
+// a bundle that loads any other package at run time would fail in production.
 for (const file of fs.readdirSync("./dist")) {
    if (!file.endsWith(".mjs")) continue;
-   if (
-      fs
-         .readFileSync(`./dist/${file}`, "utf8")
-         .includes("recordConnectionsAsForConformanceHarness")
-   ) {
+   const code = fs.readFileSync(`./dist/${file}`, "utf8");
+   if (code.includes("recordConnectionsAsForConformanceHarness")) {
       throw new Error(
          `dist/${file} contains recordConnectionsAsForConformanceHarness, a test seam only the conformance harness may reach`,
       );
    }
+   const loads = runtimeLoads(code);
+   const unlisted = loads.filter((name) => !EXTERNALS.includes(name));
+   if (unlisted.length > 0) {
+      throw new Error(
+         `dist/${file} loads ${unlisted.join(", ")} at run time, but ${unlisted.length === 1 ? "it is" : "they are"} not external: bundle it, or add it to externals.ts (the image installs only externals)`,
+      );
+   }
+   if (file === "server.mjs" && !loads.includes("@malloydata/malloy")) {
+      throw new Error(
+         "the runtime-load scan found none of the loads server.mjs is known to make; Bun's output format may have changed",
+      );
+   }
 }
+
+// Scanners read only node_modules, so this file is how they see the code
+// compiled into server.mjs and the Console.
+const consolePackages = ["../app", "../sdk"]
+   .flatMap((from) => {
+      const manifest = JSON.parse(
+         fs.readFileSync(`${from}/package.json`, "utf8"),
+      ) as { dependencies: Record<string, string> };
+      return [
+         ...dependencyClosure({
+            from: path.resolve(from),
+            roots: Object.keys(manifest.dependencies),
+         }).values(),
+      ];
+   })
+   // Workspace packages (the sdk, reached through the app) are not npm packages.
+   .filter(({ dir }) => dir.replaceAll("\\", "/").includes("/node_modules/"))
+   .map(({ name, version }) => ({ name, version }));
+const serverPackages = bundledPackages(
+   Object.keys(result.metafile?.inputs ?? {}),
+   process.cwd(),
+);
+for (const [part, packages, name] of [
+   ["server bundle", serverPackages, "express"],
+   ["Console", consolePackages, "react"],
+] as const) {
+   if (!packages.some((pkg) => pkg.name === name)) {
+      throw new Error(
+         `the SBOM is missing ${name}, which ships in the ${part}; Bun's metafile or the Console's dependencies may have changed`,
+      );
+   }
+}
+fs.writeFileSync(
+   "./dist/bundled-packages.cdx.json",
+   JSON.stringify(cycloneDx([...serverPackages, ...consolePackages])),
+);
