@@ -102,10 +102,8 @@ import {
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
-import {
-   naiveTimestampExact,
-   watermarkLookback,
-} from "../materialization/domain/extract_watermark";
+import { watermarkLookback } from "../materialization/domain/extract_watermark";
+import { capabilitiesOf } from "../materialization/domain/dialect";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
@@ -279,7 +277,7 @@ export function incrementalRefusal(
    if (
       watermark.type === "timestamp" &&
       originDialect !== undefined &&
-      !naiveTimestampExact(originDialect)
+      !capabilitiesOf(originDialect).naiveWatermarkExact
    ) {
       return {
          code: "extract-watermark-unsupported",

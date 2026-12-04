@@ -667,6 +667,27 @@ export class MaterializationController {
       );
    }
 
+   /**
+    * `drop-storage-materialized-table`: drop one table a run of the package
+    * built in a storage destination, when Publisher can prove it is the
+    * package's and unused (MaterializationService.dropStorageMaterializedTable).
+    */
+   async dropStorageMaterializedTable(
+      environmentName: string,
+      packageName: string,
+      destinationName: string,
+      tableName: string,
+      options: { materializationId?: string; versionId?: VersionRef } = {},
+   ): Promise<void> {
+      await this.materializationService.dropStorageMaterializedTable(
+         environmentName,
+         packageName,
+         destinationName,
+         tableName,
+         options,
+      );
+   }
+
    async deleteMaterialization(
       environmentName: string,
       packageName: string,

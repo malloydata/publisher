@@ -1,0 +1,196 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Reclaimer.dropDestinationTable's guards (`drop-storage-materialized-table`),
+ * one by one: what refuses and with which reason. The guards run before the
+ * drop; a drop that passes them all reaches a destination this harness does
+ * not configure, so it fails with "could not be dropped", which is how a
+ * case below shows the guards let it through.
+ */
+
+import { describe, expect, it } from "bun:test";
+import {
+   InvalidArgumentError,
+   MaterializationConflictError,
+   MaterializationNotFoundError,
+   MaterializedTableDropRefusedError,
+   TableNotFoundError,
+} from "../../../errors";
+import type { Materialization } from "../../../storage/DatabaseInterface";
+import type { ManifestEntry } from "../domain/types";
+import { stagingSuffix } from "./build_table_names";
+import { Reclaimer } from "./reclaimer";
+
+const ENV_ID = "env-1";
+const PKG = "pa";
+const DEST = "lake";
+const TABLE = "orders__x0123456789abcdef__g3";
+
+function entry(
+   physicalTableName: string,
+   extra: Partial<ManifestEntry> = {},
+): ManifestEntry {
+   return {
+      sourceEntityId: "orders__x0123456789abcdef",
+      sourceName: "orders",
+      physicalTableName,
+      storageDestinationName: DEST,
+      ...extra,
+   } as ManifestEntry;
+}
+
+function run(
+   id: string,
+   status: string,
+   entries: ManifestEntry[],
+   version: string | null = null,
+): Materialization {
+   return {
+      id,
+      environmentId: ENV_ID,
+      packageName: PKG,
+      version,
+      status,
+      manifest: {
+         entries: Object.fromEntries(entries.map((e) => [e.sourceEntityId, e])),
+      },
+      metadata: { mode: "auto" },
+      error: null,
+      createdAt: new Date(
+         Date.parse("2026-12-01T00:00:00Z") + Number(id) * 1000,
+      ),
+      completedAt: null,
+   } as unknown as Materialization;
+}
+
+function drop(
+   runs: Materialization[],
+   options: {
+      materializationId?: string;
+      table?: string;
+      bound?: string[];
+      archived?: string[];
+   } = {},
+): Promise<unknown> {
+   const loaded = {
+      getPackageName: () => PKG,
+      boundStorageTableNames: (d?: string) =>
+         d === DEST || d === undefined ? (options.bound ?? []) : [],
+   };
+   const environment = {
+      getEnvironmentName: () => "e1",
+      getLoadedPackages: () => [loaded],
+      getVersionService: () => null,
+      getStorageDestination: () => {
+         throw new Error("no destination in this harness");
+      },
+      getEnvironmentPath: () => "/tmp",
+   };
+   const reclaimer = new Reclaimer({
+      repository: () =>
+         ({
+            listMaterializations: async () => runs,
+            listVersionsByEnvironment: async () =>
+               (options.archived ?? []).map((v) => ({
+                  packageName: PKG,
+                  versionId: v,
+                  archivedAt: new Date(),
+               })),
+         }) as never,
+      host: {} as never,
+      lifecycle: {} as never,
+      dropManifestEntries: async () => [],
+   });
+   return reclaimer.dropDestinationTable({
+      environment: environment as never,
+      environmentId: ENV_ID,
+      packageName: PKG,
+      destinationName: DEST,
+      physicalTableName: options.table ?? TABLE,
+      ...(options.materializationId
+         ? { materializationId: options.materializationId }
+         : {}),
+   });
+}
+
+async function refusal(p: Promise<unknown>): Promise<Error> {
+   return p.then(
+      () => {
+         throw new Error("expected a refusal");
+      },
+      (error: Error) => error,
+   );
+}
+
+describe("drop-storage-materialized-table's guards", () => {
+   it("refuses while a run of the package is active", async () => {
+      const error = await refusal(
+         drop([
+            run("1", "MANIFEST_FILE_READY", [entry(TABLE)]),
+            run("2", "BUILDING", []),
+         ]),
+      );
+      expect(error).toBeInstanceOf(MaterializationConflictError);
+   });
+
+   it("404s a materializationId that is not the package's", async () => {
+      const error = await refusal(
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)])], {
+            materializationId: "9",
+         }),
+      );
+      expect(error).toBeInstanceOf(MaterializationNotFoundError);
+   });
+
+   it("refuses TABLE_IN_USE while a committed run of a loaded version names it", async () => {
+      const error = await refusal(
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")]),
+      );
+      expect(error).toBeInstanceOf(MaterializedTableDropRefusedError);
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+   });
+
+   it("does not count the runs of an archived version", async () => {
+      const error = await refusal(
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "1.0.0")], {
+            archived: ["1.0.0"],
+         }),
+      );
+      // Past every guard, to the drop this harness cannot reach.
+      expect(error.message).toContain("could not be dropped");
+   });
+
+   it("refuses TABLE_IN_USE while a loaded copy is bound to it", async () => {
+      const error = await refusal(
+         drop([run("1", "FAILED", [entry(TABLE)])], { bound: [TABLE] }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+      expect(error.message).toContain("is bound to it");
+   });
+
+   it("404s TABLE_NOT_FOUND when no run record names the table here", async () => {
+      const error = await refusal(
+         drop([
+            run("1", "MANIFEST_FILE_READY", [
+               entry(TABLE, { storageDestinationName: "other" }),
+            ]),
+         ]),
+      );
+      expect(error).toBeInstanceOf(TableNotFoundError);
+   });
+
+   it("refuses a build's staging copy, which goes with its table", async () => {
+      const e = entry(TABLE);
+      const error = await refusal(
+         drop([run("1", "FAILED", [e])], {
+            table: `${TABLE}${stagingSuffix(e.sourceEntityId)}`,
+         }),
+      );
+      expect(error).toBeInstanceOf(InvalidArgumentError);
+   });
+});

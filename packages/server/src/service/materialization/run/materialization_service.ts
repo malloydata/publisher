@@ -2411,6 +2411,62 @@ export class MaterializationService {
       });
    }
 
+   /**
+    * Drop one table a run of the package built in storage destination
+    * `destinationName` (`drop-storage-materialized-table`), when the
+    * package's run records and this server's loaded copies prove it is the
+    * package's and unused (Reclaimer.dropDestinationTable). Resolved here,
+    * before any lock: the version (404 unknown, 410 archived), the run
+    * `materializationId` names, the table name (400 unless a bare
+    * identifier) and the destination (404 unless configured).
+    */
+   async dropStorageMaterializedTable(
+      environmentName: string,
+      packageName: string,
+      destinationName: string,
+      tableName: string,
+      options: { materializationId?: string; versionId?: VersionRef } = {},
+   ): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
+      const versionId = options.versionId ?? VersionRef.LATEST;
+      const environmentId = await this.resolveEnvironmentId(environmentName);
+      const environment = await this.host.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      await this.resolveRunVersion(environmentName, packageName, versionId);
+      if (options.materializationId !== undefined) {
+         await this.getMaterialization(
+            environmentName,
+            packageName,
+            options.materializationId,
+            versionId,
+         );
+      }
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tableName)) {
+         throw new InvalidArgumentError(
+            `tableName '${tableName}' must be a bare table name, as the run's manifest records it (physicalTableName)`,
+         );
+      }
+      try {
+         environment.getStorageDestination(destinationName);
+      } catch {
+         throw new ConnectionNotFoundError(
+            `Environment ${environmentName} has no storage destination ${destinationName}`,
+         );
+      }
+      return this.reclaimer.dropDestinationTable({
+         environment,
+         environmentId,
+         packageName,
+         destinationName,
+         physicalTableName: tableName,
+         ...(options.materializationId !== undefined
+            ? { materializationId: options.materializationId }
+            : {}),
+      });
+   }
+
    private resolveEnvironmentId(environmentName: string): Promise<string> {
       return resolveEnvironmentId(this.repository, environmentName);
    }

@@ -39,14 +39,15 @@ const END = "<!-- dialect-evidence:end -->";
 const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // describesWithoutRunning: read from the connector's source, which no
    // conformance probe can see (a describe that ran or created nothing
-   // leaves no trace to assert on).
-   duckdb: 1,
-   postgres: 1,
+   // leaves no trace to assert on). naiveWatermarkExact: an incremental
+   // extract's naive bound, until an extract conformance probe lands.
+   duckdb: 2,
+   postgres: 2,
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
    // nestedColumns: an ARRAY or STRUCT column read back as built.
-   standardsql: 15,
-   snowflake: 12,
+   standardsql: 16,
+   snowflake: 13,
    databricks: 5,
    trino: 0,
    presto: 3,

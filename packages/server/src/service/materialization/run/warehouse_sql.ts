@@ -2311,3 +2311,73 @@ function snowflakeStatsRead(
       },
    };
 }
+
+// ---------------------------------------------------------------------------
+// An incremental extract's delta bound (domain/extract_watermark.ts)
+// ---------------------------------------------------------------------------
+
+const MARK_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+const MARK_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MARK_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,9})?$/;
+
+/**
+ * An extract's high-water mark `text` (as `markSql` writes it) as a literal
+ * of Malloy type `type` in `dialect`: a `timestamptz` as an explicit UTC
+ * instant in the dialect's syntax, so no session zone decides it; a naive
+ * `timestamp` naive; a number from its exact text; a string escaped as the
+ * dialect reads it. Throws when the text is not what the mark's type
+ * writes, rather than paste it.
+ */
+export function watermarkLiteralSql(
+   type: string,
+   text: string,
+   dialect: string,
+): string {
+   switch (type) {
+      case "date":
+         if (!MARK_DATE.test(text)) throw new Error(`not a date mark: ${text}`);
+         return `DATE '${text}'`;
+      case "timestamp":
+      case "timestamptz":
+         if (!MARK_TIMESTAMP.test(text)) {
+            throw new Error(`not a timestamp mark: ${text}`);
+         }
+         return timestampLiteral(text, type === "timestamptz", dialect);
+      case "number":
+         if (!MARK_NUMBER.test(text)) {
+            throw new Error(`not a number mark: ${text}`);
+         }
+         return text;
+      default:
+         return sqlString(text, dialect);
+   }
+}
+
+/** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */
+function timestampLiteral(
+   text: string,
+   zoned: boolean,
+   dialect: string,
+): string {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "snowflake":
+         return zoned
+            ? `'${text} +00:00'::TIMESTAMP_TZ`
+            : `'${text}'::TIMESTAMP_NTZ`;
+      case "standardsql":
+         return zoned ? `TIMESTAMP '${text}+00:00'` : `TIMESTAMP '${text}'`;
+      case "postgres":
+         return zoned ? `TIMESTAMPTZ '${text}+00:00'` : `TIMESTAMP '${text}'`;
+      case "duckdb":
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+      default:
+         unregistered(knownDialect);
+         return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+   }
+}

@@ -3,13 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import { freshnessWindowSeconds } from "./freshness";
-import {
-   deltaSql,
-   markSql,
-   naiveTimestampExact,
-   watermarkLiteral,
-   watermarkLookback,
-} from "./extract_watermark";
+import { deltaSql, markSql, watermarkLookback } from "./extract_watermark";
+import { watermarkLiteralSql as watermarkLiteral } from "../run/warehouse_sql";
+import { capabilitiesOf } from "./dialect";
+
+const naiveTimestampExact = (d: string) =>
+   capabilitiesOf(d).naiveWatermarkExact;
 
 const look = (type: string, exact: boolean, lookback?: string) =>
    watermarkLookback(type, exact, lookback, freshnessWindowSeconds);
@@ -68,7 +67,7 @@ describe("the mark and the delta", () => {
       );
       expect(() => watermarkLiteral("number", "1; DROP", "postgres")).toThrow();
       expect(watermarkLiteral("string", "a\\'b", "standardsql")).toBe(
-         "'a\\\\''b'",
+         "'a\\\\\\'b'",
       );
    });
 

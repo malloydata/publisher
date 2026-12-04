@@ -152,6 +152,15 @@ export interface Capabilities {
     */
    utcSessions: boolean;
    /**
+    * An incremental extract's naive `timestamp` watermark bound reads exactly
+    * at an origin of this dialect: the naive literal is compared with a naive
+    * column as written (Postgres, DuckDB), BigQuery's TIMESTAMP is UTC by
+    * definition, or the passthrough session's zone is pinned to UTC
+    * (Snowflake). Elsewhere such an extract is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   naiveWatermarkExact: boolean;
+   /**
     * The longest leaf a table Publisher names itself may have
     * (`domain/table_name.ts`): its identifier limit less the 13 characters a
     * build appends for its staging and aside copies, capped at 120 for
@@ -268,6 +277,7 @@ const NONE: Capabilities = Object.freeze({
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
+   naiveWatermarkExact: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
@@ -295,6 +305,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       foldsTableNameCase: true,
       decodedTablePath: true,
       utcSessions: true,
+      naiveWatermarkExact: true,
       leafBudget: 120,
       stringCollation: "instance",
       describesWithoutRunning: true,
@@ -304,6 +315,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    postgres: Object.freeze({
       ...NONE,
       containerCatalog: "pg_namespace",
+      naiveWatermarkExact: true,
       stringCollation: "column",
       describesWithoutRunning: true,
       passthroughNumericAsDouble: true,
@@ -342,6 +354,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    standardsql: Object.freeze({
       ...NONE,
       decodedTablePath: true,
+      naiveWatermarkExact: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
@@ -366,6 +379,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    snowflake: Object.freeze({
       ...NONE,
       containerCatalog: "schemata",
+      naiveWatermarkExact: true,
       decodedTablePath: true,
       catalogHidesTables: true,
       incrementalSourceRange: true,

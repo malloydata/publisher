@@ -217,6 +217,46 @@ interface StorageFileCleanupResult {
  * files, which include another catalog's live files on a shared data path and a
  * concurrent build's uncommitted ones. Non-DuckLake destinations are refused.
  */
+/**
+ * Expire `snapshots` of a DuckLake destination's catalog: the snapshots of
+ * extract generations whose tables a reclaim just dropped (a drop alone
+ * frees no files), but each in `keep` (one a stored or bound manifest still
+ * names) and the catalog's head. Returns how many it expired.
+ */
+export async function expireGenerationSnapshots(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   snapshots: readonly number[];
+   keep: ReadonlySet<number>;
+}): Promise<number> {
+   refuseUnderSimulation("expiring a storage destination's snapshots");
+   const { destinationName, destinationConnection, snapshots, keep } = params;
+   if (snapshots.length === 0 || !isCatalogDestination(destinationConnection)) {
+      return 0;
+   }
+   const cfg = requireDuckLakeConfig(destinationName, destinationConnection);
+   return withIsolatedSession(`expire_${destinationName}`, async (session) => {
+      await attachDuckLakeReadWrite(session, destinationName, cfg);
+      const dataPath = cfg.storage?.bucketUrl;
+      await lockDownDestinationSession(session, dataPath ? [dataPath] : []);
+      const [row] = resultRows(
+         await session.runSQL(
+            `SELECT max(snapshot_id) AS head, list(snapshot_id::VARCHAR) AS l FROM ducklake_snapshots('${escapeSQL(destinationName)}')`,
+         ),
+      );
+      const present = new Set(
+         (Array.isArray(row?.l) ? (row.l as unknown[]) : []).map(Number),
+      );
+      const expire = expirableSnapshots(
+         [...snapshots.filter((s) => present.has(s)), Number(row?.head)],
+         keep,
+      );
+      const call = expireSnapshotsSql(destinationName, expire);
+      if (call) await session.runSQL(call);
+      return expire.length;
+   });
+}
+
 export async function cleanupStorageFiles(params: {
    destinationName: string;
    destinationConnection: ApiConnection;

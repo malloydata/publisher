@@ -61,6 +61,7 @@ import {
 } from "../../versions/materialization_scope";
 import type {
    MaterializationEnvironment,
+   MaterializationPackage,
    MaterializationHost,
    RunStore,
 } from "../host";
@@ -72,6 +73,7 @@ import {
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
 import { StorageBuildStrategy } from "./storage_build_strategy";
+import { expireGenerationSnapshots } from "./storage_admin";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
@@ -259,6 +261,62 @@ function isExtractTableEntry(entry: ManifestEntry): boolean {
    );
 }
 
+/**
+ * Expire the snapshots of the extract generations a reclaim dropped
+ * (`dropped`), per destination, but each snapshot a run in `others` still
+ * names: a drop alone frees no files (docs/extracts.md, "Garbage
+ * collection"). Best-effort: a failure is logged, and the snapshots wait for
+ * the next cleanup.
+ */
+async function expireDroppedGenerations(
+   environment: BuildEnvironment,
+   dropped: readonly ManifestEntry[],
+   others: readonly Materialization[],
+): Promise<void> {
+   const keep = new Set<number>();
+   for (const m of others) {
+      for (const e of Object.values(m.manifest?.entries ?? {})) {
+         if (typeof e.extract?.snapshot === "number")
+            keep.add(e.extract.snapshot);
+      }
+   }
+   const byDestination = new Map<string, number[]>();
+   for (const e of dropped) {
+      const snapshot = e.extract?.snapshot;
+      if (!e.storageDestinationName || typeof snapshot !== "number") continue;
+      const list = byDestination.get(e.storageDestinationName) ?? [];
+      list.push(snapshot);
+      byDestination.set(e.storageDestinationName, list);
+   }
+   for (const [destinationName, snapshots] of byDestination) {
+      const destinationConnection = destinationForCleanup(
+         environment,
+         destinationName,
+      );
+      if (!destinationConnection) continue;
+      try {
+         const expired = await expireGenerationSnapshots({
+            destinationName,
+            destinationConnection,
+            snapshots,
+            keep,
+         });
+         logger.info("Expired dropped extract generations' snapshots", {
+            destinationName,
+            expired,
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not expire dropped extract generations' snapshots",
+            {
+               destinationName,
+               code: errorCodeOf(err),
+            },
+         );
+      }
+   }
+}
+
 function reclaimableEntries(m: Materialization): ManifestEntry[] {
    const entries = Object.values(m.manifest?.entries ?? {});
    const named = new Set(entries.map((e) => recordedTableKey(e)));
@@ -376,7 +434,7 @@ async function dropStorageTable(
    environment: BuildEnvironment,
    destinationName: string,
    table: Parameters<typeof STORAGE.drop>[1],
-   occasion: ReclaimOccasion,
+   occasion: DropOccasion,
    materializationId?: string,
 ): Promise<boolean> {
    const destinationConnection = destinationForCleanup(
@@ -1312,25 +1370,11 @@ export class Reclaimer {
       const { environment, environmentId, connectionName, physicalTableName } =
          request;
       const identity = leafKey(physicalTableName);
-      const copies: { label: string; names: string[] }[] = [];
-      for (const pkg of environment.getLoadedPackages()) {
-         copies.push({
-            label: `package '${pkg.getPackageName()}'`,
-            names: pkg.boundTableNames?.() ?? [],
-         });
-      }
-      const versions =
-         environment.getVersionService() === null
-            ? []
-            : await this.repository.listVersionsByEnvironment(environmentId);
-      for (const row of versions) {
-         const pkg = environment.peekVersion(row.packageName, row.versionId);
-         if (!pkg) continue;
-         copies.push({
-            label: `version ${row.versionId} of package '${row.packageName}'`,
-            names: pkg.boundTableNames?.() ?? [],
-         });
-      }
+      const copies = await this.loadedCopies(
+         environment,
+         environmentId,
+         (pkg) => pkg.boundTableNames?.() ?? [],
+      );
       const bound = copies.find((c) =>
          c.names.some((name) => leafKey(name) === identity),
       );
@@ -1343,6 +1387,237 @@ export class Reclaimer {
                `again, or delete the run it serves) first.`,
          );
       }
+   }
+
+   /**
+    * Each loaded copy of a package in the environment (its unversioned slot
+    * or a loaded version), labelled, with the table names `names` reads of
+    * it.
+    */
+   private async loadedCopies(
+      environment: MaterializationEnvironment,
+      environmentId: string,
+      names: (pkg: MaterializationPackage) => string[],
+   ): Promise<{ label: string; names: string[] }[]> {
+      const copies: { label: string; names: string[] }[] = [];
+      for (const pkg of environment.getLoadedPackages()) {
+         copies.push({
+            label: `package '${pkg.getPackageName()}'`,
+            names: names(pkg),
+         });
+      }
+      const versions =
+         environment.getVersionService() === null
+            ? []
+            : await this.repository.listVersionsByEnvironment(environmentId);
+      for (const row of versions) {
+         const pkg = environment.peekVersion(row.packageName, row.versionId);
+         if (!pkg) continue;
+         copies.push({
+            label: `version ${row.versionId} of package '${row.packageName}'`,
+            names: names(pkg),
+         });
+      }
+      return copies;
+   }
+
+   /**
+    * Drop one table a run of the package built in storage destination
+    * `destinationName` (an extract's generation table), at a caller's
+    * request (`drop-storage-materialized-table`), under the package's run
+    * lock and the table's lock. Refused while a run of the package is
+    * active (`MaterializationConflictError`); `TABLE_IN_USE` while a
+    * committed run of a loaded (not archived or deleted) version, other
+    * than `materializationId`'s, names it, while `materializationId`'s run
+    * is the one the package or a version serves, or while a loaded copy
+    * here is bound to it (a `storage=` binding, or an extract generation
+    * on it); 400 for a build's staging or backup copy; and
+    * `TableNotFoundError` when no run record of the package records it in
+    * this destination. "absent" when it was already gone.
+    */
+   async dropDestinationTable(request: {
+      environment: MaterializationEnvironment;
+      environmentId: string;
+      packageName: string;
+      destinationName: string;
+      physicalTableName: string;
+      materializationId?: string;
+   }): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
+      const { environment, environmentId, packageName, physicalTableName } =
+         request;
+      const withRunLock =
+         this.deps.withRunLock ??
+         (<T>(
+            _e: MaterializationEnvironment,
+            _i: string,
+            _p: string,
+            _v: string | undefined,
+            fn: () => Promise<T>,
+         ) => fn());
+      const withTableLock =
+         this.deps.withTableLock ??
+         (<T>(_i: string, _p: string, fn: () => Promise<T>) => fn());
+      return withRunLock(
+         environment,
+         environmentId,
+         packageName,
+         undefined,
+         () =>
+            withTableLock(environmentId, packageName, () =>
+               withOwnedNameLock(
+                  physicalTableName,
+                  async (): Promise<"dropped"> => {
+                     const runs =
+                        (await this.repository.listMaterializations(
+                           environmentId,
+                           packageName,
+                        )) ?? [];
+                     const recorded = await this.assertDestinationDroppable(
+                        request,
+                        runs,
+                     );
+                     const where = `'${physicalTableName}' in destination '${request.destinationName}'`;
+                     const bound = (
+                        await this.loadedCopies(
+                           environment,
+                           environmentId,
+                           (pkg) =>
+                              pkg.boundStorageTableNames?.(
+                                 request.destinationName,
+                              ) ?? [],
+                        )
+                     ).find((c) =>
+                        c.names.some((n) =>
+                           mayBeSameTable(n, physicalTableName),
+                        ),
+                     );
+                     if (bound) {
+                        throw new MaterializedTableDropRefusedError(
+                           "TABLE_IN_USE",
+                           `Table ${where} is not dropped (TABLE_IN_USE): ${bound.label} is bound to it and may be serving it. Rebind it (build again, or delete the run it serves) first.`,
+                        );
+                     }
+                     const dropped = await dropStorageTable(
+                        environment,
+                        request.destinationName,
+                        {
+                           physicalTableName,
+                           leftoversOf: recorded.sourceEntityId,
+                        },
+                        "caller",
+                        request.materializationId,
+                     );
+                     if (!dropped) {
+                        throw new Error(
+                           `Table ${where} could not be dropped; retry the drop.`,
+                        );
+                     }
+                     return "dropped";
+                  },
+               ),
+            ),
+      );
+   }
+
+   /**
+    * The run-record guards of {@link dropDestinationTable}: returns the
+    * entry a run of the package records the table by.
+    */
+   private async assertDestinationDroppable(
+      request: Parameters<Reclaimer["dropDestinationTable"]>[0],
+      runs: Materialization[],
+   ): Promise<ManifestEntry> {
+      const {
+         environmentId,
+         packageName,
+         destinationName,
+         physicalTableName,
+         materializationId,
+      } = request;
+      const where = `'${physicalTableName}' in destination '${destinationName}'`;
+      const active = runs.find((m) => isActiveRun(m.status));
+      if (active) {
+         throw new MaterializationConflictError(
+            `Run ${active.id} of package ${packageName} is ${active.status}; drop the table once it settles.`,
+         );
+      }
+      const named =
+         materializationId === undefined
+            ? undefined
+            : runs.find((m) => m.id === materializationId);
+      if (materializationId !== undefined && !named) {
+         throw new MaterializationNotFoundError(
+            `Materialization ${materializationId} not found for package ${packageName}`,
+         );
+      }
+      const here = (e: ManifestEntry) =>
+         e.storageDestinationName === destinationName &&
+         !!e.physicalTableName &&
+         mayBeSameTable(e.physicalTableName, physicalTableName);
+      const entriesOf = (m: Materialization) =>
+         Object.values(m.manifest?.entries ?? {});
+      const inUse = (why: string) =>
+         new MaterializedTableDropRefusedError(
+            "TABLE_IN_USE",
+            `Table ${where} is not dropped (TABLE_IN_USE): ${why}. Delete or replace that run first.`,
+         );
+      // A run of an archived version does not hold the table: the runs of
+      // an archived version's incremental chain do not block its drop.
+      const archived = new Set(
+         (await this.repository.listVersionsByEnvironment(environmentId))
+            .filter((v) => v.packageName === packageName && v.archivedAt)
+            .map((v) => v.versionId),
+      );
+      const holding = runs.find(
+         (m) =>
+            m.id !== materializationId &&
+            m.status === "MANIFEST_FILE_READY" &&
+            !(m.version !== null && archived.has(m.version)) &&
+            entriesOf(m).some(here),
+      );
+      if (holding) {
+         throw inUse(`committed run ${holding.id} of the package names it`);
+      }
+      if (
+         named?.status === "MANIFEST_FILE_READY" &&
+         entriesOf(named).some(here) &&
+         servingReadersOf(runs).some(
+            (reader) => newestServingRun(runs, reader)?.id === named.id,
+         )
+      ) {
+         throw inUse(
+            `run ${named.id} is the newest run the package or one of its versions serves from`,
+         );
+      }
+      const copyOf = runs
+         .flatMap((m) => entriesOf(m))
+         .find(
+            (e) =>
+               e.storageDestinationName === destinationName &&
+               e.physicalTableName &&
+               [stagingSuffix, backupSuffix].some((suffix) =>
+                  mayBeSameTable(
+                     physicalTableName,
+                     `${e.physicalTableName}${suffix(e.sourceEntityId)}`,
+                  ),
+               ),
+         );
+      if (copyOf) {
+         throw new InvalidArgumentError(
+            `Table '${physicalTableName}' is the staging or backup copy of '${copyOf.physicalTableName}', and is dropped with it: drop '${copyOf.physicalTableName}' instead.`,
+         );
+      }
+      const recorded = runs
+         .filter((m) => !isActiveRun(m.status))
+         .flatMap((m) => entriesOf(m))
+         .find(here);
+      if (!recorded) {
+         throw new TableNotFoundError(
+            `Table ${where} is not dropped (TABLE_NOT_FOUND): no run record of package ${packageName} records it there, so nothing proves it is this package's.`,
+         );
+      }
+      return recorded;
    }
 
    /** Guards 3 and 4 of {@link dropConnectionTable}, then the drop. */
@@ -2353,6 +2628,17 @@ export class Reclaimer {
          listed,
          (other) => !reclaimed.has(other.id),
       );
+      // A table a loaded copy is bound to (a host's manifest, an extract
+      // generation it serves) is kept as a run's reference is.
+      for (const copy of await this.loadedCopies(
+         environment,
+         environmentId,
+         (pkg) => pkg.boundStorageTableNames?.() ?? [],
+      )) {
+         for (const name of copy.names) {
+            stillReferenced.add(leafReferenceKey(name));
+         }
+      }
       // Never through getPackage: the version is out of service, and its
       // package-local duckdb went with its unload.
       const connectionFor = await this.connectionResolverFor(
@@ -2360,19 +2646,30 @@ export class Reclaimer {
          packageName,
          versionId,
       );
+      const droppedGenerations: ManifestEntry[] = [];
       for (const m of runs) {
+         const skipped: ManifestEntry[] = [];
+         const entries = reclaimableEntries(m);
          const owed = await this.deps.dropManifestEntries(
             environment,
             environmentName,
             packageName,
             m.id,
             "reclaim",
-            reclaimableEntries(m),
+            entries,
             stillReferenced,
             connectionFor,
-            undefined,
+            skipped,
             // An archived or deleted version's own auto-run generations.
             true,
+         );
+         droppedGenerations.push(
+            ...entries.filter(
+               (e) =>
+                  isExtractTableEntry(e) &&
+                  !skipped.includes(e) &&
+                  !owed.includes(e),
+            ),
          );
          await this.repository.deleteMaterialization(m.id);
          if (owed.length > 0) {
@@ -2389,6 +2686,11 @@ export class Reclaimer {
             );
          }
       }
+      await expireDroppedGenerations(
+         environment,
+         droppedGenerations,
+         listed.filter((other) => !reclaimed.has(other.id)),
+      );
       logger.info(
          `Reclaimed ${ended === "archived" ? "an archived" : "a deleted"} version's tables`,
          {

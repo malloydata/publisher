@@ -111,7 +111,10 @@ describe("an incremental extract's load refusals", () => {
       expect(b?.fix).toEqual([]);
       expect(
          incrementalRefusal(
-            decl({ exactCompare: ["code"], incrementalBuild: { watermark: "code" } }),
+            decl({
+               exactCompare: ["code"],
+               incrementalBuild: { watermark: "code" },
+            }),
             columns,
             "pg",
             "postgres",

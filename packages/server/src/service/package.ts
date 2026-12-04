@@ -142,6 +142,8 @@ import type { PlannedExtract } from "./materialization/domain/extract_generation
 
 /** How old `/status`'s extract states may be before a poll reads them again. */
 const EXTRACT_STATUS_STALE_MS = 1000;
+/** How long one read of the extract states may take before it is abandoned. */
+const EXTRACT_STATUS_TIMEOUT_MS = 10_000;
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
@@ -2182,6 +2184,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return [...names];
    }
 
+   /** The host port's `boundStorageTableNames`. */
+   public boundStorageTableNames(destination?: string): string[] {
+      return this.mz
+         .boundTables()
+         .boundStorageEntries()
+         .filter(
+            (e) =>
+               (destination === undefined ||
+                  e.storageDestinationName === destination) &&
+               e.physicalTableName,
+         )
+         .map((e) => e.physicalTableName!);
+   }
+
    /**
     * The host port's `noteIncrementalCheck`: what a run found of a source's
     * incremental checks (see PackageMaterialization.noteIncrementalCheck).
@@ -2293,8 +2309,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtractStatuses(bound?: string): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      this.extractStatusRefresh ??= binder
-         .statuses()
+      if (this.extractStatusRefresh) return this.extractStatusRefresh;
+      // Bounded: a read that hangs (an unreachable catalog) must not hold
+      // every later refresh behind it.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<never>((_, reject) => {
+         timer = setTimeout(
+            () => reject(new Error("extract status read timed out")),
+            EXTRACT_STATUS_TIMEOUT_MS,
+         );
+      });
+      this.extractStatusRefresh = Promise.race([binder.statuses(), timedOut])
          .then(
             (statuses) => {
                this.extractStatusCache = {
@@ -2311,6 +2336,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             },
          )
          .finally(() => {
+            clearTimeout(timer);
             this.extractStatusRefresh = undefined;
          });
       return this.extractStatusRefresh;
@@ -2342,7 +2368,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       ) {
          void this.refreshExtractStatuses(bound);
       }
-      return cache && cache.statuses.length > 0 ? cache.statuses : undefined;
+      if (!cache || cache.statuses.length === 0) return undefined;
+      if (cache.bound === bound) return cache.statuses;
+      // Read under other bound entries: a generation it reports may no
+      // longer be the one bound, so none is reported until the read again
+      // lands.
+      return cache.statuses.map((s) => {
+         if (s.state !== "bound" && s.state !== "expired") return s;
+         const {
+            physicalTableName: _t,
+            storageDestinationName: _d,
+            generation: _g,
+            dataAsOf: _a,
+            snapshot: _s,
+            ...rest
+         } = s;
+         return { ...rest, state: "not_built" as const };
+      });
    }
 
    /** The plan of a package that declares no persist source. */

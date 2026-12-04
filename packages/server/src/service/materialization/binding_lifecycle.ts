@@ -1976,6 +1976,11 @@ export class BindingLifecycle implements BoundTables {
       return this.databaseEntries;
    }
 
+   /** Every bound storage entry: its `storage=` tables and extract generations. */
+   boundStorageEntries(): readonly ManifestEntry[] {
+      return Object.values(this.storageEntries);
+   }
+
    /** The bound storage entries that name an extract's generation. */
    boundExtractEntries(): readonly ManifestEntry[] {
       return Object.values(this.storageEntries).filter(

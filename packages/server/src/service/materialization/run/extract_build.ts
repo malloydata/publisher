@@ -68,11 +68,8 @@ import {
    tagCommitSql,
    taggedSnapshots,
 } from "../domain/extract_snapshots";
-import {
-   deltaSql,
-   markSql,
-   watermarkLiteral,
-} from "../domain/extract_watermark";
+import { deltaSql, markSql } from "../domain/extract_watermark";
+import { watermarkLiteralSql as watermarkLiteral } from "./warehouse_sql";
 import {
    destinationSchemaOf,
    storageTablePath,
@@ -895,16 +892,10 @@ async function commitDelta(
       // never the watermark an entry echoes. NULL when every stored
       // watermark is: the delta is then every origin row.
       const [mark] = await run(
-         markSql(
-            target,
-            baseSnapshot,
-            incremental.watermark,
-            watermarkType,
-            {
-               seconds: incremental.lookbackSeconds,
-               number: incremental.lookbackNumber,
-            },
-         ),
+         markSql(target, baseSnapshot, incremental.watermark, watermarkType, {
+            seconds: incremental.lookbackSeconds,
+            number: incremental.lookbackNumber,
+         }),
       );
       const text =
          mark?.mark === null || mark?.mark === undefined

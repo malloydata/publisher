@@ -153,13 +153,7 @@ describe("a host's instructions for an extract", () => {
                e.baseEntry?.snapshot,
             ]),
          ).toEqual([
-            [
-               5,
-               "incremental",
-               base,
-               `${ADDRESS}__g1`,
-               base === 1 ? 10 : 40,
-            ],
+            [5, "incremental", base, `${ADDRESS}__g1`, base === 1 ? 10 : 40],
          ]);
       }
    });
@@ -291,9 +285,12 @@ describe("a host's instructions for an extract", () => {
          [
             {
                ...entryOf(1),
-               extract: { ...entryOf(1).extract!, snapshot: undefined as never },
+               extract: {
+                  ...entryOf(1).extract!,
+                  snapshot: undefined as never,
+               },
             },
-            /names no snapshot/
+            /names no snapshot/,
          ],
          [
             {

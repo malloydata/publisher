@@ -98,7 +98,8 @@ export function markSql(
          break;
       case "number":
          expr =
-            lookback.number !== undefined && NUMERIC_LOOKBACK.test(lookback.number)
+            lookback.number !== undefined &&
+            NUMERIC_LOOKBACK.test(lookback.number)
                ? `(max(${c}) - ${lookback.number})::VARCHAR`
                : `max(${c})::VARCHAR`;
          break;
@@ -106,85 +107,6 @@ export function markSql(
          expr = `max(${c})::VARCHAR`;
    }
    return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
-}
-
-/** BigQuery, by its Malloy dialect name. */
-const BIGQUERY = new Set(["standardsql", "bigquery"]);
-
-/**
- * The Malloy dialects a naive `timestamp` watermark's bound is read exactly
- * in: the literal is naive and compared with a naive column as written
- * (Postgres, DuckDB), the zone is UTC by definition (BigQuery's TIMESTAMP),
- * or the session's zone is pinned to UTC (Snowflake's passthrough session).
- */
-const NAIVE_EXACT_DIALECTS = new Set([
-   "postgres",
-   "duckdb",
-   "snowflake",
-   ...BIGQUERY,
-]);
-
-/** Whether a naive `timestamp` watermark's bound reads exactly in `dialect`. */
-export function naiveTimestampExact(dialect: string): boolean {
-   return NAIVE_EXACT_DIALECTS.has(dialect);
-}
-
-/** A SQL string literal, `'` doubled, and `\` doubled where the dialect escapes with it. */
-function stringLiteral(value: string, dialect: string): string {
-   const backslash = BIGQUERY.has(dialect) || dialect === "mysql";
-   const body = (backslash ? value.replace(/\\/g, "\\\\") : value).replace(
-      /'/g,
-      "''",
-   );
-   return `'${body}'`;
-}
-
-const NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,9})?$/;
-
-/**
- * The mark `text` (as {@link markSql} writes it) as a literal of Malloy type
- * `type` in `dialect`; throws when the text is not what the mark's type
- * writes, rather than paste it.
- */
-export function watermarkLiteral(
-   type: string,
-   text: string,
-   dialect: string,
-): string {
-   switch (type) {
-      case "date":
-         if (!DATE.test(text)) throw new Error(`not a date mark: ${text}`);
-         return `DATE '${text}'`;
-      case "timestamp":
-         if (!TIMESTAMP.test(text)) {
-            throw new Error(`not a timestamp mark: ${text}`);
-         }
-         return dialect === "snowflake"
-            ? `'${text}'::TIMESTAMP_NTZ`
-            : `TIMESTAMP '${text}'`;
-      case "timestamptz":
-         if (!TIMESTAMP.test(text)) {
-            throw new Error(`not a timestamp mark: ${text}`);
-         }
-         switch (dialect) {
-            case "postgres":
-               return `TIMESTAMPTZ '${text}+00:00'`;
-            case "standardsql":
-            case "bigquery":
-               return `TIMESTAMP '${text}+00:00'`;
-            case "snowflake":
-               return `'${text} +00:00'::TIMESTAMP_TZ`;
-            default:
-               return `TIMESTAMPTZ '${text}+00'`;
-         }
-      case "number":
-         if (!NUMBER.test(text)) throw new Error(`not a number mark: ${text}`);
-         return text;
-      default:
-         return stringLiteral(text, dialect);
-   }
 }
 
 /**

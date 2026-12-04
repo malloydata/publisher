@@ -53,6 +53,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
+   naiveWatermarkExact: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
@@ -90,6 +91,10 @@ export const EVIDENCE: Readonly<
    Record<DialectName, Readonly<Partial<Record<keyof Capabilities, Evidence>>>>
 > = {
    duckdb: {
+      naiveWatermarkExact: {
+         unverified:
+            "a naive TIMESTAMP literal compared with a naive column, as written; no extract conformance probe yet",
+      },
       incrementalTargetDml: duck(
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),
@@ -138,6 +143,10 @@ export const EVIDENCE: Readonly<
       ),
    },
    postgres: {
+      naiveWatermarkExact: {
+         unverified:
+            "a naive TIMESTAMP literal compared with a naive column, as written; no extract conformance probe yet",
+      },
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
       ),
@@ -191,6 +200,7 @@ export const EVIDENCE: Readonly<
       ),
    },
    standardsql: {
+      naiveWatermarkExact: NO_BIGQUERY,
       decodedTablePath: NO_BIGQUERY,
       incrementalSourceRange: NO_BIGQUERY,
       incrementalTargetDml: NO_BIGQUERY,
@@ -208,6 +218,7 @@ export const EVIDENCE: Readonly<
       containerCatalog: NO_BIGQUERY,
    },
    snowflake: {
+      naiveWatermarkExact: NO_SNOWFLAKE,
       catalogHidesTables: NO_SNOWFLAKE,
       decodedTablePath: NO_SNOWFLAKE,
       incrementalSourceRange: NO_SNOWFLAKE,
