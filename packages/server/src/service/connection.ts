@@ -1520,24 +1520,36 @@ function statementTimeoutSetupSQL(
 }
 
 /**
- * The wrapper a DuckDB-backed connection is served through: DuckLake,
- * Azure-attached or plain (`duckdb`, `motherduck`). A plain one takes the
- * options Malloy's own `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ * The class a DuckDB-backed connection is served through (DuckLake,
+ * Azure-attached, or plain for `duckdb` and `motherduck`) and its
+ * constructor's arguments. A plain one takes the options Malloy's own `duckdb`
+ * factory is given (duckdb_connection_parity.spec.ts). The one choice both
+ * {@link buildDuckDBConnection} and {@link duckDBDigestUnopened} make, so a
+ * digest read never names another class than the one served.
  */
-export function buildDuckDBConnection(
+function duckDBServedClass(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
-): DuckDBConnection {
+): [new (...args: never[]) => DuckDBConnection, unknown[]] {
    const options = entryToDuckDBOptions(
       metadata.apiConnection.name!,
       entry,
       metadata.workingDirectory,
    );
-   if (metadata.isDuckLake) return new DuckLakeConnection(options);
+   if (metadata.isDuckLake) return [DuckLakeConnection, [options]];
    if (metadata.hasAzureAttachment) {
-      return new AzureDuckDBConnection(options, metadata.attachedDatabases);
+      return [AzureDuckDBConnection, [options, metadata.attachedDatabases]];
    }
-   return new DuckDBConnection(options);
+   return [DuckDBConnection, [options]];
+}
+
+/** The wrapper a DuckDB-backed connection is served through ({@link duckDBServedClass}). */
+export function buildDuckDBConnection(
+   metadata: EnvironmentConnectionMetadata,
+   entry: CoreConnectionEntry,
+): DuckDBConnection {
+   const [Class, args] = duckDBServedClass(metadata, entry);
+   return Reflect.construct(Class, args) as DuckDBConnection;
 }
 
 /**
@@ -1553,19 +1565,12 @@ export function duckDBDigestUnopened(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
 ): string {
-   const options = entryToDuckDBOptions(
-      metadata.apiConnection.name!,
-      entry,
-      metadata.workingDirectory,
-   );
-   const [Class, args]: [
-      new (...args: never[]) => DuckDBConnection,
-      unknown[],
-   ] = metadata.isDuckLake
-      ? [DuckLakeConnection, [options]]
-      : metadata.hasAzureAttachment
-        ? [AzureDuckDBConnection, [options, metadata.attachedDatabases]]
-        : [DuckDBConnection, [options]];
+   const [Class, args] = duckDBServedClass(metadata, entry);
+   // The served class with `init()` (the open its constructor starts)
+   // replaced by a no-op; every other member is the class's own. Guarded by
+   // connection_digest_readers.spec.ts, "opens no DuckDB instance", which
+   // spies on DuckDBInstance.create: a db-duckdb release that opens anywhere
+   // but `init()` fails it.
    function Unopened() {}
    Unopened.prototype = Object.create(Class.prototype, {
       init: { value: () => Promise.resolve() },
