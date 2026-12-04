@@ -190,10 +190,13 @@ one changes nothing: any PR can prune old ones when the directory grows long.
 Every PR runs the `Release` check, on `pull_request` and `merge_group` and with no secrets. It fails
 when:
 
-- the title is not a conventional commit title;
 - the title has `!` and the PR carries no changeset;
-- a changeset is `major`;
+- a changeset is `minor` and the title has no `!`, or a changeset is `major`;
 - a changeset does not parse, or names a package that does not exist.
+
+A title it cannot read as `type(scope): subject` only warns: the release lists it under Other
+changes, as a patch. Any lowercase word is a type, so `skills(malloy-analysis): …` is read, and
+sorted under Other changes like any type other than feat, fix and perf.
 
 Apart from a breaking change, nothing in it asks whether a changeset exists, because a missing one
 changes nothing about what ships.
@@ -483,9 +486,9 @@ of what shipped.
 Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
 releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
 `Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
-commit without its gate marks, and the release notes say so and name who dispatched it. Everything
-else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` dispatch
-fails.
+commit without its gate marks, and the release notes say so and name who started it. Everything
+else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,
+a re-run included: the check is of whoever started the attempt, not the original dispatcher.
 
 **I didn't write a changeset.**
 Nothing is lost: the change ships in the next release, listed by its PR title. If it deserves a

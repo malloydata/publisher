@@ -358,8 +358,11 @@ jobs:
 
   canary-comment:
     name: Canary comment
-    needs: [canary-plan, canary-npm]
-    if: ${{ !cancelled() && needs.canary-plan.outputs.prs != '' && needs.canary-npm.result != 'skipped' }}
+    needs: [canary-plan, canary-build, canary-npm]
+    # A build that failed skips canary-npm, and is reported as a failure too.
+    if: >-
+      ${{ !cancelled() && needs.canary-plan.outputs.prs != ''
+      && (needs.canary-npm.result != 'skipped' || needs.canary-build.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: release
@@ -384,7 +387,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           PRS: ${{ needs.canary-plan.outputs.prs }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULT: ${{ needs.canary-npm.result }}
+          RESULT: ${{ needs.canary-build.result == 'failure' && 'failure' || needs.canary-npm.result }}
           VERSIONS: ${{ needs.canary-plan.outputs.versions }}
         run: |
           set -euo pipefail
@@ -398,8 +401,9 @@ jobs:
 
   mark-canary:
     name: Mark the canary
-    needs: [canary-plan, canary-npm]
-    if: ${{ !cancelled() && needs.canary-npm.result != 'skipped' }}
+    needs: [canary-plan, canary-build, canary-npm]
+    if: >-
+      ${{ !cancelled() && (needs.canary-npm.result != 'skipped' || needs.canary-build.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: ci-evidence
@@ -423,7 +427,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SHA: ${{ needs.canary-plan.outputs.sha }}
-          RESULT: ${{ needs.canary-npm.result }}
+          RESULT: ${{ needs.canary-build.result == 'failure' && 'failure' || needs.canary-npm.result }}
           VERSIONS: ${{ needs.canary-plan.outputs.versions }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -553,14 +557,17 @@ jobs:
               ;;
           esac
           set --
+          # The person who started this attempt, not the original dispatcher: a
+          # re-run is someone else's decision, on whatever main's head is then.
           if [ "$SKIP_GATES" = "true" ]; then
-            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)"
+            who="$GITHUB_TRIGGERING_ACTOR"
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
             if [ "$permission" != "admin" ]; then
-              echo "::error title=Release::skip_gates is for repository admins; $GITHUB_ACTOR has $permission"
+              echo "::error title=Release::skip_gates is for repository admins; $who has $permission"
               exit 1
             fi
-            echo "::warning title=Release::skip_gates: releasing without the gate marks, dispatched by $GITHUB_ACTOR"
-            set -- --skip-gates --actor "$GITHUB_ACTOR"
+            echo "::warning title=Release::skip_gates: releasing without the gate marks, started by $who"
+            set -- --skip-gates --actor "$who"
           fi
           node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"

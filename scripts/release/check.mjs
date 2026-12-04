@@ -19,6 +19,15 @@ import { RELEASED_PACKAGES } from "./paths.mjs";
 import { parseTitle } from "./titles.mjs";
 
 /**
+ * A warning for a title the release cannot sort, or null. Such a title still
+ * releases, as a patch under Other changes, so the check passes with it.
+ */
+export function titleWarning(title) {
+  if (parseTitle(title)) return null;
+  return `The title "${title}" is not a conventional commit title, so the release lists it under Other changes, as a patch. Write "type(scope): subject" (feat, fix, perf, refactor, docs, …), with ! before the colon for a breaking change.`;
+}
+
+/**
  * Check one PR. Every input is plain data, so the rules are testable without
  * git.
  *
@@ -29,11 +38,6 @@ export function checkPullRequest({ title, changesets = [] }) {
   const problems = [];
 
   const parsed = parseTitle(title);
-  if (!parsed) {
-    problems.push(
-      `The title "${title}" is not a conventional commit title: write "type(scope): subject", where type is feat, fix, perf, refactor, chore, docs, test, ci, build, style or revert, and add ! before the colon for a breaking change.`,
-    );
-  }
 
   for (const { path, text } of changesets) {
     let changeset;
@@ -53,7 +57,7 @@ export function checkPullRequest({ title, changesets = [] }) {
         problems.push(
           `${path} is "major", which would make Publisher 1.0.0. A breaking change is "minor" while Publisher is pre-1.0.`,
         );
-      } else if (level === "minor" && parsed && !parsed.breaking) {
+      } else if (level === "minor" && !parsed?.breaking) {
         // Changesets' own tool calls minor a feature; here it is a breaking
         // release, which a ^0.N range never takes.
         problems.push(
@@ -111,6 +115,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         !/README\.md$/i.test(path),
     )
     .map(({ path }) => ({ path, text: git("show", `HEAD:${path}`) }));
+  const warning = titleWarning(title);
+  if (warning) console.log(`::warning title=Release check::${warning}`);
   const problems = checkPullRequest({ title, changesets });
   for (const problem of problems)
     console.log(`::error title=Release check::${problem}`);

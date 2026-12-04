@@ -120,6 +120,18 @@ Each job writes its job summary from a JSON report (`hammer-report.json`, `upgra
 `mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
 when they fail); post a nightly result from that report, never from raw logs.
 
+`store-migrations.yml` is a pull-request check, run only when a pull request changes
+`packages/server/src/storage/**`, the store fixtures or tests, `hammer/store/**`, `hammer/upgrade/**`
+or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `upgrade` job runs
+`hammer/upgrade/run.ts`, as nightly's does, against the pull request's build; its `downgrade` job runs
+`hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
+start on it without re-initializing and serve the same, and the pull request's build then reopens it
+without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
+request's build: a server stopped, its store read and edited, moved to another mount path and started on other
+ports, refused and repaired. Together they are the release-to-release half of `docs/migrations.md`;
+the in-process half (every migration against every release's schema, three released stores upgraded by
+a second process) runs on every pull request in `test:unit` and `test:integration`.
+
 `main-thread-regression.yml` is the main-thread regression check
 (`packages/server/tests/perf/main-thread/README.md`): a storm-lite A/B of two server builds on
 one runner, added after Publisher 0.13.1 pinned the worker's main thread
@@ -240,8 +252,9 @@ it is the merge base and not the tag.
 ### The workflows
 
 - **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
-  `scripts/release/check.mjs` holds the rules: a conventional title; a breaking change carries a
-  changeset; and changesets that parse and name real packages.
+  `scripts/release/check.mjs` holds the rules: a breaking change carries a changeset; a `minor`
+  changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
+  read only warns, since the release lists it under Other changes, as a patch.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and

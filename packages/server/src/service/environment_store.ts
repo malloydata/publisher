@@ -1298,8 +1298,18 @@ export class EnvironmentStore
          this.initError = redactSignedUrlParams(
             redactPgSecrets(messageWithFilesystemCause(error)),
          );
-         const errorData = extractErrorDataFromError(error);
-         logger.error("Error initializing environment store", errorData);
+         // A store the migration runner refused is an operator's outcome with a
+         // coded reason, not a crash: logged once, without a stack trace.
+         const code = (error as { code?: unknown } | null)?.code;
+         if (typeof code === "string" && code.startsWith("PUBLISHER_STORE_")) {
+            logger.error("publisher.db refused at startup", {
+               code,
+               reason: this.initError,
+            });
+         } else {
+            const errorData = extractErrorDataFromError(error);
+            logger.error("Error initializing environment store", errorData);
+         }
          try {
             // The failure counterpart of PUBLISHER_READY, so a waiting script
             // fails fast. Redacted for the same reason as above.
