@@ -836,8 +836,24 @@ def watch_guard(a) -> None:
                   f"without watching). See reference/optimizing-locally.md")
 
 
+def repo_guard(a) -> None:
+    """eval.toml's [model] repo, when it names one, must exist: every edit,
+    model read and simulation goes through it, and a stale path (a moved
+    checkout, a deleted worktree) otherwise fails deep inside a later step."""
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: nothing to check
+        return
+    repo = cfg.get("model", "repo") if cfg.path else None
+    if repo and not pathlib.Path(repo).is_dir():
+        raise Refused(f"{cfg.file_hint} names [model] repo {repo}, which does not exist.",
+                      "point repo at the target package's folder (relative to eval.toml), or remove the line")
+
+
 def cmd_begin(a) -> int:
     if a.task and not a.resume:
+        repo_guard(a)
         watch_guard(a)
     if a.origin == "hosted":
         a.out.mkdir(parents=True, exist_ok=True)

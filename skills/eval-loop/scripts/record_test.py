@@ -2196,6 +2196,17 @@ class HistoryModelTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, f"{name}: {r.stderr[:400]}")
 
 
+class RepoGuardTest(Base):
+    def test_a_model_repo_that_does_not_exist_is_refused_at_begin(self):
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "../gone"\n')
+        msg = self.refused("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("[model] repo", msg)
+        self.assertFalse((self.out / "state.json").exists())
+        (self.tmp / "here").mkdir()
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "../here"\n')
+        self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET)[0], 0)
+
+
 class WilsonTest(unittest.TestCase):
     """The 95% Wilson score interval, against published values."""
 
