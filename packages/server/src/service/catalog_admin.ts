@@ -1900,10 +1900,12 @@ function onlyKeys(
 }
 
 const MAX_COMMIT_MESSAGE = 1024;
+const MAX_AUTHOR = 255;
 /** Key and cursor columns are lowercase identifiers; the load matches them to the objects' columns by name, ignoring case. */
 const LOAD_COLUMN = /^[a-z_][a-z0-9_]*$/;
 const MAX_LOAD_OBJECTS = 1000;
 const MAX_LOAD_KEYS = 16;
+const MAX_SCOPE_VALUES = 1000;
 
 interface LoadRequest {
    commitMessage?: string;
@@ -1913,9 +1915,15 @@ interface LoadRequest {
    objects: string[];
    cursor?: string;
    maxDeletedRows?: number;
+   /** A merge only. */
+   maxReplacedRows?: number;
+   missingColumns?: "write_null" | "refuse";
+   /** A keyed replace only. */
+   scope?: { column: string; values: string[] };
+   author?: string;
 }
 
-/** A load's request body, validated: every key allowed, a `merge` keyed and never guarded, a `replace` guarded. */
+/** A load's request body, validated: every key allowed, each optional field checked and left absent when omitted, since a default hashed into the request would make a retry from before the field existed a different request. */
 function loadRequest(value: unknown): LoadRequest {
    const body = value as Record<string, unknown> | undefined;
    if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -1923,28 +1931,30 @@ function loadRequest(value: unknown): LoadRequest {
    }
    onlyKeys(
       body,
-      ["commitMessage", "mode", "key", "objects", "cursor", "maxDeletedRows"],
+      [
+         "commitMessage",
+         "mode",
+         "key",
+         "objects",
+         "cursor",
+         "maxDeletedRows",
+         "maxReplacedRows",
+         "missingColumns",
+         "scope",
+         "author",
+      ],
       "",
    );
-   const { commitMessage, mode, cursor, maxDeletedRows } = body;
-   if (commitMessage !== undefined) {
-      if (
-         typeof commitMessage !== "string" ||
-         commitMessage === "" ||
-         [...commitMessage].length > MAX_COMMIT_MESSAGE ||
-         commitMessage.includes("\0")
-      ) {
-         throw badRequest(
-            `'commitMessage' must be 1 to ${MAX_COMMIT_MESSAGE} characters, with no NUL.`,
-         );
-      }
-      // runSQL splits on the separator even inside a literal, so such a message would fail every retry with a 500.
-      if (containsStatementSeparator(commitMessage)) {
-         throw badRequest(
-            "'commitMessage' may not contain a statement separator.",
-         );
-      }
-   }
+   const { commitMessage, mode, cursor, maxDeletedRows, maxReplacedRows } =
+      body;
+   const message =
+      commitMessage === undefined
+         ? undefined
+         : loadText(commitMessage, "commitMessage", MAX_COMMIT_MESSAGE);
+   const author =
+      body.author === undefined
+         ? undefined
+         : loadText(body.author, "author", MAX_AUTHOR);
    if (mode !== "merge" && mode !== "replace") {
       throw badRequest("'mode' must be 'merge' or 'replace'.");
    }
@@ -1952,19 +1962,22 @@ function loadRequest(value: unknown): LoadRequest {
    if (mode === "merge" && key.length === 0) {
       throw badRequest("A merge needs a 'key'.");
    }
-   if (mode === "merge" && maxDeletedRows !== undefined) {
-      throw badRequest("'maxDeletedRows' applies only to a replace.");
+   if (maxDeletedRows !== undefined) {
+      nonNegativeInteger(maxDeletedRows, "maxDeletedRows");
    }
-   if (mode === "replace" && maxDeletedRows === undefined) {
-      throw badRequest("A replace needs 'maxDeletedRows'.");
+   if (maxReplacedRows !== undefined) {
+      if (mode === "replace") {
+         throw badRequest("'maxReplacedRows' applies only to a merge.");
+      }
+      nonNegativeInteger(maxReplacedRows, "maxReplacedRows");
    }
+   const { missingColumns } = body;
    if (
-      maxDeletedRows !== undefined &&
-      (typeof maxDeletedRows !== "number" ||
-         !Number.isSafeInteger(maxDeletedRows) ||
-         maxDeletedRows < 0)
+      missingColumns !== undefined &&
+      missingColumns !== "write_null" &&
+      missingColumns !== "refuse"
    ) {
-      throw badRequest("'maxDeletedRows' must be a non-negative integer.");
+      throw badRequest("'missingColumns' must be 'write_null' or 'refuse'.");
    }
    if (
       cursor !== undefined &&
@@ -1974,11 +1987,13 @@ function loadRequest(value: unknown): LoadRequest {
          "'cursor' must be a lowercase column name ([a-z_][a-z0-9_]*).",
       );
    }
+   const scope = body.scope === undefined ? undefined : loadScope(body.scope);
+   if (scope && (mode !== "replace" || key.length === 0)) {
+      throw badRequest("'scope' applies only to a keyed replace.");
+   }
    const objects = loadObjects(body.objects);
    return {
-      ...(commitMessage !== undefined
-         ? { commitMessage: commitMessage as string }
-         : {}),
+      ...(message !== undefined ? { commitMessage: message } : {}),
       mode,
       key,
       objects,
@@ -1986,7 +2001,69 @@ function loadRequest(value: unknown): LoadRequest {
       ...(maxDeletedRows !== undefined
          ? { maxDeletedRows: maxDeletedRows as number }
          : {}),
+      ...(maxReplacedRows !== undefined
+         ? { maxReplacedRows: maxReplacedRows as number }
+         : {}),
+      ...(missingColumns !== undefined ? { missingColumns } : {}),
+      ...(scope ? { scope } : {}),
+      ...(author !== undefined ? { author } : {}),
    };
+}
+
+/** A commit message or an author: 1 to `max` characters, with no NUL and no statement separator. */
+function loadText(value: unknown, what: string, max: number): string {
+   if (
+      typeof value !== "string" ||
+      value === "" ||
+      [...value].length > max ||
+      value.includes("\0")
+   ) {
+      throw badRequest(
+         `'${what}' must be 1 to ${max} characters, with no NUL.`,
+      );
+   }
+   // runSQL splits on the separator even inside a literal, so such a text would fail every retry with a 500.
+   if (containsStatementSeparator(value)) {
+      throw badRequest(`'${what}' may not contain a statement separator.`);
+   }
+   return value;
+}
+
+function nonNegativeInteger(value: unknown, what: string): void {
+   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw badRequest(`'${what}' must be a non-negative integer.`);
+   }
+}
+
+/** A replace's `scope`: a column, and the values of it the replace makes the table equal to the objects among. */
+function loadScope(value: unknown): { column: string; values: string[] } {
+   const scope = value as Record<string, unknown> | undefined;
+   if (!scope || typeof scope !== "object" || Array.isArray(scope)) {
+      throw badRequest("'scope' must be an object.");
+   }
+   onlyKeys(scope, ["column", "values"], "scope.");
+   const { column, values } = scope;
+   if (typeof column !== "string" || !LOAD_COLUMN.test(column)) {
+      throw badRequest(
+         "'scope.column' must be a lowercase column name ([a-z_][a-z0-9_]*).",
+      );
+   }
+   if (
+      !Array.isArray(values) ||
+      values.length === 0 ||
+      values.length > MAX_SCOPE_VALUES ||
+      values.some(
+         (v) =>
+            typeof v !== "string" ||
+            v.includes("\0") ||
+            containsStatementSeparator(v),
+      )
+   ) {
+      throw badRequest(
+         `'scope.values' must list 1 to ${MAX_SCOPE_VALUES} strings, with no NUL and no statement separator.`,
+      );
+   }
+   return { column, values: values as string[] };
 }
 
 /** A load's or a define's `key`: empty when absent, never an empty list. */
@@ -2237,6 +2314,8 @@ async function readLoadRows(
                committedAt: String(row.committed_at),
                mode: record.mode,
                ...record.result,
+               // A load recorded before stale rows were dropped dropped none.
+               rowsStale: record.result.rowsStale ?? 0,
             },
             requestDigest: record.requestDigest,
             author: row.author == null ? null : String(row.author),

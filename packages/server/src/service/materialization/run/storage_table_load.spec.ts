@@ -828,7 +828,12 @@ describe("loadLayout: the objects' columns against the table's", () => {
       ).toMatchObject({ violation: "null_key" });
       expect(
          loadLayout({ key: ["id"], cursor: "j" }, stage, null, ["J"]).cursor,
-      ).toEqual({ name: "J", type: undefined, maxSql: "NULL" });
+      ).toEqual({
+         name: "J",
+         type: undefined,
+         maxSql: "NULL",
+         comparable: false,
+      });
       expect(
          loadLayout(
             { key: ["id"], cursor: "j" },
@@ -836,7 +841,12 @@ describe("loadLayout: the objects' columns against the table's", () => {
             [...table, { name: "J", type: "TIMESTAMP" }],
             ["j"],
          ).cursor,
-      ).toEqual({ name: "J", type: "TIMESTAMP", maxSql: "NULL" });
+      ).toEqual({
+         name: "J",
+         type: "TIMESTAMP",
+         maxSql: "NULL",
+         comparable: false,
+      });
       expect(
          contract(() =>
             loadLayout(
@@ -852,6 +862,141 @@ describe("loadLayout: the objects' columns against the table's", () => {
             loadLayout({ key: ["id"], cursor: "nope" }, stage, table, ["j"]),
          ).detail,
       ).toMatchObject({ violation: "missing_cursor" });
+   });
+
+   it("marks a cursor comparable only when the objects and the table both have the column", () => {
+      const withCursor = [...stage, { name: "c", type: "BIGINT" }];
+      const stored = [...table, { name: "C", type: "BIGINT" }];
+      expect(
+         loadLayout({ key: ["id"], cursor: "c" }, withCursor, stored).cursor,
+      ).toMatchObject({ comparable: true });
+      expect(
+         loadLayout({ key: ["id"], cursor: "c" }, withCursor, table).cursor,
+      ).toMatchObject({ comparable: false });
+      expect(
+         loadLayout({ key: ["id"], cursor: "c" }, withCursor, null).cursor,
+      ).toMatchObject({ comparable: false });
+   });
+
+   it("refuses, under missingColumns refuse, a table column the objects lack, and writes NULL for it otherwise", () => {
+      expect(
+         contract(() =>
+            loadLayout({ key: ["id"], missingColumns: "refuse" }, stage, table),
+         ).detail,
+      ).toEqual({
+         column: "extra",
+         tableType: "INTEGER",
+         loadType: null,
+         violation: "missing_column",
+      });
+      for (const missingColumns of [undefined, "write_null" as const]) {
+         expect(
+            loadLayout({ key: ["id"], missingColumns }, stage, table).columns,
+         ).toContainEqual({
+            name: "extra",
+            type: "INTEGER",
+            inStage: false,
+            inTable: true,
+         });
+      }
+      // A table that does not exist has no column to miss, and a column the objects type NULL is one they have.
+      expect(
+         loadLayout({ key: ["id"], missingColumns: "refuse" }, stage, null),
+      ).toBeDefined();
+      expect(
+         loadLayout({ key: ["id"], missingColumns: "refuse" }, stage, table, [
+            "extra",
+         ]),
+      ).toBeDefined();
+      // A key the objects lack is still a missing key.
+      expect(
+         contract(() =>
+            loadLayout(
+               { key: ["extra"], missingColumns: "refuse" },
+               stage,
+               table,
+            ),
+         ).detail,
+      ).toMatchObject({ violation: "missing_key" });
+   });
+
+   it("settles a scope on a column of both sides that is a string, an integer or a DATE, in the table's spelling and type", () => {
+      for (const type of ["VARCHAR", "INTEGER", "UBIGINT", "DATE"]) {
+         const layout = loadLayout(
+            { key: ["id"], scope: { column: "r", values: ["a"] } },
+            [...stage, { name: "r", type }],
+            [...table, { name: "R", type }],
+         );
+         expect(layout.scope).toEqual({ name: "R", type, values: ["a"] });
+      }
+      expect(
+         loadLayout(
+            { key: ["id"], scope: { column: "r", values: ["a"] } },
+            [...stage, { name: "r", type: "DATE" }],
+            null,
+         ).scope,
+      ).toEqual({ name: "r", type: "DATE", values: ["a"] });
+      // The type a widening gives the column is the one the values are cast to.
+      expect(
+         loadLayout(
+            { key: ["id"], scope: { column: "r", values: ["1"] } },
+            [...stage, { name: "r", type: "BIGINT" }],
+            [...table, { name: "r", type: "INTEGER" }],
+         ).scope,
+      ).toMatchObject({ type: "BIGINT" });
+   });
+
+   it("refuses a scope column the objects or the table lack, and one that is neither a string, an integer nor a DATE", () => {
+      const scoped = (stageType: string, tableType = stageType) =>
+         contract(() =>
+            loadLayout(
+               { key: ["id"], scope: { column: "r", values: ["a"] } },
+               [...stage, { name: "r", type: stageType }],
+               [...table, { name: "r", type: tableType }],
+            ),
+         ).detail;
+      expect(
+         contract(() =>
+            loadLayout(
+               { key: ["id"], scope: { column: "nope", values: ["a"] } },
+               stage,
+               table,
+            ),
+         ).detail,
+      ).toMatchObject({ column: "nope", violation: "scope_column" });
+      expect(
+         contract(() =>
+            loadLayout(
+               { key: ["id"], scope: { column: "extra", values: ["a"] } },
+               stage,
+               table,
+            ),
+         ).detail,
+      ).toMatchObject({ column: "extra", violation: "scope_column" });
+      expect(
+         contract(() =>
+            loadLayout(
+               { key: ["id"], scope: { column: "r", values: ["a"] } },
+               [...stage, { name: "r", type: "VARCHAR" }],
+               table,
+            ),
+         ).detail,
+      ).toMatchObject({ column: "r", violation: "scope_column" });
+      for (const type of [
+         "FLOAT",
+         "DOUBLE",
+         "BOOLEAN",
+         "TIMESTAMP",
+         "DECIMAL(9,2)",
+         "BLOB",
+      ]) {
+         expect(scoped(type)).toMatchObject({
+            column: "r",
+            tableType: type,
+            loadType: type,
+            violation: "scope_column",
+         });
+      }
    });
 
    it("refuses a table column named like the load's own helper columns, whatever its case", () => {
@@ -1180,6 +1325,62 @@ describe("mergeStatements: the plan joins on plain equality", () => {
          );
          expect(pass).not.toContain("__publisher_diff");
       }
+   });
+
+   describe("under a scope", () => {
+      const scope = { name: "region", type: "VARCHAR", values: ["a", "it's"] };
+      const scoped = (mode: "merge" | "replace" = "replace") =>
+         mergeStatements({ target: "t", mode, keys: ["id"], columns, scope });
+      const inScope = `IN (CAST('a' AS VARCHAR), CAST('it''s' AS VARCHAR))`;
+
+      it("matches keys against the whole table, and lets only a stored key the stage lacks be deleted when it is in scope", () => {
+         const { changes, delete: del } = scoped();
+         expect(changes[0]).toContain('__s."id" = __t."id"');
+         // The table side carries whether each row is in scope; it is never filtered by it.
+         expect(changes[0]).toContain(
+            `coalesce("region" ${inScope}, FALSE) AS __publisher_scoped`,
+         );
+         expect(changes[0]).not.toMatch(/FROM t WHERE/);
+         expect(changes[0]).toContain("FILTER (WHERE __t.__publisher_scoped)");
+         expect(del).toContain(
+            `(__s.__publisher_status <> 'deleted' OR __t."region" ${inScope})`,
+         );
+      });
+
+      it("leaves the statements as they are without a scope", () => {
+         const plain = statements("replace");
+         expect(plain.changes.join("\n")).not.toContain("__publisher_scoped");
+         expect(plain.delete).not.toContain("IN (CAST");
+      });
+   });
+
+   describe("when stale keys are protected", () => {
+      it("drops a stale key from the deleted keys of a replace, after the keys pass and before any compare", () => {
+         const { changes } = mergeStatements({
+            target: "t",
+            mode: "replace",
+            keys: ["id"],
+            columns,
+            protectStale: true,
+         });
+         expect(changes).toHaveLength(3);
+         expect(changes[1]).toStartWith('DELETE FROM "__publisher_changes"');
+         expect(changes[1]).toContain("'deleted'");
+         expect(changes[1]).toContain('FROM "__publisher_stale"');
+         expect(changes[2]).toStartWith('INSERT INTO "__publisher_changes"');
+      });
+
+      it("adds nothing to a merge, which deletes no key", () => {
+         expect(
+            mergeStatements({
+               target: "t",
+               mode: "merge",
+               keys: ["id"],
+               columns,
+               protectStale: true,
+            }).changes,
+         ).toHaveLength(2);
+      });
    });
 
    it("compares every column in one group by default, and none when there is no column", () => {
@@ -1622,6 +1823,7 @@ describe("a define, and the first load after it", () => {
       } finally {
          await session.runSQL('DROP TABLE IF EXISTS "__publisher_stage"');
          await session.runSQL('DROP TABLE IF EXISTS "__publisher_changes"');
+         await session.runSQL('DROP TABLE IF EXISTS "__publisher_stale"');
       }
    }
 

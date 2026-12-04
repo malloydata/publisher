@@ -496,8 +496,10 @@ paths:
         when it is an empty table a define made). `merge` upserts the objects' rows by
         `key`; `replace` makes the table equal to the objects, by `key` when one
         is given and as a whole table when not (a replace is the whole stream in
-        one call). A replace that would delete more rows than `maxDeletedRows`
-        is refused and writes nothing. A keyless replace compares the table's
+        one call). A load that would delete more rows than `maxDeletedRows`
+        (0 when absent, for a merge as for a replace) is refused and writes
+        nothing, and so is a merge that would rewrite more than `maxReplacedRows`.
+        A keyless replace compares the table's
         rows with the objects' as a multiset, so it reads every column of both:
         a full-width aggregate over the stored and the staged rows, on every
         keyless replace, split into passes (by a hash of the whole row) that each
@@ -667,7 +669,8 @@ paths:
           description: |
             The load was refused, and nothing was written: the objects' columns do not
             match the table's (`LOAD_COLUMN_MISMATCH`, with `detail`), a replace would delete more
-            rows than allowed (`LOAD_DELETE_LIMIT_EXCEEDED`, with `detail`), an object could
+            rows than allowed (`LOAD_DELETE_LIMIT_EXCEEDED`, with `detail`), a merge would
+            rewrite more rows than allowed (`LOAD_REPLACE_LIMIT_EXCEEDED`, with `detail`), an object could
             not be read (`OBJECT_UNREADABLE`, naming the object by its index, not its URI), or the
             load outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`)
           content:
@@ -1221,8 +1224,10 @@ components:
       type: object
       required: [mode, objects]
       description: |
-        A merge needs `key` and refuses `maxDeletedRows`; a replace needs
-        `maxDeletedRows` and is keyless when `key` is omitted.
+        A merge needs `key`; a replace is keyless when `key` is omitted. Every
+        other field is optional, and a field left out behaves as its default
+        here, so a request that omits it is the same request it was before the
+        field existed (an `Idempotency-Key` retry replays).
       properties:
         commitMessage:
           type: string
@@ -1231,7 +1236,7 @@ components:
           pattern: '^[^\u0000]*$'
           description: |
             The message of the snapshot the load commits, listed by
-            `GET /snapshots` beside the author `publisher-admin`. `load
+            `GET /snapshots` beside its author (`author`, else `publisher-admin`). `load
             <schema>.<table>` when absent. A load that changes nothing writes no
             snapshot, so records nothing. A message holding Malloy's statement
             separator (`-- hack: split on this`) is refused.
@@ -1256,10 +1261,68 @@ components:
           type: integer
           minimum: 0
           description: |
-            The most stored rows a replace may delete; more is refused with
-            `LOAD_DELETE_LIMIT_EXCEEDED`. For a keyless replace these are the
-            stored rows with no identical row in the objects, so an edited row
-            counts as one deleted row
+            The most stored rows the load may delete; more is refused with
+            `LOAD_DELETE_LIMIT_EXCEEDED`. Absent is 0, for a merge as for a
+            replace. A merge deletes only the extra copies of a key stored more
+            than once. For a keyless replace these are the stored rows with no
+            identical row in the objects, so an edited row counts as one
+            deleted row
+        maxReplacedRows:
+          type: integer
+          minimum: 0
+          description: |
+            A merge only (a replace is refused `400`: it counts an edited row as
+            a delete). The most stored rows the merge may rewrite because a
+            column differs, counting the identical copy of a key stored twice;
+            more is refused with `LOAD_REPLACE_LIMIT_EXCEEDED` and nothing is
+            written. 0 makes the merge append-only. Absent is no limit. The
+            delete limit is checked first
+        missingColumns:
+          type: string
+          enum: [write_null, refuse]
+          description: |
+            What a column of the table that the objects lack does. `write_null`
+            (the default) writes NULL for the rows the load writes; `refuse`
+            refuses the load as a `LOAD_COLUMN_MISMATCH` with violation
+            `missing_column`. A column the objects have but type NULL in every
+            object is one they have
+        scope:
+          type: object
+          required: [column, values]
+          description: |
+            A keyed replace only (`400` on a merge or a keyless load). The
+            replace makes the table equal to the objects only among the rows
+            whose `column` holds one of `values`; every other row is left as it
+            is. The column is a column of the objects and of the table, and a
+            string, an integer type or `DATE`. Each value must cast to the
+            column's type and back to the same text (`'1.5'` is no INTEGER,
+            `'2026-13-01'` is no DATE). A staged row with a NULL or other
+            value in the column, or a staged key already stored with a value
+            outside `values`, refuses the load, so no key is ever stored twice.
+            `rowCount`, `rowsUnchanged` and the delete limit's `rowsBefore` stay
+            whole-table counts; a stored row outside the scope is never
+            deleted or counted in `rowsDeleted`
+          properties:
+            column:
+              type: string
+              pattern: "^[a-z_][a-z0-9_]*$"
+            values:
+              type: array
+              minItems: 1
+              maxItems: 1000
+              items:
+                type: string
+          additionalProperties: false
+        author:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^[^\u0000]*$'
+          description: |
+            Who the load is by: the snapshot's author instead of
+            `publisher-admin`, which `GET /snapshots` lists and a `LoadRead`
+            returns. A text holding Malloy's statement separator is refused,
+            as in `commitMessage`
       additionalProperties: false
 
     LoadNoOp:
@@ -1271,6 +1334,7 @@ components:
           rowsReplaced,
           rowsUnchanged,
           rowsDeleted,
+          rowsStale,
           rowCount,
           cursorMax,
         ]
@@ -1303,6 +1367,16 @@ components:
             Stored rows removed: the rows of keys a replace's objects lack, and
             the copies beyond one of a key that was stored more than once; for a
             keyless replace, the stored rows with no identical object row
+        rowsStale:
+          type: integer
+          format: int64
+          description: |
+            Rows of the objects dropped because the stored row of their key has
+            a strictly greater value of the request's `cursor` (a NULL on either
+            side is never stale). They are dropped before the later of a key's
+            rows is chosen, and a stale row's key is never deleted by a keyed
+            replace. 0 when no `cursor` was given (a load recorded before this
+            field reads 0)
         rowCount:
           type: integer
           format: int64
@@ -1338,6 +1412,16 @@ components:
               type: string
               format: date-time
               description: When that snapshot was taken
+            columnsAdded:
+              type: array
+              items:
+                type: string
+              description: The names of the columns the load added to the table; a load that creates the table, or writes the first rows of an empty table a define made, lists every column it wrote. Absent on a load recorded before this field
+            columnsWidened:
+              type: array
+              items:
+                type: string
+              description: The names of the columns whose type the load widened. Absent on a load recorded before this field
 
     LoadRead:
       description: A load as a read answers it, with who committed its snapshot and the message it carries.
@@ -1348,7 +1432,7 @@ components:
           properties:
             author:
               type: ["string", "null"]
-              description: Who committed the snapshot (`publisher-admin`)
+              description: Who committed the snapshot (the request's `author`, else `publisher-admin`)
             commitMessage:
               type: ["string", "null"]
               description: The message the snapshot carries, the request's `commitMessage` or `load <schema>.<table>`
@@ -1436,7 +1520,7 @@ components:
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
             SCHEMA_IS_DESTINATION, LOAD_BUSY,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
-            LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
+            LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
@@ -1468,8 +1552,10 @@ components:
             `Idempotency-Key` was used for a different request to the table.
             `LOAD_COLUMN_MISMATCH` (422): the objects' columns do not match
             the table's; `detail` is a `ColumnMismatchDetail`.
-            `LOAD_DELETE_LIMIT_EXCEEDED` (422): a replace would delete more rows than
+            `LOAD_DELETE_LIMIT_EXCEEDED` (422): a load would delete more rows than
             `maxDeletedRows`; `detail` is a `DeleteLimitDetail`.
+            `LOAD_REPLACE_LIMIT_EXCEEDED` (422): a merge would rewrite more rows
+            than `maxReplacedRows`; `detail` is a `ReplaceLimitDetail`.
             `LOAD_TOO_LARGE` (422, a table PUT or a load): the write ran out of
             the session's memory or its spill cap (`admin.memoryLimit`, which a
             lower `duckdb.memoryLimit` overrides, and
@@ -1500,6 +1586,7 @@ components:
           oneOf:
             - $ref: "#/components/schemas/ColumnMismatchDetail"
             - $ref: "#/components/schemas/DeleteLimitDetail"
+            - $ref: "#/components/schemas/ReplaceLimitDetail"
             - $ref: "#/components/schemas/ObjectUnreadableDetail"
             - $ref: "#/components/schemas/FilesLostDetail"
 
@@ -1529,6 +1616,10 @@ components:
             - case_collision
             - no_columns
             - not_null
+            - missing_column
+            - scope_column
+            - scope_value
+            - out_of_scope
           description: |
             `null_key`: a `key` column is NULL in a row of the objects, or
             typed NULL in every object.
@@ -1545,6 +1636,15 @@ components:
             `no_columns`: the objects leave no column. `not_null`: a column the
             table holds NOT NULL is missing from the objects (`loadType` is
             null) or has a NULL among the rows the load writes.
+            `missing_column`: the request's `missingColumns` is `refuse` and the
+            objects lack a column of the table (`loadType` is null).
+            `scope_column`: the `scope` column is not a column of the objects
+            and of the table, or is not a string, an integer type or `DATE`.
+            `scope_value`: a scope value does not cast to the column's type and
+            back to the same text (`tableType` is the type it is cast to).
+            `out_of_scope`: a row of the objects holds NULL or a value outside
+            the scope's `values` in the scope column, or a key of the objects is
+            stored with such a value.
 
     DeleteLimitDetail:
       type: object
@@ -1560,6 +1660,20 @@ components:
           format: int64
           description: The table's rows before the load
         maxDeletedRows:
+          type: integer
+          format: int64
+          description: The request's limit
+
+    ReplaceLimitDetail:
+      type: object
+      description: The `detail` of `LOAD_REPLACE_LIMIT_EXCEEDED`
+      required: [wouldReplace, maxReplacedRows]
+      properties:
+        wouldReplace:
+          type: integer
+          format: int64
+          description: The stored rows the merge would rewrite
+        maxReplacedRows:
           type: integer
           format: int64
           description: The request's limit

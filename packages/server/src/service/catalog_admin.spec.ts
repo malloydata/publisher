@@ -521,16 +521,6 @@ describe("a load's request body", () => {
       ["an uppercase key column", { ...valid, key: ["ID"] }, "'key'"],
       ["a key column that is not text", { ...valid, key: [1] }, "'key'"],
       [
-         "a merge with maxDeletedRows",
-         { ...valid, maxDeletedRows: 1 },
-         "only to a replace",
-      ],
-      [
-         "a replace with no maxDeletedRows",
-         { ...valid, mode: "replace" },
-         "A replace needs 'maxDeletedRows'",
-      ],
-      [
          "a negative maxDeletedRows",
          { ...valid, mode: "replace", maxDeletedRows: -1 },
          "non-negative integer",
@@ -544,6 +534,118 @@ describe("a load's request body", () => {
          "a textual maxDeletedRows",
          { ...valid, mode: "replace", maxDeletedRows: "1" },
          "non-negative integer",
+      ],
+      [
+         "a negative maxDeletedRows on a merge",
+         { ...valid, maxDeletedRows: -1 },
+         "non-negative integer",
+      ],
+      [
+         "a maxReplacedRows on a replace",
+         { ...valid, mode: "replace", maxReplacedRows: 0 },
+         "'maxReplacedRows' applies only to a merge",
+      ],
+      [
+         "a negative maxReplacedRows",
+         { ...valid, maxReplacedRows: -1 },
+         "non-negative integer",
+      ],
+      [
+         "a fractional maxReplacedRows",
+         { ...valid, maxReplacedRows: 1.5 },
+         "non-negative integer",
+      ],
+      [
+         "a textual maxReplacedRows",
+         { ...valid, maxReplacedRows: "1" },
+         "non-negative integer",
+      ],
+      [
+         "a missingColumns that is neither write_null nor refuse",
+         { ...valid, missingColumns: "ignore" },
+         "'missingColumns'",
+      ],
+      [
+         "a scope on a merge",
+         { ...valid, scope: { column: "r", values: ["a"] } },
+         "'scope' applies only to a keyed replace",
+      ],
+      [
+         "a scope on a keyless replace",
+         {
+            mode: "replace",
+            objects: ["o"],
+            scope: { column: "r", values: ["a"] },
+         },
+         "'scope' applies only to a keyed replace",
+      ],
+      [
+         "a scope that is not an object",
+         { ...valid, mode: "replace", scope: "r" },
+         "'scope' must be an object",
+      ],
+      [
+         "a scope with an unknown key",
+         {
+            ...valid,
+            mode: "replace",
+            scope: { column: "r", values: ["a"], extra: 1 },
+         },
+         "Unknown key 'scope.extra'",
+      ],
+      [
+         "a scope column that is not a lowercase name",
+         { ...valid, mode: "replace", scope: { column: "R", values: ["a"] } },
+         "'scope.column'",
+      ],
+      [
+         "a scope with no values",
+         { ...valid, mode: "replace", scope: { column: "r", values: [] } },
+         "'scope.values'",
+      ],
+      [
+         "a scope with 1001 values",
+         {
+            ...valid,
+            mode: "replace",
+            scope: {
+               column: "r",
+               values: Array.from({ length: 1001 }, (_, i) => `v${i}`),
+            },
+         },
+         "'scope.values'",
+      ],
+      [
+         "a scope value that is not text",
+         { ...valid, mode: "replace", scope: { column: "r", values: [1] } },
+         "'scope.values'",
+      ],
+      [
+         "a scope value with a NUL",
+         { ...valid, mode: "replace", scope: { column: "r", values: ["a\0"] } },
+         "'scope.values'",
+      ],
+      [
+         "a scope value holding the statement separator",
+         {
+            ...valid,
+            mode: "replace",
+            scope: { column: "r", values: [DUCKDB_STATEMENT_SEPARATOR] },
+         },
+         "'scope.values'",
+      ],
+      ["an empty author", { ...valid, author: "" }, "'author'"],
+      ["an author that is not text", { ...valid, author: 1 }, "'author'"],
+      [
+         "an author of 256 characters",
+         { ...valid, author: "a".repeat(256) },
+         "'author'",
+      ],
+      ["an author with a NUL", { ...valid, author: "a\0b" }, "no NUL"],
+      [
+         "an author holding the statement separator",
+         { ...valid, author: `a ${DUCKDB_STATEMENT_SEPARATOR} b` },
+         "statement separator",
       ],
       ["no objects", { ...valid, objects: undefined }, "at least one object"],
       [
@@ -573,6 +675,39 @@ describe("a load's request body", () => {
          expect(error.message).toContain(message);
       },
    );
+
+   it("takes what the loads patch made optional: a merge's maxDeletedRows, a replace with none, and each new field", async () => {
+      for (const body of [
+         { ...valid, maxDeletedRows: 1 },
+         { ...valid, maxReplacedRows: 0, missingColumns: "refuse" },
+         { ...valid, missingColumns: "write_null", author: "a".repeat(255) },
+         { mode: "replace", key: ["id"], objects: ["o"] },
+         { mode: "replace", objects: ["o"] },
+         {
+            mode: "replace",
+            key: ["id"],
+            objects: ["o"],
+            scope: {
+               column: "region",
+               values: Array.from({ length: 1000 }, (_, i) => `v${i}`),
+            },
+         },
+         {
+            mode: "replace",
+            key: ["id"],
+            objects: ["o"],
+            scope: { column: "region", values: [""] },
+         },
+      ]) {
+         const error = await admin.loadTable("c", "s", "t", body).then(
+            () => undefined,
+            (e) => e,
+         );
+         expect((error as CatalogAdminError).reason).not.toBe(
+            "INVALID_REQUEST",
+         );
+      }
+   });
 
    it("takes a commitMessage of 1024 characters, or none", async () => {
       for (const commitMessage of [
@@ -1102,6 +1237,7 @@ describe("the admin API's documented reasons", () => {
             "LOAD_CONFLICT",
             "LOAD_COLUMN_MISMATCH",
             "LOAD_DELETE_LIMIT_EXCEEDED",
+            "LOAD_REPLACE_LIMIT_EXCEEDED",
             "OBJECT_UNREADABLE",
             "SCHEMA_IS_DESTINATION",
          ]),
@@ -1146,16 +1282,24 @@ describe("the admin API's documented reasons", () => {
       expect(Object.keys(unreadable!.detail!).sort()).toEqual(
          [...schemas.ObjectUnreadableDetail.required].sort(),
       );
-      const limit = read(
+      const table = read(
          resolve(
             SERVER_SRC,
             "service/materialization/run/storage_table_load.ts",
          ),
-      ).match(/"LOAD_DELETE_LIMIT_EXCEEDED",\s*`[^`]*`,\s*\{([^}]*)\}/);
-      expect(limit).not.toBeNull();
-      expect(
-         [...limit![1].matchAll(/^\s*(\w+)/gm)].map((m) => m[1]).sort(),
-      ).toEqual([...schemas.DeleteLimitDetail.required].sort());
+      );
+      for (const [reason, schema] of [
+         ["LOAD_DELETE_LIMIT_EXCEEDED", schemas.DeleteLimitDetail],
+         ["LOAD_REPLACE_LIMIT_EXCEEDED", schemas.ReplaceLimitDetail],
+      ] as const) {
+         const limit = table.match(
+            new RegExp(`"${reason}",\\s*\`[^\`]*\`,\\s*\\{([^}]*)\\}`),
+         );
+         expect(limit).not.toBeNull();
+         expect(
+            [...limit![1].matchAll(/^\s*(\w+)/gm)].map((m) => m[1]).sort(),
+         ).toEqual([...schema.required].sort());
+      }
    });
 
    it("lists every reason the code throws in the spec", () => {
@@ -1903,6 +2047,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       rowsReplaced: 0,
       rowsUnchanged: 0,
       rowsDeleted: 0,
+      rowsStale: 0,
       rowCount: 1,
       cursorMax: null,
    };
@@ -1940,6 +2085,8 @@ describe("a load whose commit or flush outcome is unknown", () => {
       lockLost?: boolean;
       /** The live table was made by a define. */
       defined?: boolean;
+      /** The request body; {@link valid} by default. */
+      body?: Record<string, unknown>;
    }
 
    /** What a load answers, and the order of what it ran, with the lock, the merge and the file checks doubled. */
@@ -2067,7 +2214,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       const info = spyOn(logger, "info").mockImplementation(() => logger);
       try {
          const outcome = await target
-            .loadTable("c", "s", "t", valid, s.key)
+            .loadTable("c", "s", "t", s.body ?? valid, s.key)
             .catch((e) => e);
          return {
             outcome,
@@ -2096,6 +2243,45 @@ describe("a load whose commit or flush outcome is unknown", () => {
       (digestOf ??= (await run({})).record!.requestDigest);
 
    const after = (order: string[]) => order.slice(order.indexOf("merge") + 1);
+
+   it("hashes a request that sends none of the newer fields as an earlier release did, so a retry from before the upgrade still replays", async () => {
+      expect((await run({})).record!.requestDigest).toBe(
+         "d4b46f348f5b560ff6f3ce31d9edafb3277f02e2ba063390a99c6a89d75098ba",
+      );
+      expect(
+         (
+            await run({
+               body: {
+                  mode: "replace",
+                  objects: ["o"],
+                  maxDeletedRows: 0,
+               },
+            })
+         ).record!.requestDigest,
+      ).toBe(
+         "fe9dc95158c9778bdcd33af92c7c0c077ad27599dc51699f6103656f44d26b57",
+      );
+   });
+
+   it("refuses a key's resend that adds a field, and replays one that repeats the body", async () => {
+      const digest = await requestDigest();
+      const added = await run(
+         {
+            key: "k1",
+            earlier: true,
+            body: { ...valid, maxReplacedRows: 0 },
+         },
+         digest,
+      );
+      expect([added.outcome.status, added.outcome.reason]).toEqual([
+         409,
+         "IDEMPOTENCY_KEY_REUSED",
+      ]);
+      expect(added.order).not.toContain("merge");
+      const same = await run({ key: "k1", earlier: true }, digest);
+      expect(same.outcome.load.id).toBe(EARLIER);
+      expect(same.order).not.toContain("merge");
+   });
 
    it("hands the load whether the live table was made by a define", async () => {
       expect((await run({ defined: true })).defined).toBe(true);

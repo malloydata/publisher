@@ -441,16 +441,17 @@ const tableAlreadyExists = (
       `Table '${schema}.${table}' already exists in '${destination}'.`,
    );
 
-/** Sets the message and record of the snapshot the session's transaction commits. */
+/** Sets the author, message and record of the snapshot the session's transaction commits. */
 function setCommitRecord(
    session: DuckDBConnection,
    destinationName: string,
    message: string,
    record: LoadRecord | TableRecord,
+   author: string = LOAD_COMMIT_AUTHOR,
 ): Promise<unknown> {
    return runInternalSQL(
       session,
-      `CALL ${q(destinationName)}.set_commit_message('${LOAD_COMMIT_AUTHOR}', ` +
+      `CALL ${q(destinationName)}.set_commit_message('${escapeSQL(author)}', ` +
          `'${escapeSQL(message)}', extra_info => '${escapeSQL(JSON.stringify(record))}')`,
    );
 }
@@ -492,9 +493,14 @@ export interface LoadResult {
    rowsReplaced: number;
    rowsUnchanged: number;
    rowsDeleted: number;
+   /** Rows dropped because the table's stored row of their key has a greater cursor. */
+   rowsStale: number;
    rowCount: number;
    cursorMax: string | null;
    cursorType?: string;
+   /** Present on a load that wrote: the names of the columns it added (every written column when it created the table) and widened. */
+   columnsAdded?: string[];
+   columnsWidened?: string[];
 }
 
 /** The author a table write's snapshot carries. */
@@ -545,6 +551,7 @@ export interface LoadOutcome {
 type LoadRefusalReason =
    | "LOAD_COLUMN_MISMATCH"
    | "LOAD_DELETE_LIMIT_EXCEEDED"
+   | "LOAD_REPLACE_LIMIT_EXCEEDED"
    | "OBJECT_UNREADABLE";
 
 /** A load or table PUT the request's objects or the table's contract refuse: 422 with `reason`, and `detail` for the caller to act on. */
@@ -587,12 +594,21 @@ interface LoadLayout {
    retyped: Column[];
    /** The non-key columns the objects and the table both have that the table holds NOT NULL, whose staged values are checked. */
    notNull: LoadColumn[];
-   /** `type` is absent for a cursor the objects type NULL on a first load. */
-   cursor?: { name: string; type?: string; maxSql: string };
+   /** `type` is absent for a cursor the objects type NULL on a first load. `comparable`: the objects and the table both have the column, so a staged row can be older than a stored one. */
+   cursor?: {
+      name: string;
+      type?: string;
+      maxSql: string;
+      comparable: boolean;
+   };
+   /** The replace's scope: the column as the table spells it, and the type its values are cast to. */
+   scope?: { name: string; type: string; values: string[] };
 }
 
 const STAGE = quoteIdentifier("__publisher_stage", STORAGE_DIALECT);
 const CHANGES = quoteIdentifier("__publisher_changes", STORAGE_DIALECT);
+/** The keys of the staged rows dropped as stale, which a replace must not delete. */
+const STALE = quoteIdentifier("__publisher_stale", STORAGE_DIALECT);
 /** Reserved for the load's own columns; a column of the objects may not start with it. */
 const HELPER_PREFIX = "__publisher_";
 
@@ -679,10 +695,18 @@ function contractRefusal(
  * plan, and so is a NOT NULL column of the table the objects lack. `table` is
  * null for a table that does not exist yet. `nullTyped` names the columns
  * every object types NULL ({@link sourceColumns}), which are not in `stage`: a
- * key among them is a NULL key, and a cursor among them has no value.
+ * key among them is a NULL key, and a cursor among them has no value. Under
+ * `missingColumns: "refuse"` a table column the objects lack is refused; one
+ * they type NULL they do have. A `scope` column is a string, integer or DATE
+ * column of both sides, like a key.
  */
 export function loadLayout(
-   params: { key: readonly string[]; cursor?: string },
+   params: {
+      key: readonly string[];
+      cursor?: string;
+      missingColumns?: "write_null" | "refuse";
+      scope?: { column: string; values: readonly string[] };
+   },
    stage: readonly Column[],
    table: readonly Column[] | null,
    nullTyped: readonly string[] = [],
@@ -757,6 +781,21 @@ export function loadLayout(
    const keys = keyColumns.map((k) => k.name);
    const keyNames = new Set(keys.map(fold));
    const loaded = columns.filter((c) => !keyNames.has(fold(c.name)));
+   const absent =
+      params.missingColumns === "refuse"
+         ? loaded.find(
+              (c) =>
+                 !c.inStage && !nullTyped.some((n) => fold(n) === fold(c.name)),
+           )
+         : undefined;
+   if (absent) {
+      throw contractRefusal(
+         "missing_column",
+         absent.name,
+         `Column '${absent.name}' is in the table and not in the objects.`,
+         { tableType: absent.type },
+      );
+   }
    const lacking = loaded.find(
       (c) => !c.inStage && tableByName.get(fold(c.name))?.notNull,
    );
@@ -778,7 +817,50 @@ export function loadLayout(
          (c) => c.inStage && tableByName.get(fold(c.name))?.notNull,
       ),
       cursor: cursorLayout(params.cursor, stageByName, tableByName, nullTyped),
+      scope: scopeLayout(
+         params.scope,
+         stageByName,
+         tableByName,
+         table !== null,
+         retyped,
+      ),
    };
+}
+
+/** A scope column is a string, an integer or a DATE: the types a value written as text casts to and back from without loss. */
+const scopeable = (type: string) =>
+   type.toUpperCase() === "VARCHAR" ||
+   type.toUpperCase() === "DATE" ||
+   cursorKind(type) === "integer";
+
+function scopeLayout(
+   scope: { column: string; values: readonly string[] } | undefined,
+   stageByName: Map<string, Column>,
+   tableByName: Map<string, Column>,
+   tableExists: boolean,
+   retyped: Map<string, Column>,
+): LoadLayout["scope"] {
+   if (!scope) return undefined;
+   const s = stageByName.get(fold(scope.column));
+   const t = tableByName.get(fold(scope.column));
+   if (!s || (tableExists && !t)) {
+      throw contractRefusal(
+         "scope_column",
+         scope.column,
+         `Scope column '${scope.column}' is not a column of ${s ? "the table" : "the objects"}.`,
+         { tableType: t?.type, loadType: s?.type },
+      );
+   }
+   const type = retyped.get(fold(scope.column))?.type ?? t?.type ?? s.type;
+   if (!scopeable(type)) {
+      throw contractRefusal(
+         "scope_column",
+         scope.column,
+         `Scope column '${scope.column}' must be a string, integer or DATE column.`,
+         { tableType: t?.type, loadType: s.type },
+      );
+   }
+   return { name: t?.name ?? s.name, type, values: [...scope.values] };
 }
 
 function cursorLayout(
@@ -807,7 +889,12 @@ function cursorLayout(
             { tableType: t.type },
          );
       }
-      return { name: t?.name ?? dropped, type: t?.type, maxSql: "NULL" };
+      return {
+         name: t?.name ?? dropped,
+         type: t?.type,
+         maxSql: "NULL",
+         comparable: false,
+      };
    }
    const kind = cursorKind(s.type);
    if (!kind || (t && !cursorKind(t.type))) {
@@ -818,7 +905,12 @@ function cursorLayout(
          { tableType: t?.type, loadType: s.type },
       );
    }
-   return { name: s.name, type: s.type, maxSql: cursorMaxSql(s.name, kind) };
+   return {
+      name: s.name,
+      type: s.type,
+      maxSql: cursorMaxSql(s.name, kind),
+      comparable: !!t,
+   };
 }
 
 /** One Parquet schema as `parquet_schema` lists it: flattened pre-order, the root first, each element with its child count, logical type and physical type. */
@@ -1133,23 +1225,67 @@ async function createStage(
    };
 }
 
+/** `column IN (…)` over a scope's values, each cast to the scope's type; not true for a NULL column. */
+const inScope = (
+   scope: NonNullable<LoadLayout["scope"]>,
+   column: string,
+): string =>
+   `${column} IN (${scope.values
+      .map((v) => `CAST('${escapeSQL(v)}' AS ${scope.type})`)
+      .join(", ")})`;
+
+/** The join condition of the stage (`__s`) to the table (`__t`) on plain `=` of the keys. */
+const keyJoin = (keys: readonly string[]) =>
+   keys.map((k) => `__s.${q(k)} = __t.${q(k)}`).join(" AND ");
+
+/** Refuses a scope value that does not cast to the scope's type and back to the same text (a fraction into an integer, a month 13 into a DATE). */
+async function assertScopeValues(
+   session: DuckDBConnection,
+   scope: NonNullable<LoadLayout["scope"]>,
+): Promise<void> {
+   const [bad] = rows(
+      await session.runSQL(
+         `SELECT v FROM (VALUES ${scope.values.map((v) => `('${escapeSQL(v)}')`).join(", ")}) AS t(v) ` +
+            `WHERE TRY_CAST(TRY_CAST(v AS ${scope.type}) AS VARCHAR) IS DISTINCT FROM v LIMIT 1`,
+      ),
+   );
+   if (bad) {
+      throw contractRefusal(
+         "scope_value",
+         scope.name,
+         `Scope value '${String(bad.v)}' is not a ${scope.type} value as ${scope.type} writes it.`,
+         { tableType: scope.type },
+      );
+   }
+}
+
 /**
  * The stage's row count and, when it can hold two rows of one key, the later
  * row of each (by object position, then place in the object). Refuses an
- * object whose name is not the URI it was given, a NULL key, and a NULL in a
- * column the table holds NOT NULL (among the rows left). Returns the rows left
- * and the cursor's greatest value over them.
+ * object whose name is not the URI it was given, a NULL key, a staged row
+ * outside the scope (or a staged key already stored outside it, in `stored`,
+ * the table a keyed load plans against, null when there is none), and a NULL
+ * in a column the table holds NOT NULL (among the rows left). A staged row
+ * whose key is stored with a greater cursor is dropped first, and its key is
+ * kept in {@link STALE}. Returns the rows left, the cursor's greatest value over
+ * them, and the rows dropped as stale.
  */
 async function settleStage(
    session: DuckDBConnection,
    layout: LoadLayout,
-): Promise<{ rows: number; cursorMax: string | null }> {
+   stored: string | null,
+): Promise<{ rows: number; cursorMax: string | null; stale: number }> {
    const keys = layout.keys.map(q);
    const required = layout.notNull.map((c) => q(c.name));
+   const { scope, cursor } = layout;
+   if (scope) await assertScopeValues(session, scope);
    const measure = async () => {
       const [r] = rows(
          await session.runSQL(
             "SELECT count(*) AS n, count(*) FILTER (WHERE __publisher_pos IS NULL) AS strays, " +
+               (scope
+                  ? `count(*) FILTER (WHERE NOT coalesce(${inScope(scope, q(scope.name))}, FALSE)) AS out_of_scope, `
+                  : "0 AS out_of_scope, ") +
                (keys.length > 0
                   ? `count(*) FILTER (WHERE ${keys.map((k) => `${k} IS NULL`).join(" OR ")}) AS null_keys, ` +
                     `count(DISTINCT ${keys.length === 1 ? keys[0] : `(${keys.join(", ")})`}) AS distinct_keys, `
@@ -1160,12 +1296,13 @@ async function settleStage(
                         `count(*) FILTER (WHERE ${c} IS NULL) AS nn${i}, `,
                   )
                   .join("") +
-               `${layout.cursor?.maxSql ?? "NULL"} AS cursor_max FROM ${STAGE}`,
+               `${cursor?.maxSql ?? "NULL"} AS cursor_max FROM ${STAGE}`,
          ),
       );
       return {
          rows: Number(r.n),
          strays: Number(r.strays),
+         outOfScope: Number(r.out_of_scope),
          nullKeys: Number(r.null_keys),
          distinctKeys: Number(r.distinct_keys),
          nullRequired: required.map((_, i) => Number(r[`nn${i}`])),
@@ -1185,6 +1322,46 @@ async function settleStage(
          "The objects hold a row with a NULL key.",
       );
    }
+   if (scope) {
+      const outside = (what: string) =>
+         contractRefusal(
+            "out_of_scope",
+            scope.name,
+            `${what} outside the scope's values for '${scope.name}'.`,
+            { tableType: scope.type },
+         );
+      if (stats.outOfScope > 0) {
+         throw outside("The objects hold a row with a NULL or a value");
+      }
+      // Matched against the whole table: a key stored outside the scope must not be written a second time.
+      if (
+         stored !== null &&
+         rows(
+            await session.runSQL(
+               `SELECT 1 FROM ${STAGE} AS __s JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} ` +
+                  `WHERE NOT coalesce(${inScope(scope, `__t.${q(scope.name)}`)}, FALSE) LIMIT 1`,
+            ),
+         ).length > 0
+      ) {
+         throw outside("A key of the objects is stored with a value");
+      }
+   }
+   let stale = 0;
+   if (stored !== null && cursor?.comparable && keys.length > 0) {
+      await session.runSQL(
+         `CREATE TEMP TABLE ${STALE} AS SELECT __s.rowid AS __publisher_rowid, ${keys.map((k) => `__s.${k}`).join(", ")} ` +
+            `FROM ${STAGE} AS __s SEMI JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} AND __t.${q(cursor.name)} > __s.${q(cursor.name)}`,
+      );
+      stale = Number(
+         rows(await session.runSQL(`SELECT count(*) AS n FROM ${STALE}`))[0].n,
+      );
+      if (stale > 0) {
+         await session.runSQL(
+            `DELETE FROM ${STAGE} WHERE rowid IN (SELECT __publisher_rowid FROM ${STALE})`,
+         );
+         stats = await measure();
+      }
+   }
    if (keys.length > 0 && stats.rows !== stats.distinctKeys) {
       await session.runSQL(
          `DELETE FROM ${STAGE} WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER ` +
@@ -1202,7 +1379,7 @@ async function settleStage(
          { tableType: nullIn.type },
       );
    }
-   return { rows: stats.rows, cursorMax: stats.cursorMax };
+   return { rows: stats.rows, cursorMax: stats.cursorMax, stale };
 }
 
 /** The columns a first load creates a table with, and a define: the keys in request order, then the objects' other columns. */
@@ -1246,6 +1423,9 @@ function insertInto(
  * keys are settled in a pass over the keys alone and the columns are compared
  * in `groups`: one inner join each, carrying only the keys and that group's
  * columns, adding the keys it finds changed to `changes` unless already there.
+ *
+ * Under a `scope`, keys still match against the whole table; only a stored key
+ * the stage lacks is deleted, and only its rows inside the scope.
  */
 export function mergeStatements(plan: {
    target: string;
@@ -1254,9 +1434,12 @@ export function mergeStatements(plan: {
    columns: readonly LoadColumn[];
    /** The columns each compare pass reads, together `columns` (see {@link packColumnGroups}); one pass over all of them when omitted. */
    groups?: readonly (readonly LoadColumn[])[];
+   scope?: LoadLayout["scope"];
+   /** A replace keeps the keys of {@link STALE}: the rows of them the stage dropped are not rows it lacks. */
+   protectStale?: boolean;
 }): { changes: string[]; delete: string; insert: string } {
-   const { target, keys } = plan;
-   const on = keys.map((k) => `__s.${q(k)} = __t.${q(k)}`).join(" AND ");
+   const { target, keys, scope } = plan;
+   const on = keyJoin(keys);
    // A replace also sees the stored keys the stage lacks.
    const replace = plan.mode === "replace";
    const key = (k: string) =>
@@ -1264,18 +1447,26 @@ export function mergeStatements(plan: {
    const status = replace
       ? "CASE WHEN count(__s.__publisher_pos) = 0 THEN 'deleted' WHEN count(__t.__publisher_present) = 0 THEN 'new' ELSE 'changed' END"
       : "CASE WHEN count(__t.__publisher_present) = 0 THEN 'new' ELSE 'changed' END";
-   const touched = [
-      replace ? "count(__s.__publisher_pos) = 0" : undefined,
-      "count(__t.__publisher_present) <> 1",
-   ]
-      .filter(Boolean)
-      .join(" OR ");
+   // The stored rows a key's delete or count reaches: all of them, or those in scope.
+   const stored = `count(__t.__publisher_present)${scope ? " FILTER (WHERE __t.__publisher_scoped)" : ""}`;
+   const touched = !replace
+      ? "count(__t.__publisher_present) <> 1"
+      : scope
+        ? `(count(__s.__publisher_pos) = 0 AND ${stored} > 0) OR (count(__s.__publisher_pos) > 0 AND count(__t.__publisher_present) <> 1)`
+        : "count(__s.__publisher_pos) = 0 OR count(__t.__publisher_present) <> 1";
    const keysPass =
       `CREATE TEMP TABLE ${CHANGES} AS SELECT ${keys.map((k) => `${key(k)} AS ${q(k)}`).join(", ")}, ` +
-      `${status} AS __publisher_status, count(__t.__publisher_present) AS __publisher_stored ` +
+      `${status} AS __publisher_status, ${stored} AS __publisher_stored ` +
       `FROM ${STAGE} AS __s ${replace ? "FULL" : "LEFT"} JOIN ` +
-      `(SELECT ${keys.map(q).join(", ")}, TRUE AS __publisher_present FROM ${target}) AS __t ON ${on} ` +
+      `(SELECT ${keys.map(q).join(", ")}, ${scope ? `coalesce(${inScope(scope, q(scope.name))}, FALSE) AS __publisher_scoped, ` : ""}TRUE AS __publisher_present FROM ${target}) AS __t ON ${on} ` +
       `GROUP BY ${keys.map(key).join(", ")} HAVING ${touched}`;
+   const keepStale =
+      replace && plan.protectStale
+         ? [
+              `DELETE FROM ${CHANGES} AS __c WHERE __c.__publisher_status = 'deleted' AND EXISTS (SELECT 1 FROM ${STALE} AS __x WHERE ` +
+                 `${keys.map((k) => `__x.${q(k)} = __c.${q(k)}`).join(" AND ")})`,
+           ]
+         : [];
    // Anti joined to CHANGES so a key several groups change lands once; the keys pass already has every key stored more than once.
    const groupPass = (group: readonly LoadColumn[]) =>
       `INSERT INTO ${CHANGES} SELECT ${keys.map((k) => `__s.${q(k)}`).join(", ")}, 'changed', 1 ` +
@@ -1292,10 +1483,14 @@ export function mergeStatements(plan: {
       .filter((group) => group.length > 0)
       .map(groupPass);
    return {
-      changes: [keysPass, ...passes],
+      changes: [keysPass, ...keepStale, ...passes],
       delete:
          `DELETE FROM ${target} AS __t WHERE EXISTS (SELECT 1 FROM ${CHANGES} AS __s WHERE ` +
-         `__s.__publisher_status <> 'new' AND ${nullSafeKeyMatch(keys.map(q), "__t", "__s")})`,
+         `__s.__publisher_status <> 'new' AND ` +
+         (scope
+            ? `(__s.__publisher_status <> 'deleted' OR ${inScope(scope, `__t.${q(scope.name)}`)}) AND `
+            : "") +
+         `${nullSafeKeyMatch(keys.map(q), "__t", "__s")})`,
       // A SEMI JOIN, not EXISTS: with the status filter inside it DuckDB decorrelates EXISTS into a delim join that holds every column of the stage.
       insert:
          `${insertInto(target, keys, plan.columns)} ` +
@@ -1539,6 +1734,8 @@ async function planKeyedLoad(
          stageRows,
          rowsBefore,
       ),
+      scope: layout.scope,
+      protectStale: layout.cursor?.comparable,
    });
    for (const statement of changes) await session.runSQL(statement);
    const [r] = rows(
@@ -1616,7 +1813,15 @@ interface KeyedLoadParams {
    key: string[];
    objects: string[];
    cursor?: string;
+   /** The most rows the load may delete; absent is 0, for a merge as for a replace. */
    maxDeletedRows?: number;
+   /** The most rows a merge may rewrite; absent is no limit. */
+   maxReplacedRows?: number;
+   missingColumns?: "write_null" | "refuse";
+   /** A keyed replace only. */
+   scope?: { column: string; values: string[] };
+   /** The snapshot's author; {@link LOAD_COMMIT_AUTHOR} when absent. */
+   author?: string;
    /** The load's identity, recorded in the snapshot it commits. */
    record: Pick<LoadRecord, "id" | "table" | "keyDigest" | "requestDigest">;
    /** The live table was made by a define (its creating snapshot says so): while it holds no row, the load takes the objects' own layout, as a first load does. */
@@ -1633,8 +1838,11 @@ interface KeyedLoadParams {
  * nothing to do and writes nothing.
  *
  * - `merge` upserts by `key`; `replace` makes the table equal to the objects,
- *   by `key`, or as a whole table when it has none, and is refused when it
- *   would delete more rows than `maxDeletedRows`.
+ *   by `key` (among the rows in `scope`, when given), or as a whole table when
+ *   it has none. Either mode is refused when it would delete more rows than
+ *   `maxDeletedRows` (0 when absent), and a merge when it would rewrite more
+ *   than `maxReplacedRows`.
+ * - With a `cursor`, a staged row older than its key's stored row is dropped.
  * - The objects are read once into a stage that keeps the latest row of a
  *   key; they are checked against the table's columns (see {@link loadLayout}).
  * - Everything that reads the table (its columns, the plan, the counts, the
@@ -1955,7 +2163,7 @@ async function planAndApply(
       exists ? tableColumns : null,
       stage.nullTyped,
    );
-   const stats = await settleStage(session, layout);
+   const stats = await settleStage(session, layout, exists ? target : null);
    const plan: LoadPlan = !exists
       ? { inserted: stats.rows, replaced: 0, deleted: 0, unchanged: 0 }
       : params.key.length > 0
@@ -1975,10 +2183,7 @@ async function planAndApply(
              stats.rows,
              rowsBefore,
           );
-   if (
-      params.mode === "replace" &&
-      plan.deleted > (params.maxDeletedRows ?? 0)
-   ) {
+   if (plan.deleted > (params.maxDeletedRows ?? 0)) {
       throw new LoadRefusalError(
          "LOAD_DELETE_LIMIT_EXCEEDED",
          `The load would delete ${plan.deleted} of the table's ${rowsBefore} rows, more than maxDeletedRows (${params.maxDeletedRows ?? 0}).`,
@@ -1989,11 +2194,25 @@ async function planAndApply(
          },
       );
    }
+   if (
+      params.maxReplacedRows !== undefined &&
+      plan.replaced > params.maxReplacedRows
+   ) {
+      throw new LoadRefusalError(
+         "LOAD_REPLACE_LIMIT_EXCEEDED",
+         `The load would rewrite ${plan.replaced} rows, more than maxReplacedRows (${params.maxReplacedRows}).`,
+         {
+            wouldReplace: plan.replaced,
+            maxReplacedRows: params.maxReplacedRows,
+         },
+      );
+   }
    const result: LoadResult = {
       rowsInserted: plan.inserted,
       rowsReplaced: plan.replaced,
       rowsUnchanged: plan.unchanged,
       rowsDeleted: plan.deleted,
+      rowsStale: stats.stale,
       rowCount: rowsBefore + plan.inserted - plan.deleted,
       cursorMax: stats.cursorMax,
       ...(layout.cursor?.type ? { cursorType: layout.cursor.type } : {}),
@@ -2006,15 +2225,23 @@ async function planAndApply(
         layout.added.length > 0 ||
         layout.retyped.length > 0;
    if (writes) {
+      // `layout.added` is empty for a table the load creates, which writes every column.
+      const written: LoadResult = {
+         ...result,
+         columnsAdded: (exists ? layout.added : writtenColumns(layout)).map(
+            (c) => c.name,
+         ),
+         columnsWidened: layout.retyped.map((c) => c.name),
+      };
       return {
-         result,
+         result: written,
          committedAfter: await applyLoad(
             session,
             params,
             layout,
             target,
             { exists, replacesDefined: defined, changesRows },
-            result,
+            written,
          ),
       };
    }
@@ -2059,6 +2286,7 @@ async function applyLoad(
            mode: params.mode,
            keys: layout.keys,
            columns: layout.columns,
+           scope: layout.scope,
         })
       : {
            delete: `DELETE FROM ${target}`,
@@ -2114,7 +2342,13 @@ async function applyLoad(
       mode: params.mode,
       result,
    };
-   await setCommitRecord(session, params.destinationName, message, record);
+   await setCommitRecord(
+      session,
+      params.destinationName,
+      message,
+      record,
+      params.author,
+   );
    const [snapshot] = rows(
       await runInternalSQL(
          session,

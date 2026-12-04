@@ -339,12 +339,12 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          );
       });
 
-      it("heals a key stored twice by rewriting it once", async () => {
+      it("heals a key stored twice by rewriting it once, when the load allows the deleted copy", async () => {
          const a = await parquet("SELECT 1 AS id, 'x' AS v");
          await merge("heal", [a]);
          await sql(writer, `INSERT INTO ${CATALOG}.s.heal VALUES (1, 'x')`);
          expect(await rowsOf("heal")).toHaveLength(2);
-         expect(await merge("heal", [a])).toMatchObject({
+         expect(await merge("heal", [a], { maxDeletedRows: 1 })).toMatchObject({
             rowsInserted: 0,
             rowsReplaced: 1,
             rowsUnchanged: 0,
@@ -353,6 +353,28 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             cursorMax: null,
          });
          expect(await rowsOf("heal")).toEqual([{ id: 1, v: "x" }]);
+      });
+
+      it("refuses to heal a key stored twice when the load sends no maxDeletedRows, which is 0, and writes nothing", async () => {
+         const a = await parquet("SELECT 1 AS id, 'x' AS v");
+         await merge("heal_guard", [a]);
+         await sql(
+            writer,
+            `INSERT INTO ${CATALOG}.s.heal_guard VALUES (1, 'x')`,
+         );
+         const before = await snapshotId();
+         const error = await refusal(merge("heal_guard", [a]));
+         expect([error.status, error.reason]).toEqual([
+            422,
+            "LOAD_DELETE_LIMIT_EXCEEDED",
+         ]);
+         expect(error.detail).toEqual({
+            wouldDelete: 1,
+            rowsBefore: 2,
+            maxDeletedRows: 0,
+         });
+         expect(await snapshotId()).toBe(before);
+         expect(await rowsOf("heal_guard")).toHaveLength(2);
       });
 
       it("matches a composite key", async () => {
@@ -582,6 +604,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             rowsReplaced: 0,
             rowsUnchanged: 0,
             rowsDeleted: 0,
+            rowsStale: 0,
+            columnsAdded: ["id", "v"],
+            columnsWidened: [],
             rowCount: 3,
             cursorMax: null,
          });
@@ -597,6 +622,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             rowsReplaced: 0,
             rowsUnchanged: 3,
             rowsDeleted: 0,
+            rowsStale: 0,
             rowCount: 3,
             cursorMax: null,
          });
@@ -648,9 +674,12 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                rowsReplaced: 0,
                rowsUnchanged: 0,
                rowsDeleted: 0,
+               rowsStale: 0,
                rowCount: 3,
                cursorMax: "3",
                cursorType: "BIGINT",
+               columnsAdded: ["id", "v"],
+               columnsWidened: [],
             },
          });
          const unkeyed = await outcome("res_record", [
@@ -1774,6 +1803,696 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(
             (await merge("cur_dedupe", [object], { cursor: "c" })).cursorMax,
          ).toBe("7");
+      });
+   });
+
+   describe("the guards a load can ask for", () => {
+      const heal = async (table: string) => {
+         const a = await parquet("SELECT 1 AS id, 'x' AS v");
+         await merge(table, [a]);
+         await sql(writer, `INSERT INTO ${CATALOG}.s.${table} VALUES (1, 'x')`);
+         return a;
+      };
+
+      it("refuses a merge that would rewrite more rows than maxReplacedRows, with the counts, and writes nothing", async () => {
+         await merge("mrr", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+            ),
+         ]);
+         const edit = await parquet(
+            "SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'v3'), (4, 'new')) t(id, v)",
+         );
+         const before = await snapshotId();
+         const error = await refusal(
+            merge("mrr", [edit], { maxReplacedRows: 1 }),
+         );
+         expect([error.status, error.reason]).toEqual([
+            422,
+            "LOAD_REPLACE_LIMIT_EXCEEDED",
+         ]);
+         expect(error.detail).toEqual({ wouldReplace: 2, maxReplacedRows: 1 });
+         expect(await snapshotId()).toBe(before);
+         expect(
+            await merge("mrr", [edit], { maxReplacedRows: 2 }),
+         ).toMatchObject({ rowsReplaced: 2, rowsInserted: 1 });
+      });
+
+      it("makes a merge append-only at 0, and leaves it unbounded when absent", async () => {
+         await merge("mrr_append", [await parquet("SELECT 1 AS id, 'a' AS v")]);
+         const mixed = await parquet(
+            "SELECT * FROM (VALUES (1, 'edited'), (2, 'new')) t(id, v)",
+         );
+         expect(
+            (
+               await refusal(
+                  merge("mrr_append", [mixed], { maxReplacedRows: 0 }),
+               )
+            ).reason,
+         ).toBe("LOAD_REPLACE_LIMIT_EXCEEDED");
+         const fresh = await parquet("SELECT 2 AS id, 'new' AS v");
+         expect(
+            await merge("mrr_append", [fresh], { maxReplacedRows: 0 }),
+         ).toMatchObject({ rowsInserted: 1, rowsReplaced: 0 });
+         expect(await merge("mrr_append", [mixed])).toMatchObject({
+            rowsReplaced: 1,
+         });
+      });
+
+      it("refuses maxReplacedRows on a replace, which counts an edit as a delete", async () => {
+         await merge("mrr_replace", [
+            await parquet("SELECT 1 AS id, 'a' AS v"),
+         ]);
+         const error = await refusal(
+            load("mrr_replace", {
+               mode: "replace",
+               key: ["id"],
+               maxDeletedRows: 0,
+               maxReplacedRows: 5,
+               objects: [await parquet("SELECT 1 AS id, 'b' AS v")],
+            }),
+         );
+         expect([error.status, error.reason]).toEqual([400, "INVALID_REQUEST"]);
+      });
+
+      it("answers the delete limit before the replace limit when a heal trips both", async () => {
+         const a = await heal("mrr_heal");
+         const both = await refusal(
+            merge("mrr_heal", [a], { maxReplacedRows: 0 }),
+         );
+         expect(both.reason).toBe("LOAD_DELETE_LIMIT_EXCEEDED");
+         const replaceOnly = await refusal(
+            merge("mrr_heal", [a], { maxDeletedRows: 1, maxReplacedRows: 0 }),
+         );
+         expect(replaceOnly.reason).toBe("LOAD_REPLACE_LIMIT_EXCEEDED");
+         expect(replaceOnly.detail).toEqual({
+            wouldReplace: 1,
+            maxReplacedRows: 0,
+         });
+      });
+
+      it("treats a replace that sends no maxDeletedRows as one that may delete nothing", async () => {
+         await merge("rep_zero", [
+            await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 3) t(i)",
+            ),
+         ]);
+         const both = await parquet(
+            "SELECT * FROM (VALUES (1, 'v1'), (2, 'v2')) t(id, v)",
+         );
+         expect(
+            await load("rep_zero", {
+               mode: "replace",
+               key: ["id"],
+               objects: [both],
+            }),
+         ).toMatchObject({ rowsDeleted: 0, rowsUnchanged: 2 });
+         const error = await refusal(
+            load("rep_zero", {
+               mode: "replace",
+               key: ["id"],
+               objects: [await parquet("SELECT 1 AS id, 'v1' AS v")],
+            }),
+         );
+         expect(error.reason).toBe("LOAD_DELETE_LIMIT_EXCEEDED");
+         expect(error.detail).toMatchObject({
+            wouldDelete: 1,
+            maxDeletedRows: 0,
+         });
+      });
+   });
+
+   describe("missingColumns", () => {
+      const seed = async (table: string) =>
+         merge(table, [await parquet("SELECT 1 AS id, 'a' AS v, 10 AS extra")]);
+
+      it("refuses a table column the objects lack under refuse, naming it, and writes NULL by default", async () => {
+         await seed("miss");
+         const partial = await parquet("SELECT 2 AS id, 'b' AS v");
+         const before = await snapshotId();
+         const error = await refusal(
+            merge("miss", [partial], { missingColumns: "refuse" }),
+         );
+         expect([error.status, error.reason, error.detail]).toEqual([
+            422,
+            "LOAD_COLUMN_MISMATCH",
+            {
+               column: "extra",
+               tableType: "INTEGER",
+               loadType: null,
+               violation: "missing_column",
+            },
+         ]);
+         expect(await snapshotId()).toBe(before);
+         for (const extra of [{}, { missingColumns: "write_null" }]) {
+            await sql(writer, `DELETE FROM ${CATALOG}.s.miss WHERE id = 2`);
+            await merge("miss", [partial], extra);
+            expect(await rowsOf("miss", "id::INTEGER AS id, v, extra")).toEqual(
+               [
+                  { id: 1, v: "a", extra: 10 },
+                  { id: 2, v: "b", extra: null },
+               ],
+            );
+         }
+      });
+
+      it("refuses nothing when the objects carry every column, or the table is new", async () => {
+         await seed("miss_ok");
+         const whole = await parquet("SELECT 2 AS id, 'b' AS v, 20 AS extra");
+         expect(
+            await merge("miss_ok", [whole], { missingColumns: "refuse" }),
+         ).toMatchObject({ rowsInserted: 1 });
+         expect(
+            await merge(
+               "miss_new",
+               [await parquet("SELECT 1 AS id, 'b' AS v")],
+               { missingColumns: "refuse" },
+            ),
+         ).toMatchObject({ rowsInserted: 1 });
+      });
+   });
+
+   describe("a replace's scope", () => {
+      const REGION = { column: "region", values: ["a", "b"] };
+      const replaceIn = (
+         table: string,
+         object: string,
+         extra: Record<string, unknown> = {},
+      ) =>
+         load(table, {
+            mode: "replace",
+            key: ["id"],
+            maxDeletedRows: 5,
+            scope: REGION,
+            objects: [object],
+            ...extra,
+         });
+      const regions = (table: string) =>
+         rowsOf(table, "id::INTEGER AS id, region");
+      async function seeded(table: string) {
+         await merge(table, [
+            await parquet(
+               "SELECT * FROM (VALUES (1, 'a'), (2, 'a'), (3, 'b'), (4, 'c'), (5, 'c')) t(id, region)",
+            ),
+         ]);
+      }
+
+      it("deletes only the in-scope keys the objects lack, leaves every other row, and counts the whole table", async () => {
+         await seeded("sc");
+         const object = await parquet(
+            "SELECT * FROM (VALUES (1, 'a'), (3, 'b'), (6, 'a')) t(id, region)",
+         );
+         expect(await replaceIn("sc", object)).toMatchObject({
+            rowsInserted: 1,
+            rowsDeleted: 1,
+            rowsUnchanged: 2,
+            rowCount: 5,
+         });
+         expect(await regions("sc")).toEqual([
+            { id: 1, region: "a" },
+            { id: 3, region: "b" },
+            { id: 4, region: "c" },
+            { id: 5, region: "c" },
+            { id: 6, region: "a" },
+         ]);
+      });
+
+      it("deletes only the in-scope copy of a key the objects lack that is stored twice across the scope", async () => {
+         await seeded("sc_mixed");
+         await sql(writer, `INSERT INTO ${CATALOG}.s.sc_mixed VALUES (4, 'a')`);
+         const object = await parquet(
+            "SELECT * FROM (VALUES (1, 'a'), (2, 'a'), (3, 'b')) t(id, region)",
+         );
+         expect(await replaceIn("sc_mixed", object)).toMatchObject({
+            rowsDeleted: 1,
+            rowCount: 5,
+         });
+         expect(await regions("sc_mixed")).toEqual([
+            { id: 1, region: "a" },
+            { id: 2, region: "a" },
+            { id: 3, region: "b" },
+            { id: 4, region: "c" },
+            { id: 5, region: "c" },
+         ]);
+      });
+
+      it("counts the delete limit against the whole table", async () => {
+         await seeded("sc_limit");
+         const object = await parquet("SELECT 1 AS id, 'a' AS region");
+         const before = await snapshotId();
+         const error = await refusal(
+            replaceIn("sc_limit", object, { maxDeletedRows: 1 }),
+         );
+         expect(error.reason).toBe("LOAD_DELETE_LIMIT_EXCEEDED");
+         expect(error.detail).toEqual({
+            wouldDelete: 2,
+            rowsBefore: 5,
+            maxDeletedRows: 1,
+         });
+         expect(await snapshotId()).toBe(before);
+      });
+
+      it("rewrites an in-scope key's changed row and leaves the stored out-of-scope keys alone", async () => {
+         await seeded("sc_edit");
+         const object = await parquet(
+            "SELECT * FROM (VALUES (1, 'b'), (2, 'a'), (3, 'b')) t(id, region)",
+         );
+         expect(await replaceIn("sc_edit", object)).toMatchObject({
+            rowsReplaced: 1,
+            rowsDeleted: 0,
+            rowCount: 5,
+         });
+         expect(await regions("sc_edit")).toEqual([
+            { id: 1, region: "b" },
+            { id: 2, region: "a" },
+            { id: 3, region: "b" },
+            { id: 4, region: "c" },
+            { id: 5, region: "c" },
+         ]);
+      });
+
+      it("refuses a staged key that is stored outside the scope, so no key is ever stored twice", async () => {
+         await seeded("sc_stored");
+         const object = await parquet("SELECT 4 AS id, 'a' AS region");
+         const before = await snapshotId();
+         const error = await refusal(replaceIn("sc_stored", object));
+         expect([error.status, error.reason, error.detail]).toEqual([
+            422,
+            "LOAD_COLUMN_MISMATCH",
+            expect.objectContaining({
+               column: "region",
+               violation: "out_of_scope",
+            }),
+         ]);
+         expect(await snapshotId()).toBe(before);
+         expect(await regions("sc_stored")).toHaveLength(5);
+      });
+
+      it("refuses a staged row whose scope value is outside the values, or NULL", async () => {
+         await seeded("sc_out");
+         for (const select of [
+            "SELECT 1 AS id, 'c' AS region",
+            "SELECT 1 AS id, NULL::VARCHAR AS region",
+            "SELECT * FROM (VALUES (1, 'a'), (6, 'z')) t(id, region)",
+         ]) {
+            const error = await refusal(
+               replaceIn("sc_out", await parquet(select)),
+            );
+            expect(error.detail).toMatchObject({
+               column: "region",
+               violation: "out_of_scope",
+            });
+         }
+         expect(await regions("sc_out")).toHaveLength(5);
+      });
+
+      it("creates a table from in-scope rows, and refuses an out-of-scope row of a first load", async () => {
+         const good = await parquet(
+            "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, region)",
+         );
+         expect(await replaceIn("sc_new", good)).toMatchObject({
+            rowsInserted: 2,
+            rowCount: 2,
+         });
+         const bad = await parquet("SELECT 1 AS id, 'c' AS region");
+         expect(
+            (await refusal(replaceIn("sc_new_bad", bad))).detail,
+         ).toMatchObject({ violation: "out_of_scope" });
+      });
+
+      it("scopes an integer column and a DATE column, and refuses a value that does not round-trip", async () => {
+         await merge("sc_int", [
+            await parquet(
+               "SELECT * FROM (VALUES (1, 7), (2, 7), (3, 8)) t(id, n)",
+            ),
+         ]);
+         const object = await parquet("SELECT * FROM (VALUES (1, 7)) t(id, n)");
+         const byN = (values: string[]) =>
+            load("sc_int", {
+               mode: "replace",
+               key: ["id"],
+               maxDeletedRows: 5,
+               scope: { column: "n", values },
+               objects: [object],
+            });
+         expect(await byN(["7"])).toMatchObject({
+            rowsDeleted: 1,
+            rowCount: 2,
+         });
+         for (const bad of [
+            "1.5",
+            "007",
+            " 7",
+            "seven",
+            "99999999999999999999",
+         ]) {
+            const error = await refusal(byN([bad]));
+            expect(error.detail).toMatchObject({
+               column: "n",
+               violation: "scope_value",
+            });
+         }
+         await merge("sc_date", [
+            await parquet(
+               "SELECT * FROM (VALUES (1, DATE '2026-01-01'), (2, DATE '2026-01-02')) t(id, d)",
+            ),
+         ]);
+         const day = await parquet("SELECT 1 AS id, DATE '2026-01-01' AS d");
+         const byD = (value: string) =>
+            load("sc_date", {
+               mode: "replace",
+               key: ["id"],
+               maxDeletedRows: 5,
+               scope: { column: "d", values: [value] },
+               objects: [day],
+            });
+         expect((await refusal(byD("2026-13-01"))).detail).toMatchObject({
+            violation: "scope_value",
+         });
+         expect(await byD("2026-01-01")).toMatchObject({
+            rowsDeleted: 0,
+            rowCount: 2,
+         });
+      });
+
+      it("refuses a scope column that is missing, or a FLOAT or BOOLEAN one", async () => {
+         const select =
+            "SELECT 1 AS id, 1.5::DOUBLE AS f, true AS b, 'a' AS region";
+         await merge("sc_col", [await parquet(select)]);
+         const object = await parquet(select);
+         for (const column of ["nope", "f", "b"]) {
+            const error = await refusal(
+               load("sc_col", {
+                  mode: "replace",
+                  key: ["id"],
+                  maxDeletedRows: 5,
+                  scope: { column, values: ["1"] },
+                  objects: [object],
+               }),
+            );
+            expect([error.status, error.detail]).toEqual([
+               422,
+               expect.objectContaining({ column, violation: "scope_column" }),
+            ]);
+         }
+      });
+
+      it("is refused on a merge, a keyless replace, and with 1001 values", async () => {
+         const object = await parquet("SELECT 1 AS id, 'a' AS region");
+         for (const body of [
+            { mode: "merge", key: ["id"], scope: REGION },
+            { mode: "replace", maxDeletedRows: 5, scope: REGION },
+            {
+               mode: "replace",
+               key: ["id"],
+               scope: {
+                  column: "region",
+                  values: Array.from({ length: 1001 }, (_, i) => `v${i}`),
+               },
+            },
+         ]) {
+            const error = await refusal(
+               load("sc_bad", { ...body, objects: [object] }),
+            );
+            expect([error.status, error.reason]).toEqual([
+               400,
+               "INVALID_REQUEST",
+            ]);
+         }
+      });
+   });
+
+   describe("cursor enforcement", () => {
+      const seeded = async (table: string, rows: string) =>
+         merge(
+            table,
+            [await parquet(`SELECT * FROM (VALUES ${rows}) t(id, c)`)],
+            { cursor: "c" },
+         );
+      const cursorRows = (table: string) =>
+         rowsOf(table, "id::INTEGER AS id, c::INTEGER AS c");
+
+      it("drops a stale row before choosing the later of a key's rows, so an older later file never hides a newer earlier one", async () => {
+         await seeded("cur_dedupe2", "(1, 4)");
+         const first = await parquet("SELECT 1 AS id, 5 AS c");
+         const later = await parquet("SELECT 1 AS id, 3 AS c");
+         expect(
+            await merge("cur_dedupe2", [first, later], { cursor: "c" }),
+         ).toMatchObject({
+            rowsReplaced: 1,
+            rowsStale: 1,
+            cursorMax: "5",
+         });
+         expect(await cursorRows("cur_dedupe2")).toEqual([{ id: 1, c: 5 }]);
+      });
+
+      it("never calls a NULL cursor stale, on either side", async () => {
+         await seeded("cur_null", "(1, 4), (2, NULL)");
+         const object = await parquet(
+            "SELECT * FROM (VALUES (1, NULL::INTEGER), (2, 1)) t(id, c)",
+         );
+         expect(
+            await merge("cur_null", [object], { cursor: "c" }),
+         ).toMatchObject({ rowsReplaced: 2, rowsStale: 0 });
+         expect(await cursorRows("cur_null")).toEqual([
+            { id: 1, c: null },
+            { id: 2, c: 1 },
+         ]);
+      });
+
+      it("keeps a row whose cursor equals the stored one's, which is not older", async () => {
+         await seeded("cur_equal", "(1, 4)");
+         const object = await parquet("SELECT 1 AS id, 4 AS c, 'x' AS w");
+         expect(
+            await merge("cur_equal", [object], { cursor: "c" }),
+         ).toMatchObject({ rowsReplaced: 1, rowsStale: 0, cursorMax: "4" });
+      });
+
+      it("answers a load whose every row is stale as one that changed nothing, with rowsStale and no cursor", async () => {
+         await seeded("cur_all", "(1, 9)");
+         const before = await snapshotId();
+         const answer = await admin.loadTable(CATALOG, "s", "cur_all", {
+            mode: "merge",
+            key: ["id"],
+            objects: [await parquet("SELECT 1 AS id, 3 AS c")],
+            cursor: "c",
+         });
+         expect(answer.created).toBe(false);
+         expect(answer.load).toMatchObject({
+            rowsInserted: 0,
+            rowsReplaced: 0,
+            rowsStale: 1,
+            rowsUnchanged: 0,
+            cursorMax: null,
+            rowCount: 1,
+         });
+         expect(await snapshotId()).toBe(before);
+         expect(await cursorRows("cur_all")).toEqual([{ id: 1, c: 9 }]);
+      });
+
+      it("reports cursorMax over the rows kept, not the stale ones", async () => {
+         await seeded("cur_max", "(1, 9)");
+         const object = await parquet(
+            "SELECT * FROM (VALUES (1, 3), (2, 7)) t(id, c)",
+         );
+         expect(
+            await merge("cur_max", [object], { cursor: "c" }),
+         ).toMatchObject({ rowsInserted: 1, rowsStale: 1, cursorMax: "7" });
+      });
+
+      it("counts no stale row without a cursor, and reports 0", async () => {
+         await seeded("cur_none", "(1, 9)");
+         expect(
+            await merge("cur_none", [await parquet("SELECT 1 AS id, 3 AS c")]),
+         ).toMatchObject({ rowsReplaced: 1, rowsStale: 0 });
+         expect(await cursorRows("cur_none")).toEqual([{ id: 1, c: 3 }]);
+      });
+
+      it("never deletes a stale row's key in a keyed replace", async () => {
+         await seeded("cur_replace", "(1, 9), (2, 1)");
+         expect(
+            await load("cur_replace", {
+               mode: "replace",
+               key: ["id"],
+               maxDeletedRows: 1,
+               cursor: "c",
+               objects: [await parquet("SELECT 1 AS id, 3 AS c")],
+            }),
+         ).toMatchObject({ rowsStale: 1, rowsDeleted: 1, rowCount: 1 });
+         expect(await cursorRows("cur_replace")).toEqual([{ id: 1, c: 9 }]);
+      });
+
+      it("records rowsStale, so a read and a replay answer it", async () => {
+         await seeded("cur_read", "(1, 9)");
+         const body = {
+            mode: "merge",
+            key: ["id"],
+            cursor: "c",
+            objects: [
+               await parquet("SELECT * FROM (VALUES (1, 3), (2, 7)) t(id, c)"),
+            ],
+         };
+         const first = await admin.loadTable(
+            CATALOG,
+            "s",
+            "cur_read",
+            body,
+            "k",
+         );
+         const read = await admin.getLoad(
+            CATALOG,
+            "s",
+            "cur_read",
+            (first.load as { id: string }).id,
+         );
+         expect(read.rowsStale).toBe(1);
+         const replay = await admin.loadTable(
+            CATALOG,
+            "s",
+            "cur_read",
+            body,
+            "k",
+         );
+         expect(replay.load).toEqual(first.load);
+      });
+   });
+
+   describe("the columns a load reports", () => {
+      const define = (table: string, objects: string[]) =>
+         admin.putTable(
+            CATALOG,
+            "s",
+            table,
+            { columnsFrom: { objects, key: ["id"] } },
+            true,
+         );
+      const loadOf = async (
+         table: string,
+         object: string,
+      ): Promise<Record<string, unknown>> =>
+         (
+            await admin.loadTable(CATALOG, "s", table, {
+               mode: "merge",
+               key: ["id"],
+               objects: [object],
+            })
+         ).load as unknown as Record<string, unknown>;
+
+      it("lists every written column on a create, keys first, and none widened", async () => {
+         const created = await loadOf(
+            "cols_new",
+            await parquet("SELECT 'a' AS v, 1 AS id, 2.5::DOUBLE AS w"),
+         );
+         expect(created.columnsAdded).toEqual(["id", "v", "w"]);
+         expect(created.columnsWidened).toEqual([]);
+      });
+
+      it("lists the names a load added and widened, empty when nothing changed, and returns them on a read", async () => {
+         await loadOf(
+            "cols_chg",
+            await parquet("SELECT 1 AS id, 'a' AS v, 3::INTEGER AS n"),
+         );
+         const changed = await loadOf(
+            "cols_chg",
+            await parquet(
+               "SELECT 2 AS id, 'b' AS v, 4::BIGINT AS n, 1 AS extra",
+            ),
+         );
+         expect(changed).toMatchObject({
+            columnsAdded: ["extra"],
+            columnsWidened: ["n"],
+         });
+         const plain = await loadOf(
+            "cols_chg",
+            await parquet(
+               "SELECT 3 AS id, 'c' AS v, 5::BIGINT AS n, 2 AS extra",
+            ),
+         );
+         expect(plain).toMatchObject({ columnsAdded: [], columnsWidened: [] });
+         const read = await admin.getLoad(
+            CATALOG,
+            "s",
+            "cols_chg",
+            changed.id as string,
+         );
+         expect(read).toMatchObject({
+            columnsAdded: ["extra"],
+            columnsWidened: ["n"],
+         });
+      });
+
+      it("lists every written column on a first load into a defined table, and none on a no-op", async () => {
+         const object = await parquet("SELECT 1 AS id, 'a' AS v");
+         await define("cols_def", [object]);
+         expect(await loadOf("cols_def", object)).toMatchObject({
+            columnsAdded: ["id", "v"],
+            columnsWidened: [],
+         });
+         const noop = await admin.loadTable(CATALOG, "s", "cols_def", {
+            mode: "merge",
+            key: ["id"],
+            objects: [object],
+         });
+         expect(noop.created).toBe(false);
+         expect(noop.load).not.toHaveProperty("columnsAdded");
+      });
+   });
+
+   describe("author", () => {
+      const newest = async () => (await admin.listSnapshots(CATALOG, 1))[0];
+
+      it("becomes the snapshot's author, and the load's, in place of publisher-admin", async () => {
+         const object = await parquet("SELECT 1 AS id, 'a' AS v");
+         const { load: made } = await admin.loadTable(CATALOG, "s", "auth", {
+            mode: "merge",
+            key: ["id"],
+            objects: [object],
+            author: "o'brien <ob@example.com>",
+         });
+         expect(await newest()).toMatchObject({
+            author: "o'brien <ob@example.com>",
+         });
+         const read = await admin.getLoad(
+            CATALOG,
+            "s",
+            "auth",
+            (made as { id: string }).id,
+         );
+         expect(read.author).toBe("o'brien <ob@example.com>");
+         const [listed] = (await admin.listLoads(CATALOG, "s", "auth", 1))
+            .items;
+         expect(listed.author).toBe("o'brien <ob@example.com>");
+      });
+
+      it("keeps publisher-admin when the request names none", async () => {
+         await merge("auth_none", [await parquet("SELECT 1 AS id, 'a' AS v")]);
+         expect(await newest()).toMatchObject({ author: "publisher-admin" });
+      });
+
+      it("is found by an Idempotency-Key replay, which writes nothing", async () => {
+         const body = {
+            mode: "merge",
+            key: ["id"],
+            objects: [await parquet("SELECT 1 AS id, 'a' AS v")],
+            author: "alice",
+         };
+         const first = await admin.loadTable(
+            CATALOG,
+            "s",
+            "auth_key",
+            body,
+            "k",
+         );
+         const before = await snapshotId();
+         const replay = await admin.loadTable(
+            CATALOG,
+            "s",
+            "auth_key",
+            body,
+            "k",
+         );
+         expect(replay.load).toEqual(first.load);
+         expect(await snapshotId()).toBe(before);
       });
    });
 
@@ -3302,7 +4021,12 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(
                await direct(
                   table,
-                  { mode: "merge", key: ["id"], objects: [object] },
+                  {
+                     mode: "merge",
+                     key: ["id"],
+                     maxDeletedRows: 1,
+                     objects: [object],
+                  },
                   budget,
                ),
             ).toMatchObject({

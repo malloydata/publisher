@@ -194,6 +194,7 @@ describe("the admin listener", () => {
          rowsReplaced: 0,
          rowsUnchanged: 0,
          rowsDeleted: 0,
+         rowsStale: 0,
          rowCount: 1,
          cursorMax: null,
       };
