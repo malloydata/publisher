@@ -1894,6 +1894,27 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
         st.save()
         return rc or 1
     if role == "confirm":
+        stored, told = storage_answered(run)
+        if told and not stored:
+            # The replay ran on the live tables only, so it measured the model
+            # as it was: its answers and times say nothing about the candidate.
+            try:
+                ext = json.loads((run / "summary.json").read_text()).get("as_of_extended") or []
+            except (OSError, ValueError):
+                ext = []
+            print(f"# candidate {cid} is undecided: none of its tables answered a query in its confirm "
+                  f"replay {label}, so it measured the model as it was, not the candidate. Likely causes: "
+                  f"the build is not READY yet; --as-of extended a query's source, which no stored table "
+                  f"can answer (summary.json as_of_extended" + (f" ({', '.join(ext[:8])})" if ext else "")
+                  + f"); or the router refused the tables (each row's path in results.jsonl says why). "
+                  f"Fix the cause and run R measure --confirm {cid} again.", file=sys.stderr)
+            st.save()
+            return rc or 1
+        if not told:
+            print(f"# could not tell whether any of its tables answered a query in confirm replay {label}: "
+                  f"the host reported neither servedFrom nor a path for any query. The verdict below rests "
+                  f"on the answers alone; check the host's own query log before trusting the times.",
+                  file=sys.stderr)
         # Same answers is a hard rule: a confirm replay that changed any
         # query's rows, or broke one, refuses the candidate however fast it
         # is. Rows that differ only because the source's data moved since
@@ -1930,6 +1951,29 @@ def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
         elif not any(w.startswith(f + "=") for f in flags):
             out.append(w)
     return out
+
+
+def storage_answered(run: pathlib.Path) -> tuple[int, bool]:
+    """How many queries of a replay a stored table answered, and whether the
+    host said what answered any of them. A row says so in `served_from`
+    (servedFrom: "storage") or in `served_by` (the path report's kind); a
+    host that reports neither leaves both empty."""
+    stored, told = 0, False
+    try:
+        lines = (run / "results.jsonl").read_text().splitlines()
+    except OSError:
+        return 0, False
+    for line in lines:
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if r.get("error"):
+            continue
+        kind = (r.get("served_by") or {}).get("kind")
+        froms = [f for f in r.get("served_from") or [] if f not in (None, "none")]
+        told = told or kind is not None or bool(froms)
+        stored += bool(kind not in (None, "live") or "storage" in froms)
+    return stored, told
 
 
 def side_by_side_baseline(a, st: State, label: str, workload: pathlib.Path, extra: list[str]) -> str | None:

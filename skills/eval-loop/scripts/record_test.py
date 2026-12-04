@@ -1411,7 +1411,7 @@ class LatencyTest(Base):
         pkgs = {r["run_id"]: r["package"] for r in self.rows("opt_measurement__")}
         self.assertEqual((pkgs[last(base, "--label")[0]], pkgs[last(conf, "--label")[0]]), (TARGET, test_pkg))
 
-    def confirm(self, compare, status="complete"):
+    def confirm(self, compare, status="complete", served=None, summary=None):
         """A candidate published, then its confirm replay, whose comparison
         with the baseline is `compare`. Returns the candidate's events."""
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
@@ -1429,7 +1429,14 @@ class LatencyTest(Base):
             got = self.fake(words, *args, **kw)
             if words[:2] == ["EVAL", "query-replay"]:
                 d = self.fake.work / "runs" / words[words.index("--label") + 1]
-                (d / "summary.json").write_text(json.dumps({"compare": compare}))
+                (d / "summary.json").write_text(json.dumps({"compare": compare, **(summary or {})}))
+                if served is not None:
+                    # What answered each query: `served` maps a qid to a path report's kind.
+                    rows = [json.loads(l) for l in (d / "results.jsonl").read_text().splitlines()]
+                    (d / "results.jsonl").write_text("".join(json.dumps(
+                        {**r, "served_by": {"kind": served.get(r["qid"], "live")},
+                         "served_from": ["storage" if served.get(r["qid"]) else "none"]}) + "\n"
+                        for r in rows))
                 if status != "complete":
                     meta = json.loads((d / "run.json").read_text())
                     (d / "run.json").write_text(json.dumps({**meta, "status": status}))
@@ -1448,6 +1455,25 @@ class LatencyTest(Base):
                           status="aborted")
         self.assertNotIn("answers_changed", ev)
         self.assertNotIn("confirmed", ev)
+
+    def test_a_confirm_replay_no_table_answered_leaves_it_undecided(self):
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        ev = self.confirm(ok, served={}, summary={"as_of_extended": ["w0", "w1"]})
+        self.assertNotIn("confirmed", ev)
+        self.assertNotIn("answers_changed", ev)
+        self.assertIn("undecided: none of its tables answered a query in its confirm replay", self.err)
+        self.assertIn("as_of_extended (w0, w1)", self.err)
+        self.assertIn("run R measure --confirm", self.err)
+
+    def test_a_confirm_replay_a_table_answered_is_confirmed(self):
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        self.assertIn("confirmed", self.confirm(ok, served={"w0": "materialized"}))
+        self.assertNotIn("undecided", self.err)
+
+    def test_a_host_that_does_not_say_what_answered_is_confirmed_with_a_warning(self):
+        ok = {"blocked": False, "rows_changed": [], "broke": [], "data_moved": []}
+        self.assertIn("confirmed", self.confirm(ok))
+        self.assertIn("could not tell whether any of its tables answered", self.err)
 
     def test_rows_that_differ_because_the_data_moved_do_not_refuse_it(self):
         ev = self.confirm({"blocked": False, "rows_changed": [], "broke": [], "data_moved": ["w1"]})
