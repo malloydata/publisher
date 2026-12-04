@@ -2371,6 +2371,34 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("a cross-connection join over two extracts", () => {
+      const d = flat(docs);
+      const section = docs.slice(
+         docs.indexOf("### Joining extracts from two connections"),
+         docs.indexOf("## Readers are bound at load"),
+      );
+      for (const line of [
+         "query: orders_x is pg.table('public.orders') -> {",
+         "query: accounts_x is sf.table('CRM.PUBLIC.ACCOUNTS') -> {",
+         '#(column) compare="exact"',
+         "source: accounts is accounts_x extend { primary_key: account_id }",
+         "source: orders is orders_x extend {",
+         "join_one: accounts with account_id",
+      ]) {
+         expect(section).toContain(line);
+      }
+      expect(section.split('into="credible.').length - 1).toBe(2);
+      for (const phrase of [
+         "This compiles because both targets re-root onto one connection, `credible`",
+         "is refused by Malloy's cross-connection rule.",
+         "If either copy is missing or expired, the query answers 409 for the whole query, never half-live: neither side falls back to its origin.",
+         "Each extract builds on its own schedule, so the two sides can come from different moments, and nothing pins them to one point in time.",
+         "Text join keys compare exactly in the copy",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),

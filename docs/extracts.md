@@ -44,6 +44,37 @@ The copy can also be read by its table name, `<connection>.table('<name>')`
 the rules below, but it is not the primary model: nothing checks the string against a declared
 `into=`, so a typo is not reported as one.
 
+### Joining extracts from two connections
+
+```malloy
+#(extract) into="credible.orders" freshness.max="1d"
+query: orders_x is pg.table('public.orders') -> {
+  select: id, account_id, amount
+}
+
+#(extract) into="credible.accounts" freshness.max="1d"
+query: accounts_x is sf.table('CRM.PUBLIC.ACCOUNTS') -> {
+  select: account_id
+  #(column) compare="exact"
+  select: name
+}
+
+source: accounts is accounts_x extend { primary_key: account_id }
+
+source: orders is orders_x extend {
+  join_one: accounts with account_id
+  measure: revenue is amount.sum()
+}
+```
+
+This compiles because both targets re-root onto one connection, `credible`: each reader reads its
+copy there. The same join written against the live origins, a Postgres source joined to a
+Snowflake one, is refused by Malloy's cross-connection rule. If either copy is missing or expired,
+the query answers 409 for the whole query, never half-live: neither side falls back to its origin.
+Each extract builds on its own schedule, so the two sides can come from different moments, and
+nothing pins them to one point in time. Text join keys compare exactly in the copy, whatever
+their origin's collation.
+
 ## Readers are bound at load
 
 `credible.table('orders')` in a package that declares the extract compiles to that package's own
