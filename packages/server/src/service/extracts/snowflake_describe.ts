@@ -36,8 +36,8 @@
  * `timestamptz` either way), the offset not kept (design §7). Each is held
  * to the microsecond at any declared precision: a value with a digit past
  * the microsecond fails the build (`extract-precision-lost`, a build
- * failure, never a load finding) rather than being stored rounded
- * (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`, `MAP`,
+ * failure, never a load finding) rather than being stored rounded.
+ * `VARIANT`, `OBJECT`, `ARRAY`, `MAP`,
  * `GEOGRAPHY`, `GEOMETRY`, `BINARY`, `TIME`, `DECFLOAT` and `VECTOR` are
  * refused, each with the cast that maps it where one is known.
  *
@@ -410,8 +410,7 @@ export function snowflakeOriginType(
       // Snowflake declares nanoseconds by default (`TIMESTAMP_NTZ(9)`, and
       // every `::TIMESTAMP_NTZ` Malloy writes), where DuckDB holds
       // microseconds. The type maps; a value with a digit past the
-      // microsecond fails the build instead of being stored rounded
-      // (snowflake_extract_read.ts, `subMicrosecondFindings`).
+      // microsecond fails the build instead of being stored rounded.
       const precision = t.args[0] === undefined ? 9 : Number(t.args[0]);
       if (Number.isInteger(precision) && precision >= 0 && precision <= 9) {
          return { kind: "scalar", origin, duckdb: ts };

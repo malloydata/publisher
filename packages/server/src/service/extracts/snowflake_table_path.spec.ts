@@ -3,7 +3,6 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   qualifiedSnowflakeTablePath,
    snowflakeNameParts,
    snowflakeSettingName,
    snowflakeTablePath,
@@ -54,43 +53,5 @@ describe("snowflakeSettingName", () => {
       expect(snowflakeSettingName('"raw:my-db"')).toBe("raw:my-db");
       expect(snowflakeSettingName("")).toBeUndefined();
       expect(snowflakeSettingName(null)).toBeUndefined();
-   });
-});
-
-describe("qualifiedSnowflakeTablePath (the rewrite's fill, design §7)", () => {
-   const conn = { database: "analytics", schema: '"Sales"' };
-
-   it("fills a missing database and schema from the connection, never replacing a named one", () => {
-      expect(qualifiedSnowflakeTablePath("orders", conn)).toEqual({
-         path: 'ANALYTICS."Sales".ORDERS',
-      });
-      expect(qualifiedSnowflakeTablePath("raw.orders", conn)).toEqual({
-         path: "ANALYTICS.RAW.ORDERS",
-      });
-      expect(qualifiedSnowflakeTablePath('db."x.y".orders', conn)).toEqual({
-         path: 'DB."x.y".ORDERS',
-      });
-   });
-
-   it("says which part the connection cannot fill", () => {
-      expect(qualifiedSnowflakeTablePath("orders", {})).toEqual({
-         missing: ["database", "schema"],
-      });
-      expect(
-         qualifiedSnowflakeTablePath("orders", { database: "analytics" }),
-      ).toEqual({ missing: ["schema"] });
-      expect(qualifiedSnowflakeTablePath("raw.orders", {})).toEqual({
-         missing: ["database"],
-      });
-      // A setting that is not one identifier fills nothing.
-      expect(
-         qualifiedSnowflakeTablePath("orders", {
-            database: "my-db",
-            schema: "PUBLIC",
-         }),
-      ).toEqual({ missing: ["database"] });
-      expect(qualifiedSnowflakeTablePath("a..b", conn)).toEqual({
-         invalid: true,
-      });
    });
 });

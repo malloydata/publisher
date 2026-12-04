@@ -12,13 +12,6 @@
  * its dots alone: `"my.db".public.orders` names three parts, not four.
  * The grammar is the connector's own (`@malloydata/db-snowflake`,
  * `parseSnowflakeTableName`, which it does not export).
- *
- * An extract names each table in full (`extract-table-unqualified`): a
- * missing database or schema resolves through the session, which the
- * extract's name does not cover. {@link qualifiedSnowflakeTablePath} fills
- * the missing parts from the connection's own database and schema, for a
- * rewritten `storage=` declaration (design §7), which infers what a
- * hand-written extract must declare.
  */
 
 /** One part of a Snowflake name. */
@@ -100,48 +93,4 @@ export function snowflakeSettingName(
    return parts && parts.length === 1
       ? parts[0].literal
       : { raw: value.trim() };
-}
-
-/**
- * A connection setting as SQL that names it, or undefined when it is unset
- * or not one identifier: a part the rewrite cannot fill.
- */
-function settingSql(value: string | null | undefined): string | undefined {
-   const name = snowflakeSettingName(value);
-   return typeof name === "string" ? nameSql(name) : undefined;
-}
-
-/** A catalog name as SQL: bare when it reads back as itself, quoted otherwise. */
-function nameSql(literal: string): string {
-   return /^[A-Z_][A-Z0-9_$]*$/.test(literal)
-      ? literal
-      : `"${literal.replace(/"/g, '""')}"`;
-}
-
-/**
- * `path` named in full, `database.schema.table`, its missing parts taken
- * from the connection's `database` and `schema`; or which of those the
- * connection does not set as one identifier; or `invalid` when `path` is not a table name.
- * A part the path names is never replaced.
- */
-export function qualifiedSnowflakeTablePath(
-   path: string,
-   connection: {
-      readonly database?: string | null;
-      readonly schema?: string | null;
-   },
-):
-   | { readonly path: string }
-   | { readonly missing: readonly ("database" | "schema")[] }
-   | { readonly invalid: true } {
-   const named = snowflakeTablePath(path);
-   if (!named) return { invalid: true };
-   const database = named.database?.sql ?? settingSql(connection.database);
-   const schema = named.schema?.sql ?? settingSql(connection.schema);
-   const missing = [
-      ...(database === undefined ? (["database"] as const) : []),
-      ...(schema === undefined ? (["schema"] as const) : []),
-   ];
-   if (missing.length > 0) return { missing };
-   return { path: `${database}.${schema}.${named.table.sql}` };
 }
