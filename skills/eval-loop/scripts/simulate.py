@@ -322,6 +322,34 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
 
 
 SOURCE_DEF = re.compile(r"\bsource:\s*(\w+)\s+is\s+(\w+)?")
+TAGGED_SOURCE = re.compile(r"((?:^[ \t]*#[^\n]*\n)+)[ \t]*source:\s*(\w+)\s+is\b", re.M)
+ROLLUP_TAG = re.compile(r"#\(rollup\)[^\n]*?grain\s*=\s*\[([^\]]*)\]")
+
+
+def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
+    """The tables the model already declares, read from its tags:
+    `materialized` (source -> its `storage=` destination, or "" for the
+    source's own warehouse) for `#(materialize)` and `#@ persist`, and
+    `rollups`, each (source, sorted grain) of a `#(rollup)`. Locally nothing
+    is built, so a replay never shows these served; they are not proposed
+    again, and their effect is measured only on a host."""
+    out: dict[str, Any] = {"materialized": {}, "rollups": []}
+    if not repo or not repo.is_dir():
+        return out
+    for f in config.malloy_files(repo):
+        text = re.sub(r"//[^\n]*", "", f.read_text())
+        for m in TAGGED_SOURCE.finditer(text):
+            tags = m.group(1)
+            if re.search(r"#\(materialize\b|#@\s*persist\b", tags):
+                st = re.search(r"""storage\s*=\s*["']?([\w.-]+)""", tags)
+                out["materialized"][m.group(2)] = st.group(1) if st else ""
+        sources = [(m.start(), m.group(1)) for m in SOURCE_DEF.finditer(text)]
+        for m in ROLLUP_TAG.finditer(text):
+            src = next((n for at, n in reversed(sources) if at < m.start()), None)
+            grain = sorted(g.strip().strip("'\"") for g in m.group(1).split(",") if g.strip())
+            if src and (src, tuple(grain)) not in out["rollups"]:
+                out["rollups"].append((src, tuple(grain)))
+    return out
 JOIN_DEF = re.compile(r"\bjoin_(?:one|many|cross):\s*(?:\w+\s+is\s+)?(\w+)")
 
 
@@ -493,9 +521,10 @@ def proposed_tables(rows: list[dict[str, Any]],
         union = sorted(set().union(*map(set, grains)))
         if len(union) <= MAX_GRAIN:
             grains.append(union)
+        declared = (obj or {}).get("declared") or {}
         for g in grains:
             key = (src, tuple(g))
-            if key in seen:
+            if key in seen or key in {(s_, tuple(g_)) for s_, g_ in declared.get("rollups") or []}:
                 continue
             seen.add(key)
             measures = sorted({m for r in rs if dims(r["shape"]) | set(r.get("needs_grain") or []) <= set(g)
@@ -508,9 +537,12 @@ def proposed_tables(rows: list[dict[str, Any]],
         # A stored copy answers any query on its source, distinct counts
         # included. Its read time is not forecast before it is measured
         # (costmodel.read_forecast), so it wins only on a measured replay.
-        out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
-                    "grain": [], "measures": [], "tier": "estimate"})
-    for src in sorted({s for r in live for s in joined_sources(r, obj or {})} - set(by_source)):
+        if src not in (declared.get("materialized") or {}):
+            out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
+                        "grain": [], "measures": [], "tier": "estimate"})
+    declared = (obj or {}).get("declared") or {}
+    for src in sorted({s for r in live for s in joined_sources(r, obj or {})} - set(by_source)
+                      - set(declared.get("materialized") or {})):
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
     return out
@@ -1530,6 +1562,13 @@ def report(sim: dict[str, Any]) -> str:
     if base and base.get("cost_method"):
         lines.append(f"cost: {base['cost_method']}; today ${base['usd_per_day']:.4g} a day"
                      if base["usd_per_day"] is not None else f"cost: {base['cost_method']}")
+    dec = sim.get("declared") or {}
+    for src, where in sorted((dec.get("materialized") or {}).items()):
+        lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "")
+                     + "; its effect is measured only on a host, so it is not proposed again")
+    for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
+        lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
+                     f"host, so it is not proposed again")
     for src, b in (sim.get("gate_blocked") or {}).items():
         lines.append(f"{rules.STRING_GATE_SAYS}: {src} ({b['reason']} on {', '.join(map(str, b['qids'][:5]))}"
                      + (f"; the router said: {b['detail']}" if b.get("detail") else "") + "). "
@@ -1843,6 +1882,7 @@ def main(argv: list[str] | None = None) -> int:
                          f"relative to eval.toml")
     kinds = measure_kinds(pathlib.Path(repo) if repo else None)
     obj["joins"] = model_joins(pathlib.Path(repo) if repo else None)
+    obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
     obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
@@ -1942,7 +1982,9 @@ def main(argv: list[str] | None = None) -> int:
            "weighted_ms_by_surface": rules.by_surface(rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
            "packageErrors": errors, "options": opts, "predictions": preds,
-           "gate_blocked": blocked}
+           "gate_blocked": blocked,
+           "declared": {"materialized": obj.get("declared", {}).get("materialized") or {},
+                        "rollups": sorted(list(r) for r in obj.get("declared", {}).get("rollups") or [])}}
     write(sims / label, sim)
     print(report(sim))
     if a.to_history:

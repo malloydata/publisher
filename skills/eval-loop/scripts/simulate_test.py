@@ -885,6 +885,45 @@ class RollupMeasures(unittest.TestCase):
         cfg.get = lambda section, key: {**base, "rollup_distinct_counts": False}.get(key)
         self.assertFalse(sim.objective(cfg)["rollup_distinct_counts"])
 
+
+
+class DeclaredTables(unittest.TestCase):
+    """Locally nothing is built, so a replay never shows a declared table
+    served, and the simulator proposed it again."""
+
+    def model(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "#(materialize) storage=\"lake\" freshness.window=\"24h\"\n"
+            "source: usage is bq.table('u') extend {\n"
+            "  #(rollup) grain=[\"event_date\"]\n  measure: total is cost.sum()\n}\n"
+            "#@ persist\nsource: old is bq.table('o')\n"
+            "source: plain is bq.table('p')\n")
+        return d
+
+    def test_declared_tables_are_read_from_the_tags(self):
+        got = sim.declared_tables(self.model())
+        self.assertEqual(got["materialized"], {"usage": "lake", "old": ""})
+        self.assertEqual(got["rollups"], [("usage", ("event_date",))])
+
+    def test_a_declared_table_is_not_proposed_again_and_is_reported(self):
+        obj = {"declared": sim.declared_tables(self.model())}
+        rows = [row("a", ["event_date"], ["total"], 900, source="usage"),
+                row("b", ["x"], ["total"], 900, source="plain")]
+        tables = sim.proposed_tables(rows, obj)
+        self.assertFalse([t for t in tables if t["source"] == "usage" and
+                          (t["kind"] == "materialized" or t.get("grain") == ["event_date"])])
+        self.assertTrue([t for t in tables if t["source"] == "plain" and t["kind"] == "materialized"])
+        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": [], "declared": {
+                               "materialized": obj["declared"]["materialized"],
+                               "rollups": [list(r) for r in obj["declared"]["rollups"]]}})
+        self.assertIn("declared: a stored copy of usage (storage=lake); its effect is measured only on a host",
+                      text)
+        self.assertIn("declared: a rollup of usage at [event_date]", text)
+
 if __name__ == "__main__":
     unittest.main()
 

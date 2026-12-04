@@ -495,8 +495,8 @@
                "size": 13197
             },
             "scripts/simulate.py": {
-               "digest": "sha256:7058ed57e56cd43a5690214ced0d421d5dfd130fff2ffe417474aa2f0da81a94",
-               "size": 109817
+               "digest": "sha256:602b9bf007195a74b6d66c3e182ed21a913d7003a1d88661f828f93ef04205a6",
+               "size": 112551
             },
             "scripts/truth_query.py": {
                "digest": "sha256:f295b8e0ac69ae8411efc1c9387c5823c37f848ade4134a233ffa8af9b41b618",
