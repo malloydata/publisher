@@ -3435,6 +3435,18 @@ describe("a define (PUT … columnsFrom)", () => {
       expect(held.outcome.message).toContain("terminating connection");
    });
 
+   it("leaves a define whose COMMIT reply was lost as that failure when its lock is lost too, for it may have committed", async () => {
+      const { outcome } = await run({
+         define: () =>
+            Promise.reject(
+               new CommitOutcomeUnknownError(new Error("reply lost"), 4),
+            ),
+         lockLost: true,
+      });
+      expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(outcome.message).toContain("reply lost");
+   });
+
    it("answers a table another transaction created first as 412 TABLE_EXISTS", async () => {
       const { outcome } = await run({
          define: () =>
@@ -3656,6 +3668,15 @@ describe("a {source} PUT", () => {
       expect(held.outcome.message).toContain("terminating connection");
    });
 
+   it("leaves a copy whose COMMIT reply was lost as that failure when its lock is lost too, for it may have committed", async () => {
+      const { outcome } = await put(true, {
+         fail: new CommitOutcomeUnknownError(new Error("reply lost"), 4),
+         lockLost: true,
+      });
+      expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(outcome.message).toContain("reply lost");
+   });
+
    it("passes the lock check to the copy, for it to run right before its commit", async () => {
       const { written } = await put(true);
       expect(typeof written[0].assertLockHeld).toBe("function");
@@ -3805,8 +3826,20 @@ describe("a {source} PUT", () => {
 
 describe("confirming a replay of a committed write", () => {
    async function confirm(
-      committed: { id?: string; snapshotId: number; what?: "copy" },
-      later: { loads?: number; compaction?: number } = {},
+      committed: {
+         id?: string;
+         snapshotId: number;
+         what?: "copy";
+         created?: boolean;
+      },
+      later: {
+         loads?: number;
+         compaction?: number;
+         /** A compaction ended every file the write left live, so its own window holds none. */
+         ended?: boolean;
+         /** Whether storage still holds the files that are checked. */
+         present?: boolean;
+      } = {},
    ) {
       const target = new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
@@ -3817,7 +3850,8 @@ describe("confirming a replay of a committed write", () => {
             return later.compaction ? [{ snapshot_id: later.compaction }] : [];
          }
          if (sql.includes("ducklake_snapshot_changes")) {
-            return later.loads
+            const above = Number(/snapshot_id > (\d+)/.exec(sql)?.[1] ?? 0);
+            return later.loads && later.loads > above
                ? [
                     {
                        snapshot_id: later.loads,
@@ -3840,9 +3874,8 @@ describe("confirming a replay of a committed write", () => {
          spyOn(internals, "schemaOwner" as never).mockResolvedValue(
             "o" as never,
          ),
-         spyOn(tableLoad, "checkFilesPresent").mockImplementation(
-            (async () => "missing") as never,
-         ),
+         spyOn(tableLoad, "checkFilesPresent").mockImplementation((async () =>
+            later.present ? "present" : "missing") as never),
          spyOn(tableLoad, "flushCommittedLoad").mockResolvedValue(
             undefined as never,
          ),
@@ -3853,7 +3886,11 @@ describe("confirming a replay of a committed write", () => {
          pg,
          pgAfterCommit: async (query: string) => {
             sql.push(query);
-            return [];
+            // The write's own window starts at the snapshot before its commit.
+            const own = query.includes(
+               `snapshot_id <= ${committed.snapshotId - 1})`,
+            );
+            return later.ended && own ? [] : [{ id: 1, path: "f.parquet" }];
          },
          assertLockHeld: async () => undefined,
          tag: "publisher-load:00ff00ff00ff00ff",
@@ -3877,6 +3914,63 @@ describe("confirming a replay of a committed write", () => {
       expect(error.detail).toBeUndefined();
       expect(error.message).toContain("a copy committed snapshot 9");
       expect(error.message).toContain("snapshot 8, the last known good");
+   });
+
+   it("answers a copy that created the table with deleting it, since the table did not exist before the copy", async () => {
+      const { error } = await confirm({
+         snapshotId: 9,
+         what: "copy",
+         created: true,
+      });
+      expect([error.status, error.reason]).toEqual([424, "LOAD_FILES_LOST"]);
+      expect(error.message).toContain("a copy committed snapshot 9");
+      expect(error.message).toContain(
+         "Delete the table, then send the copy again",
+      );
+      expect(error.message).not.toContain("exported");
+   });
+
+   it("checks a compaction's files when it ended every file the write left live, and names its snapshot when they are gone", async () => {
+      const gone = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 12, ended: true },
+      );
+      expect([gone.error.status, gone.error.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(gone.error.detail).toBeUndefined();
+      expect(gone.error.message).toContain(
+         "a compaction committed snapshot 12",
+      );
+      expect(gone.error.message).toContain("snapshot 11, the last known good");
+      const present = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 12, ended: true, present: true },
+      );
+      expect(present.error).toBeUndefined();
+   });
+
+   it("stops the compaction's files at the next load, which are its own", async () => {
+      const { sql } = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 12, loads: 15, ended: true },
+      );
+      const files = sql.filter((query) => query.includes("ducklake_data_file"));
+      expect(files).toHaveLength(2);
+      expect(files[1]).toContain("snapshot_id <= 11)");
+      expect(files[1]).toContain("snapshot_id <= 14)");
+   });
+
+   it("checks a compaction that came after the next load from its own snapshot on, when that load left none of the write's files", async () => {
+      const { error, sql } = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 15, loads: 12, ended: true },
+      );
+      expect(error.message).toContain("a compaction committed snapshot 15");
+      const files = sql.filter((query) => query.includes("ducklake_data_file"));
+      expect(files).toHaveLength(2);
+      expect(files[1]).toContain("snapshot_id <= 14)");
    });
 
    it("names a load by its id and snapshot, whatever a compaction after it lost", async () => {

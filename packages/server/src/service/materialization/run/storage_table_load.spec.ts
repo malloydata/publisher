@@ -19,6 +19,7 @@ import {
    checkTableFiles,
    CommittedLoadError,
    comparePasses,
+   compactionMessage,
    compactTable,
    createEmptyTable,
    filesPresent,
@@ -2013,13 +2014,14 @@ describe("a define, and the first load after it", () => {
       } finally {
          spy.mockRestore();
       }
-      // The footer's schema, the described select, then the table with its record in one transaction.
+      // The footer's schema, the described select, then the table with its record and the snapshot it commits above in one transaction.
       expect(statements.map((s) => s.split(/[ (]/)[0])).toEqual([
          "SELECT",
          "DESCRIBE",
          "BEGIN",
          "CREATE",
          "CALL",
+         "SELECT",
          "COMMIT",
       ]);
       expect(statements[0]).toContain("parquet_schema");
@@ -2092,6 +2094,27 @@ describe("a define, and the first load after it", () => {
             },
          }),
       ).rejects.toBe(lost);
+      const tables = await session.runSQL(
+         "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't'",
+      );
+      expect(Number(tables.rows[0].n)).toBe(0);
+   });
+
+   it("answers a define's COMMIT that failed with its outcome unknown, with the snapshot it read, and rolls back", async () => {
+      const session = await attached();
+      const file = await object(session, "SELECT 1 AS id");
+      const run = session.runSQL.bind(session);
+      session.runSQL = (async (sql: string, ...rest: unknown[]) => {
+         if (sql === "COMMIT") throw new Error("IO Error: the reply was lost");
+         return run(sql, ...(rest as []));
+      }) as typeof session.runSQL;
+      const error = await createEmptyTable(
+         session,
+         defineParams("t", [file]),
+      ).catch((e) => e);
+      session.runSQL = run;
+      expect(error).toBeInstanceOf(CommitOutcomeUnknownError);
+      expect(Number.isInteger(error.fromSnapshot)).toBe(true);
       const tables = await session.runSQL(
          "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't'",
       );
@@ -2345,7 +2368,9 @@ describe("a create another transaction won, or a schema another dropped", () => 
          runSQL: async (sql: string) => {
             sent.push(sql);
             if (sql === "COMMIT") throw new Error(commitFailure);
-            return { rows: [] };
+            return {
+               rows: sql.includes("current_snapshot()") ? [{ id: 7 }] : [],
+            };
          },
       } as unknown as IsolatedSessionConnection;
       return { session, sent };
@@ -2373,6 +2398,15 @@ describe("a create another transaction won, or a schema another dropped", () => 
          ConflictError,
       );
       expect(sent.at(-1)).toBe("ROLLBACK");
+   });
+
+   it("answers a copy's COMMIT that failed with its outcome unknown, with the snapshot it read", async () => {
+      for (const mode of ["create", "replace"] as const) {
+         const { session } = committing("IO Error: the reply was lost");
+         const error = await copy(session, mode).catch((e) => e);
+         expect(error).toBeInstanceOf(CommitOutcomeUnknownError);
+         expect(error.fromSnapshot).toBe(7);
+      }
    });
 
    it("leaves a replace's commit conflict, and a create's dropped schema, as they were", async () => {
@@ -2505,6 +2539,13 @@ describe("compacting a table", () => {
       expect(before.files - after.files).toBe(done.filesMerged - 1);
       expect(await table(session)).toEqual(rowsBefore);
       expect(rowsBefore).toHaveLength(6000);
+   });
+
+   it("names a table as the engine folds it, so a compaction sent as `Orders` is found by a replay of `orders`", async () => {
+      expect(compactionMessage("S", "Orders")).toBe(
+         compactionMessage("s", "orders"),
+      );
+      expect(compactionMessage("S", "Orders")).toBe("compact s.orders");
    });
 
    it("answers zeros for a table with nothing to compact, and commits nothing", async () => {

@@ -379,9 +379,12 @@ export async function writeTableAs(
                `put ${schemaName}.${tableName}`,
                params.record,
             );
+            const snapshot = await currentSnapshot(session, destinationName);
             await params.assertLockHeld();
+            return snapshot;
          },
          "Failed to roll back a table write",
+         (snapshot) => snapshot,
       );
    } catch (error) {
       // At the CREATE or, across sessions, at the COMMIT.
@@ -1994,9 +1997,12 @@ export async function createEmptyTable(
                `define ${schemaName}.${tableName}`,
                { publisherTable: 1, kind: "define" },
             );
+            const snapshot = await currentSnapshot(session, destinationName);
             await params.assertLockHeld();
+            return snapshot;
          },
          "Failed to roll back a table define",
+         (snapshot) => snapshot,
       );
    } catch (error) {
       if (lostCreateRace(error)) {
@@ -2047,9 +2053,9 @@ async function currentSnapshot(
    return Number(snapshot.id);
 }
 
-/** The message a compaction's snapshots carry, which with no record is how a reader finds them. */
+/** The message a compaction's snapshots carry, which with no record is how a reader finds them; the names are folded as the engine folds them, so a spelling of the table finds the compaction sent under another. */
 export const compactionMessage = (schema: string, table: string) =>
-   `compact ${schema}.${table}`;
+   `compact ${fold(schema)}.${fold(table)}`;
 
 /** DuckLake merges every group in one call unless capped, and a cap counts the files the merge creates; 8 keeps one call's merge (and the table lock it holds) short, and the caller repeats until a call merges nothing. */
 const MAX_COMPACTED_FILES = 8;
@@ -2392,13 +2398,10 @@ async function planAndApply(
          ),
       };
    }
-   const [snapshot] = rows(
-      await runInternalSQL(
-         session,
-         `SELECT id FROM ${q(params.destinationName)}.current_snapshot()`,
-      ),
-   );
-   return { result, readAt: Number(snapshot.id) };
+   return {
+      result,
+      readAt: await currentSnapshot(session, params.destinationName),
+   };
 }
 
 const sameColumns = (a: readonly Column[], b: readonly Column[]) =>
@@ -2496,12 +2499,7 @@ async function applyLoad(
       record,
       params.author,
    );
-   const [snapshot] = rows(
-      await runInternalSQL(
-         session,
-         `SELECT id FROM ${q(params.destinationName)}.current_snapshot()`,
-      ),
-   );
+   const snapshot = await currentSnapshot(session, params.destinationName);
    await params.assertLockHeld();
-   return Number(snapshot.id);
+   return snapshot;
 }

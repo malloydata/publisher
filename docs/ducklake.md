@@ -352,7 +352,7 @@ a stream in batches:
   one load's objects among themselves. `cursorMax` is the greatest value among the rows kept.
 - `missingColumns` says what a column of the table that an object lacks does: `write_null` (the default)
   writes NULL for the rows the load writes, and `refuse` refuses the load as `422 LOAD_COLUMN_MISMATCH` with
-  the violation `missing_column` when any one of the objects lacks the column, though another has it.
+  the violation `missing_column` when any one object lacks the column, even if another has it.
 - A keyed replace may take a `scope`, `{column, values}` (`400` on a merge or a keyless load): it then makes
   the table equal to the objects only among the rows whose `column` holds one of `values`, and leaves every
   other row as it is, so a stream that delivers one partition at a time cannot delete the others. The column
@@ -468,7 +468,7 @@ a stream in batches:
   have gone through answers by what committed. The commit's reply being lost has a known cost: DuckLake
   then deletes the files the commit wrote (DuckLake issue 1985) although the catalog database kept the
   snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
-  `snapshotId` of the load that committed in `detail` when known, and so is every later load of the
+  `snapshotId` of the load that committed in `detail` when known (when a later compaction took the load's files and lost them, the message names that compaction's snapshot and there is no `detail`), and so is every later load of the
   table, and a retry with the same `Idempotency-Key`, until the table is restored: have it exported from the
   snapshot before the load's (`detail.snapshotId - 1`, the last known good), then rebuild it from that
   export. The export happens outside Publisher: DuckLake reads a table as of a snapshot

@@ -128,6 +128,7 @@ async function standIn(
       if (/ducklake_|\.set_commit_message\(/.test(sql)) {
          return { rows: [] };
       }
+      if (/\.current_snapshot\(\)/.test(sql)) return { rows: [{ id: 1 }] };
       return (real as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
    }) as typeof session.runSQL;
 }
@@ -422,6 +423,7 @@ describe("a storage destination is handled by its type", () => {
             "BEGIN TRANSACTION",
             `CREATE TABLE "lake"."main"."t" AS SELECT * FROM read_csv('<data>/in.csv', hive_partitioning = false)`,
             `CALL "lake".set_commit_message('publisher-admin', 'put main.t', extra_info => '{"publisherTable":1,"kind":"copy","requestDigest":"d","created":true}')`,
+            'SELECT id FROM "lake".current_snapshot()',
             "COMMIT",
             "CALL ducklake_flush_inlined_data('lake', schema_name => 'main', table_name => 't')",
             'SELECT count(*) AS n FROM "lake"."main"."t"',

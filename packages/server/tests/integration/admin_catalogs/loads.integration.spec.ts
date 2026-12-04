@@ -5175,6 +5175,54 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ).rejects.toMatchObject({ reason: "LOAD_NOT_FOUND" });
       }, 60_000);
 
+      it("answers a keyed resend of a load whose files a compaction merged away: a replay while the compaction's files stand, and 424 naming the compaction when they are gone", async () => {
+         const table = "cp_replay";
+         const sent = {
+            mode: "merge",
+            key: ["id"],
+            objects: [
+               await parquet("SELECT i AS id, 'a' AS v FROM range(1000) t(i)"),
+            ],
+         };
+         const first = await admin.loadTable(CATALOG, "s", table, sent, "cp-k");
+         for (const from of [1000, 2000]) {
+            await merge(table, [
+               await parquet(
+                  `SELECT ${from} + i AS id, 'b' AS v FROM range(1000) t(i)`,
+               ),
+            ]);
+         }
+         expect((await compact(table)).filesMerged).toBeGreaterThan(1);
+         const compaction = await snapshotId();
+         const files = await superuser(
+            `select f.path from ${CATALOG}.ducklake_data_file f join ${CATALOG}.ducklake_table t on f.table_id = t.table_id ` +
+               `where t.table_name = '${table}' and t.end_snapshot is null and f.end_snapshot is null`,
+            DB,
+         );
+         expect(files).toHaveLength(1);
+
+         const replayed = await admin.loadTable(
+            CATALOG,
+            "s",
+            table,
+            sent,
+            "cp-k",
+         );
+         expect((replayed as { load: Load }).load.id).toBe(
+            (first as { load: Load }).load.id,
+         );
+
+         rmSync(join(dataPath, "s", table, String(files[0].path)));
+         const lost = await refusal(
+            admin.loadTable(CATALOG, "s", table, sent, "cp-k"),
+         );
+         expect([lost.status, lost.reason]).toEqual([424, "LOAD_FILES_LOST"]);
+         expect(lost.detail).toBeUndefined();
+         expect(lost.message).toContain(
+            `a compaction committed snapshot ${compaction}`,
+         );
+      }, 60_000);
+
       it("answers 404 for a table, a schema or a catalog that is not there, writing nothing", async () => {
          const snapshot = await snapshotId();
          expect(

@@ -490,7 +490,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "424":
-          description: A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`, and its message names the snapshot the copy committed; have the table exported from the snapshot before the one that lost its files, then rebuild it from that export
+          description: |
+            A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`, and its message names the snapshot the copy committed; have the table exported from the snapshot before the one that lost its files, then rebuild it from that export. When the copy created the table there is no such snapshot: delete the table, then send the copy again
           content:
             application/json:
               schema:
@@ -750,7 +751,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Have the table exported from the snapshot before the load's (`detail.snapshotId - 1`), then rebuild it from that export; a retry doesn't cure it
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known; when a later compaction took the load's files and lost them, the message names that compaction's snapshot instead and there is no `detail`. Have the table exported from the snapshot before the load's (`detail.snapshotId - 1`), then rebuild it from that export; a retry doesn't cure it
           content:
             application/json:
               schema:
@@ -1493,8 +1494,8 @@ components:
             What a column of the table that an object lacks does. `write_null`
             (the default) writes NULL for the rows the load writes; `refuse`
             refuses the load as a `LOAD_COLUMN_MISMATCH` with violation
-            `missing_column` when any one of the objects lacks the column,
-            though another has it. An object that has the column but types it
+            `missing_column` when any one object lacks the column, even if
+            another has it. An object that has the column but types it
             NULL has it
         scope:
           type: object

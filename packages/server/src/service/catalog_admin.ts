@@ -157,14 +157,16 @@ const loadInProgress = (
    });
 };
 
-/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it. `takesKey` is whether the write has an `Idempotency-Key` to retry with. */
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it, or for a copy that created the table, deleting it. `takesKey` is whether the write has an `Idempotency-Key` to retry with; `lastGood` is a snapshot known good when the commit that lost them is not known. */
 const loadFilesLost = (
-   lost?: { id?: string; snapshotId: number; what?: "copy" },
+   lost?: { id?: string; snapshotId: number; what?: "copy"; created?: boolean },
    cause?: unknown,
    takesKey = true,
+   lastGood?: number,
 ) => {
    logger.error("A table's files are missing from storage", {
       ...(lost ?? {}),
+      ...(lastGood === undefined ? {} : { lastGoodSnapshot: lastGood }),
       ...(cause === undefined
          ? {}
          : { error: redactPgSecrets(errMessage(cause)) }),
@@ -177,10 +179,14 @@ const loadFilesLost = (
    const restore = lost
       ? `snapshot ${lost.snapshotId - 1}, the last known good`
       : "the snapshot before the one that lost its files";
+   // The table did not exist before a copy that created it, so there is no snapshot to restore from.
+   const rebuild = lost?.created
+      ? "Delete the table, then send the copy again"
+      : `Have the table exported from ${restore}, then rebuild it from that export`;
    return new CatalogAdminError(
       424,
       "LOAD_FILES_LOST",
-      `Files the table needs are missing from storage, so reads of it fail${committed}. Have the table exported from ${restore}, then rebuild it from that export.${
+      `Files the table needs are missing from storage, so reads of it fail${committed}. ${rebuild}.${
          takesKey
             ? " A retry with the same Idempotency-Key answers this until then."
             : ""
@@ -818,6 +824,7 @@ export class CatalogAdmin {
             await this.confirmReplay(lock, name, schema, table, {
                snapshotId: earlier.snapshotId,
                what: "copy",
+               created: earlier.created,
             });
             return earlier.created;
          };
@@ -1674,7 +1681,12 @@ export class CatalogAdmin {
                      unconfirmed,
                   )
                ) {
-                  throw loadFilesLost(undefined, error, false);
+                  throw loadFilesLost(
+                     undefined,
+                     error,
+                     false,
+                     error.fromSnapshot,
+                  );
                }
                throw error.cause;
             }
@@ -1890,7 +1902,12 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
-      committed: { id?: string; snapshotId: number; what?: "copy" },
+      committed: {
+         id?: string;
+         snapshotId: number;
+         what?: "copy";
+         created?: boolean;
+      },
    ): Promise<void> {
       const { snapshotId } = committed;
       const target = {
@@ -1929,6 +1946,27 @@ export class CatalogAdmin {
             ends.length > 0 ? Math.min(...ends) - 1 : undefined,
          );
          if (files === "missing") throw loadFilesLost(committed);
+         // A compaction that ended every file the write left live took them into its own, which stand for them, up to the next load's.
+         if (files === "none" && compaction !== undefined) {
+            const [after] =
+               next && compaction < next.load.snapshotId
+                  ? [next]
+                  : await readLoads(lock.pg, name, schema, table, {
+                       above: compaction,
+                       oldestFirst: true,
+                       limit: 1,
+                    });
+            if (
+               (await checkCommittedFiles(
+                  lock.pgAfterCommit,
+                  target,
+                  compaction - 1,
+                  after ? after.load.snapshotId - 1 : undefined,
+               )) === "missing"
+            ) {
+               throw loadFilesLost({ snapshotId: compaction });
+            }
+         }
          await flushCommittedLoad({
             ...target,
             assertLockHeld: lock.assertLockHeld,
@@ -2759,7 +2797,9 @@ async function outcomeFinal(
 async function flushLostFiles(
    error: FlushOutcomeUnknownError,
    confirmed: () => Promise<boolean>,
-   checkFiles: (fromSnapshot: number) => Promise<"present" | "missing">,
+   checkFiles: (
+      fromSnapshot: number,
+   ) => Promise<"present" | "missing" | "none">,
    unconfirmed: (why: string) => void,
 ): Promise<boolean> {
    if (!(await confirmed())) return false;
@@ -2790,7 +2830,7 @@ async function landedInDoubt<T>(
    return found;
 }
 
-/** Whether the files a commit above `fromSnapshot` (and through `throughSnapshot`) wrote are in storage; a check that cannot be made is a failure after the commit. */
+/** Whether the files a commit above `fromSnapshot` (and through `throughSnapshot`) wrote are in storage, or `none` when it left none live; a check that cannot be made is a failure after the commit. */
 async function checkCommittedFiles(
    pgAfterCommit: CatalogQuery,
    target: {
@@ -2801,19 +2841,18 @@ async function checkCommittedFiles(
    },
    fromSnapshot: number,
    throughSnapshot?: number,
-): Promise<"present" | "missing"> {
+): Promise<"present" | "missing" | "none"> {
    try {
-      return await checkFilesPresent({
-         ...target,
-         files: await readFilesSince(
-            pgAfterCommit,
-            target.destinationName,
-            target.schemaName,
-            target.tableName,
-            fromSnapshot,
-            throughSnapshot,
-         ),
-      });
+      const files = await readFilesSince(
+         pgAfterCommit,
+         target.destinationName,
+         target.schemaName,
+         target.tableName,
+         fromSnapshot,
+         throughSnapshot,
+      );
+      if (files.length === 0) return "none";
+      return await checkFilesPresent({ ...target, files });
    } catch (error) {
       throw error instanceof PostApplyError
          ? error
