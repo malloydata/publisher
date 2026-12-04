@@ -12,6 +12,7 @@ const commit = (c: string, ships = true) => ({
 });
 const marks = (cross: string, main: string) =>
   new Map([
+    ["publisher/build", { state: "success", target_url: "https://runs/build" }],
     [
       "publisher/cross-platform",
       { state: cross, target_url: `https://runs/${cross}` },

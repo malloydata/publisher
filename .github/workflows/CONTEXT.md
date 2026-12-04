@@ -255,7 +255,11 @@ it is the merge base and not the tag.
   `scripts/release/check.mjs` holds the rules: a breaking change carries a changeset; a `minor`
   changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
   read only warns, since the release lists it under Other changes, as a patch.
-- **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
+- **`build.yml`**'s `mark` job, on a push to `main` only, marks the commit `publisher/build` with
+  the result of every other job in the run. It is a release gate: a PR merged around the merge queue
+  reaches `main` untested as merged, and this run is what tests it, so the push trigger is
+  load-bearing. A skipped job fails the gate; a cancelled run leaves no mark.
+- **`release-gates.yml`** runs the other gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
   `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
@@ -294,7 +298,7 @@ was staged).
   `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
   digest come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
-  first-parent commits since the newest release tag whose gate marks are both successes, and plans it
+  first-parent commits since the newest release tag whose gate marks are all successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
   version's changes are listed) and the version past the newest tag. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
@@ -359,6 +363,7 @@ job name from that list.
 
 | Context | Posted by | Means |
 |---|---|---|
+| `publisher/build` | `build.yml` (`mark`) | The build checks (Linux suite, lint, typecheck, Docker smoke) passed (or failed) on this commit as merged |
 | `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
 | `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
 | `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
