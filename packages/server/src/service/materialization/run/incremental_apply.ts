@@ -33,6 +33,8 @@ import {
    deltaColumnTypesSql,
    escapeSqlString,
    inOneTransaction,
+   numberLiteralSql,
+   numberTextSql,
    passesUnless,
    probeSelect,
    serverVersionSql,
@@ -43,6 +45,7 @@ import {
 } from "./warehouse_sql";
 import type { PairDelta } from "../domain/incremental";
 import { widenedColumns } from "./delta_type_widening";
+import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
    windowDeleteBefore,
@@ -125,7 +128,7 @@ export function renderSqlBound(
       case "timestamp":
          return `TIMESTAMP '${secondsPrecision(bound.value)}'`;
       case "number":
-         return renderNumber(bound.value);
+         return numberLiteralSql(renderNumber(bound.value), dialect);
       case "string":
          return `'${escapeSqlString(bound.value, dialect)}'`;
       default:
@@ -135,13 +138,92 @@ export function renderSqlBound(
    }
 }
 
-/** A finite decimal, refused rather than pasted if it is anything else. */
+/**
+ * A number bound's text: a finite decimal (an exponent allowed), kept
+ * exactly as the warehouse spelled it. Never through a JS `Number`, which
+ * rounds an integer past 2^53 (9007199254740995 becomes …996) and so moves
+ * the range by a row. Refused rather than pasted if it is anything else.
+ */
+const DECIMAL_TEXT = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+
 function renderNumber(value: string): string {
-   const parsed = Number(value);
-   if (!Number.isFinite(parsed)) {
+   const text = value.trim().replace(/^\+/, "");
+   if (!DECIMAL_TEXT.test(text)) {
       throw new Error(`not a finite number: ${JSON.stringify(value)}`);
    }
-   return String(parsed);
+   return text;
+}
+
+/**
+ * A number frontier from a probe that read `MAX(watermark)` both as the
+ * driver's value (`raw`) and as the warehouse's text (`text`, see
+ * numberTextSql). Each is exact for one kind of column, and the plan's
+ * Malloy type cannot say which: Postgres's NUMERIC and float8, and
+ * BigQuery's NUMERIC and FLOAT64, are all a `float` number to Malloy.
+ *
+ * - A fixed-point column (an integer, NUMERIC, DECIMAL): the text is exact,
+ *   while a driver may round the value into a JS number past 2^53.
+ * - A floating column: the JS number is the double itself, and `String(n)`
+ *   round-trips it, while Snowflake (and Postgres before 12) print a float
+ *   to about 15 digits.
+ *
+ * So the text wins when it reads back as the same number the driver gave
+ * (it is at least as exact), and the driver's double when it does not (the
+ * text dropped digits). A value the driver did not make a JS number (a
+ * string, bigint or bignum) is already exact.
+ */
+export function numberFrontier(raw: unknown, text: unknown): WatermarkBound {
+   if (typeof raw === "number" && text !== null && text !== undefined) {
+      const spelled = String(text).trim();
+      if (DECIMAL_TEXT.test(spelled) && Number(spelled) === raw) {
+         return canonicalBoundValue("number", spelled);
+      }
+   }
+   return canonicalBoundValue("number", raw);
+}
+
+/** A decimal's text as an exact `mantissa × 10^exponent`. */
+interface ExactDecimal {
+   mantissa: bigint;
+   exponent: number;
+}
+
+function exactDecimal(value: string): ExactDecimal {
+   const match = renderNumber(value).match(
+      /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/,
+   )!;
+   const [, sign, whole, fraction = "", exponent = "0"] = match;
+   const scaled = Number(exponent) - fraction.length;
+   // No warehouse number column reaches this; it keeps 10n ** n bounded.
+   if (Math.abs(scaled) > 1000) {
+      throw new Error(`number out of range: ${JSON.stringify(value)}`);
+   }
+   return { mantissa: BigInt(`${sign}${whole}${fraction}`), exponent: scaled };
+}
+
+/** Two decimals over one exponent, so their mantissas add and compare. */
+function aligned(a: ExactDecimal, b: ExactDecimal): [bigint, bigint, number] {
+   const exponent = Math.min(a.exponent, b.exponent);
+   const scale = (d: ExactDecimal) =>
+      d.mantissa * 10n ** BigInt(d.exponent - exponent);
+   return [scale(a), scale(b), exponent];
+}
+
+/** An exact decimal as plain decimal text (no exponent). */
+function decimalText(mantissa: bigint, exponent: number): string {
+   if (exponent >= 0) {
+      return mantissa === 0n ? "0" : `${mantissa}${"0".repeat(exponent)}`;
+   }
+   const negative = mantissa < 0n;
+   const digits = (negative ? -mantissa : mantissa)
+      .toString()
+      .padStart(-exponent + 1, "0");
+   const point = digits.length + exponent;
+   const fraction = digits.slice(point).replace(/0+$/, "");
+   const text = fraction
+      ? `${digits.slice(0, point)}.${fraction}`
+      : digits.slice(0, point);
+   return negative && text !== "0" ? `-${text}` : text;
 }
 
 /**
@@ -281,9 +363,13 @@ export function lateRowsWindowStart(
    lookbackSeconds = 0,
 ): WatermarkBound | undefined {
    if (start.malloyType === "number") {
-      const width = Number(end.value) - Number(start.value);
-      return width > 0
-         ? canonicalBoundValue("number", Number(start.value) - width)
+      // start - (end - start), exactly.
+      const [s, e, exponent] = aligned(
+         exactDecimal(start.value),
+         exactDecimal(end.value),
+      );
+      return e > s
+         ? { malloyType: "number", value: decimalText(2n * s - e, exponent) }
          : undefined;
    }
    if (!isTimeWatermark(start.malloyType)) return undefined;
@@ -326,7 +412,7 @@ export function deltaSelect(params: {
 }): string {
    const watermark = quoteIdentifier(params.watermarkName, params.dialect);
    return (
-      `SELECT * FROM (${params.sourceSQL}) AS __d ` +
+      `SELECT * ${fromSubselect(params.sourceSQL, "__d")} ` +
       `WHERE ${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
       (params.end
          ? ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
@@ -472,16 +558,30 @@ export async function probeMaxWatermark(
    malloyType: string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const column = quoteIdentifier(watermarkName, dialect);
+   // A number is read twice, as the driver's value and as text, so whichever
+   // is exact for its column type can be kept (numberFrontier).
+   const asText =
+      malloyType === "number"
+         ? `, ${numberTextSql(dialect, `MAX(${column})`)} AS ` +
+           probeAlias("watermark_text", dialect)
+         : "";
    const sql = probeSelect(
       dialect,
-      `SELECT MAX(${column}) AS ${probeAlias("watermark_max", dialect)} ` +
-         `FROM (${innerSelect}) AS __w`,
+      `SELECT MAX(${column}) AS ${probeAlias("watermark_max", dialect)}` +
+         `${asText} ` +
+         fromSubselect(innerSelect, "__w"),
    );
    try {
       const result = await runner(sql);
-      const raw = probeRows(result.rows)[0]?.["watermark_max"];
+      const row = probeRows(result.rows)[0];
+      const raw = row?.["watermark_max"];
       if (raw === null || raw === undefined) return {};
-      return { bound: canonicalBoundValue(malloyType, raw) };
+      return {
+         bound:
+            malloyType === "number"
+               ? numberFrontier(raw, row?.["watermark_text"])
+               : canonicalBoundValue(malloyType, raw),
+      };
    } catch (err) {
       // The message can quote the value read (a watermark the parser
       // refused), so only the code may be logged.
@@ -580,7 +680,11 @@ export function compareBounds(a: WatermarkBound, b: WatermarkBound): number {
          `cannot compare a ${a.malloyType} bound to a ${b.malloyType} bound`,
       );
    }
-   if (a.malloyType === "number") return Number(a.value) - Number(b.value);
+   if (a.malloyType === "number") {
+      // Exactly: two integers past 2^53 a JS Number would call equal.
+      const [x, y] = aligned(exactDecimal(a.value), exactDecimal(b.value));
+      return x < y ? -1 : x > y ? 1 : 0;
+   }
    // A timestamp read back as text is spelled `YYYY-MM-DD HH:MM:SS`, one from
    // the run clock `YYYY-MM-DDTHH:MM:SS`: one spelling, so they compare.
    const text = (bound: WatermarkBound) =>

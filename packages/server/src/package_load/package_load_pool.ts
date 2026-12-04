@@ -103,6 +103,7 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
+import { extractBinderOf } from "../service/extracts/extract_binding";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -257,6 +258,8 @@ type QueuedJob =
    | {
         kind: "load";
         request: LoadPackageJob;
+        /** The job's connections: the package's, its extracts bound for this compile. */
+        connections: LookupConnection<InfoConnection>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
@@ -324,10 +327,20 @@ export interface LoadPackageJob {
    targetContainers?: TargetContainerReader;
    /** Optional buildManifest passed through to Malloy Runtime. */
    buildManifest?: unknown;
+   /**
+    * The package installs what this compile produces (a load, a reload), so
+    * the extract binding it compiled under serves the package's queries once
+    * it settles (extracts/extract_binding.ts).
+    */
+   adoptExtracts?: boolean;
    /** Optional in-memory model replacement for a package compile dry-run. */
    replacement?: { modelPath: string; source: string };
    /** More in-memory files for a package compile dry-run (a request's `files` overlay). */
    overlay?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.rewrites}. */
+   rewrites?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.extractReaderStored}. */
+   extractReaderStored?: LoadPackageRequest["extractReaderStored"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -520,21 +533,29 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
-      return new Promise<LoadPackageOutcome>((resolve, reject) => {
-         this.queue.push({
-            kind: "load",
-            request,
-            resolve,
-            reject,
-            enqueuedAt: Date.now(),
-            // When it is asked for, not when a worker takes it, so loads
-            // queued behind one worker share each other's refetches.
-            ...(request.refreshSchemas
-               ? { refreshRequestedAt: performance.now() }
-               : {}),
-         });
-         this.tryDispatch();
-      });
+      const compiled = await compileConnections(request);
+      const { connections, adopt } = compiled;
+      request = compiled.request;
+      const outcome = await new Promise<LoadPackageOutcome>(
+         (resolve, reject) => {
+            this.queue.push({
+               kind: "load",
+               request,
+               connections,
+               resolve,
+               reject,
+               enqueuedAt: Date.now(),
+               // When it is asked for, not when a worker takes it, so loads
+               // queued behind one worker share each other's refetches.
+               ...(request.refreshSchemas
+                  ? { refreshRequestedAt: performance.now() }
+                  : {}),
+            });
+            this.tryDispatch();
+         },
+      );
+      await adopt?.();
+      return outcome;
    }
 
    /**
@@ -694,7 +715,7 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
-         connections: qj.request.malloyConfig.connections,
+         connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -730,6 +751,10 @@ export class PackageLoadPool {
          buildManifest: qj.request.buildManifest,
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
+         ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
+         ...(qj.request.extractReaderStored
+            ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
@@ -1776,6 +1801,56 @@ function buildFetchOptions(options: {
       out.refreshTimestamp = options.refreshTimestamp;
    }
    return out;
+}
+
+/**
+ * The connections a load compiles against: the package's own, with the
+ * extracts it declares bound as its files say now. Every compile reads the
+ * targets again (extracts/extract_binding.ts), so a reload or a what-if after
+ * an edit binds the edit's targets, never the first load's. A compile of the
+ * files on disk that installs what it compiled (`adoptExtracts`) is what
+ * the package then serves, so its binding is adopted for the package's
+ * queries once it compiled; any other compile's (a what-if, a build-plan
+ * refresh) is its own. A declaration that cannot be bound fails the load.
+ */
+async function compileConnections(request: LoadPackageJob): Promise<{
+   connections: LookupConnection<InfoConnection>;
+   adopt?: () => Promise<void>;
+   /** The request, with each extract target it declares re-rooted on its table. */
+   request: LoadPackageJob;
+}> {
+   const binder = extractBinderOf(request.malloyConfig);
+   if (!binder) {
+      return { connections: request.malloyConfig.connections, request };
+   }
+   const overlay = new Map<string, string>();
+   for (const file of request.overlay ?? []) {
+      overlay.set(file.modelPath, file.source);
+   }
+   if (request.replacement) {
+      overlay.set(request.replacement.modelPath, request.replacement.source);
+   }
+   const scan = await binder.scan(overlay);
+   // Running an extract's target answers from its stored copy, never live:
+   // the compile reads each declaring file with its targets re-rooted on
+   // their tables (extracts/extract_binding.ts, rerootedFiles).
+   // Applied below the text a compile records (`rewrites`), so a model's
+   // source text and file digests stay the file's own.
+   const rewrites = await binder.rerootedFiles(scan);
+   const readerStored = scan.readerStored ?? [];
+   return {
+      request: {
+         ...request,
+         ...(rewrites.length > 0 ? { rewrites } : {}),
+         ...(readerStored.length > 0
+            ? { extractReaderStored: readerStored }
+            : {}),
+      },
+      connections: binder.connectionsFor(scan),
+      ...(request.adoptExtracts && overlay.size === 0
+         ? { adopt: () => binder.adopt(scan) }
+         : {}),
+   };
 }
 
 const connectionGenerations = new WeakMap<object, number>();
