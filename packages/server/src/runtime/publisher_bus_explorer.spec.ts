@@ -1586,8 +1586,20 @@ describe("the data-app bus, under every order of the browser's task sources", ()
            };
         })()
       : null;
+   // A hook that stopped offering choices leaves every scenario one schedule long and green: some scenario must branch.
+   const coverage = new Map<string, { ran: number; branched: number }>();
    afterAll(() => {
       if (REPORT) console.log(stats.join("\n"));
+      if (replay) return;
+      for (const [host, { ran, branched }] of coverage) {
+         const total = SCENARIOS.filter((s) =>
+            (s.hosts ?? [EMBED, BRIDGE]).some((k) => k.id === host),
+         ).length;
+         // A filtered run holds no claim about the whole.
+         if (ran === total) {
+            expect([host, branched > 0]).toEqual([host, true]);
+         }
+      }
    });
 
    for (const scenario of SCENARIOS) {
@@ -1625,8 +1637,10 @@ describe("the data-app bus, under every order of the browser's task sources", ()
             } else {
                result = await explore(run, CAP, SAMPLES, SEED);
             }
-            // A scenario that explores nothing proves nothing, and reads as green.
-            expect(result.explored).toBeGreaterThanOrEqual(1);
+            const seen = coverage.get(kind.id) ?? { ran: 0, branched: 0 };
+            seen.ran++;
+            if (result.explored > 1) seen.branched++;
+            coverage.set(kind.id, seen);
             stats.push(
                `${scenario.id} | ${kind.id} | explored ${result.explored}${result.exhausted ? " (all)" : ""} | sampled ${result.sampled} | ${Math.round(performance.now() - t0)} ms | ${result.reds.length} red`,
             );
