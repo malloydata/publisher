@@ -537,7 +537,6 @@ describe("delete", () => {
    it("keeps the package when a publish of it starts while its last version's delete runs, and leaves its removal to that publish's end", async () => {
       // A registry whose version delete sees a publish start just before its
       // transaction: after any check the service makes before calling it.
-      let svc!: VersionService<Loaded>;
       const publishStarting = Object.create(repo) as typeof repo;
       publishStarting.deleteVersion = (envId, pkg, versionId, options) => {
          (
@@ -545,7 +544,7 @@ describe("delete", () => {
          ).publishesInFlight.set(pkg, 1);
          return repo.deleteVersion(envId, pkg, versionId, options);
       };
-      svc = new VersionService<Loaded>(
+      const svc = new VersionService<Loaded>(
          publishStarting,
          ENV_ID,
          new VersionStore(envPath),
