@@ -17,8 +17,8 @@ of up to 3 candidates and what became of each. Candidates are screened on
    --status stopped --reason check_invalid`,
    rebuild the history app (step 6), and report the test that failed. Flips
    do not stop you: they are often what the loop is for.
-2. **Loop** until 3 candidates are tried, or diagnose finds no cluster the
-   model owns:
+2. **Loop** until 3 candidates are tried, or diagnose finds no cluster whose
+   owner is `model` or `package-skill`:
    1. **Diagnose.** Read the rejected candidates for this target (the
       history's `rejected_candidates` view and `<out>/notes/`). Then run
       `R exec -- EVAL diagnose --set <set> --run <base run a> --compare-run
@@ -29,10 +29,16 @@ of up to 3 candidates and what became of each. Candidates are screened on
       question an earlier kept candidate targeted. It diagnoses the dev
       failures of both runs, and the questions that were near_match in both.
       Read its clusters with the check's `model_ambiguous` flips. **Choose
-      what to fix:** clusters the model owns, the largest first, not a repeat
-      of a rejected candidate unless you can say what is different. Name the
-      dev questions the candidate targets: 3 or more, so it can be screened
-      on `focus`.
+      what to fix:** clusters whose owner is `model` or `package-skill`, the
+      largest first, not a repeat of a rejected candidate unless you can say
+      what is different. Diagnose's owner decides, not the flip's class: a
+      flip classed `answerer_slip` is still the model's to fix when diagnose
+      finds that a doc line would have prevented the wrong query (for
+      example, a source doc that never says the source misses some rows).
+      Name the dev questions the candidate targets, one or more. With fewer
+      than 3, `focus` falls back to `all` (`few_targets`). With one target,
+      two runs on each side cannot pass the keep rule (p = 1/6), so expect
+      `R decide` to answer **more runs needed** and rerun that question.
    2. **Open the candidate:** `R candidate --targets <qids> --title "..."
       --what "..."`.
    3. **Edit,** in an editable copy of the target, starting from the base:
