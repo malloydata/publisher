@@ -34,8 +34,8 @@ import {
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
 import type {
-   ExtractColumnOrigin,
-   ExtractColumnShape,
+   ExtractColumnRef,
+   ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
 import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
 
@@ -507,7 +507,7 @@ async function withText(
 async function describeOperand(
    session: PgDescribeSession,
    catalog: PgCatalog,
-   origin: ExtractColumnOrigin,
+   origin: ExtractColumnRef,
 ): Promise<Resolved | undefined> {
    const from =
       origin.kind === "table"
@@ -550,7 +550,7 @@ async function aggregateNumeric(
    session: PgDescribeSession,
    catalog: PgCatalog,
    type: OriginType,
-   shape: ExtractColumnShape | undefined,
+   shape: ExtractDescribeColumn | undefined,
    projected: boolean,
 ): Promise<OriginType> {
    if (type.kind !== "unconstrained") return type;
@@ -651,7 +651,7 @@ async function describeOneSelect(
 export async function describePostgresColumns(
    session: PgDescribeSession,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    timeoutMs: number,
 ): Promise<OriginColumn[]> {
    const body = unfinalizedPostgresSQL(sql);

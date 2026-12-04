@@ -27,6 +27,22 @@ export class DescribeDeadline {
       this.at = Date.now() + ms;
    }
 
+   /** Milliseconds left before the deadline; 0 once it has passed. */
+   remaining(): number {
+      return Math.max(0, this.at - Date.now());
+   }
+
+   /**
+    * The time left for `what`, at least 1 ms; a {@link DescribeTimeoutError}
+    * naming it when the deadline has already passed, so nothing is issued
+    * after it.
+    */
+   left(what: string): number {
+      const ms = this.remaining();
+      if (ms <= 0) throw new DescribeTimeoutError(what, this.ms);
+      return ms;
+   }
+
    /**
     * `work`, or a {@link DescribeTimeoutError} naming `what` once the
     * deadline passes. The work is not cancelled; its late outcome is
@@ -34,7 +50,7 @@ export class DescribeDeadline {
     */
    bound<T>(what: string, work: Promise<T>): Promise<T> {
       work.catch(() => undefined);
-      const left = Math.max(0, this.at - Date.now());
+      const left = this.remaining();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
          timer = setTimeout(

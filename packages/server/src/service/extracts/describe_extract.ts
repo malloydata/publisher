@@ -20,7 +20,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import {
-   type ExtractColumnShape,
+   type ExtractDescribeColumn,
    extractColumnShapes,
 } from "../governance/ir/extract_query_shape";
 import { describeBigQueryColumns } from "./bigquery_describe";
@@ -39,7 +39,7 @@ import {
 } from "./postgres_describe";
 
 export type {
-   DescribedExtractColumn,
+   ExtractDescribedColumn,
    ExtractDescription,
    ExtractStringPath,
    TextComparison,
@@ -63,7 +63,7 @@ export interface ExtractQuery {
    /** The SQL Malloy compiled for the origin. */
    readonly sql: string;
    /** What the query's IR says of each output column ({@link extractColumnShapes}). */
-   readonly columns: readonly ExtractColumnShape[];
+   readonly columns: readonly ExtractDescribeColumn[];
 }
 
 /** Where the extract is declared, and the text it acknowledges. */

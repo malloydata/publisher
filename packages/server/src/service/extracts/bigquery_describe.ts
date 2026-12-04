@@ -29,7 +29,7 @@ import type {
    BigQueryTableField,
    BigQueryTableResource,
 } from "../bigquery_table_get";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import {
    bqPathSegments,
    canaryPassed,
@@ -223,7 +223,7 @@ function fieldAt(
 export async function describeBigQueryColumns(
    connection: Connection,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const io = catalogIO(connection);
@@ -266,9 +266,11 @@ export async function describeBigQueryColumns(
       canaryPassed,
       unlessTimeout(false),
    );
+   // The tables the dry run (BigQuery's own parse) lists the query reading.
+   const referenced = dryRunResult(statistics);
    let gap: string | undefined = canary ? undefined : "canary";
    if (gap === undefined) {
-      const result = dryRunResult(statistics);
+      const result = referenced;
       if (typeof result === "string") {
          gap = result;
       } else {
@@ -296,8 +298,36 @@ export async function describeBigQueryColumns(
       }
    }
 
+   // A projection's table is read only when the dry run lists it: a
+   // caller's shape never names a table to read that the query does not. A
+   // two-part path names a table of the connection's own project, and only
+   // one resolved (no `{{projectId}}` placeholder) can match.
+   const ownProject = (connection as unknown as { projectId?: unknown })
+      .projectId;
+   const project =
+      typeof ownProject === "string" &&
+      ownProject !== "" &&
+      !ownProject.includes("{{")
+         ? ownProject
+         : undefined;
+   const readByQuery = (segments: readonly string[]) =>
+      typeof referenced !== "string" &&
+      referenced.tables.some((t) =>
+         segments.length === 3
+            ? segments[0] === t.project &&
+              segments[1] === t.dataset &&
+              segments[2] === t.table
+            : segments.length === 2 &&
+              project !== undefined &&
+              t.project === project &&
+              segments[0] === t.dataset &&
+              segments[1] === t.table,
+      );
    const tables = new Map<string, Promise<BigQueryTableResource | undefined>>();
    const projectionTable = (tablePath: string) => {
+      if (!readByQuery(bqPathSegments(tablePath))) {
+         return Promise.resolve(undefined);
+      }
       let t = tables.get(tablePath);
       if (!t) {
          t = tableGet(bqPathSegments(tablePath)).catch(

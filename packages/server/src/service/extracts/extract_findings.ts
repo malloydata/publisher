@@ -18,18 +18,31 @@
  * `warn` package warning.
  */
 
-/** Every code of a finding the describe reports. */
-export type ExtractFindingCode =
-   /** No DuckDB type holds every value of the column exactly. */
-   | "extract-type-unmapped"
-   /** A Postgres `numeric` with no fixed scale (a bare column, `avg`, arithmetic). */
-   | "extract-numeric-unconstrained"
-   /** Text that compares differently for equality, or compares unknown, on a column not declared `#(column) compare="exact"`. */
-   | "extract-collation-unacknowledged"
-   /** The origin could not describe the query. */
-   | "extract-origin-unreachable"
-   /** The origin's dialect has no describe. */
-   | "extract-origin-unsupported";
+/** Every code of a finding about an extract's origin. */
+export const EXTRACT_FINDING_CODES = [
+   // No DuckDB type holds every value of the column exactly.
+   "extract-type-unmapped",
+   // A numeric with no fixed scale (a bare Postgres numeric, `avg`, arithmetic).
+   "extract-numeric-unconstrained",
+   // Text whose equality changes, or is unknown, on a column not declared
+   // `#(column) compare="exact"`.
+   "extract-collation-unacknowledged",
+   // Text compared in a way no `compare=` value declares (Snowflake's `-pi`).
+   "extract-collation-unsupported",
+   // The origin could not describe the query.
+   "extract-origin-unreachable",
+   // The origin's dialect has no describe.
+   "extract-origin-unsupported",
+   // A table read that does not name every part of its name.
+   "extract-table-unqualified",
+   // A file read by a path outside the package.
+   "extract-file-outside-package",
+   // A build met a timestamp with a digit past the microsecond: a build's
+   // failure, never a load finding.
+   "extract-precision-lost",
+] as const;
+
+export type ExtractFindingCode = (typeof EXTRACT_FINDING_CODES)[number];
 
 /**
  * An extract's target, in the form the plan names it: a named query, a view
@@ -130,6 +143,10 @@ export interface ExtractNotice {
    readonly path: string;
 }
 
+/** The note a `compare="exact"` fix carries unless it says more. */
+export const COMPARE_EXACT_NOTE =
+   "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently";
+
 /**
  * The fix that declares output `column` `#(column) compare="exact"`: always
  * the author's call. It covers every text value in the column, a record's
@@ -142,9 +159,7 @@ export function compareExactFix(
 ): ExtractFix {
    return {
       requiresConfirmation: true,
-      note:
-         note ??
-         "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+      note: note ?? COMPARE_EXACT_NOTE,
       edits: [
          {
             kind: "set_column_compare",

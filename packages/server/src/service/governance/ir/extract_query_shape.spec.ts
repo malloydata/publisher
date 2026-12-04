@@ -20,6 +20,7 @@ source: orders is duckdb.table('xc_orders') extend {
 }
 source: by_sql is duckdb.sql("SELECT 1::DECIMAL(12,2) AS v")
 query: projection is orders -> { select: id, amt, amt2, doubled, customers.name }
+query: nested is orders -> { select: tags, rec }
 query: aggregates is orders -> {
   group_by: account_id
   aggregate: total, total_again, big_total, mean, mx is max(amt2), n is count(),
@@ -38,7 +39,7 @@ beforeAll(async () => {
       "CREATE OR REPLACE TABLE xc_customers (id BIGINT, name VARCHAR, credit DECIMAL(10,3))",
    );
    await duckdb.runSQL(
-      "CREATE OR REPLACE TABLE xc_orders (id BIGINT, account_id BIGINT, amount DECIMAL(12,2))",
+      "CREATE OR REPLACE TABLE xc_orders (id BIGINT, account_id BIGINT, amount DECIMAL(12,2), tags VARCHAR[], rec STRUCT(a INTEGER))",
    );
    runtime = new SingleConnectionRuntime({ connection: duckdb } as never);
 });
@@ -60,6 +61,12 @@ async function shapes(query: string) {
 const ORDERS = { kind: "table", tablePath: "xc_orders" } as const;
 
 describe("extractColumnShapes", () => {
+   it("reads an array or record column as a projection of its own column", async () => {
+      const s = await shapes("nested");
+      expect(s.tags.projection).toEqual({ ...ORDERS, column: "tags" });
+      expect(s.rec.projection).toEqual({ ...ORDERS, column: "rec" });
+   });
+
    it("reads a projection through renames, reference dimensions and joins, and not through arithmetic", async () => {
       const s = await shapes("projection");
       expect(s.id.projection).toEqual({ ...ORDERS, column: "id" });

@@ -404,3 +404,78 @@ describe("judgeExtractColumns", () => {
       });
    });
 });
+
+describe("what the Snowflake and DuckDB describes add", () => {
+   it("refuses a punctuation-insensitive leaf even when its column is declared exact, with no fix", () => {
+      const d = judgeExtractColumns(
+         [
+            {
+               name: "pi",
+               type: {
+                  kind: "scalar",
+                  origin: "VARCHAR",
+                  duckdb: "VARCHAR",
+                  text: { kind: "unsupported", collation: "en-pi" },
+               },
+            },
+         ],
+         { ...CTX, exactCompare: ["pi"] },
+      );
+      expect(d.findings.map((f) => [f.code, f.fix])).toEqual([
+         ["extract-collation-unsupported", []],
+      ]);
+      expect(d.columns[0].duckdbType).toBeUndefined();
+   });
+
+   it("writes a template cast in place of a suffix cast, at the top, for a member, and in advice", () => {
+      const geo = {
+         kind: "unmapped" as const,
+         origin: "GEOGRAPHY",
+         fix: {
+            cast: "st_aswkt",
+            template: "st_aswkt!string({})",
+            changesValues: true,
+         },
+      };
+      const d = judgeExtractColumns(
+         [
+            { name: "g", code: "place", type: geo },
+            {
+               name: "r",
+               type: {
+                  kind: "struct",
+                  origin: "r",
+                  fields: [{ name: "g", type: geo }],
+               },
+            },
+            { name: "a", type: { kind: "list", origin: "a", element: geo } },
+         ],
+         CTX,
+      );
+      const expressions = d.findings.flatMap((f) =>
+         f.fix.flatMap((x) =>
+            x.edits.map((e) =>
+               e.kind === "set_query_column" ? e.expression : "",
+            ),
+         ),
+      );
+      expect(expressions).toEqual([
+         "st_aswkt!string(place)",
+         "st_aswkt!string(r.g)",
+      ]);
+      expect(d.findings[2].why).toContain(
+         "cast it in the origin's SQL (st_aswkt!string({}))",
+      );
+   });
+
+   it("writes a fixed-size array with its length", () => {
+      expect(
+         duckdbTypeOf({
+            kind: "list",
+            origin: "INTEGER[3]",
+            size: 3,
+            element: { kind: "scalar", origin: "INTEGER", duckdb: "INTEGER" },
+         }),
+      ).toBe("INTEGER[3]");
+   });
+});
