@@ -113,6 +113,7 @@ import {
    type ExtractColumnPredictor,
    type ExtractNotice,
 } from "./extract_columns";
+import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { identifier } from "../malloy_text";
 import { originStateVerdict } from "./extract_origin_state";
@@ -1729,9 +1730,6 @@ export class ExtractBoundConnection implements Connection {
    async idle(): Promise<void> {}
 }
 
-/** The binder of each package config that has one. */
-const binders = new WeakMap<object, ExtractBinder>();
-
 /** A main-thread compile's own scan (a what-if's), over the served one. */
 const whatIf = new AsyncLocalStorage<{
    binder: ExtractBinder;
@@ -1742,7 +1740,7 @@ const whatIf = new AsyncLocalStorage<{
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
 ): ExtractBinder | undefined {
-   return config ? binders.get(config) : undefined;
+   return extractRerooterOf(config) as ExtractBinder | undefined;
 }
 
 /**
@@ -1970,7 +1968,7 @@ export class ExtractBinder {
 
    /** Bind `config`'s lookups through this binder. */
    register(config: MalloyConfig): this {
-      binders.set(config, this);
+      registerExtractRerooter(config, this);
       return this;
    }
 

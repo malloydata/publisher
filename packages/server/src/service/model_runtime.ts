@@ -30,7 +30,7 @@ import {
 } from "../utils";
 import { parseMalloynb } from "./deprecated/malloynb";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
-import { extractBinderOf } from "./extracts/extract_binding";
+import { extractRerooterOf } from "./extracts/extract_rerooter";
 import {
    compileNotebookCells,
    type RunnableNotebookCell,
@@ -142,7 +142,7 @@ export async function createModelRuntime(
    // extract's target answered from its stored copy, never live
    // (extracts/extract_binding.ts, rerootedText). The build plan, the
    // served copy's and the legs' compiles read through here too.
-   const binder = extractBinderOf(malloyConfig);
+   const binder = extractRerooterOf(malloyConfig);
    const asCompiled = async (url: URL, text: string): Promise<string> => {
       if (!binder || url.protocol !== "file:") return text;
       const relative = path
