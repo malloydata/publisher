@@ -184,7 +184,8 @@ A changeset belongs to the first release whose commit includes the PR that added
 release reads it as it stands on that commit, so a later PR can fix its wording until then. A
 follow-up PR can also give an earlier PR the note it lacked: end the changeset with `Covers #1234`,
 and it replaces #1234's entry in the notes. A released changeset is never read again, so deleting
-one changes nothing: any PR can prune old ones when the directory grows long.
+one changes nothing: any PR can prune old ones when the directory grows long. Keep a breaking one that a
+`malloy-migrate` check names in its `covers` (see CLAUDE.md); `migrate_skill.spec.ts` fails without it.
 
 ### The `Release` check
 

@@ -70,10 +70,13 @@ export function parseSkill(md: string, dirName: string): SkillEntry {
 }
 
 /**
- * The skills the deployment manifest ships, as a set. The manifest is the single
- * answer to "what ships", so a skill merely present in the tree does not reach
- * agents. Read rather than imported (see `isCredible`), and resolved relative to
- * the given skills directory so a spec's tree gets its own manifest.
+ * The skills the deployment manifest ships to the server, as a set. The
+ * manifest is the single answer to "what ships", so a skill merely present in
+ * the tree does not reach agents. A skill in `not_served` ships through npm and
+ * the scaffolder but is left out here: it works on a deployment's own files,
+ * which an agent talking to the server over MCP cannot see. Read rather than
+ * imported (see `isCredible`), and resolved relative to the given skills
+ * directory so a spec's tree gets its own manifest.
  */
 function manifestSkillNames(skillsDir: string): Set<string> {
    const manifestFile = path.join(
@@ -84,11 +87,15 @@ function manifestSkillNames(skillsDir: string): Set<string> {
    const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8")) as {
       auto_discovered?: string[];
       supporting?: string[];
+      not_served?: string[];
    };
-   return new Set([
-      ...(manifest.auto_discovered ?? []),
-      ...(manifest.supporting ?? []),
-   ]);
+   const notServed = new Set(manifest.not_served ?? []);
+   return new Set(
+      [
+         ...(manifest.auto_discovered ?? []),
+         ...(manifest.supporting ?? []),
+      ].filter((name) => !notServed.has(name)),
+   );
 }
 
 /** One skill directory as the bundle holds it; a finding of the frontmatter fails the build, like one of the walk. */

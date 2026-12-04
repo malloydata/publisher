@@ -56,6 +56,14 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       now: "two persist sources resolving to the same table always fail the publish and the load",
    },
    {
+      key: "materialize.admissionMode",
+      env: ["PUBLISHER_MATERIALIZE_ADMISSION_MODE", "PUBLISHER_ADMISSION_MODE"],
+      flags: ["--materialize-admission-mode"],
+      takesValue: true,
+      file: "materialize.admissionMode",
+      now: "read admission always looks up the facts the load, the bind and the build recorded; the probe and shadow modes are gone",
+   },
+   {
       key: "materialize.gatedSources",
       env: ["PUBLISHER_MATERIALIZE_GATED_SOURCES"],
       flags: ["--materialize-gated-sources", "--no-materialize-gated-sources"],
