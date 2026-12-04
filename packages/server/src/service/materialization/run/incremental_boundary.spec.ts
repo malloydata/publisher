@@ -136,6 +136,21 @@ describe("lateRowsWindowStart", () => {
       ).toEqual({ malloyType: "number", value: "7" });
    });
 
+   it("keeps a number window exact past 2^53 and through a decimal", () => {
+      expect(
+         lateRowsWindowStart(
+            { malloyType: "number", value: "9007199254740995" },
+            { malloyType: "number", value: "9007199254740998" },
+         ),
+      ).toEqual({ malloyType: "number", value: "9007199254740992" });
+      expect(
+         lateRowsWindowStart(
+            { malloyType: "number", value: "0.3" },
+            { malloyType: "number", value: "0.45" },
+         ),
+      ).toEqual({ malloyType: "number", value: "0.15" });
+   });
+
    it("caps a time window at seven days, or the lookback when longer", () => {
       // A source quiet for a month: its newest stored row is 30 days old.
       expect(

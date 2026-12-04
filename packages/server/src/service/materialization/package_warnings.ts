@@ -581,7 +581,10 @@ export function persistRefusalWarnings(
                ...(notice.subject !== undefined
                   ? { subject: notice.subject }
                   : {}),
-               message: source.message,
+               message:
+                  notice.line !== undefined && source.modelPath
+                     ? `${source.modelPath}:${notice.line}: [${notice.code}] ${source.message}`
+                     : source.message,
                code: notice.code,
                reason: source.reason,
                severity: "warn" as const,

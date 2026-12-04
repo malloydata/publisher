@@ -81,3 +81,35 @@ describe("R-13: a source whose upstream table has no reading", () => {
          expect(addressOf(first)).toBe(addressOf(second));
       });
 });
+
+describe("a stored source over an extract's table, with no reading of it", () => {
+   it("says it is answered from the extract, never live", async () => {
+      const pkg = await packages.create(
+         `##! experimental.persistence
+#@ persist name="over_extract"
+source: over_extract is duckdb.table('orders__xaaaaaaaaaaaaaaaa') -> { group_by: cat }
+`,
+         {
+            readUpstreamSchemas: async (tables: UpstreamTable[]) =>
+               Object.fromEntries(
+                  tables.map((t) => [
+                     upstreamTableKey(t),
+                     { unread: "read_failed" } as UpstreamSchemaReading,
+                  ]),
+               ),
+         },
+      );
+      const duckdb = await pkg.getMalloyConnection("duckdb");
+      await duckdb.runSQL(
+         "CREATE OR REPLACE TABLE orders__xaaaaaaaaaaaaaaaa AS SELECT 'a' AS cat",
+      );
+      const plan = await compilePackageBuildPlan(pkg);
+      const [refusal] = (plan.annotationFindings ?? []).filter(
+         (f) => f.refused?.reason === "upstream_unread",
+      );
+      expect(refusal.message).toContain(
+         "answered from the extract it reads (never from the extract's origin)",
+      );
+      expect(refusal.message).not.toContain("live");
+   });
+});

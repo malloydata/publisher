@@ -170,6 +170,24 @@ export interface LoadPackageRequest {
     * overlay), read the same way as `replacement`.
     */
    overlay?: { modelPath: string; source: string }[];
+   /**
+    * The text each named file compiles as, in place of the text it is read
+    * as (the disk's, or the replacement's and overlay's): extract targets
+    * answered from their stored copies (extracts/extract_binding.ts,
+    * `rerootedFiles`). Below the text a load records, so a model's source
+    * text and its files' digests stay the file's own.
+    */
+   rewrites?: { modelPath: string; source: string }[];
+   /**
+    * The stored sources over extract readers the package's extract scan
+    * found (`extract-reader-stored`): the worker's plan refuses each alone.
+    */
+   extractReaderStored?: {
+      modelPath: string;
+      sourceName: string;
+      line: number;
+      message: string;
+   }[];
    /** Include non-fatal compiler diagnostics in SerializedModel results. */
    collectProblems?: boolean;
    /**
@@ -255,6 +273,13 @@ export interface SerializedModel {
     * belong to the pre-edit text. `.malloy` models only.
     */
    modelSourceText?: string;
+   /**
+    * The text the compiler was handed for the model file, when the load
+    * re-rooted it (an extract's readers) and so it differs from
+    * {@link modelSourceText}: the IR's locations index this text, so
+    * discovery slices code out of it. Absent for a file compiled as it is.
+    */
+   modelCompiledText?: string;
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */
