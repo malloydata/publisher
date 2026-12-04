@@ -34,8 +34,8 @@ import { pollFor } from "./polling";
  * A second source names a destination the authoring server does not declare
  * (the host's own): it is still simulated, and says why it cannot serve here.
  *
- * A third names a destination declared as a proxy to the host's, as a
- * Credible author's config does: it routes as the host's would, compiled
+ * A third names a destination declared as a `publisher` proxy to the host's
+ * lake: it routes as the host's would, compiled
  * against the host's DuckLake dialect, with live rows. A fourth, on this
  * server's own connection, names that proxy too: no host builds it, so it
  * answers live.
@@ -56,10 +56,10 @@ source: by_region is orders -> { group_by: region; aggregate: total is amount.su
 #@ persist storage="host_lake"
 source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
 
-#@ persist storage="credible"
+#@ persist storage="host_proxy_lake"
 source: by_amount is orders -> { group_by: region; aggregate: n is count() }
 
-#@ persist storage="credible"
+#@ persist storage="host_proxy_lake"
 source: local_only is direct.table('public.orders') -> { group_by: id }
 `;
 
@@ -201,10 +201,12 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
                   ],
                   storageDestinations: [
                      {
-                        name: "credible",
+                        // Never resolved: simulation compiles against the
+                        // DuckLake dialect without looking the proxy up.
+                        name: "host_proxy_lake",
                         type: "publisher",
                         publisherConnection: {
-                           connectionUri: `${host.baseUrl}/api/v0/projects/p/connections/warehouse`,
+                           connectionUri: `${host.baseUrl}/api/v0/projects/p/connections/lake`,
                         },
                      },
                      {
@@ -279,6 +281,7 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
       });
    });
 
+   /** How a query was served; it must answer 200 with at least one row. */
    async function servedBy(query: string) {
       const res = await fetch(`${shop()}/models/model.malloy/query`, {
          method: "POST",
@@ -286,8 +289,11 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
          body: JSON.stringify({ query, compactJson: true }),
       });
       const body = (await res.json()) as {
+         result?: string;
          path?: { servedBy?: Record<string, unknown> };
       };
+      expect([res.status, body]).toMatchObject([200, {}]);
+      expect(JSON.parse(body.result ?? "[]").length).toBeGreaterThan(0);
       return body.path?.servedBy;
    }
 
