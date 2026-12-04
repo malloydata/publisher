@@ -143,7 +143,21 @@ function entryOf(
 /** `binder`'s manifest entries, which a spec replaces as a host's bind would. */
 function manifestOf(binder: ExtractBinder): ExtractManifestEntry[] {
    const entries: ExtractManifestEntry[] = [];
-   binder.setManifestEntries(() => entries);
+   // An entry that names no snapshot is given the one its table was
+   // created at, as a build reports it; one that names its own keeps it.
+   binder.setManifestEntries(() =>
+      entries.map((e) => {
+         // A table not created yet: a snapshot no catalog holds.
+         const at =
+            createdAt.get((e.physicalTableName ?? "").toLowerCase()) ??
+            999_999_999;
+         return e.extract &&
+            !("snapshot" in e.extract) &&
+            e.extract.base === undefined
+            ? { ...e, extract: { ...e.extract, snapshot: at } }
+            : e;
+      }),
+   );
    return entries;
 }
 
@@ -173,8 +187,41 @@ function answersNothing(name: string): object {
    };
 }
 
+/**
+ * The snapshot each generation table this spec created was committed at,
+ * by table name (lower case): a generation table is created as a build
+ * creates one, in a commit tagged with its address and generation.
+ */
+const createdAt = new Map<string, number>();
+
 async function lakeSQL(sql: string) {
-   return (await destination.runSQL(sql)).rows;
+   const created =
+      /^CREATE TABLE credible\.extracts\.(([a-z0-9_]+__x[0-9a-f]{16})__g([1-9][0-9]*))\b/i.exec(
+         sql,
+      );
+   if (!created) return (await destination.runSQL(sql)).rows;
+   const [, table, address, generation] = created;
+   await destination.runSQL("BEGIN TRANSACTION");
+   try {
+      await destination.runSQL(sql);
+      await destination.runSQL(
+         tagCommitSql("credible", address.toLowerCase(), Number(generation)),
+      );
+      await destination.runSQL("COMMIT");
+   } catch (error) {
+      await destination.runSQL("ROLLBACK").catch(() => undefined);
+      throw error;
+   }
+   const found = (
+      await taggedSnapshots(
+         async (q) =>
+            (await destination.runSQL(q)).rows as Record<string, unknown>[],
+         "credible",
+         [address.toLowerCase()],
+      )
+   ).find((t) => t.generation === Number(generation));
+   if (found) createdAt.set(table.toLowerCase(), found.snapshot);
+   return [];
 }
 
 beforeAll(async () => {
@@ -1148,7 +1195,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       // table, every one tagged as its build tags it.
       const commit = async (generation: number, body: string[]) => {
          await lakeSQL("BEGIN TRANSACTION");
-         for (const sql of body) await lakeSQL(sql);
+         for (const sql of body) await destination.runSQL(sql);
          await lakeSQL(tagCommitSql("credible", address, generation));
          await lakeSQL("COMMIT");
       };
@@ -1163,6 +1210,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
                [address],
             )
          ).find((t) => t.generation === generation)!.snapshot;
+      createdAt.set(`${address}__g1`, await snapshotOf(1));
       const ids = async () =>
          (
             await bound.runSQL(

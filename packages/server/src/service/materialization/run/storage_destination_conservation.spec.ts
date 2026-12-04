@@ -405,9 +405,9 @@ describe("a storage destination is handled by its type", () => {
          // Expiry names an explicit version list (none here), sparing every
          // extract generation's snapshot.
          statements: [
-            "SELECT snapshot_id FROM ducklake_snapshots('lake') WHERE snapshot_time < TIMESTAMPTZ '2026-01-01T00:00:00.000Z'",
+            "SELECT list(snapshot_id::VARCHAR) AS l FROM ducklake_snapshots('lake') WHERE snapshot_time < TIMESTAMPTZ '2026-01-01T00:00:00.000Z'",
             "SELECT max(snapshot_id) AS head FROM ducklake_snapshots('lake')",
-            "SELECT snapshot_id, commit_extra_info FROM ducklake_snapshots('lake') WHERE author = 'malloy-publisher' ORDER BY snapshot_id",
+            "SELECT list({'s': snapshot_id::VARCHAR, 'i': commit_extra_info} ORDER BY snapshot_id) AS l FROM ducklake_snapshots('lake') WHERE author = 'malloy-publisher'",
             "CALL ducklake_cleanup_old_files('lake', older_than => TIMESTAMPTZ '2026-01-02T00:00:00.000Z')",
          ],
       });

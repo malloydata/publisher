@@ -19,32 +19,51 @@
  * Pure.
  */
 
-/** The Malloy types a watermark may be; a string only when it compares exactly. */
+/** The temporal Malloy types a watermark may be. */
 const TEMPORAL = new Set(["date", "timestamp", "timestamptz"]);
 
+/** A `lookback=` written as a number, in the column's own units. */
+const NUMERIC_LOOKBACK = /^\d+(\.\d+)?$/;
+
+/** A watermark's `lookback=`, read for its type. */
+export type Lookback = { seconds?: number; number?: string };
+
 /**
- * Why a column of Malloy type `type` cannot be a watermark
- * (`extract-watermark-unsupported`), or undefined when it can: a date, a
- * timestamp, a timestamptz or a number; a string only when it is declared
- * `compare="exact"` (`exact`), so origin and copy order it alike, and with no
- * `lookback=`.
+ * What a column of Malloy type `type` takes as a watermark with `lookback`
+ * (as written), or why it cannot be one (`extract-watermark-unsupported`):
+ *
+ * - `type`: a date, a timestamp or a timestamptz, a number, or a string
+ *   declared `compare="exact"` (`exact`), so the origin and the copy order
+ *   it alike; any other type is refused;
+ * - `lookback`: a duration on a temporal watermark (`seconds`, read by
+ *   `durationSeconds`), a number in the column's own units on a numeric
+ *   one, and none on a string; one that does not fit is refused.
  */
-export function watermarkProblem(
+export function watermarkLookback(
    type: string,
    exact: boolean,
-   lookbackSeconds: number | undefined,
-): string | undefined {
-   if (TEMPORAL.has(type) || type === "number") return undefined;
-   if (type === "string") {
-      if (!exact) {
-         return 'a string watermark is read only when it is declared #(column) compare="exact", so the origin and the copy order it alike';
-      }
-      if (lookbackSeconds !== undefined) {
-         return "lookback= does not apply to a string watermark";
-      }
-      return undefined;
+   lookback: string | undefined,
+   durationSeconds: (text: string) => number | undefined,
+): { problem: "type" | "lookback" } | { lookback: Lookback } {
+   if (TEMPORAL.has(type)) {
+      if (lookback === undefined) return { lookback: {} };
+      const seconds = durationSeconds(lookback);
+      return seconds === undefined
+         ? { problem: "lookback" }
+         : { lookback: { seconds } };
    }
-   return `a ${type} column cannot be a watermark: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`;
+   if (type === "number") {
+      if (lookback === undefined) return { lookback: {} };
+      return NUMERIC_LOOKBACK.test(lookback)
+         ? { lookback: { number: lookback } }
+         : { problem: "lookback" };
+   }
+   if (type === "string" && exact) {
+      return lookback === undefined
+         ? { lookback: {} }
+         : { problem: "lookback" };
+   }
+   return { problem: "type" };
 }
 
 /** A double-quoted DuckDB identifier. */
@@ -52,9 +71,9 @@ const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 /**
  * The DuckDB statement answering one row, `mark`, the high-water mark of
- * `column` in `relation` (quoted, read at `snapshot`) less `lookbackSeconds`,
- * as text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff`
- * (a timestamptz in UTC); a number as DuckDB writes it exactly; a string as
+ * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
+ * text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff` (a
+ * timestamptz in UTC); a number as DuckDB writes it exactly; a string as
  * it is. NULL when every value is NULL. The session reads in UTC.
  */
 export function markSql(
@@ -62,10 +81,10 @@ export function markSql(
    snapshot: number,
    column: string,
    type: string,
-   lookbackSeconds: number | undefined,
+   lookback: Lookback,
 ): string {
    const c = ident(column);
-   const back = lookbackSeconds ?? 0;
+   const back = lookback.seconds ?? 0;
    let expr: string;
    switch (type) {
       case "date":
@@ -78,7 +97,10 @@ export function markSql(
          expr = `strftime(timezone('UTC', max(${c})) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "number":
-         expr = back > 0 ? `(max(${c}) - ${back})::VARCHAR` : `max(${c})::VARCHAR`;
+         expr =
+            lookback.number !== undefined && NUMERIC_LOOKBACK.test(lookback.number)
+               ? `(max(${c}) - ${lookback.number})::VARCHAR`
+               : `max(${c})::VARCHAR`;
          break;
       default:
          expr = `max(${c})::VARCHAR`;
@@ -86,9 +108,30 @@ export function markSql(
    return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
 }
 
+/** BigQuery, by its Malloy dialect name. */
+const BIGQUERY = new Set(["standardsql", "bigquery"]);
+
+/**
+ * The Malloy dialects a naive `timestamp` watermark's bound is read exactly
+ * in: the literal is naive and compared with a naive column as written
+ * (Postgres, DuckDB), the zone is UTC by definition (BigQuery's TIMESTAMP),
+ * or the session's zone is pinned to UTC (Snowflake's passthrough session).
+ */
+const NAIVE_EXACT_DIALECTS = new Set([
+   "postgres",
+   "duckdb",
+   "snowflake",
+   ...BIGQUERY,
+]);
+
+/** Whether a naive `timestamp` watermark's bound reads exactly in `dialect`. */
+export function naiveTimestampExact(dialect: string): boolean {
+   return NAIVE_EXACT_DIALECTS.has(dialect);
+}
+
 /** A SQL string literal, `'` doubled, and `\` doubled where the dialect escapes with it. */
 function stringLiteral(value: string, dialect: string): string {
-   const backslash = dialect === "bigquery" || dialect === "mysql";
+   const backslash = BIGQUERY.has(dialect) || dialect === "mysql";
    const body = (backslash ? value.replace(/\\/g, "\\\\") : value).replace(
       /'/g,
       "''",
@@ -128,6 +171,7 @@ export function watermarkLiteral(
          switch (dialect) {
             case "postgres":
                return `TIMESTAMPTZ '${text}+00:00'`;
+            case "standardsql":
             case "bigquery":
                return `TIMESTAMP '${text}+00:00'`;
             case "snowflake":

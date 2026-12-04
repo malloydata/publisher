@@ -252,12 +252,16 @@ export async function cleanupStorageFiles(params: {
       // server cannot see every replica's binding, so it keeps them all; a
       // host expires a generation's snapshot itself, by version list, once
       // nothing names it.
-      const older = resultRows(
+      // One row, a list: the session caps the rows a statement answers.
+      const olderRow = resultRows(
          await session.runSQL(
-            `SELECT snapshot_id FROM ducklake_snapshots('${catalog}') ` +
+            `SELECT list(snapshot_id::VARCHAR) AS l FROM ducklake_snapshots('${catalog}') ` +
                `WHERE snapshot_time < TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}'`,
          ),
-      ).map((r) => Number(r.snapshot_id));
+      )[0];
+      const older = (
+         Array.isArray(olderRow?.l) ? (olderRow.l as unknown[]) : []
+      ).map((s) => Number(s));
       const all = resultRows(
          await session.runSQL(
             `SELECT max(snapshot_id) AS head FROM ducklake_snapshots('${catalog}')`,

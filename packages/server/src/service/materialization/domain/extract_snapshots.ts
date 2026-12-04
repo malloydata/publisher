@@ -25,11 +25,11 @@
  * messages, `ducklake_table_changes`, and `ducklake_expire_snapshots(versions
  * => [...])` sparing every snapshot it does not list, files cleaned up after.
  *
- * - Two incremental builds on one base never both commit: DuckLake lets two
+ * - Two builds of one address never both commit: DuckLake lets two
  *   transactions append to one table from the same head and commits both,
- *   so each build also writes the table's comment ({@link markTableSql}),
- *   which DuckLake does conflict on, and the second commit fails. The
- *   comment is a concurrency marker, never data: nothing reads it.
+ *   so each build also rewrites its address's row of the heads table
+ *   ({@link EXTRACT_HEADS_TABLE}), which DuckLake does conflict on, and the
+ *   second commit fails.
  *
  * Pure: {@link taggedSnapshots} and {@link tableHead} read through the
  * runner they are given.
@@ -107,14 +107,19 @@ export async function taggedSnapshots(
    const wanted = addresses
       ? new Set(addresses.map((a) => a.toLowerCase()))
       : undefined;
-   const rows = await run(
-      `SELECT snapshot_id, commit_extra_info FROM ducklake_snapshots(${sqlString(catalog)}) ` +
-         `WHERE author = ${sqlString(SNAPSHOT_AUTHOR)} ORDER BY snapshot_id`,
+   // One row, the snapshots as a list: a runner may cap the rows a
+   // statement answers (Malloy's DuckDB connection answers 10 by default).
+   const [row] = await run(
+      `SELECT list({'s': snapshot_id::VARCHAR, 'i': commit_extra_info} ORDER BY snapshot_id) AS l FROM ducklake_snapshots(${sqlString(catalog)}) ` +
+         `WHERE author = ${sqlString(SNAPSHOT_AUTHOR)}`,
    );
+   const listed = Array.isArray(row?.l)
+      ? (row.l as { s?: unknown; i?: unknown }[])
+      : [];
    const tagged: TaggedSnapshot[] = [];
-   for (const row of rows) {
-      const tag = readSnapshotTag(row.commit_extra_info);
-      const snapshot = Number(row.snapshot_id);
+   for (const item of listed) {
+      const tag = readSnapshotTag(item?.i);
+      const snapshot = Number(item?.s);
       if (
          !tag ||
          (wanted && !wanted.has(tag.address)) ||
@@ -128,22 +133,37 @@ export async function taggedSnapshots(
 }
 
 /**
- * The statement every build of an address runs in its transaction, on the
- * address's marker table ({@link addressMarkerTable}): it writes that
- * table's comment, so of two transactions that build one address
- * (whatever tables they write: two incremental builds on one head, a full
- * and an incremental build of one generation number), DuckLake refuses the
- * second commit. Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a
- * Postgres catalog: two appends alone both commit; two that each write one
- * table's comment commit once. The comment is a marker, never data, and
- * nothing reads it.
+ * The per-address conflict object (docs/extracts.md, "Building a
+ * generation"): one table in each destination schema, one row per address
+ * (`address`, `generation`). Every build of an address updates its row to
+ * the generation it writes, inside its transaction, so of two transactions
+ * that build one address (whatever tables they write: two incremental
+ * builds on one head, a full and an incremental build of one generation
+ * number), DuckLake refuses the second commit: both rewrite the same row.
+ * Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a Postgres catalog:
+ * two appends alone both commit; two that rewrite one row commit once. Its
+ * name and shape are the contract's, so builds from mixed releases
+ * conflict, and garbage collection never drops it.
  */
-export function markTableSql(
-   qualifiedTable: string,
+export const EXTRACT_HEADS_TABLE = "__publisher_extract_heads";
+
+/** The statement that makes `heads` (quoted), when it is not there. */
+export function headsTableSql(heads: string): string {
+   return `CREATE TABLE IF NOT EXISTS ${heads} (address VARCHAR, generation BIGINT)`;
+}
+
+/** The statement that gives `address` its row in `heads`, when it has none. */
+export function seedHeadSql(heads: string, address: string): string {
+   return `INSERT INTO ${heads} SELECT ${sqlString(address)}, 0 WHERE NOT EXISTS (SELECT 1 FROM ${heads} WHERE address = ${sqlString(address)})`;
+}
+
+/** The statement a build of `generation` of `address` runs in its transaction. */
+export function claimHeadSql(
+   heads: string,
    address: string,
    generation: number,
 ): string {
-   return `COMMENT ON TABLE ${qualifiedTable} IS ${sqlString(`publisher extract ${address} generation ${generation}: a concurrency marker, not data`)}`;
+   return `UPDATE ${heads} SET generation = ${generation} WHERE address = ${sqlString(address)}`;
 }
 
 /**
@@ -184,18 +204,15 @@ export async function snapshotsChanging(
    );
    if (ids.length !== 1) return undefined;
    const id = String(ids[0].table_id);
-   const rows = await run(
-      `SELECT DISTINCT snapshot_id FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
-         `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(id)}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)})) ORDER BY snapshot_id`,
+   // One row, the snapshots as a list (a runner may cap the rows).
+   const [row] = await run(
+      `SELECT list(DISTINCT snapshot_id::VARCHAR) AS l FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
+         `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(id)}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)}))`,
    );
-   return rows
-      .map((r) => Number(r.snapshot_id))
-      .filter((n) => Number.isSafeInteger(n));
-}
-
-/** The per-address object every build of `address` writes in its transaction: `<address>__w`. */
-export function addressMarkerTable(address: string): string {
-   return `${address}__w`;
+   return (Array.isArray(row?.l) ? (row.l as unknown[]) : [])
+      .map((s) => Number(s))
+      .filter((n) => Number.isSafeInteger(n))
+      .sort((a, b) => a - b);
 }
 
 /**

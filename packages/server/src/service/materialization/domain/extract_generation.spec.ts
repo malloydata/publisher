@@ -89,7 +89,7 @@ const entryOf = (
          target: over.target ?? "credible.orders",
          address,
          generation,
-         ...(over.snapshot !== undefined ? { snapshot: over.snapshot } : {}),
+         snapshot: over.snapshot ?? 10 * generation,
          ...(over.base !== undefined
             ? { base: { generation: over.base } }
             : {}),
@@ -158,7 +158,7 @@ describe("a host's instructions for an extract", () => {
                "incremental",
                base,
                `${ADDRESS}__g1`,
-               base === 1 ? undefined : 40,
+               base === 1 ? 10 : 40,
             ],
          ]);
       }
@@ -287,13 +287,13 @@ describe("a host's instructions for an extract", () => {
             entryOf(1, { destination: "elsewhere" }),
             /names destination elsewhere/,
          ],
-         // A base without a snapshot.
+         // No snapshot: every generation names one.
          [
             {
                ...entryOf(1),
-               extract: { ...entryOf(1).extract!, base: { generation: 1 } },
+               extract: { ...entryOf(1).extract!, snapshot: undefined as never },
             },
-            /a base without a snapshot/,
+            /names no snapshot/
          ],
          [
             {

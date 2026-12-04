@@ -122,7 +122,7 @@ export interface ExtractDeclaration {
    incrementalBuild?: {
       watermark: string;
       mergeKey?: string;
-      lookbackSeconds?: number;
+      lookback?: string;
    };
    /**
     * The query's definition (its name, `is`, and expression; no note), as
@@ -1420,22 +1420,29 @@ function readIncremental(
       );
    }
    const mergeKey = column("merge_key");
-   let lookbackSeconds: number | undefined;
+   // A duration for a temporal watermark, a number in the column's own
+   // units for a numeric one: which one the watermark's type takes is
+   // checked where its type is known, at its plan.
+   let lookback: string | undefined;
    if (tag.has("lookback")) {
       const text = tag.text("lookback");
-      lookbackSeconds =
-         text === undefined ? undefined : freshnessWindowSeconds(text);
-      if (lookbackSeconds === undefined) {
+      if (
+         text === undefined ||
+         (freshnessWindowSeconds(text) === undefined &&
+            !/^\d+(\.\d+)?$/.test(text))
+      ) {
          fail(
-            `lookback ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "lookback")}`,
+            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
          );
+      } else {
+         lookback = text;
       }
    }
    if (watermark === undefined) return undefined;
    return {
       watermark,
       ...(mergeKey !== undefined ? { mergeKey } : {}),
-      ...(lookbackSeconds !== undefined ? { lookbackSeconds } : {}),
+      ...(lookback !== undefined ? { lookback } : {}),
    };
 }
 

@@ -301,7 +301,7 @@ query: h_extract is pg.table('public.t') -> { select: id }
             {
                watermark: "updated_at",
                mergeKey: "id",
-               lookbackSeconds: 172800,
+               lookback: "2d",
             },
          ],
          ["b_extract", { watermark: "updated_at" }],
@@ -326,7 +326,7 @@ query: h_extract is pg.table('public.t') -> { select: id }
          ],
          [
             "extract-invalid",
-            '#(extract) on h_extract: lookback has a lookback= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as lookback="24h"',
+            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
          ],
       ]);
    });

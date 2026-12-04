@@ -33,8 +33,10 @@ export interface ExtractIncremental {
    watermark: string;
    /** `merge_key=`: the output column a delta's rows replace by; absent, a range replace. */
    mergeKey?: string;
-   /** `lookback=`, in seconds: how far below the high-water mark a delta starts. */
+   /** `lookback=` on a temporal watermark, in seconds: how far below the high-water mark a delta starts. */
    lookbackSeconds?: number;
+   /** `lookback=` on a numeric watermark, in its own units, as written. */
+   lookbackNumber?: string;
 }
 
 /** One output column of an extract query. */
@@ -61,6 +63,8 @@ export interface PlannedExtract {
    /** `<name>__x<16 hex>`, lower case. */
    address: string;
    queryName: string;
+   /** How a message names it: its query, or a view as `s.v`; absent, `queryName`. */
+   label?: string;
    /** Package-relative path of the file that declares it. */
    modelPath: string;
    /** 0-based line of its declaration. */
@@ -89,7 +93,12 @@ export interface PlannedExtract {
    /** The columns declared to compare exactly once extracted. */
    exactCompare: string[];
    /** Why it was refused at load, when it was. */
-   refusal?: { code: string; message: string; why?: string };
+   refusal?: {
+      code: string;
+      message: string;
+      why?: string;
+      fix?: ExtractFinding["fix"];
+   };
 }
 
 /** The table a generation of `address` is written to: `<address>__g<generation>`. */
@@ -148,8 +157,8 @@ export interface EchoedGeneration {
    generation: number;
    /** The table it is read from: its own, or its base's for an incremental one. */
    table: string;
-   /** An incremental generation's snapshot. */
-   snapshot?: number;
+   /** The snapshot it is read at: every generation names one. */
+   snapshot: number;
    /** For an incremental generation, the generation whose table it shares. */
    base?: number;
    dataAsOf?: string;
@@ -193,17 +202,16 @@ export function readEchoedGeneration(
    }
    const snapshot = x.snapshot;
    const base = x.base?.generation;
-   if (x.base !== undefined && snapshot === undefined) {
+   if (snapshot === undefined) {
       return {
          problem:
-            "it names a base without a snapshot: an incremental generation names both",
+            "it names no snapshot: every generation's entry names the snapshot it is read at",
       };
    }
    if (
-      snapshot !== undefined &&
-      (typeof snapshot !== "number" ||
-         !Number.isSafeInteger(snapshot) ||
-         snapshot < 0)
+      typeof snapshot !== "number" ||
+      !Number.isSafeInteger(snapshot) ||
+      snapshot < 0
    ) {
       return {
          problem: `its extract.snapshot ${String(snapshot)} is not a DuckLake snapshot id`,
@@ -248,7 +256,7 @@ export function readEchoedGeneration(
       address: expected.address,
       generation: x.generation,
       table,
-      ...(snapshot !== undefined ? { snapshot } : {}),
+      snapshot,
       ...(base !== undefined ? { base } : {}),
       ...(entry.dataAsOf !== undefined ? { dataAsOf: entry.dataAsOf } : {}),
    };
@@ -523,7 +531,7 @@ export interface ExtractBuildOutcome {
    dataAsOf: string;
    builtAt: string;
    /** The snapshot the build committed. */
-   snapshot?: number;
+   snapshot: number;
    /** The high-water mark an incremental extract's table reached. */
    watermark?: string;
    /** Each upstream generation a chained extract read. */
@@ -551,7 +559,7 @@ export function extractManifestEntry(
       // Every generation names the snapshot it is read at: a full one the
       // snapshot that created its table, an incremental one the snapshot
       // holding its delta, beside the generation it extends.
-      ...(outcome.snapshot !== undefined ? { snapshot: outcome.snapshot } : {}),
+      snapshot: outcome.snapshot,
       ...(order.mode === "incremental" && order.base !== undefined
          ? { base: { generation: order.base } }
          : {}),
@@ -606,7 +614,7 @@ export function extractFindingOf(
       },
       message: refusal.message,
       why: refusal.why ?? "",
-      fix: [],
+      fix: refusal.fix ?? [],
    };
 }
 

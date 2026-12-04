@@ -102,6 +102,10 @@ import {
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import {
+   naiveTimestampExact,
+   watermarkLookback,
+} from "../materialization/domain/extract_watermark";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
@@ -159,6 +163,132 @@ interface ExtractRefusal {
    code: string;
    message: string;
    why?: string;
+   /** The finding's fixes, when it offers an edit. */
+   fix?: components["schemas"]["ExtractFix"][];
+}
+
+/**
+ * An incremental declaration as a build plan carries it: `lookback=` as
+ * seconds when it is a duration, otherwise as the number it is (which one
+ * fits the watermark's type is checked at load, {@link incrementalRefusal}).
+ */
+function plannedIncremental(
+   inc: NonNullable<ExtractDeclaration["incrementalBuild"]>,
+): NonNullable<PlannedExtract["incremental"]> {
+   const seconds =
+      inc.lookback !== undefined
+         ? freshnessWindowSeconds(inc.lookback)
+         : undefined;
+   return {
+      watermark: inc.watermark,
+      ...(inc.mergeKey !== undefined ? { mergeKey: inc.mergeKey } : {}),
+      ...(seconds !== undefined ? { lookbackSeconds: seconds } : {}),
+      ...(inc.lookback !== undefined && seconds === undefined
+         ? { lookbackNumber: inc.lookback }
+         : {}),
+   };
+}
+
+/** How a finding names its target: a query by name, a view as `s.v`. */
+function targetLabel(d: ExtractDeclaration): string {
+   return d.targetKind === "view" && d.sourceName && d.viewName
+      ? `${d.sourceName}.${d.viewName}`
+      : d.queryName;
+}
+
+/**
+ * Why an incremental extract is refused at load, from its output columns
+ * and its origin's dialect (docs/extracts.md, "Incremental extracts"): a
+ * `watermark=` or `merge_key=` that is not an output column
+ * (`extract-key-not-output`), or a watermark the build cannot bound exactly
+ * (`extract-watermark-unsupported`: its type, a `lookback=` that does not
+ * fit it, or a naive timestamp on a dialect whose zone is not pinned).
+ */
+export function incrementalRefusal(
+   d: ExtractDeclaration,
+   columns: readonly { name: string; type: string }[],
+   originConnection: string,
+   originDialect: string | undefined,
+): ExtractRefusal | undefined {
+   const inc = d.incrementalBuild;
+   if (!inc) return undefined;
+   const q = targetLabel(d);
+   const byName = new Map(columns.map((c) => [c.name.toLowerCase(), c]));
+   for (const [key, column] of [
+      ["watermark", inc.watermark],
+      ["merge_key", inc.mergeKey],
+   ] as const) {
+      if (column === undefined || byName.has(column.toLowerCase())) continue;
+      return {
+         code: "extract-key-not-output",
+         message: `${q}'s ${key}="${column}" is not an output column of ${q}: an incremental extract reads its watermark and merge key on its stored copy, which holds only ${q}'s output columns. Name one of them, or add ${column} to ${q}'s output`,
+         why: "each delta is found and merged on the stored copy, so its keys must be columns the copy holds",
+         fix: [],
+      };
+   }
+   const watermark = byName.get(inc.watermark.toLowerCase())!;
+   const exact = d.exactCompare.some(
+      (c) => c.toLowerCase() === inc.watermark.toLowerCase(),
+   );
+   const why =
+      "each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy";
+   const read = watermarkLookback(
+      watermark.type,
+      exact,
+      inc.lookback,
+      freshnessWindowSeconds,
+   );
+   if ("problem" in read && read.problem === "type") {
+      const stringFix = watermark.type === "string" && !exact;
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is ${watermark.type} on ${originConnection}, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared #(column) compare="exact"`,
+         why,
+         fix: stringFix
+            ? [
+                 {
+                    requiresConfirmation: true,
+                    edits: [
+                       {
+                          kind: "set_column_compare",
+                          ...(d.targetKind === "view"
+                             ? {
+                                  sourceName: d.sourceName,
+                                  viewName: d.viewName,
+                               }
+                             : d.targetKind === "source"
+                               ? { sourceName: d.sourceName }
+                               : { queryName: d.queryName }),
+                          column: watermark.name,
+                          value: "exact",
+                       },
+                    ],
+                 },
+              ]
+            : [],
+      };
+   }
+   if ("problem" in read) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s lookback="${inc.lookback}" does not fit its ${watermark.type} watermark="${inc.watermark}": a date, timestamp or timestamptz watermark takes a duration, an integer or decimal one a number, and a string one none`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      watermark.type === "timestamp" &&
+      originDialect !== undefined &&
+      !naiveTimestampExact(originDialect)
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a timestamp without a time zone on ${originConnection}, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`,
+         why,
+         fix: [],
+      };
+   }
+   return undefined;
 }
 
 /** One target as a binding resolves it. */
@@ -184,23 +314,20 @@ export interface ServedGeneration {
    generation: number;
    /**
     * The table it is read from, lower case, in the destination's schema:
-    * `<address>__g<generation>` for a full generation, its base's
-    * `<address>__g<base>` for an incremental one.
+    * `<address>__g<generation>` for a full generation; for an incremental
+    * one, the table of the full generation its chain of bases began at.
     */
    table: string;
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
    /**
-    * The DuckLake snapshot the generation is read at: its entry's
-    * `extract.snapshot`, or, for a full generation whose entry names none,
-    * the snapshot its build tagged (extract_snapshots.ts). A table holds
-    * every later incremental generation's rows too, so a generation is read
-    * `AT (VERSION => <snapshot>)`. Absent for a full generation with
-    * neither (a table a host wrote itself): read as it stands.
+    * The DuckLake snapshot the generation is read at, its entry's
+    * `extract.snapshot`, which the catalog must tag as this generation
+    * (extract_snapshots.ts). A table holds every later incremental
+    * generation's rows too, so a generation is read `AT (VERSION =>
+    * <snapshot>)`.
     */
-   snapshot?: number;
-   /** Its entry names `snapshot`, which is checked against the catalog's tag. */
-   fromEntry?: true;
+   snapshot: number;
    /** An incremental generation (its entry names a base). */
    incremental?: true;
 }
@@ -499,25 +626,22 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   // Every generation names the snapshot it is read at: a full one the
-   // snapshot that created its table, an incremental one the snapshot that
-   // holds its delta, beside the generation it extends (`base`). An entry a
-   // host wrote by hand may name no snapshot on a full generation: read at
-   // the snapshot its build tagged, or as the table stands.
+   // Every generation names the snapshot it is read at (required): a full
+   // one the snapshot that created its table, an incremental one the
+   // snapshot that holds its delta, beside the generation it extends.
    const snapshot = entry.extract?.snapshot;
    const base = entry.extract?.base?.generation;
+   if (snapshot === undefined) {
+      return { problem: "its entry has no snapshot" };
+   }
    if (
-      snapshot !== undefined &&
-      (typeof snapshot !== "number" ||
-         !Number.isSafeInteger(snapshot) ||
-         snapshot < 0)
+      typeof snapshot !== "number" ||
+      !Number.isSafeInteger(snapshot) ||
+      snapshot < 0
    ) {
       return {
          problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
       };
-   }
-   if (entry.extract?.base !== undefined && snapshot === undefined) {
-      return { problem: "its entry has a base but no snapshot" };
    }
    let table = `${target.address}__g${generation}`;
    if (entry.extract?.base === undefined) {
@@ -574,13 +698,8 @@ export function generationOf(
       generation,
       table,
       dataAsOf: entry.dataAsOf,
-      ...(snapshot !== undefined
-         ? {
-              snapshot,
-              fromEntry: true as const,
-              ...(base !== undefined ? { incremental: true as const } : {}),
-           }
-         : {}),
+      snapshot,
+      ...(base !== undefined ? { incremental: true as const } : {}),
    };
 }
 
@@ -771,11 +890,6 @@ export class ExtractBoundConnection implements Connection {
     * newer one this replica has not found yet keeps it serving.
     */
    private readonly lastServed = new Map<string, ServedGeneration>();
-   /**
-    * The snapshot each full generation's build tagged, by
-    * `<address>__g<generation>`; null when it has none.
-    */
-   private readonly fullSnapshots = new Map<string, number | null>();
    /** The last problem logged for each address, so a problem logs once. */
    private readonly problemLogged = new Map<string, string>();
    /** Predictions in flight or made, by address. */
@@ -799,6 +913,8 @@ export class ExtractBoundConnection implements Connection {
          digest: string;
          predictor: ExtractColumnPredictor;
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
+         /** The Malloy dialect of an origin connection, when it resolves. */
+         originDialect: (connection: string) => Promise<string | undefined>;
          /** The bound manifest entries that name an extract's generation. */
          manifestEntries: () => readonly ExtractManifestEntry[];
          /** Report what the describe noticed of a declaration's columns. */
@@ -918,7 +1034,7 @@ export class ExtractBoundConnection implements Connection {
                   },
                   message: refusal.message,
                   why: refusal.why ?? "",
-                  fix: [],
+                  fix: refusal.fix ?? [],
                },
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
@@ -1270,8 +1386,21 @@ export class ExtractBoundConnection implements Connection {
             (n) => !exact.has(n.column.toLowerCase()),
          ),
       );
-      return "refused" in prediction
-         ? { columns: prediction.standIn, refused: prediction.refused }
+      if ("refused" in prediction) {
+         return { columns: prediction.standIn, refused: prediction.refused };
+      }
+      const incremental = incrementalRefusal(
+         target.declaration,
+         compiled.fields.flatMap((f) =>
+            "name" in f && typeof f.name === "string"
+               ? [{ name: f.name, type: String(f.type) }]
+               : [],
+         ),
+         compiled.connectionName,
+         await this.args.originDialect(compiled.connectionName),
+      );
+      return incremental
+         ? { columns: prediction.columns, refused: incremental }
          : { columns: prediction.columns };
    }
 
@@ -1386,10 +1515,7 @@ export class ExtractBoundConnection implements Connection {
                physicalTableName: state.served.table,
                generation: state.served.generation,
                dataAsOf: state.served.dataAsOf,
-               ...(state.served.incremental &&
-               state.served.snapshot !== undefined
-                  ? { snapshot: state.served.snapshot }
-                  : {}),
+               snapshot: state.served.snapshot,
             });
          }
       }
@@ -1478,27 +1604,17 @@ export class ExtractBoundConnection implements Connection {
       const holds = (g: ServedGeneration | undefined) =>
          g !== undefined &&
          facts.get(g.table)?.baseTable === true &&
-         (g.snapshot === undefined || snapshots.has(g.snapshot));
-      // Decided before a full generation is pinned to its tagged snapshot,
-      // which the catalog held when the tag was read.
+         snapshots.has(g.snapshot);
       const held = wanted.map((w) => ({
          ...w,
          namedHeld: holds(w.named),
          lastHeld: holds(w.last),
       }));
-      await this.pinFullGenerations(
-         held.flatMap(({ target, named, namedHeld }) =>
-            namedHeld ? [{ address: target.address, served: named! }] : [],
-         ),
-         destination,
-      );
       // A snapshot an entry names is read only when the catalog tags it as
       // that address's generation: never another version of its table.
       const untagged = await this.untaggedEntrySnapshots(
          held.flatMap(({ target, named, namedHeld }) =>
-            namedHeld && named?.fromEntry
-               ? [{ address: target.address, served: named }]
-               : [],
+            namedHeld ? [{ address: target.address, served: named! }] : [],
          ),
          destination,
       );
@@ -1595,67 +1711,15 @@ export class ExtractBoundConnection implements Connection {
    ): Promise<ReadonlySet<number>> {
       if (ids.length === 0) return new Set();
       const d = this.args.destination!;
+      // One row, a list: a connection may cap the rows a statement answers.
       const rows = (
          await runInternalSQL(
             destination,
-            `SELECT snapshot_id FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${[...new Set(ids)].join(", ")})`,
+            `SELECT list(snapshot_id::VARCHAR) AS l FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${[...new Set(ids)].join(", ")})`,
          )
-      ).rows as { snapshot_id?: unknown }[];
-      return new Set(rows.map((r) => Number(r.snapshot_id)));
-   }
-
-   /**
-    * Set each full generation's snapshot (in `served`, in place) to the one
-    * its build tagged, when it has one: a later incremental generation
-    * commits onto the same table, so the table as it stands holds rows the
-    * full generation never did. A table with no tag (a host wrote it
-    * itself) is read as it stands. A generation's snapshot never changes,
-    * so each is looked up once per binding, found or not.
-    */
-   private async pinFullGenerations(
-      generations: readonly { address: string; served: ServedGeneration }[],
-      destination: Connection,
-   ): Promise<void> {
-      const unknown = generations.filter(
-         ({ address, served }) =>
-            served.snapshot === undefined &&
-            !this.fullSnapshots.has(`${address}__g${served.generation}`),
-      );
-      if (unknown.length > 0) {
-         const d = this.args.destination!;
-         const found = await taggedSnapshots(
-            async (sql) =>
-               (await runInternalSQL(destination, sql)).rows as Record<
-                  string,
-                  unknown
-               >[],
-            d.name,
-            [...new Set(unknown.map((g) => g.address))],
-         ).catch(() => undefined);
-         // A catalog that cannot be read now is asked again next time.
-         if (found) {
-            for (const { address, served } of unknown) {
-               const tagged = found.find(
-                  (t) =>
-                     t.address === address &&
-                     t.generation === served.generation,
-               );
-               this.fullSnapshots.set(
-                  `${address}__g${served.generation}`,
-                  tagged?.snapshot ?? null,
-               );
-            }
-         }
-      }
-      for (const { address, served } of generations) {
-         if (served.snapshot !== undefined) continue;
-         const snapshot = this.fullSnapshots.get(
-            `${address}__g${served.generation}`,
-         );
-         if (snapshot !== undefined && snapshot !== null) {
-            served.snapshot = snapshot;
-         }
-      }
+      ).rows as { l?: unknown }[];
+      const listed = Array.isArray(rows[0]?.l) ? (rows[0].l as unknown[]) : [];
+      return new Set(listed.map((s) => Number(s)));
    }
 
    /**
@@ -2423,6 +2487,8 @@ export class ExtractBinder {
          digest,
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
+         originDialect: async (connection) =>
+            (await this.base(connection).catch(() => undefined))?.dialectName,
          manifestEntries: () => this.manifestEntries(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
@@ -2578,6 +2644,7 @@ export class ExtractBinder {
             connection: d.connection,
             address: target.address,
             queryName: d.queryName,
+            label: targetLabel(d),
             modelPath: d.modelPath,
             line: d.at.line,
             ...(destination ? { destination: { ...destination } } : {}),
@@ -2597,7 +2664,7 @@ export class ExtractBinder {
                ]),
             ),
             ...(d.incrementalBuild
-               ? { incremental: { ...d.incrementalBuild } }
+               ? { incremental: plannedIncremental(d.incrementalBuild) }
                : {}),
             ...(window !== undefined
                ? {
@@ -2613,6 +2680,7 @@ export class ExtractBinder {
                        code: refusal.code,
                        message: refusal.message,
                        ...(refusal.why ? { why: refusal.why } : {}),
+                       ...(refusal.fix ? { fix: refusal.fix } : {}),
                     },
                  }
                : {}),

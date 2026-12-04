@@ -22,7 +22,7 @@
  *   high-water mark from the data (`max(<watermark>)` at that snapshot, less
  *   `lookback=`; an echoed `watermark` is never read), reads the origin's
  *   rows at or past it, replaces what they replace (by `merge_key=`, else
- *   the range), writes the table's concurrency marker and tags the commit.
+ *   the range), rewrites its address's row of the heads table and tags the commit.
  *   Two such builds on one head never both commit.
  *
  * An origin with no build path yet (DuckDB, MySQL, SQL Server, Trino,
@@ -38,6 +38,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
+import { logger } from "../../../logger";
 import { errMessage } from "../../../utils";
 import { boundCatalogReads } from "../../managed_catalog_scope";
 import { renameIdentifiers } from "../../extracts/extract_binding";
@@ -58,8 +59,10 @@ import {
    type ExtractBuildOutcome,
 } from "../domain/extract_generation";
 import {
-   addressMarkerTable,
-   markTableSql,
+   claimHeadSql,
+   EXTRACT_HEADS_TABLE,
+   headsTableSql,
+   seedHeadSql,
    snapshotsChanging,
    tableHead,
    tagCommitSql,
@@ -120,7 +123,14 @@ export class ExtractReseedError extends ExtractBuildRefusedError {
  * confirmed: its generation may hold rows, so it is never written again,
  * and the host moves on to the next generation.
  */
-export class ExtractUnconfirmedError extends ExtractBuildRefusedError {}
+export class ExtractUnconfirmedError extends ExtractBuildRefusedError {
+   readonly code = "extract-generation-unconfirmed";
+}
+
+/** The contract's message for a generation committed but not confirmed. */
+function unconfirmedMessage(address: string, generation: number): string {
+   return `generation ${generation} of ${address} committed, but its snapshot could not be confirmed: build generation ${generation + 1} next, and never build ${generation} again`;
+}
 
 /**
  * A build that failed on what its rows hold (`extract-precision-lost`: a
@@ -233,6 +243,19 @@ export async function buildExtracts(
             ) {
                throw error;
             }
+            // Never the error's text: it may quote stored values.
+            logger.info(
+               "Extract incremental build fell back to a full generation",
+               {
+                  target: planned.target,
+                  address: planned.address,
+                  generation: order.generation,
+                  reason:
+                     error.code === "extract-merge-key-invalid"
+                        ? "merge_key_invalid"
+                        : "head_or_base_snapshot",
+               },
+            );
             order = asFullGeneration(order);
             outcome = await buildOne(order, written, context);
          }
@@ -243,9 +266,7 @@ export async function buildExtracts(
             address: planned.address,
             generation: order.generation,
             table: order.table,
-            ...(outcome.snapshot !== undefined
-               ? { snapshot: outcome.snapshot }
-               : {}),
+            snapshot: outcome.snapshot,
             ...(order.mode === "incremental" && order.base !== undefined
                ? { base: order.base }
                : {}),
@@ -257,16 +278,23 @@ export async function buildExtracts(
             error instanceof ExtractBuildFindingError
                ? error.finding
                : undefined;
+         // A failure the contract words (unconfirmed, merge key) carries
+         // its message as written.
+         const coded =
+            error instanceof ExtractUnconfirmedError ||
+            (error instanceof ExtractReseedError && error.code)
+               ? (error as { code: string; message: string })
+               : undefined;
          failures[planned.sourceEntityId] = {
             sourceEntityId: planned.sourceEntityId,
             sourceName: planned.queryName,
             reason: finding
                ? finding.message
-               : `extract ${planned.target} generation ${order.generation}: ${errMessage(error)}`,
+               : coded
+                 ? coded.message
+                 : `extract ${planned.target} generation ${order.generation}: ${errMessage(error)}`,
             ...(finding ? { code: finding.code, extractFinding: finding } : {}),
-            ...(error instanceof ExtractReseedError && error.code
-               ? { code: error.code }
-               : {}),
+            ...(coded ? { code: coded.code } : {}),
             materializedTableId: order.instruction.materializedTableId,
             physicalTableName: order.table,
             connectionName: planned.originConnection,
@@ -326,7 +354,10 @@ const rowsOf = async (
    session: DuckDBConnection,
    sql: string,
 ): Promise<Record<string, unknown>[]> =>
-   ((await session.runSQL(sql)).rows ?? []) as Record<string, unknown>[];
+   ((await session.runSQL(sql, { rowLimit: 1_000_000 })).rows ?? []) as Record<
+      string,
+      unknown
+   >[];
 
 async function buildOne(
    order: ExtractBuildOrder,
@@ -339,7 +370,7 @@ async function buildOne(
    const chained = order.planned.upstreams.length > 0;
    const upstreams = chained ? upstreamsOf(order, written, context) : [];
    await refuseWrittenGeneration(order, site, context);
-   await ensureAddressMarker(order, site, context);
+   await ensureAddressHead(order, site, context);
    const readAt = now().toISOString();
    const dataAsOf = chained
       ? chainedDataAsOf(upstreams.map((u) => u.dataAsOf ?? ""))
@@ -356,7 +387,7 @@ async function buildOne(
       order,
       dataAsOf,
       builtAt: now().toISOString(),
-      ...(result.snapshot !== undefined ? { snapshot: result.snapshot } : {}),
+      snapshot: result.snapshot,
       ...(result.watermark !== undefined
          ? { watermark: result.watermark }
          : {}),
@@ -433,35 +464,42 @@ async function refuseWrittenGeneration(
 const sqlText = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /**
- * Make sure the address's marker table exists (domain/extract_snapshots.ts,
- * `addressMarkerTable`), in its own commit: every build of the address
- * writes it in its transaction. Two first builds that both create it
- * conflict, and the one that lost finds it there.
+ * Make sure the destination's heads table exists and holds a row for the
+ * address (domain/extract_snapshots.ts, `EXTRACT_HEADS_TABLE`), in its own
+ * commit: every build of the address rewrites that row in its transaction.
+ * Two first builds that both create it, or both seed the row, conflict, and
+ * the one that lost finds it there.
  */
-async function ensureAddressMarker(
+async function ensureAddressHead(
    order: ExtractBuildOrder,
    site: Site,
    context: ExtractBuildContext,
 ): Promise<void> {
-   const marker = quoted(
-      site.destinationName,
-      site.schema,
-      addressMarkerTable(order.planned.address),
-   );
+   const heads = quoted(site.destinationName, site.schema, EXTRACT_HEADS_TABLE);
+   const address = order.planned.address;
    await withDestinationSession(
       site,
-      { purpose: "extract_marker", build: true, signal: context.signal },
+      { purpose: "extract_heads", build: true, signal: context.signal },
       async (session) => {
-         try {
-            await session.runSQL(
-               `CREATE TABLE IF NOT EXISTS ${marker} (generation BIGINT)`,
-            );
-         } catch (error) {
-            const held = await rowsOf(
-               session,
-               `SELECT 1 FROM duckdb_tables() WHERE lower(database_name) = lower(${sqlText(site.destinationName)}) AND lower(schema_name) = lower(${sqlText(site.schema)}) AND lower(table_name) = ${sqlText(addressMarkerTable(order.planned.address))}`,
-            ).catch(() => []);
-            if (held.length === 0) throw error;
+         for (const sql of [
+            headsTableSql(heads),
+            seedHeadSql(heads, address),
+         ]) {
+            try {
+               await session.runSQL(sql);
+            } catch (error) {
+               // A concurrent first build made it: there is a row now.
+               const held = await rowsOf(
+                  session,
+                  `SELECT count(*) AS n FROM ${heads} WHERE address = ${sqlText(address)}`,
+               ).catch(() => []);
+               if (
+                  Number(held[0]?.n ?? 0) === 0 &&
+                  sql !== headsTableSql(heads)
+               ) {
+                  throw error;
+               }
+            }
          }
       },
    );
@@ -469,10 +507,10 @@ async function ensureAddressMarker(
 
 /**
  * In a build's transaction, before it commits: refuse a generation already
- * written (a tagged snapshot of it), write the address's marker, so a
- * concurrent build of the address cannot also commit, and tag the commit
- * with the generation it writes. Write-once is decided inside the commit,
- * not only before it.
+ * written (a tagged snapshot of it), rewrite the address's row of the heads
+ * table, so a concurrent build of the address cannot also commit, and tag
+ * the commit with the generation it writes. Write-once is decided inside
+ * the commit, not only before it.
  */
 async function claimGeneration(
    session: DuckDBConnection,
@@ -481,19 +519,17 @@ async function claimGeneration(
    address: string,
    generation: number,
 ): Promise<void> {
-   const tagged = await taggedSnapshots(
-      (sql) => rowsOf(session, sql),
-      alias,
-      [address],
-   );
+   const tagged = await taggedSnapshots((sql) => rowsOf(session, sql), alias, [
+      address,
+   ]);
    if (tagged.some((t) => t.generation === generation)) {
       throw new ExtractBuildRefusedError(
          `generation ${generation} is already written (generations are write-once): build the next one`,
       );
    }
    await session.runSQL(
-      markTableSql(
-         quoted(alias, schema, addressMarkerTable(address)),
+      claimHeadSql(
+         quoted(alias, schema, EXTRACT_HEADS_TABLE),
          address,
          generation,
       ),
@@ -529,7 +565,7 @@ async function committedSnapshot(
    }
    if (found.length !== 1) {
       throw new ExtractUnconfirmedError(
-         `its commit of generation ${generation} landed, but the snapshot it committed onto ${table} could not be confirmed: generation ${generation} is not written again, so build the next generation`,
+         unconfirmedMessage(address, generation),
       );
    }
    return found[0];
@@ -537,7 +573,7 @@ async function committedSnapshot(
 
 /** What a build wrote, before it is an outcome. */
 interface Written1 {
-   snapshot?: number;
+   snapshot: number;
    watermark?: string;
    schema: { name: string; type: string }[];
    rowCount: number | null;
@@ -614,7 +650,7 @@ async function buildFromOrigin(
          throw error instanceof ExtractUnconfirmedError
             ? error
             : new ExtractUnconfirmedError(
-                 `its commit of generation ${order.generation} landed, but its snapshot could not be read back (${errMessage(error)}): generation ${order.generation} is not written again, so build the next generation`,
+                 unconfirmedMessage(planned.address, order.generation),
               );
       });
       return {
@@ -793,7 +829,6 @@ async function countOf(
    }
 }
 
-
 /**
  * The incremental commit, on a session holding the destination attached
  * under its own name: one transaction that checks the head, derives the
@@ -865,7 +900,10 @@ async function commitDelta(
             baseSnapshot,
             incremental.watermark,
             watermarkType,
-            incremental.lookbackSeconds,
+            {
+               seconds: incremental.lookbackSeconds,
+               number: incremental.lookbackNumber,
+            },
          ),
       );
       const text =
@@ -892,7 +930,13 @@ async function commitDelta(
          await refuseOnFindings(session, staged, read);
          if (incremental.mergeKey !== undefined) {
             const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
-            await refuseBadMergeKeys(session, staged, key, incremental.mergeKey);
+            await refuseBadMergeKeys(
+               session,
+               staged,
+               key,
+               `${planned.label ?? planned.queryName}'s merge_key="${incremental.mergeKey}"`,
+               order.generation,
+            );
             await session.runSQL(
                `DELETE FROM ${target} WHERE ${key} IN (SELECT ${key} FROM ${staged})`,
             );
@@ -959,7 +1003,9 @@ async function refuseBadMergeKeys(
    session: DuckDBConnection,
    staged: string,
    key: string,
-   name: string,
+   /** `<q>'s merge_key="<column>"`. */
+   named: string,
+   generation: number,
 ): Promise<void> {
    const [row] = await rowsOf(
       session,
@@ -969,7 +1015,7 @@ async function refuseBadMergeKeys(
    const repeats = Number(row?.repeats ?? 0);
    if (nulls > 0 || repeats > 0) {
       throw new ExtractReseedError(
-         `its delta's merge_key= ${name} is ${nulls > 0 ? `NULL on ${nulls} row(s)` : ""}${nulls > 0 && repeats > 0 ? " and " : ""}${repeats > 0 ? `repeated on ${repeats} row(s)` : ""}: a merge key is non-null and unique within a delta; reseed with a full generation`,
+         `${named} is ${nulls > 0 ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
          "extract-merge-key-invalid",
       );
    }
