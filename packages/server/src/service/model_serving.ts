@@ -1591,8 +1591,10 @@ export class ModelServing {
       if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
       // A query that read extracts was answered by them: their tables are
       // the only answer its readers get (docs/extracts.md, "The path report").
+      // A stored table that answered beside them keeps its own fields.
       if (path && ran.extractReads && ran.extractReads.length > 0) {
          path.servedBy = {
+            ...path.servedBy,
             kind: "extract",
             extracts: [...ran.extractReads],
             ...(ctx.mode ? { mode: ctx.mode } : {}),

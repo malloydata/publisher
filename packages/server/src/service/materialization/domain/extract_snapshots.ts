@@ -28,7 +28,7 @@
 import { commitMessageSql, duckdbString } from "./duckdb_sql";
 
 /** The author every build's commit names. */
-const SNAPSHOT_AUTHOR = "malloy-publisher";
+export const SNAPSHOT_AUTHOR = "malloy-publisher";
 
 /** The tag of a generation's snapshot: its commit's `commit_extra_info`. */
 export function snapshotTag(address: string, generation: number): string {

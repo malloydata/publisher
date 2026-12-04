@@ -613,6 +613,9 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
  */
 const CONTAINER_RECHECK_MS = 10_000;
 
+/** How long a load waits on planning its extracts, as a status read waits (extract_status_cache.ts). */
+const EXTRACT_PLAN_TIMEOUT_MS = 10_000;
+
 /**
  * `work`, or past `ms` a rejection with `timedOut()`; `work` carries on
  * either way.
@@ -2318,6 +2321,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** The extracts the served models declare, as their binding plans them. */
    private extractPlan: readonly PlannedExtract[] = [];
+   /** The last planning started, and the latest whose plan landed. */
+   private extractPlanSeq = 0;
+   private extractPlanLanded = 0;
 
    /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
    public getExtractPlan(): readonly PlannedExtract[] {
@@ -2333,13 +2339,41 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
+      // Bounded, as a status read is: a hung origin or destination leaves
+      // the plan as it was rather than stalling the load. A plan that lands
+      // after the bound still replaces it, unless a later one landed first.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const seq = ++this.extractPlanSeq;
+      const planned = binder.planExtracts().then((plan) => {
+         if (seq > this.extractPlanLanded) {
+            this.extractPlan = plan;
+            this.extractPlanLanded = seq;
+         }
+      });
       try {
-         this.extractPlan = await binder.planExtracts();
+         await Promise.race([
+            planned,
+            new Promise<never>((_, reject) => {
+               timer = setTimeout(
+                  () =>
+                     reject(
+                        new Error(
+                           `planning took longer than ${EXTRACT_PLAN_TIMEOUT_MS} ms`,
+                        ),
+                     ),
+                  EXTRACT_PLAN_TIMEOUT_MS,
+               );
+               timer.unref?.();
+            }),
+         ]);
       } catch (error) {
+         planned.catch(() => undefined);
          logger.warn("Could not plan the package's extracts", {
             packageName: this.packageName,
             code: errorCodeOf(error),
          });
+      } finally {
+         clearTimeout(timer);
       }
       await this.refreshExtractStatuses();
    }

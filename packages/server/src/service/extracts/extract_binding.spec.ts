@@ -1337,6 +1337,48 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(await reason()).toBe("EXTRACT_NOT_BUILT");
    });
 
+   it("binds nothing at a snapshot carrying the generation's tag under another author", async () => {
+      const { manifest, address, reason } = await setUp("otherauthor");
+      const table = `credible.extracts.${address}__g1`;
+      const tag = JSON.stringify({
+         publisherExtract: { address, generation: 2 },
+      });
+      await lakeSQL("BEGIN TRANSACTION");
+      await lakeSQL(
+         `CALL credible.set_commit_message('someone-else', 'extract', extra_info => '${tag}')`,
+      );
+      await lakeSQL(`INSERT INTO ${table} VALUES (2)`);
+      await lakeSQL("COMMIT");
+      const full = entryOf("credible.otherauthor", address, 1);
+      manifest.push({
+         ...full,
+         extract: {
+            ...full.extract!,
+            generation: 2,
+            snapshot: await latestSnapshot(),
+            base: { generation: 1 },
+         },
+      });
+      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+   });
+
+   it("binds nothing when the catalog's changing snapshots cannot be read, or there is no reader", async () => {
+      const { manifest, address, reason } = await setUp("noreader");
+      manifest.push(entryOf("credible.noreader", address, 1));
+      const reader = env.snapshotsChanging;
+      try {
+         env.snapshotsChanging = async () => {
+            throw new Error("metadata unreadable");
+         };
+         expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+         (env as { snapshotsChanging?: unknown }).snapshotsChanging = undefined;
+         expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+      } finally {
+         env.snapshotsChanging = reader;
+      }
+      expect(await reason()).toBeUndefined();
+   });
+
    it("answers EXTRACT_NOT_BUILT, naming no snapshot, when the snapshot it names was expired", async () => {
       const { manifest, address, bound } = await setUp("expiredsnap");
       const full = entryOf("credible.expiredsnap", address, 1);

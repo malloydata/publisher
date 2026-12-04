@@ -126,6 +126,8 @@ import {
 import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { identifier } from "../malloy_text";
+import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
+import { duckdbString } from "../materialization/domain/duckdb_sql";
 import { originStateVerdict } from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
@@ -426,6 +428,9 @@ type TargetState =
    | { state: "bound"; served: ServedGeneration }
    | { state: "refused"; refusal: ExtractRefusal }
    | { state: "not_built"; problem?: string };
+
+/** How many generation tables a bound connection remembers the changing snapshots of. */
+const KNOWN_CHANGING_TABLES = 256;
 
 /** The destination a managed connection's extracts are built in. */
 interface ExtractDestination {
@@ -1103,6 +1108,12 @@ export class ExtractBoundConnection implements Connection {
    private readonly lastServed = new Map<string, ServedGeneration>();
    /** The last problem logged for each address, so a problem logs once. */
    private readonly problemLogged = new Map<string, string>();
+   /**
+    * The snapshots each generation table was last read to have been changed
+    * by (`snapshotsChangingTables`), at most {@link KNOWN_CHANGING_TABLES}
+    * tables.
+    */
+   private readonly knownChanging = new Map<string, ReadonlySet<number>>();
    /** Predictions in flight or made, by address. */
    private readonly predictions = new Map<
       string,
@@ -1820,10 +1831,7 @@ export class ExtractBoundConnection implements Connection {
          destination,
       );
       const changing = await this.snapshotsChangingTables(
-         wanted.flatMap((w) => [
-            w.named!.table,
-            ...(w.last ? [w.last.table] : []),
-         ]),
+         wanted.flatMap((w) => [w.named!, ...(w.last ? [w.last] : [])]),
          destination,
       );
       // Its table is one base table, and its snapshot exists, changed that
@@ -2029,13 +2037,17 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * The snapshots of the destination's catalog that changed each of
-    * `tables`, found through its metadata in its configured metadata
-    * schema. A table whose metadata cannot be read changed none, so no
-    * generation of it binds.
+    * The snapshots of the destination's catalog known to have changed each
+    * table among `generations`, found through its metadata in its
+    * configured metadata schema. A table is read again only when one of
+    * `generations` names a snapshot not yet known to have changed it: a
+    * snapshot that changed a table always did, and whether it still exists
+    * is the tag check's, run every time. A table whose metadata cannot be
+    * read, or a catalog with no reader, changed none, so no generation of
+    * it binds.
     */
    private async snapshotsChangingTables(
-      tables: readonly string[],
+      generations: readonly ServedGeneration[],
       destination: Connection,
    ): Promise<Map<string, ReadonlySet<number>>> {
       const d = this.args.destination!;
@@ -2044,12 +2056,36 @@ export class ExtractBoundConnection implements Connection {
             string,
             unknown
          >[];
+      const read = new Set(
+         generations
+            .filter((g) => !this.knownChanging.get(g.table)?.has(g.snapshot))
+            .map((g) => g.table),
+      );
       const changing = new Map<string, ReadonlySet<number>>();
-      for (const table of new Set(tables)) {
-         const ids = await this.args.env
-            .snapshotsChanging(run, d.name, d.metadataSchema, d.schema, table)
+      for (const table of new Set(generations.map((g) => g.table))) {
+         if (!read.has(table)) {
+            changing.set(table, this.knownChanging.get(table)!);
+            continue;
+         }
+         const ids = await Promise.resolve()
+            .then(() =>
+               this.args.env.snapshotsChanging(
+                  run,
+                  d.name,
+                  d.metadataSchema,
+                  d.schema,
+                  table,
+               ),
+            )
             .catch(() => undefined);
-         changing.set(table, new Set(ids ?? []));
+         const found = new Set(ids ?? []);
+         if (found.size > 0) {
+            if (this.knownChanging.size >= KNOWN_CHANGING_TABLES) {
+               this.knownChanging.clear();
+            }
+            this.knownChanging.set(table, found);
+         }
+         changing.set(table, found);
       }
       return changing;
    }
@@ -2057,8 +2093,9 @@ export class ExtractBoundConnection implements Connection {
    /**
     * The address and generation each of `snapshots` is tagged with: its
     * commit's `commit_extra_info`, `{"publisherExtract":{"address",
-    * "generation"}}`, as an extract's build writes it. A snapshot that does
-    * not exist, or carries no such tag, is absent.
+    * "generation"}}`, as an extract's build writes it, under its author
+    * (`SNAPSHOT_AUTHOR`). A snapshot that does not exist, carries no such
+    * tag, or was committed by another author, is absent.
     */
    private async snapshotTags(
       snapshots: readonly number[],
@@ -2073,7 +2110,7 @@ export class ExtractBoundConnection implements Connection {
       const rows = (
          await this.internalSQL(
             destination,
-            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")})`,
+            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
       ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
       for (const row of rows) {

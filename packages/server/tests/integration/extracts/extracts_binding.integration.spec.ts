@@ -525,6 +525,49 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    const rows = (answer: Answer) =>
       JSON.parse(String(answer.body.result)) as Record<string, unknown>[];
 
+   /**
+    * `fn`, run while the origin's orders hold a row no extract built before
+    * it holds (`ORIGIN_AFTER`): an answer from a copy never names it, and a
+    * live read would. The row is gone again afterwards.
+    */
+   async function withOriginRowAfter<T>(fn: () => Promise<T>): Promise<T> {
+      const origin = new PostgresConnection({
+         name: "seed-after",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      try {
+         await origin.runSQL(
+            "INSERT INTO public.orders VALUES (99, 1, 'ORIGIN_AFTER', 1.00)",
+         );
+         return await fn();
+      } finally {
+         await origin.runSQL("DELETE FROM public.orders WHERE id = 99");
+         await origin.close();
+      }
+   }
+
+   /** `answer` came from generation 1 of an extract, never live, never the decoy. */
+   function expectFromFirstGeneration(answer: Answer) {
+      expect(answer.status).toBe(200);
+      const text = JSON.stringify(answer.body.result);
+      expect(text).not.toContain("ORIGIN_AFTER");
+      expect(text).not.toContain("DECOY");
+      const servedBy = (
+         answer.body.path as
+            | {
+                 servedBy?: {
+                    kind?: string;
+                    extracts?: { generation?: number }[];
+                 };
+              }
+            | undefined
+      )?.servedBy;
+      expect([servedBy?.kind, servedBy?.extracts?.[0]?.generation]).toEqual([
+         "extract",
+         1,
+      ]);
+   }
+
    async function compile(
       pkg: string,
       model: string,
@@ -975,15 +1018,16 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
          expect([kept.status, rows(kept)]).toEqual([200, [{ c: 2 }]]);
          // The standalone run built the extract's first generation too
-         // (phase 3), so the join through the reader answers from it, never
-         // from the decoy in main.
-         const joined = await run(
-            "served",
-            "served.malloy",
-            "run: kept_x -> { group_by: o.name; aggregate: n }",
+         // (phase 3), so the join through the reader answers from it: never
+         // from the decoy in main, nor from a row the origin gained since.
+         const joined = await withOriginRowAfter(() =>
+            run(
+               "served",
+               "served.malloy",
+               "run: kept_x -> { group_by: o.name; aggregate: n }",
+            ),
          );
-         expect(joined.status).toBe(200);
-         expect(JSON.stringify(joined.body)).not.toContain("DECOY");
+         expectFromFirstGeneration(joined);
          expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
 
@@ -1015,20 +1059,19 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          // b reads a's re-rooted file only through m: answered from the
          // bound model. The run built the extract's first generation too
          // (phase 3), so a read of the extract through m answers from that
-         // copy, and the join to its reader never reads the decoy in main.
-         const counted = await run(
-            "served2",
-            "b.malloy",
-            "run: mid -> { aggregate: cnt }",
-         );
-         expect([counted.status, rows(counted)]).toEqual([200, [{ cnt: 3 }]]);
-         const joined = await run(
-            "served2",
-            "b.malloy",
-            "run: kept2_x -> { group_by: o.name; aggregate: n }",
-         );
-         expect(joined.status).toBe(200);
-         expect(JSON.stringify(joined.body)).not.toContain("DECOY");
+         // copy (3 rows, never the row the origin gained since), and the
+         // join to its reader never reads the decoy in main.
+         const [counted, joined] = await withOriginRowAfter(async () => [
+            await run("served2", "b.malloy", "run: mid -> { aggregate: cnt }"),
+            await run(
+               "served2",
+               "b.malloy",
+               "run: kept2_x -> { group_by: o.name; aggregate: n }",
+            ),
+         ]);
+         expectFromFirstGeneration(counted);
+         expect(rows(counted)).toEqual([{ cnt: 3 }]);
+         expectFromFirstGeneration(joined);
          expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
 
@@ -1566,10 +1609,17 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                undefined,
             ]);
             // The run built the extract's first generation too (phase 3), so
-            // the join through its reader answers from that copy.
-            const joined =
-               "run: st_kept_x -> { group_by: o.name; aggregate: n; order_by: name }";
-            expect(await answered("stored", "b.malloy", joined)).toEqual([
+            // the join through its reader answers from that copy, never from
+            // a row the origin gained since.
+            const answer = await withOriginRowAfter(() =>
+               run(
+                  "stored",
+                  "b.malloy",
+                  "run: st_kept_x -> { group_by: o.name; aggregate: n; order_by: name }",
+               ),
+            );
+            expectFromFirstGeneration(answer);
+            expect(rows(answer)).toEqual([
                { name: "ACME", n: 1 },
                { name: "Acme", n: 1 },
                { name: "Globex", n: 1 },
