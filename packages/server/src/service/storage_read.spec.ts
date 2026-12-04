@@ -120,7 +120,7 @@ const url = (file: string) => `http://127.0.0.1:${server.port}/${file}`;
 /** A destination instance with its read log on, and `sessions` sessions of it. */
 async function destination(
    sessions: number,
-): Promise<{ key: string; tag: string; sessions: DuckDBConnection[] }> {
+): Promise<{ tag: string; sessions: DuckDBConnection[] }> {
    const tag = randomUUID();
    const primary = ownDuckDB("lake-0", tag);
    await primary.runSQL("INSTALL httpfs");
@@ -140,16 +140,15 @@ async function destination(
       all.map((s) => s.runSQL("SELECT current_connection_id() AS id")),
    ).then((r) => r.map((x) => String((x.rows[0] as { id: unknown }).id)));
    if (two !== undefined) expect(two).not.toBe(one);
-   return { key: `lake\u0000${tag}`, tag, sessions: all };
+   return { tag, sessions: all };
 }
 
 /** Run `sql` on `session` as a served read is run, and read its storageRead. */
 async function measured(
-   key: string,
    session: DuckDBConnection,
    sql: string,
 ): Promise<StorageRead> {
-   const ticket = await beginStorageRead(key);
+   const ticket = await beginStorageRead();
    let outcome: ReturnType<typeof ticket.outcome>;
    try {
       const { timing, result } = withStatementTiming(() => {
@@ -185,10 +184,10 @@ async function serverSaw<T>(
 
 describe("a storage read's numbers", () => {
    it("equal what the server sent, cold and then from the file cache", async () => {
-      const { key, sessions } = await destination(1);
+      const { sessions } = await destination(1);
       const sql = `SELECT count(DISTINCT s) FROM '${url("a.parquet")}'`;
       const cold = await serverSaw("a.parquet", () =>
-         measured(key, sessions[0], sql),
+         measured(sessions[0], sql),
       );
       expect(cold.requests).toBeGreaterThan(1);
       expect(cold.result).toEqual({
@@ -197,7 +196,6 @@ describe("a storage read's numbers", () => {
          cacheBytesMissed: cold.bytes,
          rowGroupsRead: 20,
          filesRead: 1,
-         instanceSpillBytes: 0,
          queueWaitMs: expect.any(Number),
          coldRead: true,
          notMeasured: [],
@@ -205,7 +203,7 @@ describe("a storage read's numbers", () => {
       // The second read finds every range in the file cache: one HEAD to
       // check the file has not changed, and no bytes.
       const warm = await serverSaw("a.parquet", () =>
-         measured(key, sessions[0], sql),
+         measured(sessions[0], sql),
       );
       expect(warm.requests).toBe(1);
       expect(warm.bytes).toBe(0);
@@ -220,9 +218,8 @@ describe("a storage read's numbers", () => {
    });
 
    it("count only the row groups a filter leaves", async () => {
-      const { key, sessions } = await destination(1);
+      const { sessions } = await destination(1);
       const read = await measured(
-         key,
          sessions[0],
          `SELECT count(*) FROM '${url("b.parquet")}' WHERE i < 150000`,
       );
@@ -231,7 +228,7 @@ describe("a storage read's numbers", () => {
    });
 
    it("are each query's own when two sessions of one instance read at once", async () => {
-      const { key, sessions } = await destination(2);
+      const { sessions } = await destination(2);
       const fresh = (file: string) => `${url(file)}?run=${randomUUID()}`;
       // A query string the cache has not seen, so each read is cold.
       const aUrl = fresh("a.parquet");
@@ -241,9 +238,8 @@ describe("a storage read's numbers", () => {
          b: { ...sentFor("b.parquet") },
       };
       const [a, b] = await Promise.all([
-         measured(key, sessions[0], `SELECT sum(i) FROM '${aUrl}'`),
+         measured(sessions[0], `SELECT sum(i) FROM '${aUrl}'`),
          measured(
-            key,
             sessions[1],
             `SELECT count(*) FROM '${bUrl}' WHERE i < 150000`,
          ),
@@ -258,24 +254,9 @@ describe("a storage read's numbers", () => {
       expect(b.rowGroupsRead).toBe(2);
    });
 
-   it("count the instance's spill while the query ran", async () => {
-      const { key, sessions } = await destination(1);
-      await sessions[0].runSQL("SET memory_limit='128MB'");
-      const read = await measured(
-         key,
-         sessions[0],
-         `SELECT count(DISTINCT s) FROM '${url("a.parquet")}?spill=${randomUUID()}'`,
-      );
-      expect(read.instanceSpillBytes).toBeGreaterThan(0);
-   });
-
    it("empty the log once no read is in flight", async () => {
-      const { key, sessions } = await destination(1);
-      await measured(
-         key,
-         sessions[0],
-         `SELECT count(*) FROM '${url("b.parquet")}'`,
-      );
+      const { sessions } = await destination(1);
+      await measured(sessions[0], `SELECT count(*) FROM '${url("b.parquet")}'`);
       // The truncation runs after the read, behind the session's gate.
       const rows = await sessions[0].runSQL(
          "SELECT count(*) AS n FROM duckdb_logs",
@@ -302,7 +283,7 @@ describe("a storage read's numbers", () => {
 
    it("say not_logged for a session whose instance does not log", async () => {
       const plain = ownDuckDB("plain", randomUUID());
-      const ticket = await beginStorageRead(`plain\u0000${randomUUID()}`);
+      const ticket = await beginStorageRead();
       const { timing, result } = withStatementTiming(() => {
          ticket.watch();
          return plain.runSQL("SELECT 1");
@@ -316,8 +297,8 @@ describe("a storage read's numbers", () => {
    });
 
    it("are read after the statement answers, before the next statement on its session", async () => {
-      const { key, sessions } = await destination(1);
-      const ticket = await beginStorageRead(key);
+      const { sessions } = await destination(1);
+      const ticket = await beginStorageRead();
       // The read's statement takes the session first; the next one queues on
       // it at once. The log is read after the statement has answered but
       // before the next statement is granted the session: a read after the
@@ -347,13 +328,12 @@ describe("a storage read's numbers", () => {
    });
 
    it("are read on a session whose first statement is the read's own", async () => {
-      const { key, tag } = await destination(1);
+      const { tag } = await destination(1);
       // Joins the logged instance but has run nothing, so the read's
       // statement also runs the session's setup, each setup statement a hold
       // of its own. A hook that waited on that setup would never return.
       const fresh = ownDuckDB("lake-fresh", tag);
       const read = measured(
-         key,
          fresh,
          `SELECT sum(i) FROM '${url("b.parquet")}?q=${randomUUID()}'`,
       );
@@ -365,29 +345,58 @@ describe("a storage read's numbers", () => {
       expect(outcome).toMatchObject({ rowGroupsRead: 20, filesRead: 1 });
    });
 
+   it("are whole when a short read on the same instance ends during a long one", async () => {
+      const { sessions } = await destination(2);
+      const file = `${url("a.parquet")}?long=${randomUUID()}`;
+      const before = { ...sentFor("a.parquet") };
+      // The long read is granted its session first and is mid-statement when
+      // the short one ends. The short one must not empty the log under it,
+      // whatever name either reached the destination by.
+      const long = await beginStorageRead();
+      const { timing, result } = withStatementTiming(() => {
+         long.watch();
+         return sessions[1].runSQL(`SELECT count(DISTINCT s) FROM '${file}'`);
+      });
+      while (!timing.holds?.length) {
+         await new Promise((resolve) => setImmediate(resolve));
+      }
+      await measured(sessions[0], "SELECT 1");
+      await result;
+      await long.settled();
+      const outcome = long.outcome(timing);
+      long.end();
+      const sent = sentFor("a.parquet");
+      expect(outcome).toMatchObject({
+         storageRead: {
+            httpRequests: sent.requests - before.requests,
+            bytesFetched: sent.bytes - before.bytes,
+            rowGroupsRead: 20,
+         },
+      });
+   });
+
    it("are whole for a read that begins while the log is being emptied", async () => {
-      const { key, sessions } = await destination(2);
+      const { sessions } = await destination(2);
       // A lone read empties the log inside its hold, as it ends. Catch that
       // moment and begin the next read in it: the next read must wait for the
       // truncation to finish, or the truncation could delete its rows.
       const first = measured(
-         key,
          sessions[0],
          `SELECT count(*) FROM '${url("a.parquet")}?run=${randomUUID()}'`,
       );
       let settled = false;
       void first.then(() => (settled = true));
-      while (!isStorageReadLogEmptyingForTesting(key)) {
+      while (!isStorageReadLogEmptyingForTesting()) {
          if (settled) throw new Error("never saw the log being emptied");
          await new Promise((resolve) => setImmediate(resolve));
       }
-      const next = await beginStorageRead(key);
-      expect(isStorageReadLogEmptyingForTesting(key)).toBe(false);
+      const next = await beginStorageRead();
+      expect(isStorageReadLogEmptyingForTesting()).toBe(false);
       next.end();
       await first;
       const file = `${url("b.parquet")}?run=${randomUUID()}`;
       const seen = await serverSaw("b.parquet", () =>
-         measured(key, sessions[1], `SELECT sum(i) FROM '${file}'`),
+         measured(sessions[1], `SELECT sum(i) FROM '${file}'`),
       );
       expect(seen.result.httpRequests).toBe(seen.requests);
       expect(seen.result.bytesFetched).toBe(seen.bytes);

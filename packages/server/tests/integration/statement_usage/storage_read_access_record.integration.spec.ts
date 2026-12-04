@@ -211,7 +211,6 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                   cacheBytesMissed: 0,
                   rowGroupsRead: 1,
                   filesRead: 1,
-                  instanceSpillBytes: 0,
                   queueWaitMs: expect.any(Number),
                   coldRead: false,
                   notMeasured: [],

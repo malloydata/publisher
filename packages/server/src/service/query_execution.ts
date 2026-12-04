@@ -177,14 +177,9 @@ async function prepareAndRunUntraced(
    const source = usage
       ? (destination ?? safeSource(usage.source, prepared.connectionName))
       : undefined;
-   // Keyed by environment and destination name, not catalog: the
-   // generations of one destination share its DuckDB instance (and so its
-   // log), and an environment's instances are its own.
    const ticket =
       destination && storageReadStatsEnabled()
-         ? await beginStorageRead(
-              `${usage?.environment ?? ""}\u0000${destination.connection}`,
-           )
+         ? await beginStorageRead()
          : undefined;
    const execute = () => {
       // Inside the run's timing, so each hold it takes is measured as it ends.

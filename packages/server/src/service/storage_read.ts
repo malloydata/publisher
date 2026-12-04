@@ -4,7 +4,7 @@
 /**
  * What one query cost a storage destination's DuckDB instance: the HTTP
  * requests and bytes it fetched, the Parquet row groups and files it read,
- * the bytes spilled while it ran, and how long it waited for a session. The
+ * and how long it waited for a session. The
  * access record carries it as `storageRead` (docs/access-record.md).
  *
  * The numbers come from DuckDB's own log, not from counters around the query.
@@ -19,20 +19,21 @@
  * How it works:
  *
  * 1. When a destination's instance opens, {@link enableStorageReadLogging}
- *    turns on the log for three types before the instance is locked (a locked
- *    instance refuses it): `HTTP` (one row per request, with its response
- *    headers), `PhysicalOperator` (one row per Parquet row group read, with
- *    its file) and `FileSystem` (one row per file operation, temp-file writes
- *    included, at `trace`).
+ *    turns on the log for two types before the instance is locked (a locked
+ *    instance refuses it): `HTTP` (one row per request, with its headers)
+ *    and `PhysicalOperator` (one row per Parquet row group read, with its
+ *    file). Not `FileSystem`: it logs every file read, the only number it
+ *    adds is temp-file writes for the whole instance rather than the query,
+ *    and with it on a cold scan ran about 40 ms slower over six runs.
  * 2. As each statement of the query ends, its result goes back at once,
  *    and while the gate still holds its session
  *    ({@link StatementTiming.beforeRelease}) one statement on that session
  *    selects its rows inside the hold. The caller does not wait for it; the
  *    next statement on the session does. A read after the gate is released
  *    would instead queue behind that next statement.
- * 3. When the query is the destination's only read in flight, the log is
- *    emptied there too (`truncate_duckdb_logs`), so it holds only the rows of
- *    reads still to be measured.
+ * 3. When no other read in flight is on that instance, or could yet be, the
+ *    log is emptied there too (`truncate_duckdb_logs`), so it holds only the
+ *    rows of reads still to be measured.
  *
  * The HTTP rows carry each request's headers, credentials included; they are
  * read for counts only and never leave the instance.
@@ -47,8 +48,8 @@
  *   profiler setting cannot be changed once the instance is locked, which it
  *   is before any read session joins. It cannot be set globally, nor at open.
  *
- * Temp-file writes carry no connection, so `instanceSpillBytes` counts every
- * spill on the instance during the query's hold, and is named for it.
+ * Spill is left out as well: the `FileSystem` log that records temp-file
+ * writes costs too much to keep on, and its writes carry no connection.
  */
 
 import { logger } from "../logger";
@@ -76,11 +77,6 @@ export interface StorageRead {
    rowGroupsRead: number;
    /** Distinct Parquet files those row groups are in. */
    filesRead: number;
-   /**
-    * Bytes written to DuckDB's temp files by every query on the destination's
-    * instance while this one held its session: not this query's alone.
-    */
-   instanceSpillBytes: number;
    /** Time the query waited for a session of the destination, in ms. */
    queueWaitMs: number;
    /**
@@ -113,12 +109,8 @@ export type StorageReadOutcome =
    | { storageRead: StorageRead }
    | { storageReadUnavailable: StorageReadUnavailable };
 
-/** The log types turned on, and the level `FileSystem` needs. */
-export const STORAGE_READ_LOG_TYPES = [
-   "HTTP",
-   "PhysicalOperator",
-   "FileSystem",
-];
+/** The log types turned on. */
+export const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
 
 /** Instances whose log {@link enableStorageReadLogging} turned on. */
 const loggedInstances = new WeakSet<object>();
@@ -187,20 +179,35 @@ export function isStorageReadLogged(connection: object): boolean {
 
 // --- Measuring a run --------------------------------------------------------
 
-/**
- * Reads in flight per destination, and the truncation running on it. Keyed by
- * environment and destination name: the destination's sessions, of every
- * generation, share one instance. Two instances under one key (a drain that
- * could not share) only delay a truncation.
- */
-const destinations = new Map<
-   string,
-   { inFlight: number; truncation?: Promise<void> }
->();
+/** A read in flight: the timing of its run, once {@link StorageReadTicket.watch} saw it. */
+interface InFlight {
+   timing?: StatementTiming;
+}
 
-/** Whether `key`'s log is being emptied right now; for tests. */
-export function isStorageReadLogEmptyingForTesting(key: string): boolean {
-   return destinations.get(key)?.truncation !== undefined;
+/**
+ * Every read in flight, on any destination. Keyed by nothing a caller names:
+ * a read's instance is the one its statements were granted sessions of, and
+ * one instance can be reached under several names (an environment's, a value
+ * search's that carries none), so a count per name could empty a log under
+ * a read another name counted.
+ */
+const inFlight = new Set<InFlight>();
+
+/** Truncations running, by the instance they empty. */
+const truncations = new Map<object, Promise<void>>();
+
+/** The instance a read's statements run on; undefined until one is granted. */
+function instanceOfRead(read: InFlight): object | undefined {
+   for (const hold of read.timing?.holds ?? []) {
+      const instance = duckDBInstanceOf(hold.connection);
+      if (instance) return instance;
+   }
+   return undefined;
+}
+
+/** Whether any log is being emptied right now; for tests. */
+export function isStorageReadLogEmptyingForTesting(): boolean {
+   return truncations.size > 0;
 }
 
 /** What the holds of one run read, summed as each ends. */
@@ -211,7 +218,6 @@ interface Measured {
    bytesFetched: number;
    rowGroupsRead: number;
    files: Set<string>;
-   instanceSpillBytes: number;
    fileCache: boolean;
    /** Holds of a logged session read, and holds whose read failed. */
    read: Set<SessionHold>;
@@ -238,32 +244,23 @@ export interface StorageReadTicket {
 }
 
 /**
- * Count a read in flight on `key`. A truncation in progress is waited out
- * first: it would delete the rows the read is about to write. A truncation
- * runs inside the hold of the read that started it, so the wait is that one
- * statement.
+ * Count a read in flight. A truncation in progress is waited out first: it
+ * would delete the rows the read is about to write. A truncation runs inside
+ * the hold of the read that started it, so the wait is that one statement.
  *
- * Each hold of the run is read inside the gate, as it ends: a read after the
- * gate is released would queue behind whatever statement the session runs
- * next. When the run is the destination's only read in flight, the log is
+ * Each hold of the run is read as it ends, after its result went back and
+ * before the gate hands its session on. When no other read in flight is on
+ * that instance, or could yet be (one not granted a session), the log is
  * emptied there too.
  */
-export async function beginStorageRead(
-   key: string,
-): Promise<StorageReadTicket> {
-   let entry = destinations.get(key);
-   while (entry?.truncation) {
-      await entry.truncation;
-      entry = destinations.get(key);
+export async function beginStorageRead(): Promise<StorageReadTicket> {
+   while (truncations.size > 0) {
+      await Promise.all(truncations.values());
    }
-   if (!entry) {
-      entry = { inFlight: 0 };
-      destinations.set(key, entry);
-   }
-   const state = entry;
    // Counted in the same turn the wait ended in, so no truncation starts
    // between the two.
-   state.inFlight++;
+   const me: InFlight = {};
+   inFlight.add(me);
    const measured: Measured = {
       httpRequests: 0,
       gets: 0,
@@ -271,7 +268,6 @@ export async function beginStorageRead(
       bytesFetched: 0,
       rowGroupsRead: 0,
       files: new Set(),
-      instanceSpillBytes: 0,
       fileCache: true,
       read: new Set(),
       failed: false,
@@ -296,7 +292,6 @@ export async function beginStorageRead(
          measured.bytesFetched += count(row.bytes_fetched);
          measured.rowGroupsRead += count(row.row_groups);
          for (const file of filesOf(row.files)) measured.files.add(file);
-         measured.instanceSpillBytes += count(row.spill_bytes);
          measured.fileCache = isTrue(row.file_cache);
          measured.read.add(hold);
       } catch (error) {
@@ -306,10 +301,17 @@ export async function beginStorageRead(
          });
          return;
       }
-      // This run alone is in flight: every row in the log is read, so empty
-      // it now, while the hold keeps the session from anything else.
-      if (state.inFlight !== 1 || state.truncation) return;
-      state.truncation = inHold(() =>
+      // No other read is on this instance, or could yet be: every row in its
+      // log is read, so empty it now, while the hold keeps the session from
+      // anything else.
+      const instance = duckDBInstanceOf(session);
+      if (!instance || truncations.has(instance)) return;
+      for (const other of inFlight) {
+         if (other === me) continue;
+         const theirs = instanceOfRead(other);
+         if (theirs === undefined || theirs === instance) return;
+      }
+      const truncation = inHold(() =>
          runOwn(session, "CALL truncate_duckdb_logs()"),
       ).then(
          () => {},
@@ -322,8 +324,9 @@ export async function beginStorageRead(
             );
          },
       );
-      await state.truncation;
-      state.truncation = undefined;
+      truncations.set(instance, truncation);
+      await truncation;
+      truncations.delete(instance);
    };
    // Registered synchronously, as the gate calls it, so `settled` sees a
    // read that has begun even when the run resolved in the same turn.
@@ -349,20 +352,15 @@ export async function beginStorageRead(
       },
       watch() {
          const timing = currentStatementTiming();
-         if (timing) timing.beforeRelease = beforeRelease;
+         if (!timing) return;
+         timing.beforeRelease = beforeRelease;
+         me.timing = timing;
       },
       outcome: (timing) => outcomeOf(timing, measured),
       end() {
          if (ended) return;
          ended = true;
-         state.inFlight = Math.max(0, state.inFlight - 1);
-         if (
-            state.inFlight === 0 &&
-            !state.truncation &&
-            destinations.get(key) === state
-         ) {
-            destinations.delete(key);
-         }
+         inFlight.delete(me);
       },
    };
 }
@@ -389,8 +387,8 @@ function withinSpan(from: number, to: number): string {
 }
 
 /**
- * The statement reading one session's rows in [from, to), and the
- * instance's temp-file writes in it. Run on that session, inside the hold,
+ * The statement reading one session's rows in [from, to). Run on that
+ * session, inside the hold,
  * so `current_connection_id()` names it.
  */
 export function storageReadSql(from: number, to: number): string {
@@ -400,10 +398,6 @@ export function storageReadSql(from: number, to: number): string {
    const length = `try_cast(regexp_extract(message, ${lit("(?i)'response':.*content-length=(\\d+)")}, 1) AS BIGINT)`;
    const rowGroup = `type = 'PhysicalOperator' AND ${mine} AND contains(message, ${lit("'event': ReadRowGroup")})`;
    const file = `regexp_extract(message, ${lit("'info': \\{file=(.*), row_group_id=")}, 1)`;
-   const spill =
-      `type = 'FileSystem' AND ${withinSpan(from, to)} ` +
-      `AND json_extract_string(message, '$.op') = 'WRITE' ` +
-      `AND contains(json_extract_string(message, '$.path'), 'duckdb_temp_')`;
    return (
       "SELECT " +
       `(SELECT count(*) FROM duckdb_logs WHERE ${http}) AS http_requests, ` +
@@ -412,7 +406,6 @@ export function storageReadSql(from: number, to: number): string {
       `(SELECT coalesce(sum(${length}), 0) FROM duckdb_logs WHERE ${get}) AS bytes_fetched, ` +
       `(SELECT count(*) FROM duckdb_logs WHERE ${rowGroup}) AS row_groups, ` +
       `(SELECT to_json(coalesce(list(DISTINCT ${file}), [])) FROM duckdb_logs WHERE ${rowGroup}) AS files, ` +
-      `(SELECT coalesce(sum(try_cast(json_extract_string(message, '$.bytes') AS BIGINT)), 0) FROM duckdb_logs WHERE ${spill}) AS spill_bytes, ` +
       "current_setting('enable_external_file_cache') AS file_cache"
    );
 }
@@ -472,7 +465,6 @@ function outcomeOf(
          cacheBytesMissed,
          rowGroupsRead: measured.rowGroupsRead,
          filesRead: measured.files.size,
-         instanceSpillBytes: measured.instanceSpillBytes,
          queueWaitMs: Math.max(0, Math.round(timing.queuedMs)),
          coldRead: bytesFetched === null ? null : bytesFetched > 0,
          notMeasured,

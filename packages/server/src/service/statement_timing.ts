@@ -267,8 +267,12 @@ export function gateRequested(connection: object): GateTicket {
             timing.session = sessionId(connection);
             timing.instance = instanceOf(connection);
          }
-         hold = { connection, grantedAt: wallClockMs() };
-         (timing.holds ??= []).push(hold);
+         // Only a run that reads its holds back records them: the clock
+         // they are timed by costs a sync now and then.
+         if (timing.beforeRelease) {
+            hold = { connection, grantedAt: wallClockMs() };
+            (timing.holds ??= []).push(hold);
+         }
       },
       finishing(inHold) {
          if (done || !hold || !timing?.beforeRelease) return undefined;

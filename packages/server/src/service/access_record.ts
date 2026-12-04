@@ -546,7 +546,7 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    pathUnavailable?: true;
    /**
     * What the query cost the storage destination that answered it: HTTP
-    * requests and bytes, row groups and files read, spill, and the wait for
+    * requests and bytes, row groups and files read, and the wait for
     * a session (storage_read.ts). A field it could not measure is null and
     * named in `notMeasured`, never zero. Absent when the query read no
     * storage destination, or `duckdb.storageReadStats` is off.
