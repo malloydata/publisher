@@ -1298,5 +1298,29 @@ function start() {
     ],
     footer: 'Times are UTC. Readable by modelers only: this app shows every answer key.',
   })
+  drawTheRest()
+}
+
+// The kit draws a block only as it nears the screen (kit/blocks.js), which is right for a dashboard but left a page
+// here saying Loading below the fold on a first visit, and kept ?check=1 waiting a minute for blocks nobody scrolled
+// to. These pages are read whole, by a person or by an agent reading the text. So once every block that started has
+// drawn, the rest start too, through the kit's own queue of four queries at a time; the page in view still goes first.
+function drawTheRest() {
+  const main = document.querySelector('#main')
+  if (!main) return requestAnimationFrame(drawTheRest)
+  let timer = null
+  const later = () => { clearTimeout(timer); timer = setTimeout(tick, 150) }
+  function tick() {
+    const all = [...main.querySelectorAll('.block')]
+    if (all.some((c) => c.__loaded && !c.dataset.loaded && !c.querySelector('.state--error'))) return later()
+    for (const c of all) {
+      if (!c.__load || c.__loaded) continue
+      const load = c.__load
+      c.__load = () => {} // the kit's observer calls it once more when the block scrolls in: drawn already
+      load()
+    }
+  }
+  new MutationObserver(later).observe(main, { childList: true })
+  later()
 }
 start()
