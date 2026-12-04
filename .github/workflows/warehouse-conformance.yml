@@ -22,12 +22,15 @@
 #    WAREHOUSE_CONFORMANCE_BQ_DATASET can name one it can create tables in,
 #    and the run uses run-prefixed tables there. The repository variable
 #    WAREHOUSE_CONFORMANCE_BQ_LOCATION sets the datasets' location (default US).
-#  - Snowflake: SNOW_CI_ACCOUNT and SNOW_CI_KEY, new to this repo and shared
-#    with malloydata/malloy's CI: its key-pair user MALLOY_CI with role
-#    MALLOY_CI_ROLE, on the shared warehouse MALLOY_CI_WH.
-#    It creates a schema per run in MALLOYTEST; it never writes into
-#    malloytest, the schema Malloy's CI reads, so a role without CREATE SCHEMA
-#    fails setup with that grant named.
+#  - Snowflake: WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT (the account
+#    identifier, <org>-<account>) and WAREHOUSE_CONFORMANCE_SNOWFLAKE_KEY (an
+#    unencrypted private key: a PEM, PKCS#8 or PKCS#1, or that PEM
+#    base64-encoded), for a key-pair service user used by this workflow alone:
+#    user PUBLISHER_CONFORMANCE with role PUBLISHER_CONFORMANCE_ROLE, on the
+#    warehouse PUBLISHER_CONFORMANCE_WH. It creates a schema per run in the
+#    database PUBLISHER_CONFORMANCE, so the role needs USAGE on the warehouse
+#    and USAGE and CREATE SCHEMA on the database; without CREATE SCHEMA, setup
+#    fails with that grant named.
 #
 # The Snowflake key secret is set on one step only, which decodes, re-wraps
 # and masks it and writes it to a file under RUNNER_TEMP (mode 600). That
@@ -110,7 +113,7 @@ jobs:
     # `warehouse-conformance-pr` needing a reviewer's approval before a
     # labelled pull request's run reads them. These protections exist only
     # once an admin creates both environments with those rules and moves the
-    # SNOW_CI_* secrets into them (the PR body's setup list). Until then a job
+    # WAREHOUSE_CONFORMANCE_* secrets into them (the PR body's setup list). Until then a job
     # naming a missing environment gets an unprotected one, created on the
     # fly, and reads the repository and organization secrets as before.
     environment: ${{ github.event_name == 'pull_request' && 'warehouse-conformance-pr' || 'warehouse-conformance' }}
@@ -146,13 +149,14 @@ jobs:
       PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/lake_catalog
       WAREHOUSE_CONFORMANCE_BQ_DATASET: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_DATASET }}
       WAREHOUSE_CONFORMANCE_BQ_LOCATION: ${{ vars.WAREHOUSE_CONFORMANCE_BQ_LOCATION }}
-      # Malloy CI's Snowflake setup (malloydata/malloy db-snowflake.yaml); the
-      # account and key are set on the steps that use them.
-      SNOWFLAKE_USER: MALLOY_CI
-      SNOWFLAKE_ROLE: MALLOY_CI_ROLE
-      SNOWFLAKE_WAREHOUSE: MALLOY_CI_WH
-      SNOWFLAKE_DATABASE: MALLOYTEST
-      SNOWFLAKE_SCHEMA: malloytest
+      # This workflow's own Snowflake user (the header says what it needs);
+      # the account and key are set on the steps that use them. The schema is
+      # only the connection's default: every table goes in the run's own.
+      SNOWFLAKE_USER: PUBLISHER_CONFORMANCE
+      SNOWFLAKE_ROLE: PUBLISHER_CONFORMANCE_ROLE
+      SNOWFLAKE_WAREHOUSE: PUBLISHER_CONFORMANCE_WH
+      SNOWFLAKE_DATABASE: PUBLISHER_CONFORMANCE
+      SNOWFLAKE_SCHEMA: PUBLIC
 
     steps:
       - name: Checkout code
@@ -206,10 +210,10 @@ jobs:
         if: matrix.dialect == 'snowflake'
         # Whether the secrets are present, not their values.
         env:
-          HAS_SNOWFLAKE: ${{ secrets.SNOW_CI_ACCOUNT != '' && secrets.SNOW_CI_KEY != '' }}
+          HAS_SNOWFLAKE: ${{ secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT != '' && secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_KEY != '' }}
         run: |
           if [ "$HAS_SNOWFLAKE" != "true" ]; then
-            echo "SNOW_CI_ACCOUNT or SNOW_CI_KEY is not available to this run"
+            echo "WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT or WAREHOUSE_CONFORMANCE_SNOWFLAKE_KEY is not available to this run"
             exit 0
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -260,15 +264,15 @@ jobs:
       - name: Prepare Snowflake key
         if: steps.snowflake.outputs.ready == 'true'
         env:
-          SNOW_CI_KEY: ${{ secrets.SNOW_CI_KEY }}
-          SNOW_CI_ACCOUNT: ${{ secrets.SNOW_CI_ACCOUNT }}
+          WAREHOUSE_CONFORMANCE_SNOWFLAKE_KEY: ${{ secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_KEY }}
+          WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT: ${{ secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT }}
         run: |
           set -euo pipefail
           umask 077
           # The account as a connection error may spell it: in either case,
           # and with _ and - swapped (its URL form). Whitespace a stored
           # secret carries is dropped first; an account holds none.
-          account=$(printf '%s' "$SNOW_CI_ACCOUNT" | tr -d '[:space:]')
+          account=$(printf '%s' "$WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT" | tr -d '[:space:]')
           for form in "$account" "${account//_/-}" "${account//-/_}"; do
             [ -n "$form" ] || continue
             echo "::add-mask::$form"
@@ -278,7 +282,7 @@ jobs:
           dir="$RUNNER_TEMP/snowflake"
           mkdir -p "$dir"
           raw="$dir/raw"
-          printf '%s\n' "$SNOW_CI_KEY" > "$raw"
+          printf '%s\n' "$WAREHOUSE_CONFORMANCE_SNOWFLAKE_KEY" > "$raw"
           # Every piece of key text in a file, however it is laid out: one
           # PEM line per line, a whole PEM on one line, or lines joined by a
           # literal \n. Markers become breaks, so the body around them is
@@ -338,7 +342,7 @@ jobs:
         if: steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true'
         timeout-minutes: 120
         env:
-          SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
+          SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT || '' }}
         run: |
           mkdir -p "$WAREHOUSE_CONFORMANCE_OUT"
           cd packages/server
@@ -350,7 +354,7 @@ jobs:
         if: always() && (steps.bigquery.outputs.ready == 'true' || steps.snowflake.outputs.ready == 'true')
         timeout-minutes: 10
         env:
-          SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
+          SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT || '' }}
         run: |
           cd packages/server
           bun ./tests/component/r4/conformance/warehouse/sweep.ts --run-id "$WAREHOUSE_CONFORMANCE_RUN_ID"
@@ -365,7 +369,7 @@ jobs:
         id: scrub
         if: always() && steps.run.outcome != 'skipped'
         env:
-          SNOW_CI_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.SNOW_CI_ACCOUNT || '' }}
+          WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT: ${{ matrix.dialect == 'snowflake' && secrets.WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT || '' }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -386,7 +390,7 @@ jobs:
           # an empty line as matching everything.
           accounts="$RUNNER_TEMP/account-forms"
           : > "$accounts"
-          account=$(printf '%s' "$SNOW_CI_ACCOUNT" | tr -d '[:space:]')
+          account=$(printf '%s' "$WAREHOUSE_CONFORMANCE_SNOWFLAKE_ACCOUNT" | tr -d '[:space:]')
           if [ -n "$account" ]; then
             printf '%s\n' "$account" "${account//_/-}" "${account//-/_}" \
               | { grep -v '^$' || true; } | sort -u > "$accounts"

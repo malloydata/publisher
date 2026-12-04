@@ -395,7 +395,7 @@ function isPermissionError(error: unknown): boolean {
  * BigQuery, when the key may not create a dataset and
  * `WAREHOUSE_CONFORMANCE_BQ_DATASET` names one it can write, run-prefixed
  * tables there instead. Throws, naming the grant, otherwise: a run never
- * writes into a schema other CI reads (Snowflake's `malloytest`).
+ * writes into a schema it did not create.
  */
 export async function createScratch(
    dialect: Dialect,
