@@ -3152,11 +3152,27 @@ export class Model {
          extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
          [];
       if (rewritten.length === 0 || !this.modelDef) return false;
-      return Object.values(this.modelDef.contents).some((entry) => {
-         const url = (entry as { location?: { url?: string } }).location?.url;
-         return (
-            !!url && rewritten.some((p) => decodeURI(url).endsWith(`/${p}`))
-         );
+      // Every file the compile read: this one, and every import, however deep.
+      const read = new Set<string>([this.modelDef.modelID ?? ""]);
+      const walk = (tree: Record<string, unknown> | undefined) => {
+         for (const [url, inner] of Object.entries(tree ?? {})) {
+            if (read.has(url)) continue;
+            read.add(url);
+            walk(inner as Record<string, unknown>);
+         }
+      };
+      walk(
+         (this.modelDef as { dependencies?: Record<string, unknown> })
+            .dependencies,
+      );
+      return [...read].some((url) => {
+         let decoded: string;
+         try {
+            decoded = decodeURI(url);
+         } catch {
+            decoded = url;
+         }
+         return rewritten.some((p) => decoded.endsWith(`/${p}`));
       });
    }
 
