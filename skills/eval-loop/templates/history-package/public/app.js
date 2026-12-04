@@ -10,6 +10,8 @@
 // <html data-run> names a workflow run, the Overview leads with a link to that run's page.
 //   #/                    Overview: the two numbers and their trends, work in the last 30 days, what changed,
 //                         what needs a person, recent runs
+//   #/use                 what people use: what they ask, the queries they run by source, and the sources,
+//                         dimensions, measures and views the set's questions need -> question, query
 //   #/runs                every workflow run                 -> #/run/<id>
 //   #/run/<id>            one run: its story, timeline, checks, candidates, measurements, flips
 //                                                             -> measurement, candidate, question
@@ -57,6 +59,12 @@ const Q = {
   setEvents: 'run: set_events -> by_day',
   setMeasured: 'run: set_measured -> by_run',
   story: 'run: candidate_evidence -> story',
+  trafficSources: 'run: timings -> traffic_by_source',
+  trafficQueries: 'run: timings -> traffic_by_query',
+  needTotals: 'run: needs -> totals',
+  needSources: 'run: needs -> by_source',
+  needEntities: 'run: needs -> by_entity',
+  mostAsked: 'run: questions -> most_asked',
   // One run, a part at a time: one query joining every table of a run at once took half a minute on a large run.
   run: (id) => [one('workflows', 'run_row', 'workflow_run_id', id), one('measurements', 'in_run', 'workflow_run_id', id), one('checks', 'in_run', 'workflow_run_id', id), one('check_splits', 'in_run', 'workflow_run_id', id),
     one('log_samples', 'in_run', 'workflow_run_id', id), one('flips', 'in_run', 'workflow_run_id', id)],
@@ -325,6 +333,12 @@ function qualityWords(H) {
 function overview() {
   return [builtAfter(), blocks(
     block({
+      kicker: 'What people use', span: 12, period: false, allowEmpty: true, reserve: 120, queries: () => [Q.trafficSources, Q.windows, Q.needTotals],
+      what: USE_WHAT,
+      headline: ([src, win, nt]) => useHeadline(src, win, nt),
+      draw: ([src, win, nt], body) => put(body, h('p', { class: 'lead2__say' }, ...useSentences(src, win, nt), ' The two numbers below measure this use: quality on the questions, latency on the queries. ', link('use', null, 'What people use'), ' has each source, query and field.')),
+    }),
+    block({
       kicker: 'Quality and latency now', span: 12, period: false, allowEmpty: true, reserve: 380, queries: () => [Q.quality, Q.latency, Q.recent],
       what: `The quality number comes from the latest valid check of a model people use (never a candidate’s draft). ${RULE_OF_TEN} So the app picks, in this order: the questions people asked in the ${RECENT_DAYS} days before the check, on the holdout and test questions only (a question passes when both tries answered it right), when the check scored ${MIN_HEADLINE} or more of them; else the test split, when it has ${MIN_HEADLINE} or more questions; else every split together. It says which it used and why, with the count and the 95% range. The latency numbers are per query, from the latest replay: the typical query is the time half the queries finish within, and the slowest 5% is the time one query in twenty takes or exceeds. A query the workload runs ten times counts ten times.`,
       headline: ([q, l, rc]) => {
@@ -433,6 +447,76 @@ function splitFigure(left, H, rows) {
     h('p', { class: 'asked', text: `Why this number: ${H.why}. ${H.from === 'all' ? `${RULE_OF_TEN} Dev questions are read to choose edits, so this number flatters an improve run; the test split leads once it holds ${MIN_HEADLINE} or more questions.` : RULE_OF_TEN}` }),
     beside)
   trendChart(left, pts, { label: (x) => when(x.at), value: (x) => x.rate, name: 'Answered right', low: (x) => x.low, high: (x) => x.high, format: pct, page: (x) => ['run', x.workflow_run_id], what: 'valid check' })
+}
+
+// ---- What people use ----
+const USE_WHAT = 'What the package is used for, before how well it does. The questions come from the logs (each read of them is a window); with none read, the set’s questions stand in for them. The queries are the latest replay’s workload: the queries the logs held, each with how often it ran. The sources, dimensions, measures and views are the ones the set’s questions need: each question’s key names them, so this is what the quality number tests. Field-level use of the logged queries is not recorded: a query that runs a named view uses the fields that view defines.'
+const total = (rows, k) => sum(rows, k) ?? 0
+function useHeadline(src, win, nt) {
+  const t = nt[0] || {}
+  const asks = total(win, 'asks')
+  const runs = total(src, 'runs')
+  if (!src.length && !asks && !t.questions) return 'Nothing recorded yet: no log sample, no replay, no answered question.'
+  return [src.length ? [b(plural(runs, 'query run')), ` over ${plural(src.length, 'source')}`] : 'No queries replayed',
+    asks ? [', ', b(plural(asks, 'question')), ' asked in the logs'] : ', no questions read from the logs', t.questions ? `; the set’s ${plural(t.questions, 'question')} need ${plural(t.sources, 'source')}.` : '.'].flat()
+}
+function useSentences(src, win, nt) {
+  const t = nt[0] || {}
+  const runs = total(src, 'runs')
+  const top = src[0]
+  const asks = total(win, 'asks')
+  return [
+    top ? `The latest replay’s workload ran ${plural(runs, 'query', 'queries')} on ${plural(src.length, 'source')}; ${top.source_name} took ${pct(top.runs / (runs || 1))} of them. ` : 'No replay has recorded a workload yet. ',
+    asks ? `The logs held ${plural(asks, 'ask')} of ${plural(total(win, 'question_groups'), 'distinct question')} over ${plural(win.length, 'window')}. ` : 'No questions have been read from the logs, so the set’s questions stand in for what people ask. ',
+    t.questions ? `The set’s ${plural(t.questions, 'question')} need ${plural(t.sources, 'source')}, ${plural(t.dimensions, 'dimension')}, ${plural(t.measures, 'measure')} and ${plural(t.views, 'view')}.` : 'No answered question has recorded what it needs from the model.',
+  ]
+}
+function usePage() {
+  return [pageHead('What people use', `What this package is used for: what people ask, which queries they run on which sources, and which sources, dimensions, measures and views the questions need. Quality is measured on the questions and latency on the queries, so this is what both numbers stand for.`),
+    blocks(
+      block({
+        kicker: 'In short', span: 12, period: false, allowEmpty: true, reserve: 100, queries: () => [Q.trafficSources, Q.windows, Q.needTotals], what: USE_WHAT,
+        headline: ([src, win, nt]) => useHeadline(src, win, nt),
+        draw: ([src, win, nt], body) => put(body, h('p', { class: 'lead2__say' }, ...useSentences(src, win, nt))),
+      }),
+      tableBlock({
+        kicker: 'Queries people run, by source', queries: () => [Q.trafficSources], span: 6,
+        what: 'From the latest replay’s workload: the queries the logs held, each counted as often as it ran. Runs is that count; views is how many named views those queries ran.',
+        rows: ([rows]) => { const all = total(rows, 'runs') || 1; return rows.map((r) => ({ ...r, share: pct(r.runs / all) })) },
+        empty: 'No replay has recorded a workload yet. A measure-latency run replays the queries the logs hold.',
+        columns: [{ key: 'source_name', label: 'Source' }, { key: 'runs', label: 'Runs', align: 'right' }, { key: 'share', label: 'Share of runs', align: 'right' }, { key: 'queries', label: 'Distinct queries', align: 'right' }, { key: 'views', label: 'Views', align: 'right' }],
+      }),
+      tableBlock({
+        kicker: 'What the questions need, by source', queries: () => [Q.needSources], span: 6,
+        what: 'For each source, how many of the set’s questions need it, and how many of its dimensions, measures and views their keys name. Delivered is how often retrieval handed those to the answerer when it answered: a low share points at docs the search does not find.',
+        rows: ([rows]) => rows.map((r) => ({ ...r, delivered: r.delivered_share == null ? '' : pct(r.delivered_share) })),
+        empty: 'No answered question has recorded what it needs. A quality run records it for each question whose key names its fields.',
+        columns: [{ key: 'source_name', label: 'Source' }, { key: 'questions', label: 'Questions', align: 'right' }, { key: 'dimensions', label: 'Dimensions', align: 'right' }, { key: 'measures', label: 'Measures', align: 'right' }, { key: 'views', label: 'Views', align: 'right' }, { key: 'delivered', label: 'Delivered', align: 'right' }],
+      }),
+      tableBlock({
+        kicker: 'The queries people run', queries: () => [Q.trafficQueries], open: { entity: 'query', key: 'query_id' },
+        what: 'Each query of the latest replay’s workload, the most run first, with its typical time cold and the stored table that answered it, if any. Open one for its time in every replay.',
+        rows: ([rows]) => rows.map((r) => ({ ...r, view: r.view_name || 'Written out in full', time: secs(r.median_ms), from: r.stored_table || 'Live' })),
+        empty: 'No replay has recorded a workload yet.',
+        columns: [{ key: 'source_name', label: 'Source' }, { key: 'view', label: 'View' }, { key: 'times_run', label: 'Runs', align: 'right' }, { key: 'time', label: 'Typical time', align: 'right' }, { key: 'from', label: 'Answered from' }],
+      }),
+      tableBlock({
+        kicker: 'Dimensions, measures and views the questions need', queries: () => [Q.needEntities],
+        what: 'Each field or view a question’s key names, with how many questions need it and how often retrieval delivered it to the answerer.',
+        rows: ([rows]) => rows.map((r) => ({ ...r, name: r.field || r.source_name, delivered: r.delivered_share == null ? '' : pct(r.delivered_share) })),
+        empty: 'No answered question has recorded what it needs.',
+        filter: { label: 'Show', initial: 'all', none: (o) => `No ${o.label.toLowerCase()} is needed by a question.`,
+          options: [{ key: 'all', label: 'All', test: () => true }, { key: 'dimension', label: 'Dimensions', test: (r) => r.kind === 'dimension' }, { key: 'measure', label: 'Measures', test: (r) => r.kind === 'measure' }, { key: 'view', label: 'Views', test: (r) => r.kind === 'view' }] },
+        columns: [{ key: 'kind_label', label: 'Kind' }, { key: 'source_name', label: 'Source' }, { key: 'name', label: 'Name' }, { key: 'questions', label: 'Questions', align: 'right' }, { key: 'delivered', label: 'Delivered', align: 'right' }],
+      }),
+      tableBlock({
+        kicker: 'What people ask', queries: () => [Q.mostAsked], open: { entity: 'question', key: 'qid' },
+        what: 'The set’s questions people asked, from the logs, the most asked first: how often, by how many people, and how often the question was answered right over every measurement.',
+        rows: ([rows]) => rows.map((q) => ({ ...q, right: q.answers_scored ? `${q.answers_right} of ${q.answers_scored}` : 'Never scored', last: q.last_seen ? day(q.last_seen) : '' })),
+        empty: 'No question in the set has asks from the logs: no log sample has been read for this package. The set’s questions stand in for what people ask (The set page lists them).',
+        columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'asks', label: 'Asks', align: 'right' }, { key: 'users', label: 'People', align: 'right' }, { key: 'last', label: 'Last asked' }, { key: 'right', label: 'Right, of scored answers' }],
+      }),
+    )]
 }
 
 // ---- Runs ----
@@ -1307,7 +1391,7 @@ function start() {
     glossary: GLOSSARY.map((g) => ({ term: g.term, match: [g.term.toLowerCase(), ...(g.match || [])], plain: g.plain })),
     sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each workflow run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
     pages: [
-      page('overview', 'Overview', overview), page('runs', 'Runs', runsPage, { lists: 'run' }), page('set', 'The set', setPage), page('questions', 'Questions', questionsPage, { lists: 'question' }),
+      page('overview', 'Overview', overview), page('use', 'What people use', usePage), page('runs', 'Runs', runsPage, { lists: 'run' }), page('set', 'The set', setPage), page('questions', 'Questions', questionsPage, { lists: 'question' }),
       page('candidates', 'Candidates', candidatesPage, { lists: 'candidate' }), page('latency', 'Latency', latencyPage, { lists: 'query' }), page('glossary', 'Glossary', glossaryPage),
       page('run', 'Run', runPage, { entity: 'run' }), page('measurement', 'Measurement', measurementPage, { entity: 'measurement' }), page('answer', 'Answer', answerPage, { entity: 'answer' }),
       page('question', 'Question', questionPage, { entity: 'question' }), page('candidate', 'Candidate', candidatePage, { entity: 'candidate' }), page('query', 'Query', queryPage, { entity: 'query' }),

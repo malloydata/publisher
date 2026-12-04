@@ -29,10 +29,11 @@ Three cases, by how the rows were loaded (`[storage]` in the set's
   copy is the local `<target>-opt` package itself: there is no pull request
   (see `reference/optimizing-locally.md`).
 
-- **Each batch is its own table** (storage that cannot append). The app
+- **Each batch is its own table** (a computer without `load_database_table`, or
+  a schema `opt` that does not exist yet). The app
   reads only the tables that exist when you write its model, so every run
   rebuilds it, in its own pull request.
-- **Every batch was appended to its keyed table** (`opt.<table>`). The
+- **Every batch was merged into its keyed table** (`opt.<table>`). The
   model then names no batch: `history_model.py` prints `static yes`. When
   the published `<target>-opt` model's `// Tables read:` line is the same as
   the one just written, there is nothing to rebuild: skip steps 1 and 5 and
@@ -86,7 +87,9 @@ run begins.
    `candidates -> candidate_row`, `questions -> by_question`,
    `options -> by_option`, `set_events -> by_day`, `set_measured -> by_run`,
    `candidate_evidence -> story`, `recently_asked -> by_check`,
-   `log_samples -> by_window`, `timings -> latest_replay`. Each must compile and run, and
+   `log_samples -> by_window`, `timings -> latest_replay`, `timings -> traffic_by_source`,
+   `timings -> traffic_by_query`, `needs -> totals`, `needs -> by_source`,
+   `needs -> by_entity`, `questions -> most_asked`. Each must compile and run, and
    `workflows -> run_row` must list this workflow run. Then run what a
    run's page needs, filtered to this run: `workflows -> run_row`,
    `timeline -> by_time` and `measurements -> in_run`, each with

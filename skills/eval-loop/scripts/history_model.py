@@ -65,7 +65,9 @@ views and lays out what they return:
   quality_points -> trend           the quality number over time
   recently_asked -> by_check        each check on the questions people asked in the week before it
   log_samples -> by_window          each read of the logs, and the asks of stored questions in it
-  timings -> by_query, latest_replay, query_history; options -> by_option;
+  timings -> by_query, latest_replay, query_history, traffic_by_source, traffic_by_query;
+  needs -> totals, by_source, by_entity    what the set's questions need from the model;
+  questions -> most_asked                 what people ask; options -> by_option;
   option_rows -> for_row, for_option
                                     each replayed query with its noise band and the bytes it
                                     read; each simulated option with what a refresh costs;
@@ -943,9 +945,27 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
       m.started_at as measured_at, m.label as measurement_label,
       m.host as measured_host, m.environment as measured_environment,
       -- the newest replay: what the Latency page opens on
-      (m.started_at is not distinct from max(m.started_at) over ()) as in_latest_replay
+      (m.started_at is not distinct from max(m.started_at) over ()) as in_latest_replay,
+      -- the named view it runs (`run: src -> by_day`), else empty when it names none
+      nullif(regexp_extract(t.query_text, '->\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*$', 1), '') as view_name
     from ({timing}) t
     left join ({measurement_labelled}) m on m.run_id = t.run_id"""
+
+# What the set's questions need from the model: one row per question and entity
+# its key requires (`answer.entities_required`, `kind:source:field`), with how
+# often retrieval delivered it to the answerer. Only questions still measured.
+ENTITY_NEEDS = """select n.*, c.split, c.question, n.qid || '|' || n.entity as need_key
+    from (select target, qid, entity, split_part(entity, ':', 1) as kind,
+                 split_part(entity, ':', 2) as source_name, nullif(split_part(entity, ':', 3), '') as field,
+                 count(*) as answered, count(*) filter (where list_contains(delivered, entity)) as delivered
+          from (select target, qid, list_transform(string_split(coalesce(entities_delivered, ''), ','), x -> trim(x))
+                         as delivered,
+                       trim(unnest(string_split(entities_required, ','))) as entity
+                from ({answer}) where coalesce(entities_required, '') != '')
+          where entity != ''
+          group by all) n
+    left join ({case}) c on c.target = n.target and c.qid = n.qid
+    where coalesce(c.state, 'selected') = 'selected'"""
 
 # What needs a person, counted: one row per kind of thing, with the page that lists it.
 ATTENTION = """select 'keys' as what, 'Answer keys that need review' as label, 'questions' as opens,
@@ -1052,6 +1072,15 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks
     order_by: qid
     limit: 5000
+  }}
+  // What people ask: the questions the logs hold asks for, the most asked
+  // first, with whether the set can score them and how they did.
+  view: most_asked is {{
+    where: asks > 0
+    select: qid, question, split, state, asks, users, first_seen, last_seen, key_status, key_status_label,
+      answers_right, answers_scored
+    order_by: asks desc, users desc
+    limit: 200
   }}
   // One question, filtered by qid.
   view: one is {{
@@ -1184,6 +1213,25 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
     order_by: weighted_ms desc
     limit: 5000
   }}
+  // What people run, from the newest replay's workload (the queries the logs
+  // held, each with how often it ran): one row per source.
+  view: traffic_by_source is {{
+    where: in_latest_replay
+    group_by: source_name
+    aggregate:
+      queries is query_count
+      runs is times_run.sum()
+      views is count(view_name)
+    order_by: runs desc
+    limit: 200
+  }}
+  // The same workload, one row per query, the most run first.
+  view: traffic_by_query is {{
+    where: in_latest_replay
+    select: query_id, source_name, view_name, times_run, median_ms, stored_table, query_text
+    order_by: times_run desc, median_ms desc
+    limit: 500
+  }}
   // One query in every replay that ran it, filtered by query_id.
   view: query_history is {{
     select: run_id, workflow_run_id, query_id, source_name, median_ms, min_ms, max_ms, stored_table, stable,
@@ -1191,6 +1239,44 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
       measured_host, measured_environment
     order_by: measured_at, run_id
     limit: 2000
+  }}
+}}
+
+// What the set's questions need from the model: the sources, dimensions,
+// measures and views each question's key requires, and how often retrieval
+// delivered each to the answerer.
+source: needs is {db}.sql(\"\"\"{entity_needs}\"\"\") extend {{
+  primary_key: need_key
+  dimension: kind_label is pick 'Dimension' when kind = 'dimension' pick 'Measure' when kind = 'measure'
+    pick 'View' when kind = 'view' pick 'Source' when kind = 'source' pick 'Join' when kind = 'join' else kind
+  measure:
+    question_count is count(qid)
+    # percent
+    delivered_share is delivered.sum() / nullif(answered.sum(), 0)
+  view: totals is {{
+    aggregate:
+      questions is question_count
+      sources is count(source_name)
+      dimensions is count(entity) {{ where: kind = 'dimension' }}
+      measures is count(entity) {{ where: kind = 'measure' }}
+      views is count(entity) {{ where: kind = 'view' }}
+  }}
+  view: by_source is {{
+    group_by: source_name
+    aggregate:
+      questions is question_count
+      dimensions is count(entity) {{ where: kind = 'dimension' }}
+      measures is count(entity) {{ where: kind = 'measure' }}
+      views is count(entity) {{ where: kind = 'view' }}
+      delivered_share
+    order_by: questions desc
+    limit: 200
+  }}
+  view: by_entity is {{
+    group_by: entity, kind, kind_label, source_name, field
+    aggregate: questions is question_count, delivered_share
+    order_by: questions desc, entity
+    limit: 1000
   }}
 }}
 
@@ -1749,6 +1835,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
                             FALLBACK_LABEL))
     part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)
     part("timing_detail", TIMING_DETAIL, "timing measurement_labelled")
+    part("entity_needs", ENTITY_NEEDS, "answer case")
     part("set_events", SET_EVENTS, "case_all golden_all review")
     part("set_measured", SET_MEASURED, "check")
     part("candidate_status", CANDIDATE_STATUS, "candidate_event candidate_run answer measurement_totals candidate steps",
