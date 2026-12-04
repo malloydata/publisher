@@ -35,6 +35,7 @@ import type {
 } from "./domain/package_plan";
 import { computeLoadPlan } from "./plan/build_plan_compile";
 import { withheldKeysOf } from "./plan/addressing";
+import { planStoresNothing } from "./plan/index_upstreams";
 import {
    recordEligibilityRefusals,
    recordOmissions,
@@ -741,6 +742,20 @@ export class PlanLifecycle {
       } finally {
          if (timer) clearTimeout(timer);
       }
+   }
+
+   /**
+    * Whether the plan in force was derived and holds no stored source of
+    * any kind (`planStoresNothing`), so no index can reach a table.
+    */
+   storesNothing(): boolean {
+      const current = this.state.current;
+      return planStoresNothing(
+         current !== null && !this.state.failed,
+         current?.plan ?? null,
+         current?.buildConnectionNames ?? [],
+         current?.rollupBases ?? {},
+      );
    }
 
    /**

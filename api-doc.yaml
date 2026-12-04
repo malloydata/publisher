@@ -13160,6 +13160,8 @@ components:
             `null`: not known, so re-embed it after every run; today that is a
             `compose()` source on the reach, an upstream whose build is
             refused or reads a given, and anything the plan could not place.
+            A plan that stores nothing (no source planned, refused, skipped
+            or omitted) lists every index as `[]`.
             Content addresses, unlike `BuildNode.dependsOn`'s sourceIDs,
             because a host joins this list against a run's
             `BuildManifest.entries` and failures, which are keyed by them; each

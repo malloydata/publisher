@@ -324,6 +324,19 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
          `a load-package-result has a sourceContentSha that is not a string`,
       );
    }
+   if (
+      raw.indexReach !== undefined &&
+      !(
+         isRecord(raw.indexReach) &&
+         isRecord(raw.indexReach.connectionDigests) &&
+         typeof raw.indexReach.storesNothing === "boolean" &&
+         Array.isArray(raw.indexReach.roots)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has an indexReach that is not a reach`,
+      );
+   }
    const workflowsRead = raw.packageMetadata.workflowsRead;
    if (
       workflowsRead !== undefined &&

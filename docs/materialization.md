@@ -1921,7 +1921,9 @@ The recipe, per run:
 `null` means the reach is not known, so the index re-embeds after every run. Today that is a
 `compose()` source on the reach, an upstream whose build the plan refuses or whose relation reads a
 given, a source the plan omitted, and anything else Publisher could not place; each is counted on
-`publisher_index_upstreams_unknown_total` by reason. A plan with no `indexes` at all comes from a
+`publisher_index_upstreams_unknown_total` by reason. A plan that stores nothing at all (no source
+planned, refused, skipped or omitted) lists every index as `[]`, since no run changes any table, a
+`compose()` source included. A plan with no `indexes` at all comes from a
 Publisher that predates the field: treat every index as `null`. The list covers the queries an
 indexer sends over `sourceName` in that model file (a value scan, a count, a probe filtered on the
 value), reading only the indexed dimension, the `requiredFilterDimensions` and `count()`, under

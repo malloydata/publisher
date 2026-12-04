@@ -13,12 +13,22 @@
  * fact source, through joins, nothing persisted), one that mixes every
  * stored kind the reach follows (`#@ persist` rollups read through
  * extensions, a `#(materialize)` join, a `storage=` join at depth 2, a
- * `#(rollup)`), and a `compose()` source in a package that persists nothing.
+ * `#(rollup)`), and a `compose()` source in a package that persists nothing,
+ * whose reach is `[]`: a package that stores nothing has no table a run
+ * could change, so no source of it is walked (`planStoresNothing`).
  *
  * Regenerate after an intended change:
  *    UPDATE_GOLDEN=1 bun test src/service/index_upstreams_golden.spec.ts
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import fs from "fs";
 import path from "path";
 import type { components } from "../api";
@@ -28,6 +38,7 @@ import {
    type LoadedTempPackage,
 } from "../test_helpers/temp_package";
 import { recordConnectionsAsForTests } from "./connection_type";
+import { RootReaches } from "./materialization/plan/index_upstreams";
 
 type BuildPlan = components["schemas"]["BuildPlan"];
 
@@ -193,5 +204,25 @@ describe("BuildPlan.indexes golden", () => {
          fs.writeFileSync(GOLDEN, JSON.stringify(rendered, null, 3) + "\n");
       }
       expect(rendered).toEqual(JSON.parse(fs.readFileSync(GOLDEN, "utf8")));
+   });
+
+   it("walks no source on the main thread when the load worker computed the reach, and the main thread's fallback walk agrees", async () => {
+      const walks = spyOn(RootReaches.prototype, "of");
+      try {
+         loaded = await loadTempPackage(PACKAGES.mixed);
+         expect(walks).not.toHaveBeenCalled();
+         const fromWorker = normalized(loaded.pkg.getServedBuildPlan());
+         // The fallback: every source walked here, one per task.
+         await loaded.pkg["mz"].recordIndexUpstreams(
+            loaded.pkg["indexedDimensions"],
+            undefined,
+         );
+         expect(walks).toHaveBeenCalled();
+         expect(normalized(loaded.pkg.getServedBuildPlan())).toEqual(
+            fromWorker,
+         );
+      } finally {
+         walks.mockRestore();
+      }
    });
 });

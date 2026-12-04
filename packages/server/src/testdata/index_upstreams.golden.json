@@ -39,5 +39,5 @@
       ["model_01.malloy", "sales_1_2", "region", []],
       ["model_01.malloy", "sales_1_2", "segment", []]
    ],
-   "composite-no-persist": [["model.malloy", "either", "segment_label", null]]
+   "composite-no-persist": [["model.malloy", "either", "segment_label", []]]
 }

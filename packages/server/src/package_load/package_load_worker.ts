@@ -24,6 +24,7 @@ import {
    type FetchSchemaOptions,
    type LookupConnection,
    MalloyConfig,
+   type ModelDef,
    type ModelMaterializer,
    Runtime,
    type SQLSourceDef,
@@ -164,6 +165,12 @@ import type {
    WorkflowsRead,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+import {
+   computeRootReaches,
+   declaredSourceIn,
+   planStoresNothing,
+} from "../service/materialization";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 
 if (!parentPort) {
    throw new Error(
@@ -1680,6 +1687,7 @@ async function loadPackage(
       job.requestId,
       job.planProxiesAsHost === true,
    );
+   const indexReach = workerIndexReach(job.packagePath, models, buildPlan);
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
    return {
@@ -1716,7 +1724,69 @@ async function loadPackage(
          translationsReused: files.stats.reused,
       },
       buildPlan,
+      ...(indexReach ? { indexReach } : {}),
    };
+}
+
+/**
+ * The reach of each source an `#(index)` dimension of this load's entities
+ * plans is on, walked here so the main thread only matches and renders it
+ * (`LoadPackageResult.indexReach`), against the plan this load derived
+ * (none: no digest, and not known to store nothing). Undefined when no
+ * model planned an indexed dimension. Never throws: a reach that could not
+ * be read is unknown, and a failure here leaves the walk to the main thread.
+ */
+function workerIndexReach(
+   packagePath: string,
+   models: readonly SerializedModel[],
+   buildPlan: WorkerBuildPlan | undefined,
+): WorkerIndexReach | undefined {
+   try {
+      const indexed: { modelPath: string; sourceName: string }[] = [];
+      for (const model of models) {
+         const plan = model.entities;
+         if (plan?.status !== "planned") continue;
+         for (const { entity } of plan.entities) {
+            if (!entity.dim_index_fingerprint) continue;
+            indexed.push({
+               modelPath: plan.relativePath,
+               sourceName: entity.source ?? "",
+            });
+         }
+      }
+      if (indexed.length === 0) return undefined;
+      const packagePlan = buildPlan?.ok ? buildPlan.packagePlan : undefined;
+      const modelDefs = new Map(
+         models.map((m) => [m.modelPath, m.modelDef as ModelDef | undefined]),
+      );
+      const modelDefOf = (modelPath: string) => modelDefs.get(modelPath);
+      const connectionDigests = packagePlan?.connectionDigests ?? {};
+      const storesNothing = packagePlan
+         ? planStoresNothing(
+              true,
+              packagePlan.plan,
+              packagePlan.buildConnectionNames,
+              Object.fromEntries(
+                 Object.entries(packagePlan.tables)
+                    .filter(([, table]) => "rollup" in table && table.rollup)
+                    .map(([sourceID]) => [sourceID, null]),
+              ),
+           )
+         : false;
+      return {
+         connectionDigests,
+         storesNothing,
+         roots: computeRootReaches(indexed, {
+            modelDefOf,
+            connectionDigests,
+            declaredSource: (sourceID) =>
+               declaredSourceIn(packagePath, sourceID, modelDefOf),
+            storesNothing,
+         }),
+      };
+   } catch {
+      return undefined;
+   }
 }
 
 /**
