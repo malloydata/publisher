@@ -33,6 +33,7 @@ import {
 import {
    cleanupStorageFiles,
    dropStorageTable,
+   expireGenerationSnapshots,
    listStorageTables,
 } from "./storage_admin";
 import { tagCommitSql } from "../domain/extract_snapshots";
@@ -292,6 +293,93 @@ describe("the DuckLake file cleanup", () => {
          expect(Number(rows[0].n)).toBe(1);
       } finally {
          await check.runSQL("DETACH seedlake");
+         await check.close();
+      }
+   });
+
+   it("expires only the dropped generations' snapshots it names, sparing those kept and the head", async () => {
+      const lakeDir = join(environmentPath, "expire-generations");
+      mkdirSync(join(lakeDir, "data"), { recursive: true });
+      const catalog = `ATTACH 'ducklake:${join(lakeDir, "lake.ducklake")}' AS genlake (DATA_PATH '${join(lakeDir, "data")}/')`;
+      const { DuckDBConnection: Session } = await import(
+         "@malloydata/db-duckdb"
+      );
+      const open = async () => {
+         const s = new Session("expire_seed", ":memory:");
+         await s.runSQL("INSTALL ducklake");
+         await s.runSQL("LOAD ducklake");
+         await s.runSQL(catalog);
+         return s;
+      };
+      const seed = await open();
+      const snapshots: number[] = [];
+      for (const [address, generation] of [
+         ["a__x0123456789abcdef", 1],
+         ["b__x0123456789abcdef", 1],
+         ["c__x0123456789abcdef", 1],
+      ] as const) {
+         await seed.runSQL("BEGIN TRANSACTION");
+         await seed.runSQL(
+            `CREATE TABLE genlake.main.${address}__g${generation} AS SELECT 1 AS id`,
+         );
+         await seed.runSQL(tagCommitSql("genlake", address, generation));
+         await seed.runSQL("COMMIT");
+         const rows = (
+            await seed.runSQL(
+               "SELECT max(snapshot_id)::BIGINT AS s FROM genlake.snapshots()",
+            )
+         ).rows as { s: number }[];
+         snapshots.push(Number(rows[0].s));
+      }
+      await seed.runSQL("DETACH genlake");
+      await seed.close();
+      attach = spyOn(connection, "attachDuckLakeReadWrite").mockImplementation(
+         async (session, alias) => {
+            await session.runSQL("INSTALL ducklake");
+            await session.runSQL("LOAD ducklake");
+            await session.runSQL(
+               `ATTACH 'ducklake:${join(lakeDir, "lake.ducklake")}' AS "${alias}" ` +
+                  `(DATA_PATH '${join(lakeDir, "data")}/')`,
+            );
+            lockdown.allowForLockdown(session, join(lakeDir, "data"));
+         },
+      );
+      const [dropped, kept, head] = snapshots;
+      // a's generation was dropped; b's is named by another run; c's is
+      // the catalog's head, which DuckLake keeps.
+      const expired = await expireGenerationSnapshots({
+         destinationName: "genlake",
+         destinationConnection: {
+            name: "genlake",
+            type: "ducklake",
+            ducklakeConnection: {
+               catalog: {
+                  postgresConnection: {
+                     host: "h",
+                     databaseName: "d",
+                     userName: "u",
+                  },
+               },
+            },
+         } as ApiConnection,
+         snapshots: [dropped, kept, head],
+         keep: new Set([kept]),
+      });
+      expect(expired).toBe(1);
+      const check = await open();
+      try {
+         const left = (
+            (
+               await check.runSQL(
+                  "SELECT snapshot_id FROM genlake.snapshots() ORDER BY 1",
+               )
+            ).rows as { snapshot_id: number }[]
+         ).map((r) => Number(r.snapshot_id));
+         expect(left).not.toContain(dropped);
+         expect(left).toContain(kept);
+         expect(left).toContain(head);
+      } finally {
+         await check.runSQL("DETACH genlake");
          await check.close();
       }
    });

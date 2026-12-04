@@ -44,6 +44,12 @@ export interface ExtractColumn {
    name: string;
    /** Its Malloy type (`string`, `number`, `date`, `timestamp`, …). */
    type: string;
+   /**
+    * Its origin's own type, lower case, when the plan has it: a type Malloy
+    * has no type for (`sql native`, such as BigQuery's `datetime`), or the
+    * describe's. Decides a watermark's literal (run/warehouse_sql.ts).
+    */
+   originType?: string;
 }
 
 /**

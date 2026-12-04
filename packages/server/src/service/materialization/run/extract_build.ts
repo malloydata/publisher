@@ -68,7 +68,11 @@ import {
    tagCommitSql,
    taggedSnapshots,
 } from "../domain/extract_snapshots";
-import { deltaSql, markSql } from "../domain/extract_watermark";
+import {
+   deltaSql,
+   markSql,
+   watermarkType as watermarkTypeOf,
+} from "../domain/extract_watermark";
 import { watermarkLiteralSql as watermarkLiteral } from "./warehouse_sql";
 import {
    destinationSchemaOf,
@@ -847,15 +851,17 @@ async function commitDelta(
    const alias = site.destinationName;
    const target = quoted(alias, site.schema, order.table);
    const run = (sql: string) => rowsOf(session, sql);
-   const watermarkType = planned.columns.find(
-      (c) => c.name === incremental.watermark,
-   )?.type;
-   if (watermarkType === undefined) {
+   const column = planned.columns.find((c) => c.name === incremental.watermark);
+   if (column === undefined) {
       throw new ExtractBuildRefusedError(
          `its watermark= ${incremental.watermark} is not an output column of ${planned.queryName}`,
       );
    }
+   const watermarkType = watermarkTypeOf(column.type, column.originType);
    const chained = planned.upstreams.length > 0;
+   // The origin's own type decides its literal (a BigQuery DATETIME's is
+   // `DATETIME '…'`); a chained delta reads the copy, which has none.
+   const originType = chained ? undefined : column.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
    const watermark = quoteIdentifier(incremental.watermark, STORAGE_DIALECT);
    await inTransaction(session, target, async () => {
@@ -907,7 +913,7 @@ async function commitDelta(
             quoteIdentifier(incremental.watermark, dialect),
             text === undefined
                ? undefined
-               : watermarkLiteral(watermarkType, text, dialect),
+               : watermarkLiteral(watermarkType, text, dialect, originType),
          ),
       );
       const staged = quoteIdentifier(

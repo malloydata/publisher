@@ -2325,14 +2325,23 @@ const MARK_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,9})?$/;
  * of Malloy type `type` in `dialect`: a `timestamptz` as an explicit UTC
  * instant in the dialect's syntax, so no session zone decides it; a naive
  * `timestamp` naive; a number from its exact text; a string escaped as the
- * dialect reads it. Throws when the text is not what the mark's type
- * writes, rather than paste it.
+ * dialect reads it. `originType`, the column's own type when the plan has
+ * it, decides a civil datetime's literal: BigQuery's DATETIME takes
+ * `DATETIME '…'`, which its TIMESTAMP literal is not comparable with. Throws
+ * when the text is not what the mark's type writes, rather than paste it.
  */
 export function watermarkLiteralSql(
    type: string,
    text: string,
    dialect: string,
+   originType?: string,
 ): string {
+   if (type === "timestamp" && originType === "datetime") {
+      if (!MARK_TIMESTAMP.test(text)) {
+         throw new Error(`not a timestamp mark: ${text}`);
+      }
+      return `DATETIME '${text}'`;
+   }
    switch (type) {
       case "date":
          if (!MARK_DATE.test(text)) throw new Error(`not a date mark: ${text}`);

@@ -102,7 +102,10 @@ import {
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
-import { watermarkLookback } from "../materialization/domain/extract_watermark";
+import {
+   watermarkLookback,
+   watermarkType,
+} from "../materialization/domain/extract_watermark";
 import { capabilitiesOf } from "../materialization/domain/dialect";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
@@ -187,6 +190,28 @@ function plannedIncremental(
    };
 }
 
+/**
+ * A query's output fields as a plan's columns: each one's Malloy type, and
+ * its origin's own type when Malloy has none for it (`sql native`).
+ */
+function fieldColumns(
+   fields: readonly CompiledExtractQuery["fields"][number][],
+): PlannedExtract["columns"] {
+   return fields.flatMap((f) => {
+      if (!("name" in f) || typeof f.name !== "string") return [];
+      const raw = (f as { rawType?: unknown }).rawType;
+      return [
+         {
+            name: f.name,
+            type: String(f.type),
+            ...(typeof raw === "string"
+               ? { originType: raw.toLowerCase() }
+               : {}),
+         },
+      ];
+   });
+}
+
 /** How a finding names its target: a query by name, a view as `s.v`. */
 function targetLabel(d: ExtractDeclaration): string {
    return d.targetKind === "view" && d.sourceName && d.viewName
@@ -204,7 +229,7 @@ function targetLabel(d: ExtractDeclaration): string {
  */
 export function incrementalRefusal(
    d: ExtractDeclaration,
-   columns: readonly { name: string; type: string }[],
+   columns: readonly { name: string; type: string; originType?: string }[],
    originConnection: string,
    originDialect: string | undefined,
 ): ExtractRefusal | undefined {
@@ -228,10 +253,11 @@ export function incrementalRefusal(
    const exact = d.exactCompare.some(
       (c) => c.toLowerCase() === inc.watermark.toLowerCase(),
    );
+   const kind = watermarkType(watermark.type, watermark.originType);
    const why =
       "each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy";
    const read = watermarkLookback(
-      watermark.type,
+      kind,
       exact,
       inc.lookback,
       freshnessWindowSeconds,
@@ -275,7 +301,7 @@ export function incrementalRefusal(
       };
    }
    if (
-      watermark.type === "timestamp" &&
+      kind === "timestamp" &&
       originDialect !== undefined &&
       !capabilitiesOf(originDialect).naiveWatermarkExact
    ) {
@@ -1389,11 +1415,7 @@ export class ExtractBoundConnection implements Connection {
       }
       const incremental = incrementalRefusal(
          target.declaration,
-         compiled.fields.flatMap((f) =>
-            "name" in f && typeof f.name === "string"
-               ? [{ name: f.name, type: String(f.type) }]
-               : [],
-         ),
+         fieldColumns(compiled.fields),
          compiled.connectionName,
          await this.args.originDialect(compiled.connectionName),
       );
@@ -2649,11 +2671,7 @@ export class ExtractBinder {
             originConnection,
             originDialect: origin?.dialectName ?? "",
             sql: sql ?? "",
-            columns: (compiled?.fields ?? []).flatMap((f) =>
-               "name" in f && typeof f.name === "string"
-                  ? [{ name: f.name, type: String(f.type) }]
-                  : [],
-            ),
+            columns: fieldColumns(compiled?.fields ?? []),
             upstreams: upstreams.map((u) => u.target.declared.toLowerCase()),
             upstreamAddresses: Object.fromEntries(
                upstreams.map((u) => [

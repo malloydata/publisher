@@ -25,6 +25,22 @@ const TEMPORAL = new Set(["date", "timestamp", "timestamptz"]);
 /** A `lookback=` written as a number, in the column's own units. */
 const NUMERIC_LOOKBACK = /^\d+(\.\d+)?$/;
 
+/**
+ * The watermark type a column of Malloy type `type` is read as: its Malloy
+ * type, except a civil (zone-less) datetime Malloy has no type for (a `sql
+ * native` column whose origin type is `datetime`, as BigQuery's DATETIME
+ * arrives), which is a naive `timestamp`: its mark is a naive timestamp, and
+ * its literal the origin's own (`DATETIME '…'`).
+ */
+export function watermarkType(
+   type: string,
+   originType: string | undefined,
+): string {
+   return type === "sql native" && originType === "datetime"
+      ? "timestamp"
+      : type;
+}
+
 /** A watermark's `lookback=`, read for its type. */
 export type Lookback = { seconds?: number; number?: string };
 

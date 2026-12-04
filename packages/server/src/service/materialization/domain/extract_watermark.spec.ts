@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from "bun:test";
 import { freshnessWindowSeconds } from "./freshness";
-import { deltaSql, markSql, watermarkLookback } from "./extract_watermark";
+import {
+   deltaSql,
+   markSql,
+   watermarkLookback,
+   watermarkType,
+} from "./extract_watermark";
 import { watermarkLiteralSql as watermarkLiteral } from "../run/warehouse_sql";
 import { capabilitiesOf } from "./dialect";
 
@@ -69,6 +74,23 @@ describe("the mark and the delta", () => {
       expect(watermarkLiteral("string", "a\\'b", "standardsql")).toBe(
          "'a\\\\\\'b'",
       );
+   });
+
+   it("reads a BigQuery DATETIME as a naive timestamp, with its own literal", () => {
+      expect(watermarkType("sql native", "datetime")).toBe("timestamp");
+      expect(watermarkType("sql native", "geography")).toBe("sql native");
+      expect(watermarkType("timestamp", undefined)).toBe("timestamp");
+      const t = "2026-01-02 03:04:05.000006";
+      expect(watermarkLiteral("timestamp", t, "standardsql", "datetime")).toBe(
+         `DATETIME '${t}'`,
+      );
+      // A Malloy timestamp on BigQuery is its TIMESTAMP, a UTC instant.
+      expect(watermarkLiteral("timestamp", t, "standardsql")).toBe(
+         `TIMESTAMP '${t}'`,
+      );
+      expect(() =>
+         watermarkLiteral("timestamp", "x'", "standardsql", "datetime"),
+      ).toThrow();
    });
 
    it("keeps every NULL watermark in the delta", () => {

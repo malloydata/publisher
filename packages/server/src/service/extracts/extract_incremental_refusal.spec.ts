@@ -142,6 +142,29 @@ describe("an incremental extract's load refusals", () => {
       ).toBeUndefined();
    });
 
+   it("takes a BigQuery DATETIME (sql native, origin type datetime) as a naive timestamp, and refuses another native type", () => {
+      const native = [
+         { name: "civil", type: "sql native", originType: "datetime" },
+         { name: "geo", type: "sql native", originType: "geography" },
+      ];
+      expect(
+         incrementalRefusal(
+            decl({ incrementalBuild: { watermark: "civil", lookback: "1h" } }),
+            native,
+            "bq",
+            "standardsql",
+         ),
+      ).toBeUndefined();
+      expect(
+         incrementalRefusal(
+            decl({ incrementalBuild: { watermark: "geo" } }),
+            native,
+            "bq",
+            "standardsql",
+         )?.code,
+      ).toBe("extract-watermark-unsupported");
+   });
+
    it("refuses a naive timestamp on a dialect whose zone is not pinned", () => {
       const r = incrementalRefusal(
          decl({ incrementalBuild: { watermark: "naive" } }),
