@@ -801,6 +801,23 @@ source: plain_inner is credible.table('customers') extend {
   #(rollup) grain=[customer_name] storage="credible"
   measure: t is count()
 }
+#(materialize) storage="credible"
+source: named_like is credible.table('customers') extend {
+  primary_key: id
+  dimension: st_q is customer_name
+  dimension: st_reader is upper(customer_name)
+}
+#(materialize) storage="credible"
+source: aliased_like is credible.table('customers') extend {
+  primary_key: id
+  join_one: st_reader is plain on id = st_reader.id
+  join_one: st_q is credible.table('customers') on id = st_q.id
+}
+#(materialize) storage="credible"
+source: joined_many is credible.table('customers') extend {
+  primary_key: id
+  join_one: p2 is plain on id = p2.id, r2 is st_reader on id = r2.account_id
+}
 `,
          }),
       });
@@ -821,6 +838,13 @@ source: plain_inner is credible.table('customers') extend {
             message("preaggregated", "st_reader"),
          ],
          ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
+         // A dimension or a join alias named like a target or a reader is no
+         // read of it; a join's source is, second in its list included.
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("joined_many", "st_reader"),
+         ],
       ]);
    });
 

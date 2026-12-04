@@ -1019,6 +1019,70 @@ export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
+ * The names `def` reads as sources: the head its expression starts from
+ * (`is <here> extend`, `is <here> -> …`, `is <here> + …`), and each join's
+ * source (`join_*: a is <here>`, or `join_*: <here> on …` naming the source
+ * itself). A dimension, a measure or a join's alias is none of these.
+ */
+function sourceRefNamesOf(file: ParsedFile, def: Definition): Set<string> {
+   const out = new Set<string>();
+   if (def.head) out.add(def.head);
+   const tokens = codeTokens(file, def.node);
+   const sym = (k: number) => (tokens[k] ? file.symbol(tokens[k]) : undefined);
+   const nameAt = (k: number) => {
+      const symbol = sym(k);
+      if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") return undefined;
+      const text = tokens[k].text ?? "";
+      return symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text;
+   };
+   for (let i = 0; i < tokens.length; i++) {
+      const symbol = sym(i);
+      if (
+         symbol !== "JOIN_ONE" &&
+         symbol !== "JOIN_MANY" &&
+         symbol !== "JOIN_CROSS"
+      ) {
+         continue;
+      }
+      let k = i + 1;
+      if (sym(k) === "COLON") k++;
+      // Each join of the list: `a is s …` or `s …`, comma separated.
+      for (;;) {
+         const alias = nameAt(k);
+         if (alias === undefined) break;
+         if (sym(k + 1) === "IS") {
+            const source = nameAt(k + 2);
+            // `a is conn.table(…)` reads a table, not a name.
+            if (source !== undefined && sym(k + 3) !== "DOT") out.add(source);
+         } else {
+            out.add(alias);
+         }
+         // On to the next comma at this depth, or the end of the list.
+         let depth = 0;
+         let j = k + 1;
+         for (; j < tokens.length; j++) {
+            const t = sym(j);
+            if (t === "OPAREN" || t === "OCURLY" || t === "OBRACK") depth++;
+            else if (t === "CPAREN" || t === "CCURLY" || t === "CBRACK") {
+               if (depth === 0) break;
+               depth--;
+            } else if (depth === 0 && t === "COMMA") break;
+            else if (
+               depth === 0 &&
+               // The next statement (`measure:`, `join_one:`, …).
+               (tokens[j].text ?? "").endsWith(":")
+            ) {
+               break;
+            }
+         }
+         if (sym(j) !== "COMMA") break;
+         k = j + 1;
+      }
+   }
+   return out;
+}
+
+/**
  * Whether `def` stores a table: a `#(materialize)` or `#(rollup)` source, or
  * one a `#@ persist` or `#@ preaggregate` line annotates; or one whose own
  * fields and views carry one (a `#(rollup)` or `#@ preaggregate` measure
@@ -1732,7 +1796,9 @@ function declarationsOf(
          if (target) return { reader: def.name, target };
       }
       const visible = scopeOf(file, byUrl);
-      for (const name of refs.names) {
+      // Only names in a source's place: a dimension or a join's alias that
+      // happens to share a target's name is no read of it.
+      for (const name of sourceRefNamesOf(file.file, def)) {
          const found = visible.get(name);
          if (!found || found.def === def || seen.has(found.def)) continue;
          seen.add(found.def);
