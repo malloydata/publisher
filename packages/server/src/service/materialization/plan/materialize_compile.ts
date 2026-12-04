@@ -1736,10 +1736,11 @@ function firstProblemFile(failure: CompanionCompileError): string | undefined {
 }
 
 /**
- * The generated line the first located problem is on, from the compile's
- * own overlay, or undefined when that file is an author's (not generated
- * here) or the line is not known. Generated text is Publisher's, so a
- * failure in it is a Publisher bug, and the line is what shows where.
+ * The line the first located problem is on, from the compile's own overlay:
+ * a generated file, or a build copy of an author's file (model text, never
+ * row data). Undefined when the file is not in the overlay (an author's file
+ * read from disk) or the line is not known. A failure in generated text is a
+ * Publisher bug, and the line is what shows where.
  */
 function firstProblemLine(failure: CompanionCompileError): string | undefined {
    const problems = ((failure.error as { problems?: unknown } | null)
