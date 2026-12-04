@@ -21,6 +21,7 @@ import { servedCopyAlias } from "../materialization/serve/served_copy_config";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { ExtractBinder } from "./extract_binding";
 import { withExtractTargetsDenied } from "./extract_target_denial";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-denial-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -40,6 +41,7 @@ query: orders_extract is pg.table('public.orders') -> { select: id }
       { packageName: "sales", packagePath: tmp },
       {
          environmentName: "e",
+         snapshotsChanging,
          destinations: () => [],
          destinationConfig: () => config,
       },
@@ -191,6 +193,7 @@ describe("the same-catalog move in a package that declares extracts", () => {
          },
          {
             environmentName: "e",
+            snapshotsChanging,
             destinations: () => [],
             destinationConfig: () => config,
          },
@@ -219,6 +222,7 @@ describe("the same-catalog move in a package that declares extracts", () => {
          },
          {
             environmentName: "e",
+            snapshotsChanging,
             destinations: () => [],
             destinationConfig: () => config,
          },

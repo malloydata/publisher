@@ -129,7 +129,6 @@ import { identifier } from "../malloy_text";
 import { originStateVerdict } from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
-import { snapshotsChanging } from "../materialization";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -152,6 +151,21 @@ export interface ExtractEnvironment {
    destinationConfig(): MalloyConfig;
    /** The environment's root, which an identity names local paths relative to. */
    root?: string;
+   /**
+    * Each snapshot of DuckLake catalog `catalog` that changed
+    * `schema`.`table`, read through `run` (materialization's
+    * `snapshotsChanging`, the one the build confirms a generation by):
+    * undefined when no such live table exists, and a throw when the
+    * catalog's metadata cannot be read. Given, not imported, since the
+    * materialization module imports this one.
+    */
+   snapshotsChanging(
+      run: (sql: string) => Promise<Record<string, unknown>[]>,
+      catalog: string,
+      metadataSchema: string | undefined,
+      schema: string,
+      table: string,
+   ): Promise<number[] | undefined>;
 }
 
 /** The package a binder binds. */
@@ -2032,13 +2046,9 @@ export class ExtractBoundConnection implements Connection {
          >[];
       const changing = new Map<string, ReadonlySet<number>>();
       for (const table of new Set(tables)) {
-         const ids = await snapshotsChanging(
-            run,
-            d.name,
-            d.metadataSchema,
-            d.schema,
-            table,
-         ).catch(() => undefined);
+         const ids = await this.args.env
+            .snapshotsChanging(run, d.name, d.metadataSchema, d.schema, table)
+            .catch(() => undefined);
          changing.set(table, new Set(ids ?? []));
       }
       return changing;

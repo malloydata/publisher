@@ -57,6 +57,7 @@ import {
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
@@ -111,6 +112,7 @@ let destinations: MalloyConfig;
 
 const env: ExtractEnvironment = {
    environmentName: "e",
+   snapshotsChanging,
    destinations: () => [destinationConfig as never],
    destinationConfig: () => destinations,
 };

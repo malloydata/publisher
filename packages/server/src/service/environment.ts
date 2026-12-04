@@ -122,6 +122,7 @@ import {
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
+   snapshotsChanging,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
@@ -1457,6 +1458,7 @@ export class Environment {
          destinations: () => this.namedDestinations(),
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
+         snapshotsChanging,
       };
    }
 
