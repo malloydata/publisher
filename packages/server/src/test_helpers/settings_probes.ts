@@ -115,7 +115,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "admin.port": () => settings.get("admin.port") ?? null,
    "admin.host": () => settings.get("admin.host"),
    "admin.requestTimeoutMs": () => settings.get("admin.requestTimeoutMs"),
-   "admin.loadSlots": () => catalogAdminConfig()?.loadSlots?.capacity ?? null,
+   "admin.loadSlots": () => catalogAdminConfig()?.loadSlots ?? null,
    "admin.memoryLimit": () => {
       assertDuckDBResourceConfig();
       return settings.get("admin.memoryLimit");

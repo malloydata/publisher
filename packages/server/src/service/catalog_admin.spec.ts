@@ -8,7 +8,6 @@ import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError, ConflictError } from "../errors";
 import { logger } from "../logger";
-import { LoadSlots } from "../query_concurrency";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    startMetricsHarness,
@@ -1217,16 +1216,15 @@ describe("a load refused as busy", () => {
       await harness.shutdown();
    });
 
-   const withSlots = (pool: LoadSlots) =>
+   const withSlots = (loadSlotWaitMillis: number) =>
       new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-         loadSlots: pool,
+         loadSlotWaitMillis,
       });
 
    it("waits while this process's slots are held and runs when one frees", async () => {
-      const pool = new LoadSlots(1, 1_000);
-      const target = withSlots(pool);
-      const held = (await pool.acquire())!;
+      const target = withSlots(1_000);
+      const held = (await target.slots.acquire())!;
       const waiting = target.withLoadSlot(async () => "ran");
       setTimeout(() => held.release(), 20);
       expect(await waiting).toBe("ran");
@@ -1236,9 +1234,8 @@ describe("a load refused as busy", () => {
    });
 
    it("answers 503 LOAD_BUSY slot once no slot frees within the wait, and counts the refusal", async () => {
-      const pool = new LoadSlots(1, 30);
-      const target = withSlots(pool);
-      const held = (await pool.acquire())!;
+      const target = withSlots(30);
+      const held = (await target.slots.acquire())!;
       try {
          const error = await target
             .withLoadSlot(async () => "ran")
@@ -1266,13 +1263,13 @@ describe("a load refused as busy", () => {
    });
 
    it("releases the slot when the write fails", async () => {
-      const pool = new LoadSlots(1, 30);
-      await withSlots(pool)
+      const target = withSlots(30);
+      await target
          .withLoadSlot(async () => {
             throw new Error("boom");
          })
          .catch(() => undefined);
-      expect(pool.active).toBe(0);
+      expect(target.slots.active).toBe(0);
    });
 });
 
@@ -2107,7 +2104,7 @@ describe("a load's fence", () => {
          { cause: "predecessor" },
       ]);
       expect(outcome.message).toContain(
-         "An earlier load of this table has not ended",
+         "An earlier write of this table has not ended",
       );
       expect(order).toEqual(["fence"]);
       expect(
@@ -2159,6 +2156,8 @@ describe("a load whose commit or flush outcome is unknown", () => {
    };
    const NOOP = { ...RESULT, rowsInserted: 0, rowsUnchanged: 1 };
    const EARLIER = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+   /** The newest snapshot the catalog has when the key is first read. */
+   const HORIZON = 41;
    const lostReply = () =>
       new CommitOutcomeUnknownError(
          new Error("Failed to commit DuckLake transaction: connection reset"),
@@ -2209,6 +2208,8 @@ describe("a load whose commit or flush outcome is unknown", () => {
       });
       const internals = target as unknown as Record<string, unknown>;
       const order: string[] = [];
+      /** The snapshot horizon read, and each read of the key as its SQL, in the order the lock's connection ran them. */
+      const trace: string[] = [];
       let record: { id: string; requestDigest: string } | undefined;
       let defined: boolean | undefined;
       const answers = [...(s.fences ?? [])];
@@ -2227,9 +2228,14 @@ describe("a load whose commit or flush outcome is unknown", () => {
          }),
       });
       const pg = async (sql: string) => {
+         if (sql.includes("max(snapshot_id)")) {
+            trace.push("horizon");
+            return [{ id: HORIZON }];
+         }
          if (sql.includes("ducklake_snapshot_changes")) {
             if (sql.includes('"kind":"define"')) return s.defined ? [{}] : [];
             if (sql.includes('"keyDigest"')) {
+               trace.push(sql);
                order.push("earlier");
                return s.earlier && visible()
                   ? [
@@ -2344,6 +2350,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          return {
             outcome,
             order: order.slice(order.indexOf("fence") + 1),
+            trace,
             record,
             defined,
             checked,
@@ -2430,6 +2437,17 @@ describe("a load whose commit or flush outcome is unknown", () => {
       expect(order).not.toContain("merge");
       // After the fence, the read of the key is the first thing it does.
       expect(order[0]).toBe("earlier");
+   });
+
+   it("reads the snapshot horizon before the key at the early read, and reads the key after the fence only above that horizon", async () => {
+      const digest = await requestDigest();
+      const { trace } = await run({ key: "k1", early: true }, digest);
+      expect(trace).toHaveLength(3);
+      const [horizon, early, late] = trace;
+      expect(horizon).toBe("horizon");
+      // The early read scans the key's records from the start; the one after the fence, only those newer than the horizon.
+      expect(early).not.toContain("c.snapshot_id > ");
+      expect(late).toContain(`c.snapshot_id > ${HORIZON}`);
    });
 
    it("hands the load whether the live table was made by a define", async () => {
@@ -2849,15 +2867,17 @@ describe("a define (PUT … columnsFrom)", () => {
       lock?: () => Promise<never>;
       define?: () => Promise<void>;
       table?: string;
-      loadSlots?: LoadSlots;
+      /** Whether this process's only load slot is held while the define runs. */
+      slotHeld?: boolean;
    }
 
    /** The define, with the lock, the catalog database and the write doubled. */
    async function run(s: Scenario = {}) {
       const target = new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
-         loadSlots: s.loadSlots,
+         loadSlotWaitMillis: 30,
       });
+      const held = s.slotHeld ? await target.slots.acquire() : undefined;
       const internals = target as unknown as Record<string, unknown>;
       const queries: string[] = [];
       const locked: string[][] = [];
@@ -2899,6 +2919,7 @@ describe("a define (PUT … columnsFrom)", () => {
             .catch((e) => e);
          return { outcome, queries, locked, defined };
       } finally {
+         held?.release();
          for (const spy of spies) spy.mockRestore();
       }
    }
@@ -2932,15 +2953,9 @@ describe("a define (PUT … columnsFrom)", () => {
    });
 
    it("takes no load slot: it runs while this process's slot is held", async () => {
-      const pool = new LoadSlots(1, 30);
-      const held = (await pool.acquire())!;
-      try {
-         const { outcome, defined } = await run({ loadSlots: pool });
-         expect(outcome).toEqual({ table: TABLE, created: true });
-         expect(defined).toHaveLength(1);
-      } finally {
-         held.release();
-      }
+      const { outcome, defined } = await run({ slotHeld: true });
+      expect(outcome).toEqual({ table: TABLE, created: true });
+      expect(defined).toHaveLength(1);
    });
 
    it("answers a held table lock as 503 LOAD_BUSY, as the lock raises it, and writes nothing", async () => {

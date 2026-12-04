@@ -234,8 +234,10 @@ export interface CatalogAdminConfig {
    storage?: Omit<DucklakeStorage, "bucketUrl">;
    /** Internal: bounds a query on a table lock's connection (default 30 s); specs shorten it. */
    lockQueryTimeoutMillis?: number;
-   /** This process's pool for heavy writes (`admin.loadSlots`, a 60 s wait); one slot when absent. */
-   loadSlots?: LoadSlots;
+   /** How many heavy writes this process runs at once (`admin.loadSlots`); one when absent. */
+   loadSlots?: number;
+   /** Internal: how long a write waits for a load slot (default 60 s); specs shorten it. */
+   loadSlotWaitMillis?: number;
    /** Internal: how long a keyed write waits for a running write of its key (default 30 s); specs shorten it. */
    arrivalWaitMillis?: number;
 }
@@ -313,7 +315,7 @@ export function catalogAdminConfig(): CatalogAdminConfig | null {
    return {
       catalogDatabase,
       storage,
-      loadSlots: new LoadSlots(settings.get("admin.loadSlots")),
+      loadSlots: settings.get("admin.loadSlots"),
    };
 }
 
@@ -407,14 +409,18 @@ const pgLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`;
 const pgIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 export class CatalogAdmin {
-   /** `environments` is read at each write for the destinations whose build schema is refused; a standalone admin listener has none. */
-   private readonly slots: LoadSlots;
+   /** This process's pool for heavy writes; specs hold a slot through it. */
+   readonly slots: LoadSlots;
 
+   /** `environments` is read at each write for the destinations whose build schema is refused; a standalone admin listener has none. */
    constructor(
       private readonly config: CatalogAdminConfig,
       private readonly environments?: LoadedEnvironmentsReader,
    ) {
-      this.slots = config.loadSlots ?? new LoadSlots(1);
+      this.slots = new LoadSlots(
+         config.loadSlots ?? 1,
+         config.loadSlotWaitMillis,
+      );
    }
 
    /**
@@ -761,8 +767,14 @@ export class CatalogAdmin {
       const keyDigest = idempotencyKeyDigest(idempotencyKey);
       const requestDigest = canonicalSha(source);
       /** The copy a key committed, replayed only for the request it answered; the table is read once the lock is released. */
-      const replayOf = (earlier: StoredCopy) => {
-         if (earlier.requestDigest !== requestDigest) throw keyReused();
+      const replayOf = (found: KeyedWrite) => {
+         if (
+            found.kind !== "copy" ||
+            found.stored.requestDigest !== requestDigest
+         ) {
+            throw keyReused();
+         }
+         const earlier = found.stored;
          return async (lock: TableLock) => {
             await this.confirmReplay(
                lock,
@@ -778,38 +790,10 @@ export class CatalogAdmin {
          name,
          schema,
          table,
-         keyDigest
-            ? {
-                 keyDigest,
-                 find: async (pg) => {
-                    await this.requireCatalog(pg, name);
-                    await requireRecordedSchema(pg, name, schema);
-                    const scanned = await readSnapshotHorizon(pg, name);
-                    const earlier = await readCopy(pg, name, schema, table, {
-                       keyDigest,
-                    });
-                    return earlier
-                       ? { replay: replayOf(earlier) }
-                       : { scanned };
-                 },
-              }
-            : undefined,
+         keyDigest,
+         replayOf,
          async (lock) => {
             const { pg, tag } = lock;
-            // An earlier write's backend may still be committing: end it before anything is read.
-            if ((await lock.fence()).stuck.length > 0) {
-               throw predecessorStuck(keyDigest);
-            }
-            await this.requireCatalog(pg, name);
-            await requireRecordedSchema(pg, name, schema);
-            // A send whose reply was lost can commit after the early read: the fence made it final, so a read above that read finds it.
-            const earlier = keyDigest
-               ? await readCopy(pg, name, schema, table, {
-                    keyDigest,
-                    above: lock.scanned,
-                 })
-               : undefined;
-            if (earlier) return replayOf(earlier)(lock);
             const owner = await this.schemaOwner(pg, name);
             const exists = await liveTableExists(pg, name, schema, table);
             if (exists && ifAbsent) {
@@ -1066,8 +1050,9 @@ export class CatalogAdmin {
     * write (409 `LOAD_IN_PROGRESS` past the bound) instead of meeting its table
     * lock. Holding only that lock, `arrival.find` reads what the key
     * committed: a hit replays under the table's lock with no slot, a miss takes
-    * a load slot, then the table's lock, and runs `fn`. Both locks live on the
-    * one connection, so losing it loses both.
+    * a load slot, then the table's lock, and runs `fn`, and both locks are
+    * released before the slot. Both locks live on the one connection, so losing
+    * it loses both.
     */
    async withTableLock<T>(
       catalog: string,
@@ -1138,7 +1123,7 @@ export class CatalogAdmin {
             });
             throw loadBusy(
                "lost",
-               `The lock on '${key}' could not be taken; retry the load.`,
+               `The lock on '${key}' could not be taken; retry the write.`,
             );
          }
          locked = true;
@@ -1155,13 +1140,30 @@ export class CatalogAdmin {
             });
             throw loadBusy(
                "lost",
-               `The lock on '${key}' could not be taken; retry the load.`,
+               `The lock on '${key}' could not be taken; retry the write.`,
             );
          });
          if (taken[0]?.locked !== true) {
             throw loadBusy("lock", `A write to '${key}' is already running.`);
          }
          locked = true;
+      };
+      let released = false;
+      /** Frees both locks and the connection, once. */
+      const release = async () => {
+         if (released) return;
+         released = true;
+         try {
+            if (locked && !lost) {
+               await query("SELECT pg_advisory_unlock_all()").catch(() => {
+                  lost = true;
+               });
+            }
+         } finally {
+            // end() on a connection that has stopped answering never settles: its socket is destroyed instead.
+            if (lost) destroyConnection(client);
+            else await client.end().catch(() => undefined);
+         }
       };
       try {
          const lock: TableLock = {
@@ -1173,7 +1175,7 @@ export class CatalogAdmin {
                   if (!lost) throw error;
                   throw loadBusy(
                      "lost",
-                     `The lock on '${key}' was lost; retry the load.`,
+                     `The lock on '${key}' was lost; retry the write.`,
                   );
                }
             },
@@ -1183,7 +1185,7 @@ export class CatalogAdmin {
                const gone = () =>
                   loadBusy(
                      "lost",
-                     `The lock on '${key}' was lost; retry the load.`,
+                     `The lock on '${key}' was lost; retry the write.`,
                   );
                if (lost) throw gone();
                try {
@@ -1241,7 +1243,7 @@ export class CatalogAdmin {
                   lost = true;
                   throw loadBusy(
                      "lost",
-                     `The lock on '${key}' was lost; retry the load.`,
+                     `The lock on '${key}' was lost; retry the write.`,
                   );
                }
             },
@@ -1257,21 +1259,16 @@ export class CatalogAdmin {
             return await found.replay(lock);
          }
          return await this.withLoadSlot(async () => {
-            await lockTable();
-            return fn({ ...lock, scanned: found.scanned });
+            try {
+               await lockTable();
+               return await fn({ ...lock, scanned: found.scanned });
+            } finally {
+               // Before the slot frees: a writer of this table queued on it already holds its connection, and would meet the lock.
+               await release();
+            }
          });
       } finally {
-         try {
-            if (locked && !lost) {
-               await query("SELECT pg_advisory_unlock_all()").catch(() => {
-                  lost = true;
-               });
-            }
-         } finally {
-            // end() on a connection that has stopped answering never settles: its socket is destroyed instead.
-            if (lost) destroyConnection(client);
-            else await client.end().catch(() => undefined);
-         }
+         await release();
       }
    }
 
@@ -1312,8 +1309,14 @@ export class CatalogAdmin {
          requestDigest: canonicalSha(request),
       };
       /** The load a key committed, replayed only for the request it answered. */
-      const replayOf = (earlier: StoredLoad) => {
-         if (earlier.requestDigest !== record.requestDigest) throw keyReused();
+      const replayOf = (found: KeyedWrite) => {
+         if (
+            found.kind !== "load" ||
+            found.stored.requestDigest !== record.requestDigest
+         ) {
+            throw keyReused();
+         }
+         const earlier = found.stored;
          return async (lock: TableLock) => {
             await this.confirmReplay(
                lock,
@@ -1330,39 +1333,10 @@ export class CatalogAdmin {
          name,
          schema,
          table,
-         keyDigest
-            ? {
-                 keyDigest,
-                 find: async (pg) => {
-                    await this.requireCatalog(pg, name);
-                    await requireRecordedSchema(pg, name, schema);
-                    const scanned = await readSnapshotHorizon(pg, name);
-                    const [earlier] = await readLoads(pg, name, schema, table, {
-                       keyDigest,
-                       limit: 1,
-                    });
-                    return earlier
-                       ? { replay: replayOf(earlier) }
-                       : { scanned };
-                 },
-              }
-            : undefined,
+         keyDigest,
+         replayOf,
          async (lock) => {
             const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
-            // An earlier load's backend may still be committing: end it before anything is read.
-            if ((await fence()).stuck.length > 0)
-               throw predecessorStuck(keyDigest);
-            await this.requireCatalog(pg, name);
-            await requireRecordedSchema(pg, name, schema);
-            // A send whose reply was lost can commit after the early read: the fence made it final, so a read above that read finds it.
-            const [earlier] = keyDigest
-               ? await readLoads(pg, name, schema, table, {
-                    keyDigest,
-                    above: lock.scanned,
-                    limit: 1,
-                 })
-               : [];
-            if (earlier) return replayOf(earlier)(lock);
             const destinationConnection = this.connection(
                name,
                await this.schemaOwner(pg, name),
@@ -1678,20 +1652,62 @@ export class CatalogAdmin {
    }
 
    /**
-    * Lets a heavy write in: a keyed one waits at its key and takes its slot on
-    * the lock's connection (see {@link withTableLock}); an unkeyed one takes the
-    * slot first, so a busy slot opens no connection to the catalog database.
+    * Lets a heavy write in. A keyed one waits at its key, reads what the key
+    * committed and replays it with no slot; a miss takes a slot on the lock's
+    * connection (see {@link withTableLock}). An unkeyed one takes the slot
+    * first, so a busy slot opens no connection to the catalog database. Either
+    * way `fn` runs under the table's lock after the fence, once the key has been
+    * read again above what the early read saw.
     */
    private admitted<T>(
       name: string,
       schema: string,
       table: string,
-      arrival: Arrival<T> | undefined,
+      keyDigest: string | undefined,
+      replayOf: (found: KeyedWrite) => (lock: TableLock) => Promise<T>,
       fn: (lock: TableLock) => Promise<T>,
    ): Promise<T> {
-      return arrival
-         ? this.withTableLock(name, schema, table, fn, arrival)
-         : this.withLoadSlot(() => this.withTableLock(name, schema, table, fn));
+      const admit = async (lock: TableLock) => {
+         // An earlier write's backend may still be committing: end it before anything is read.
+         if ((await lock.fence()).stuck.length > 0) {
+            throw predecessorStuck(keyDigest);
+         }
+         await this.requireCatalog(lock.pg, name);
+         await requireRecordedSchema(lock.pg, name, schema);
+         // A send whose reply was lost can commit after the early read: the fence made it final, so a read above that read finds it.
+         const found = keyDigest
+            ? await readKeyedWrite(
+                 lock.pg,
+                 name,
+                 schema,
+                 table,
+                 keyDigest,
+                 lock.scanned,
+              )
+            : undefined;
+         return found ? replayOf(found)(lock) : fn(lock);
+      };
+      if (!keyDigest) {
+         return this.withLoadSlot(() =>
+            this.withTableLock(name, schema, table, admit),
+         );
+      }
+      return this.withTableLock(name, schema, table, admit, {
+         keyDigest,
+         find: async (pg) => {
+            await this.requireCatalog(pg, name);
+            await requireRecordedSchema(pg, name, schema);
+            const scanned = await readSnapshotHorizon(pg, name);
+            const found = await readKeyedWrite(
+               pg,
+               name,
+               schema,
+               table,
+               keyDigest,
+            );
+            return found ? { replay: replayOf(found) } : { scanned };
+         },
+      });
    }
 
    /** What a replay of a committed write confirms under the table's lock: its files are still in storage, and its flush is finished. */
@@ -2356,8 +2372,6 @@ interface LoadFilter {
    limit: number;
    /** The load with this id. */
    id?: string;
-   /** Loads sent under this key digest, since the table now live was created: a key does not outlive a DELETE or a PUT replace. */
-   keyDigest?: string;
    /** Snapshots below, and above, these ids. */
    below?: number;
    above?: number;
@@ -2413,15 +2427,15 @@ async function liveTableExists(
 }
 
 /**
- * The snapshots whose record starts with `prefix` that also meet `where`, newest
- * first, read on the catalog database itself (one query) from the snapshots
- * their records are the `extra_info` of. The prefix is what keeps one kind of
- * record from being read as another's.
+ * The snapshots whose record starts with one of `prefixes` that also meet
+ * `where`, newest first, read on the catalog database itself (one query) from
+ * the snapshots their records are the `extra_info` of. The prefix is what keeps
+ * one kind of record from being read as another's.
  */
 function readRecords(
    pg: CatalogQuery,
    meta: string,
-   prefix: string,
+   prefixes: string[],
    where: string[],
    filter: { limit: number; oldestFirst?: boolean },
 ): Promise<Record<string, unknown>[]> {
@@ -2430,7 +2444,7 @@ function readRecords(
          `to_char(s.snapshot_time AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS committed_at, ` +
          "c.author, c.commit_message, c.commit_extra_info " +
          `FROM ${meta}.ducklake_snapshot_changes c JOIN ${meta}.ducklake_snapshot s ON s.snapshot_id = c.snapshot_id ` +
-         `WHERE ${[`c.commit_extra_info LIKE ${pgLiteral(`${prefix}%`)}`, ...where].join(" AND ")} ` +
+         `WHERE ${[`(${prefixes.map((prefix) => `c.commit_extra_info LIKE ${pgLiteral(`${prefix}%`)}`).join(" OR ")})`, ...where].join(" AND ")} ` +
          `ORDER BY c.snapshot_id ${filter.oldestFirst ? "ASC" : "DESC"} LIMIT ${filter.limit}`,
    );
 }
@@ -2446,7 +2460,7 @@ async function readDefinedTable(
    const found = await readRecords(
       pg,
       meta,
-      DEFINE_RECORD_PREFIX,
+      [DEFINE_RECORD_PREFIX],
       [`c.snapshot_id = ${liveTable(meta, schema, table, "begin_snapshot")}`],
       { limit: 1 },
    );
@@ -2460,40 +2474,60 @@ interface StoredCopy {
    created: boolean;
 }
 
-/** The copy the live table was made by, when it was sent under `keyDigest`; a key does not outlive a DELETE or a PUT replace, as the new table has a new snapshot. */
-async function readCopy(
+/** What a key committed on a table's live incarnation: a load, or the `{source}` copy that created it. */
+type KeyedWrite =
+   | { kind: "load"; stored: StoredLoad }
+   | { kind: "copy"; stored: StoredCopy };
+
+/** The write the live table has under `keyDigest`, in one read of both kinds of record; a key does not outlive a DELETE or a PUT replace, as the new table has a new snapshot. */
+async function readKeyedWrite(
    pg: CatalogQuery,
    catalog: string,
    schema: string,
    table: string,
-   filter: { keyDigest: string; above?: number },
-): Promise<StoredCopy | undefined> {
+   keyDigest: string,
+   above?: number,
+): Promise<KeyedWrite | undefined> {
    const meta = pgIdent(catalog);
+   const folded = foldedTableName(schema, table);
+   const created = liveTable(meta, schema, table, "begin_snapshot");
+   const has = (field: string, value: string) =>
+      `position(${pgLiteral(`"${field}":${JSON.stringify(value)}`)} in c.commit_extra_info) > 0`;
+   const kind = (prefix: string) =>
+      `c.commit_extra_info LIKE ${pgLiteral(`${prefix}%`)}`;
    const [row] = await readRecords(
       pg,
       meta,
-      COPY_RECORD_PREFIX,
+      [LOAD_RECORD_PREFIX, COPY_RECORD_PREFIX],
       [
-         `c.snapshot_id = ${liveTable(meta, schema, table, "begin_snapshot")}`,
-         `position(${pgLiteral(`"keyDigest":${JSON.stringify(filter.keyDigest)}`)} in c.commit_extra_info) > 0`,
-         ...(filter.above === undefined
-            ? []
-            : [`c.snapshot_id > ${filter.above}`]),
+         has("keyDigest", keyDigest),
+         `((${kind(LOAD_RECORD_PREFIX)} AND ${has("table", folded)} AND c.snapshot_id >= ${created}) OR (${kind(COPY_RECORD_PREFIX)} AND c.snapshot_id = ${created}))`,
+         ...(above === undefined ? [] : [`c.snapshot_id > ${above}`]),
       ],
       { limit: 1 },
    );
    if (!row) return undefined;
-   let record: CopyRecord;
+   let record: LoadRecord | CopyRecord;
    try {
       record = JSON.parse(String(row.commit_extra_info));
    } catch {
       return undefined;
    }
-   return record.kind === "copy" && record.keyDigest === filter.keyDigest
+   if (record.keyDigest !== keyDigest) return undefined;
+   const snapshotId = Number(row.snapshot_id);
+   if ("publisherLoad" in record) {
+      return record.publisherLoad === 1 && record.table === folded
+         ? { kind: "load", stored: storedLoad(row, snapshotId, record) }
+         : undefined;
+   }
+   return record.kind === "copy"
       ? {
-           snapshotId: Number(row.snapshot_id),
-           requestDigest: record.requestDigest,
-           created: record.created,
+           kind: "copy",
+           stored: {
+              snapshotId,
+              requestDigest: record.requestDigest,
+              created: record.created,
+           },
         }
       : undefined;
 }
@@ -2544,7 +2578,7 @@ const predecessorStuck = (keyDigest: string | undefined) =>
         )
       : loadBusy(
            "predecessor",
-           "An earlier load of this table has not ended; retry the load.",
+           "An earlier write of this table has not ended; retry the write.",
         );
 
 /**
@@ -2565,19 +2599,19 @@ async function readLoadRows(
       `position(${pgLiteral(`"${field}":${JSON.stringify(value)}`)} in c.commit_extra_info) > 0`;
    const where = [has("table", foldedTableName(schema, table))];
    if (filter.id) where.push(has("id", filter.id));
-   if (filter.keyDigest) {
-      where.push(
-         has("keyDigest", filter.keyDigest),
-         `c.snapshot_id >= ${liveTable(meta, schema, table, "begin_snapshot")}`,
-      );
-   }
    if (filter.below !== undefined) {
       where.push(`c.snapshot_id < ${filter.below}`);
    }
    if (filter.above !== undefined) {
       where.push(`c.snapshot_id > ${filter.above}`);
    }
-   const found = await readRecords(pg, meta, LOAD_RECORD_PREFIX, where, filter);
+   const found = await readRecords(
+      pg,
+      meta,
+      [LOAD_RECORD_PREFIX],
+      where,
+      filter,
+   );
    const folded = foldedTableName(schema, table);
    return found.map((row) => {
       const snapshotId = Number(row.snapshot_id);
@@ -2590,30 +2624,35 @@ async function readLoadRows(
       if (
          record?.publisherLoad !== 1 ||
          record.table !== folded ||
-         (filter.id && record.id !== filter.id) ||
-         (filter.keyDigest && record.keyDigest !== filter.keyDigest)
+         (filter.id && record.id !== filter.id)
       ) {
          return { snapshotId };
       }
-      return {
-         snapshotId,
-         stored: {
-            load: {
-               id: record.id,
-               snapshotId,
-               committedAt: String(row.committed_at),
-               mode: record.mode,
-               ...record.result,
-               // A record from before rowsStale existed dropped no row.
-               rowsStale: record.result.rowsStale ?? 0,
-            },
-            requestDigest: record.requestDigest,
-            author: row.author == null ? null : String(row.author),
-            commitMessage:
-               row.commit_message == null ? null : String(row.commit_message),
-         },
-      };
+      return { snapshotId, stored: storedLoad(row, snapshotId, record) };
    });
+}
+
+/** A load's record and the snapshot row it came from, as a {@link StoredLoad}. */
+function storedLoad(
+   row: Record<string, unknown>,
+   snapshotId: number,
+   record: LoadRecord,
+): StoredLoad {
+   return {
+      load: {
+         id: record.id,
+         snapshotId,
+         committedAt: String(row.committed_at),
+         mode: record.mode,
+         ...record.result,
+         // A record from before rowsStale existed dropped no row.
+         rowsStale: record.result.rowsStale ?? 0,
+      },
+      requestDigest: record.requestDigest,
+      author: row.author == null ? null : String(row.author),
+      commitMessage:
+         row.commit_message == null ? null : String(row.commit_message),
+   };
 }
 
 /**

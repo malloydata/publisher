@@ -6,12 +6,12 @@
  * catalog database, and the process's load slot) against a real Postgres. Same
  * environment as the admin integration spec; skipped without it.
  */
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { LoadSlots } from "../../../src/query_concurrency";
+import { Client } from "pg";
 import {
    CatalogAdmin,
    CatalogAdminError,
@@ -34,8 +34,6 @@ async function refusal(p: Promise<unknown>): Promise<CatalogAdminError> {
 
 describe.skipIf(!SUPERUSER)("table load admission", () => {
    const root = mkdtempSync(join(tmpdir(), "table-lock-"));
-   // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
-   const slots = new LoadSlots(1, 300);
    let admin: CatalogAdmin;
 
    beforeAll(async () => {
@@ -43,7 +41,8 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       await superuser(`CREATE DATABASE ${DB}`);
       admin = new CatalogAdmin({
          catalogDatabase: `${SUPERUSER} dbname=${DB}`,
-         loadSlots: slots,
+         // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
+         loadSlotWaitMillis: 300,
       });
    });
 
@@ -147,7 +146,7 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       resetInstrumentsForTesting();
       try {
          await admin.withTableLock("c", "s", "t", async () => {
-            const slot = (await slots.acquire())!;
+            const slot = (await admin.slots.acquire())!;
             try {
                // Both are held; the slot answers first, after its wait.
                const error = await refusal(
@@ -215,6 +214,37 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       expect(await locks()).toBe(0);
    });
 
+   it("lets a keyed write wait at its key for longer than the connection's query timeout, without losing the connection", async () => {
+      const patient = new CatalogAdmin({
+         catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+         lockQueryTimeoutMillis: 150,
+         arrivalWaitMillis: 5_000,
+      });
+      const arrival = {
+         keyDigest: createHash("sha256").update("waits").digest("hex"),
+         find: async () => ({ scanned: 0 }),
+      };
+      let waiter: Promise<string> | undefined;
+      await admin.withTableLock(
+         "c",
+         "s",
+         "waits",
+         async () => {
+            waiter = patient.withTableLock(
+               "c",
+               "s",
+               "waits",
+               async () => "ran",
+               arrival,
+            );
+            // The key is held for several times the waiter's query timeout.
+            await new Promise((resolve) => setTimeout(resolve, 500));
+         },
+         arrival,
+      );
+      expect(await waiter).toBe("ran");
+   });
+
    it("counts a refusal by the table's lock, and one by a lost lock", async () => {
       const harness = await startMetricsHarness();
       resetInstrumentsForTesting();
@@ -259,7 +289,7 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
             encrypted: false,
             schemas: ["s"],
          });
-         const slot = (await slots.acquire())!;
+         const slot = (await admin.slots.acquire())!;
          try {
             const error = await refusal(
                admin.putTable("ds", "s", "t", request, false),
@@ -272,12 +302,12 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
          } finally {
             slot.release();
          }
-         const held = (await slots.acquire())!;
+         const held = (await admin.slots.acquire())!;
          const waiting = admin.putTable("ds", "s", "t", request, false);
          setTimeout(() => held.release(), 50);
          const { created } = await waiting;
          expect(created).toBe(true);
-         expect(slots.active).toBe(0);
+         expect(admin.slots.active).toBe(0);
       });
 
       it("refuses a PUT of a table another write holds the lock of, as LOAD_BUSY lock", async () => {
@@ -292,6 +322,59 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
             ]);
             expect(error.message).not.toContain("A load of");
          });
+      });
+
+      it("releases a keyed write's table lock before its slot, so a writer of the same table queued on the slot runs and meets no lock", async () => {
+         const pool = new CatalogAdmin({
+            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+            loadSlotWaitMillis: 30_000,
+         });
+         // The first writer keeps the slot until the second is queued behind it.
+         const acquire = pool.slots.acquire.bind(pool.slots);
+         let calls = 0;
+         let queued: () => void = () => undefined;
+         const secondQueued = new Promise<void>(
+            (resolve) => (queued = resolve),
+         );
+         const slotSpy = spyOn(pool.slots, "acquire").mockImplementation(
+            async () => {
+               const call = ++calls;
+               if (call === 2) queued();
+               const handle = await acquire();
+               if (call === 1) await secondQueued;
+               return handle;
+            },
+         );
+         // A slow unlock round trip is what let the next writer reach its try-lock first.
+         const query = Client.prototype.query as unknown as (
+            ...args: unknown[]
+         ) => Promise<unknown>;
+         const querySpy = spyOn(Client.prototype, "query").mockImplementation(
+            function (this: Client, ...args: unknown[]) {
+               const first = args[0];
+               const text =
+                  typeof first === "string"
+                     ? first
+                     : ((first as { text?: string })?.text ?? "");
+               if (!text.includes("pg_advisory_unlock_all")) {
+                  return query.apply(this, args);
+               }
+               return new Promise((resolve) => setTimeout(resolve, 150)).then(
+                  () => query.apply(this, args),
+               );
+            } as never,
+         );
+         try {
+            const answers = await Promise.all([
+               pool.putTable("ds", "s", "race", request, false, "race-a"),
+               pool.putTable("ds", "s", "race", request, false, "race-b"),
+            ]);
+            expect(answers.map((a) => a.created).sort()).toEqual([false, true]);
+            expect(calls).toBe(2);
+         } finally {
+            querySpy.mockRestore();
+            slotSpy.mockRestore();
+         }
       });
 
       it("replays a keyed PUT with its first status, before If-None-Match is checked", async () => {
@@ -364,7 +447,7 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
 
       it("replays a keyed PUT with no slot, and answers a key that is still running with 409 LOAD_IN_PROGRESS", async () => {
          await admin.putTable("ds", "s", "slotless", request, true, "put-3");
-         const held = (await slots.acquire())!;
+         const held = (await admin.slots.acquire())!;
          try {
             expect(
                (

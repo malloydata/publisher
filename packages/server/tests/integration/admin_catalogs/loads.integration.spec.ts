@@ -23,7 +23,6 @@ import { dirname, join } from "path";
 import type { components } from "../../../src/api";
 import { ConflictError } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { LoadSlots } from "../../../src/query_concurrency";
 import { resetInstrumentsForTesting } from "../../../src/telemetry";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
 import { pollUntil } from "../../../src/test_helpers/poll";
@@ -95,8 +94,6 @@ describe.skipIf(!SUPERUSER)("loads", () => {
    const dataPath = join(root, "data");
    const conninfo = `${SUPERUSER} dbname=${DB}`;
    const disposers: (() => Promise<void>)[] = [];
-   // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
-   const slots = new LoadSlots(1, 300);
    let admin: CatalogAdmin;
    let fixtures: DuckDBConnection;
    let reader: DuckDBConnection;
@@ -251,7 +248,8 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       await superuser(`CREATE DATABASE ${DB}`);
       admin = new CatalogAdmin({
          catalogDatabase: conninfo,
-         loadSlots: slots,
+         // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
+         loadSlotWaitMillis: 300,
       });
       await admin.createCatalog({
          name: CATALOG,
@@ -2939,16 +2937,16 @@ describe.skipIf(!SUPERUSER)("loads", () => {
 
       it("waits for this process's load slot and runs when it frees", async () => {
          const object = await parquet("SELECT 1 AS id, 'x' AS v");
-         const held = (await slots.acquire())!;
+         const held = (await admin.slots.acquire())!;
          const waiting = merge("slot_wait", [object]);
          setTimeout(() => held.release(), 50);
          expect((await waiting).rowsInserted).toBe(1);
-         expect(slots.active).toBe(0);
+         expect(admin.slots.active).toBe(0);
       });
 
       it("refuses a load with 503 LOAD_BUSY slot once no slot frees within the wait, and releases the table's lock", async () => {
          const object = await parquet("SELECT 1 AS id, 'x' AS v");
-         const held = (await slots.acquire())!;
+         const held = (await admin.slots.acquire())!;
          try {
             const error = await refusal(merge("slot", [object]));
             expect([error.status, error.reason, error.detail]).toEqual([
@@ -2960,7 +2958,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             held.release();
          }
          expect((await merge("slot", [object])).rowsInserted).toBe(1);
-         expect(slots.active).toBe(0);
+         expect(admin.slots.active).toBe(0);
       });
 
       describe("a keyed load's arrival", () => {
@@ -3059,7 +3057,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          it("replays a committed key with no slot, even while every slot is held", async () => {
             const object = await parquet("SELECT 1 AS id, 'x' AS v");
             const first = await keyed(admin, "fast", [object], "k");
-            const held = (await slots.acquire())!;
+            const held = (await admin.slots.acquire())!;
             try {
                const before = await snapshotId();
                expect(await keyed(admin, "fast", [object], "k")).toStrictEqual(
@@ -4948,7 +4946,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const error = await refusal(define("busy", [a]));
             expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
          });
-         const held = (await slots.acquire())!;
+         const held = (await admin.slots.acquire())!;
          try {
             expect((await define("busy", [a])).created).toBe(true);
          } finally {
@@ -5049,6 +5047,50 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(
             await rowsOf("replay", "id::INTEGER AS id, price AS v"),
          ).toHaveLength(3);
+      });
+
+      it("refuses a key that a load committed on a {source} PUT of the table, and the reverse", async () => {
+         const file = join(dataPath, "staging", "cross.csv");
+         mkdirSync(dirname(file), { recursive: true });
+         writeFileSync(file, "id,v\n1,a\n");
+         const source = { uri: file, format: "csv" };
+         const object = await parquet("SELECT 1::BIGINT AS id, 'a' AS v");
+         const load = { mode: "merge", key: ["id"], objects: [object] };
+         await admin.loadTable(CATALOG, "s", "cross_a", load, "cross-1");
+         const afterLoad = await snapshotId();
+         const put = await refusal(
+            admin.putTable(
+               CATALOG,
+               "s",
+               "cross_a",
+               { source },
+               false,
+               "cross-1",
+            ),
+         );
+         expect([put.status, put.reason]).toEqual([
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+         ]);
+         await admin.putTable(
+            CATALOG,
+            "s",
+            "cross_b",
+            { source },
+            true,
+            "cross-2",
+         );
+         const afterPut = await snapshotId();
+         const loaded = await refusal(
+            admin.loadTable(CATALOG, "s", "cross_b", load, "cross-2"),
+         );
+         expect([loaded.status, loaded.reason]).toEqual([
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+         ]);
+         // Neither refusal wrote.
+         expect(await snapshotId()).toBe(afterPut);
+         expect(afterPut).toBeGreaterThan(afterLoad);
       });
 
       it("records a {source} PUT's commit as a copy", async () => {

@@ -6,7 +6,7 @@ import request from "supertest";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { EnvironmentNotFoundError } from "../errors";
 import {
-   type CatalogAdmin,
+   CatalogAdmin,
    CatalogAdminError,
    catalogAdminConfig,
    connectionStringAsRole,
@@ -24,25 +24,9 @@ const adminPort = (env: Record<string, string>) =>
 const adminHost = (env: Record<string, string>) =>
    withSettings({ env }, () => settings.get("admin.host"));
 
-/** The catalog configuration the variables `env` give a server, without its load slots. */
+/** The catalog configuration the variables `env` give a server. */
 const catalogConfigFrom = (env: Record<string, string>) =>
-   withSettings({ env }, () => {
-      const config = catalogAdminConfig();
-      if (config) delete config.loadSlots;
-      return config;
-   });
-
-/** The load slots the variables `env` give a server, with a catalog database set. */
-const loadSlotsFrom = (env: Record<string, string>) =>
-   withSettings(
-      {
-         env: {
-            PUBLISHER_ADMIN_CATALOG_DATABASE: "host=h dbname=d user=a",
-            ...env,
-         },
-      },
-      () => catalogAdminConfig()!.loadSlots!,
-   );
+   withSettings({ env }, () => catalogAdminConfig());
 
 const catalogs = (over: Partial<CatalogAdmin>): CatalogAdmin =>
    over as unknown as CatalogAdmin;
@@ -530,13 +514,18 @@ describe("the admin listener", () => {
 
 describe("the admin listener's configuration", () => {
    it("sizes the load slots from admin.loadSlots, with a 60 s wait", () => {
-      expect(loadSlotsFrom({})).toMatchObject({
+      const db = "host=h dbname=d user=a";
+      const config = (slots: Record<string, string>) =>
+         catalogConfigFrom({
+            PUBLISHER_ADMIN_CATALOG_DATABASE: db,
+            ...slots,
+         })!;
+      expect(config({}).loadSlots).toBe(1);
+      expect(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }).loadSlots).toBe(3);
+      expect(new CatalogAdmin(config({})).slots).toMatchObject({
          capacity: 1,
          waitMillis: 60_000,
       });
-      expect(loadSlotsFrom({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }).capacity).toBe(
-         3,
-      );
    });
 
    it("is null without a catalog database, and reads each storage provider", () => {
@@ -544,7 +533,7 @@ describe("the admin listener's configuration", () => {
       const db = "host=h dbname=ducklake user=a password=p";
       expect(
          catalogConfigFrom({ PUBLISHER_ADMIN_CATALOG_DATABASE: db }),
-      ).toEqual({ catalogDatabase: db, storage: undefined });
+      ).toEqual({ catalogDatabase: db, storage: undefined, loadSlots: 1 });
       expect(
          catalogConfigFrom({
             PUBLISHER_ADMIN_CATALOG_DATABASE: db,

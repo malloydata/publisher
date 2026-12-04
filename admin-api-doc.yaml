@@ -1660,7 +1660,7 @@ components:
             `slot`: no load slot freed within 60 seconds (this server runs `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once); the only cause that
             concerns the whole server, so a caller draining a queue stops its pass on it.
             `lock`: another write of the table, on this or another replica, holds its lock.
-            `lost`: the write's connection to the catalog database was lost or could not be opened.
+            `lost`: the write's connection to the catalog database was lost after it was opened, or its lock could not be taken on it.
             `predecessor`: an earlier write's catalog connection has not ended; only for a request with no `Idempotency-Key`,
             since a keyed one answers `409 LOAD_IN_PROGRESS`.
             Treat an unrecognized value as busy.
