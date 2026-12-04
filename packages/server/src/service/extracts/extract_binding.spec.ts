@@ -1818,6 +1818,26 @@ describe("a declaring file's text a compile on this thread reads", () => {
       expect(await binder.rerootedText("s.malloy", text)).toContain(
          "orders_extract is credible.table(",
       );
+      // Its own re-rooted text, read back (a variant's copy of it, through
+      // the re-rooting reader), as it is, and with its #@ notes blanked.
+      const persisted = `##! experimental.persistence\n${text}#@ persist storage="credible"\nsource: kept_note is pg.table('main.src_orders')\n`;
+      const persistDir = writePackage("stale_note", { "s.malloy": persisted });
+      const noted = binderFor("stale_note", persistDir);
+      noted.register(new MalloyConfig({ connections: {} }));
+      const once = await noted.rerootedText("s.malloy", persisted);
+      expect(once).toContain("orders_extract is credible.table(");
+      expect(await noted.rerootedText("s.malloy", once)).toBe(once);
+      const blanked = once.replace(/#@[^\n]*/, (n) => " ".repeat(n.length));
+      expect(blanked).not.toBe(once);
+      expect(await noted.rerootedText("s.malloy", blanked)).toBe(blanked);
+      // Text that differs anywhere else is still refused.
+      await expect(
+         noted.rerootedText(
+            "s.malloy",
+            blanked.replace("kept_note", "kept_nots"),
+         ),
+      ).rejects.toThrow(ExtractRerootTextChangedError);
+
       // Watch mode: an edit on disk its scan has not read.
       const edited = `${text}\nsource: extra is orders extend {}\n`;
       await expect(binder.rerootedText("s.malloy", edited)).rejects.toThrow(

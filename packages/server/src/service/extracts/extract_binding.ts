@@ -1729,6 +1729,15 @@ const whatIf = new AsyncLocalStorage<{
    scan: ExtractScan;
 }>();
 
+/**
+ * `text` with each `#@` note to the end of its line replaced by spaces, as
+ * a variant blanks a source-level one (persist_blanking.ts): every
+ * position kept, so two texts that differ only there compare equal.
+ */
+function withPersistNotesBlanked(text: string): string {
+   return text.replace(/#@[^\n]*/g, (note) => " ".repeat(note.length));
+}
+
 /** Text that declares an extract, in any spelling of the tag. */
 const DECLARES_EXTRACT = /#[([{<|]\s*\(?\s*extract\b/;
 
@@ -1954,18 +1963,55 @@ export class ExtractBinder {
          (scoped?.binder === this ? scoped.scan : undefined) ??
          (await this.current().catch(() => undefined));
       const rewrites = scan?.rewrites?.get(modelPath);
-      if (scan?.texts?.get(modelPath) !== text) {
-         if (rewrites?.length || DECLARES_EXTRACT.test(text)) {
-            throw new ExtractRerootTextChangedError(modelPath);
-         }
-         return text;
+      if (scan && scan.texts?.get(modelPath) === text) {
+         return this.rerootedOnce(scan, modelPath, text);
       }
-      if (!scan || !rewrites?.length) return text;
-      const files = await this.rerootedFiles({
-         ...scan,
-         rewrites: new Map([[modelPath, rewrites]]),
-      });
-      return files[0]?.source ?? text;
+      if (!rewrites?.length && !DECLARES_EXTRACT.test(text)) return text;
+      // Already this file's re-rooted text, as this thread compiled it,
+      // with source-level #@ notes blanked (a variant's copy of it, or its
+      // blanked overlay, read back through the re-rooting reader): as it is.
+      const scanned = scan?.texts?.get(modelPath);
+      if (scan && scanned !== undefined) {
+         const rerooted = await this.rerootedOnce(scan, modelPath, scanned);
+         if (
+            withPersistNotesBlanked(text) === withPersistNotesBlanked(rerooted)
+         ) {
+            return text;
+         }
+      }
+      throw new ExtractRerootTextChangedError(modelPath);
+   }
+
+   /** Each scan's re-rooted text of each file, as {@link rerootedText} gives it. */
+   private readonly rerooted = new WeakMap<
+      ExtractScan,
+      Map<string, Promise<string>>
+   >();
+
+   /** `text`, `modelPath`'s text as `scan` read it, re-rooted once per scan. */
+   private rerootedOnce(
+      scan: ExtractScan,
+      modelPath: string,
+      text: string,
+   ): Promise<string> {
+      let byPath = this.rerooted.get(scan);
+      if (!byPath) {
+         byPath = new Map();
+         this.rerooted.set(scan, byPath);
+      }
+      let found = byPath.get(modelPath);
+      if (!found) {
+         const rewrites = scan.rewrites?.get(modelPath);
+         found = rewrites?.length
+            ? this.rerootedFiles({
+                 ...scan,
+                 rewrites: new Map([[modelPath, rewrites]]),
+              }).then((files) => files[0]?.source ?? text)
+            : Promise.resolve(text);
+         byPath.set(modelPath, found);
+         found.catch(() => byPath!.delete(modelPath));
+      }
+      return found;
    }
 
    /** The package files the served scan re-roots (extract targets answered from their copies). */

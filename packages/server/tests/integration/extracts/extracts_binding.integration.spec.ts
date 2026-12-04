@@ -611,6 +611,10 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       await origin.runSQL(
          "CREATE TABLE public.tagged (id bigint, tags text[])",
       );
+      // The mixed file's origin: a live-only row is added after its builds.
+      await origin.runSQL(
+         "CREATE TABLE public.mx_src AS SELECT * FROM public.orders",
+      );
       await origin.close();
       const data = tempDir("extracts-data-");
       cleanups.push(data.cleanup);
@@ -648,6 +652,28 @@ import "a.malloy"
 
 #(materialize) storage="credible"
 source: st_over is st_reader extend { primary_key: id }
+`,
+         },
+         // An extract, a rollup and a persisted view in one file.
+         mixed: {
+            "mixed.malloy": `##! experimental.persistence
+#(extract) into="credible.mx_orders"
+source: mx_orders is pg.table('public.mx_src') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
+source: mx_rolled is pg.table('public.mx_src') extend {
+  #(rollup) grain=[account_id] storage="credible"
+  measure: total is amount.sum()
+}
+
+source: mx_viewed is pg.table('public.mx_src') extend {
+  measure: total is amount.sum()
+  #@ persist storage="credible"
+  view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
+}
 `,
          },
          readers: {
@@ -745,6 +771,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "xconn",
                "stored",
                "stored_over",
+               "mixed",
             ],
             { PUBLISHER_WATCH: ENV },
          );
@@ -1483,9 +1510,12 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          });
 
          /** Run `pkg`'s materializations to an end: its last status and error. */
-         async function materialize(
-            pkg: string,
-         ): Promise<{ status: string; error?: string; built?: number }> {
+         async function materialize(pkg: string): Promise<{
+            status: string;
+            error?: string;
+            built?: number;
+            entries?: Record<string, unknown>;
+         }> {
             const started = await fetch(
                `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}/materializations`,
                {
@@ -1500,6 +1530,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                status?: string;
                error?: string;
                metadata?: { sourcesBuilt?: number };
+               manifest?: { entries?: Record<string, unknown> } | null;
             } = {};
             await pollUntil(async () => {
                const res = await fetch(
@@ -1514,6 +1545,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                status: last.status ?? "",
                error: last.error ?? undefined,
                built: last.metadata?.sourcesBuilt,
+               entries: last.manifest?.entries,
             };
          }
 
@@ -1532,6 +1564,59 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             expect(await answered("stored", "b.malloy", joined)).toEqual([
                { name: "COPY", n: 1 },
                { name: "COPY2", n: 1 },
+            ]);
+         });
+
+         it("serves a rollup and a persisted view from their stored tables in a file that declares an extract, and the extract from its copy", async () => {
+            expect(await loadErrorsOf("mixed")).toEqual([]);
+            const built = await materialize("mixed");
+            expect([built.status, built.error]).toEqual([
+               "MANIFEST_FILE_READY",
+               undefined,
+            ]);
+            const table = generationTable("mixed", "credible.mx_orders", 1);
+            await asBuild(table, ORDERS_SQL(table));
+            // The host binds the run's entries and the extract's together.
+            manifests.mixed = { ...(built.entries ?? {}) };
+            await bindGeneration("mixed", "credible.mx_orders", 1);
+            // A row only the origin holds, after every build.
+            const origin = new PostgresConnection({
+               name: "seed-mixed",
+               connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+            });
+            await origin.runSQL(
+               "INSERT INTO public.mx_src VALUES (77, 7, 'LIVEONLY', 999.00)",
+            );
+            await origin.close();
+            // Stored before the live-only row (account 7) was added; group
+            // keys that are not strings, whose comparison needs no probe.
+            const stored = [
+               { account_id: 1, total: 150.35 },
+               { account_id: 2, total: 10 },
+            ];
+            expect(
+               await answered(
+                  "mixed",
+                  "mixed.malloy",
+                  "run: mx_rolled -> { group_by: account_id; aggregate: total; order_by: account_id }",
+               ),
+            ).toEqual(stored);
+            expect(
+               await answered(
+                  "mixed",
+                  "mixed.malloy",
+                  "run: mx_viewed -> by_acct",
+               ),
+            ).toEqual(stored);
+            expect(
+               await answered(
+                  "mixed",
+                  "mixed.malloy",
+                  "run: mx_orders -> { group_by: name; aggregate: revenue; order_by: name }",
+               ),
+            ).toEqual([
+               { name: "COPY", revenue: 5 },
+               { name: "COPY2", revenue: 7 },
             ]);
          });
 
