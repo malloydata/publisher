@@ -31,7 +31,7 @@ describe("compileOnlyDestinationConfig", () => {
       const connection = await config.connections.lookupConnection("lake");
       expect(connection.dialectName).toBe(STORAGE_DESTINATION_DIALECT);
       expect(() => connection.runSQL("SELECT 1")).toThrow(
-         /preview compiles against its dialect only.*does not exist/,
+         /compiles against its dialect only.*does not exist/,
       );
    });
 
@@ -68,6 +68,31 @@ describe("compileOnlyDestinationConfig", () => {
       await expect(config.connections.lookupConnection("lake")).rejects.toThrow(
          /No connection named/,
       );
+   });
+
+   it("answers a named proxy destination with the stand-in, without looking it up", async () => {
+      let looked = 0;
+      const base = new MalloyConfig({ connections: {} });
+      base.wrapConnections(() => ({
+         lookupConnection: async () => {
+            looked++;
+            throw new ConnectionNotFoundError("never a connection here");
+         },
+      }));
+      const config = compileOnlyDestinationConfig(base, {
+         standIns: new Set(["credible"]),
+      });
+      const connection = await config.connections.lookupConnection("credible");
+      expect(connection.dialectName).toBe(STORAGE_DESTINATION_DIALECT);
+      expect(looked).toBe(0);
+      expect(() => connection.runSQL("SELECT 1")).toThrow(
+         /credible compiles against its dialect only.*proxy/,
+      );
+      // A name outside the set is still looked up, and still unknown.
+      await expect(
+         config.connections.lookupConnection("other"),
+      ).rejects.toBeInstanceOf(ConnectionNotFoundError);
+      expect(looked).toBe(1);
    });
 
    it("hands back the real connection when the lookup succeeds", async () => {

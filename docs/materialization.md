@@ -2350,9 +2350,10 @@ permission change is seen, as it is for models.
   scale is set by the data. A computed Postgres column's modifier is not read (`pg_typeof`). Each
   serves the same Malloy type.
 - **A destination whose catalog no build has created** (a DuckLake lake nothing has written) cannot
-  be attached, so its `storage=` tables are bound but the served copy cannot re-root onto them, and
-  their queries are reported answered live. Each such item carries a `destination` fact,
-  `not_knowable_locally`, that says so. Against an existing lake, they serve as predicted.
+  be attached. Simulation reads no stored rows, so the served copy compiles against the DuckLake
+  dialect alone: its queries route to the table as they would against an existing lake, and their
+  rows are read live. Each such item carries a `destination` fact, `not_knowable_locally`, that says
+  so.
 - **`persist.addressIncludesDestination` is read locally.** Hosted cells pin it `false`; a local
   server with it on predicts addresses, physical names and reuse that differ from the host's.
 
@@ -2399,9 +2400,12 @@ earlier local run's tables never serve beside simulated ones. A package or versi
 
 **A host's lake as a destination entry.** Under simulation a `storageDestinations` entry of type
 `publisher` (a proxy to another Publisher's connection, which needs `PUBLISHER_ALLOW_PROXY_CONNECTIONS`)
-is accepted, for the coming simulation to read the host's existing tables from. No lookup of a
-destination by name finds it, so nothing builds into it, drops from it or queries through it. Without
-simulation it is rejected, as before.
+is accepted. Nothing builds into it, drops from it or queries through it. A source on a proxy
+connection that names it routes as it would on the host: a host declares only DuckLake destinations,
+so the served copy compiles against the DuckLake dialect, the query is reported served from the
+table, and its rows are read live. Whether the host has built that table is not knowable here, and
+its `destination` fact says so. A source on one of this server's own connections that names it is
+answered live, since no host builds it either. Without simulation the entry is rejected, as before.
 
 **A proxy's remote type.** Every `publisher` proxy under `connections` is now recorded with the type
 of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from its remote's
@@ -2414,9 +2418,8 @@ simulated stats are the host's (`method: "host"`), except for a table named with
 host other than DuckLake: the host would read a bare name in a schema this server does not know, so
 that table's catalog is read through the proxy instead. When the destination `storage=` names is not
 declared on this server, the table is still simulated, its queries are answered live, and a
-`destination` fact says so. A `publisher` destination entry's type is not
-recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
-type itself.
+`destination` fact says so. A `publisher` destination entry is never looked up: a host declares
+only DuckLake destinations, so its dialect is known without asking.
 
 ## Standalone vs. hosted (control-plane) deployments
 

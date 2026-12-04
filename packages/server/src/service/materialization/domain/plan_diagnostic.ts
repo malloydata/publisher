@@ -53,7 +53,9 @@ export type PlanDiagnosticLevel = "debug" | "info" | "warn" | "error";
 
 /**
  * One finding: its code, the level and message it is logged with, and the
- * log fields (no row value, SQL or driver message: an error is its code).
+ * log fields (no row value, SQL or driver message: an error is its code,
+ * except that a generated build's compile failure also carries the first
+ * line of its compile problem, which its refusal reason already shows).
  */
 export interface PlanDiagnostic {
    code: PlanFindingCode;

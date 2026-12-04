@@ -1845,7 +1845,12 @@ function nextRound(
          "warn",
          "extension_not_over_parent",
          "An extension table of a #(materialize) model did not compile over its parent's build source; it is refused",
-         { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            code: errorCodeOf(error),
+            problem: firstProblem(error),
+         },
       );
       ctx.refuse(
          unchainedRefusal(
@@ -1860,7 +1865,12 @@ function nextRound(
          "error",
          "generated_build_failed",
          "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are",
-         { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            code: errorCodeOf(error),
+            problem: firstProblem(error),
+         },
       );
       ctx.refuse({
          sourceName: plan.sourceName,
@@ -1884,7 +1894,7 @@ function nextRound(
          "warn",
          "extensions_not_over_parents",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
-         { modelPath, code: errorCodeOf(error) },
+         { modelPath, code: errorCodeOf(error), problem: firstProblem(error) },
       );
       for (const p of plans.filter((q) => q.buildsOver)) {
          ctx.refuse(

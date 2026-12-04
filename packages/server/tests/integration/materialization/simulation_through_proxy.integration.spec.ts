@@ -34,6 +34,12 @@ import { pollFor } from "./polling";
  * A second source names a destination the authoring server does not declare
  * (the host's own): it is still simulated, and says why it cannot serve here.
  *
+ * A third names a destination declared as a proxy to the host's, as a
+ * Credible author's config does: it routes as the host's would, compiled
+ * against the host's DuckLake dialect, with live rows. A fourth, on this
+ * server's own connection, names that proxy too: no host builds it, so it
+ * answers live.
+ *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
  * and drop databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
  */
@@ -49,6 +55,12 @@ source: by_region is orders -> { group_by: region; aggregate: total is amount.su
 
 #@ persist storage="host_lake"
 source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
+
+#@ persist storage="credible"
+source: by_amount is orders -> { group_by: region; aggregate: n is count() }
+
+#@ persist storage="credible"
+source: local_only is direct.table('public.orders') -> { group_by: id }
 `;
 
 interface Fact {
@@ -174,6 +186,12 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
                   packages: [{ name: "shop", location: shopDir.dir }],
                   connections: [
                      {
+                        // This server's own connection, not a proxy.
+                        name: "direct",
+                        type: "postgres",
+                        postgresConnection: { ...pg, databaseName: warehouse },
+                     },
+                     {
                         name: "warehouse",
                         type: "publisher",
                         publisherConnection: {
@@ -182,6 +200,13 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
                      },
                   ],
                   storageDestinations: [
+                     {
+                        name: "credible",
+                        type: "publisher",
+                        publisherConnection: {
+                           connectionUri: `${host.baseUrl}/api/v0/projects/p/connections/warehouse`,
+                        },
+                     },
                      {
                         name: "lake",
                         type: "ducklake",
@@ -208,7 +233,7 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
       await local.waitUntilServing();
       await pollFor(
          items,
-         (all) => all.length === 2 && all.every((i) => i.mode === "simulated"),
+         (all) => all.length === 4 && all.every((i) => i.mode === "simulated"),
          "the package was not simulated",
          60_000,
       );
@@ -252,6 +277,44 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
          mode: "simulated",
          measuredOn: "live",
       });
+   });
+
+   async function servedBy(query: string) {
+      const res = await fetch(`${shop()}/models/model.malloy/query`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ query, compactJson: true }),
+      });
+      const body = (await res.json()) as {
+         path?: { servedBy?: Record<string, unknown> };
+      };
+      return body.path?.servedBy;
+   }
+
+   it("routes a source stored in a proxy destination as the host would, with live rows", async () => {
+      const item = (await items()).find((i) => i.name === "by_amount")!;
+      expect(item.state).toBe("built");
+      const destination = item.facts?.find((f) => f.fact === "destination");
+      expect(destination?.basis).toBe("not_knowable_locally");
+      expect(destination?.value).toContain(
+         "its queries route to this table, and their rows are read live",
+      );
+      expect(await servedBy("run: by_amount -> { select: * }")).toMatchObject({
+         kind: "materialized",
+         tier: "storage",
+         mode: "simulated",
+         measuredOn: "live",
+      });
+   });
+
+   it("answers live a source on this server's own connection stored in a proxy destination", async () => {
+      const item = (await items()).find((i) => i.name === "local_only")!;
+      const destination = item.facts?.find((f) => f.fact === "destination");
+      expect(destination?.basis).toBe("exact");
+      expect(destination?.value).toContain("no host builds it either");
+      expect(
+         (await servedBy("run: local_only -> { select: * }"))?.kind,
+      ).not.toBe("materialized");
    });
 
    it("simulates a source on a destination this server does not declare, and says it cannot serve here", async () => {
