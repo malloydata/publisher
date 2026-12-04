@@ -114,6 +114,81 @@ source: kept_x is kept extend {
 }
 `;
 
+/**
+ * Readers built on the targets themselves: on a named query target, on a
+ * named query that calls a view target, and the primary form, a
+ * query-shaped source target whose extension adds measures, a view and a
+ * join to another query-shaped source target.
+ */
+const READERS = `#(extract) into="credible.r_orders_q"
+query: r_orders_q is pg.table('public.orders') -> { select: id, account_id, name, amount }
+
+source: r_orders is r_orders_q extend { measure: revenue is amount.sum() }
+
+source: rbase is pg.table('public.orders') extend {
+  #(extract) into="credible.r_by_acct"
+  view: r_by_acct is { group_by: account_id; aggregate: n is count() }
+}
+query: r_by_acct_q is rbase -> r_by_acct
+source: r_acct is r_by_acct_q extend { measure: total_n is n.sum() }
+
+#(extract) into="credible.r_accounts"
+source: r_accounts is pg.table('public.orders') -> {
+  group_by: account_id
+  aggregate: acct_orders is count()
+} extend {
+  primary_key: account_id
+}
+
+#(extract) into="credible.r_sales"
+source: r_sales is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+  view: by_name is { group_by: name; aggregate: revenue; order_by: name }
+  join_one: acct is r_accounts on account_id = acct.account_id
+}
+`;
+
+/** A second file building on readers.malloy's targets. */
+const READERS2 = `import "readers.malloy"
+
+source: r_orders2 is r_orders_q extend { measure: revenue2 is amount.sum() }
+source: r_sales2 is r_sales extend { measure: sales_count is count() }
+`;
+
+/** A gate on a query-shaped source target's own source, not in its query. */
+const GATED = `##! experimental.givens
+
+given:
+  ROLE :: string
+
+#(extract) into="credible.g_sales"
+#(authorize) 'admin' = $ROLE
+source: g_sales is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+`;
+
+/** Two query-shaped source targets from two origins, joined in one's extension. */
+const XCONN = `#(extract) into="credible.x_accounts"
+source: x_accounts is pg2.table('public.accounts') -> {
+  select: account_id, account_name
+} extend {
+  primary_key: account_id
+}
+
+#(extract) into="credible.x_orders"
+source: x_orders is pg.table('public.orders') -> {
+  select: id, account_id, amount
+} extend {
+  join_one: x_accounts on account_id = x_accounts.account_id
+  measure: revenue is amount.sum()
+}
+`;
+
 /** Freshness and refusal: a max age, and an extract whose column maps to no DuckDB type. */
 const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
 query: fresh_extract is pg.table('public.orders') -> { select: id }
@@ -167,6 +242,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    const token = Math.random().toString(36).slice(2, 8);
    const catalogDb = `extracts_catalog_${token}`;
    const originDb = `extracts_origin_${token}`;
+   const origin2Db = `extracts_origin2_${token}`;
    let admin: PostgresConnection;
    let pg: { host: string; port: number; userName: string; password: string };
    const cleanups: (() => void)[] = [];
@@ -257,6 +333,11 @@ describe.skipIf(!url)("extracts, bound at load", () => {
                      name: "pg",
                      type: "postgres",
                      postgresConnection: { ...pg, databaseName: originDb },
+                  },
+                  {
+                     name: "pg2",
+                     type: "postgres",
+                     postgresConnection: { ...pg, databaseName: origin2Db },
                   },
                   {
                      name: "credible",
@@ -443,6 +524,18 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       admin = new PostgresConnection({ name: "admin", connectionString: url! });
       await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
       await admin.runSQL(`CREATE DATABASE ${originDb}`);
+      await admin.runSQL(`CREATE DATABASE ${origin2Db}`);
+      const origin2 = new PostgresConnection({
+         name: "seed2",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${origin2Db}`,
+      });
+      await origin2.runSQL(
+         "CREATE TABLE public.accounts (account_id bigint primary key, account_name text)",
+      );
+      await origin2.runSQL(
+         "INSERT INTO public.accounts VALUES (1, 'Acme Corp'), (2, 'Globex Inc')",
+      );
+      await origin2.close();
       const origin = new PostgresConnection({
          name: "seed",
          connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
@@ -470,6 +563,12 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
          served: { "served.malloy": SERVED },
+         readers: {
+            "readers.malloy": READERS,
+            "readers2.malloy": READERS2,
+         },
+         gated: { "gated.malloy": GATED },
+         xconn: { "xconn.malloy": XCONN },
          // A served copy whose model reaches a re-rooted file only through
          // an import of an import: b imports m, m imports a, a declares.
          served2: {
@@ -532,7 +631,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
 
    afterAll(async () => {
       await server?.stop();
-      for (const db of [catalogDb, originDb]) {
+      for (const db of [catalogDb, originDb, origin2Db]) {
          await admin
             ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
             .catch(() => undefined);
@@ -554,6 +653,9 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "astral",
                "codes",
                "served2",
+               "readers",
+               "gated",
+               "xconn",
             ],
             { PUBLISHER_WATCH: ENV },
          );
@@ -1136,6 +1238,225 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                "EXTRACT_REFINEMENT_REFUSED",
             ]);
          }
+      });
+
+      describe("readers built on the targets themselves", () => {
+         /** Every load error of `pkg`, for a readable failure. */
+         async function loadErrorsOf(pkg: string): Promise<unknown[]> {
+            const status = (await (
+               await fetch(`${server!.baseUrl}/api/v0/status`)
+            ).json()) as { loadErrors?: { package?: string }[] };
+            return (status.loadErrors ?? []).filter((e) => e.package === pkg);
+         }
+
+         /** Run each of `calls` on `pkg`/`model`, expecting EXTRACT_NOT_BUILT. */
+         async function allNotBuilt(
+            pkg: string,
+            model: string,
+            calls: readonly string[],
+         ) {
+            for (const malloy of calls) {
+               const answer = await run(pkg, model, malloy);
+               expect([malloy, answer.status, answer.body.reason]).toEqual([
+                  malloy,
+                  409,
+                  "EXTRACT_NOT_BUILT",
+               ]);
+            }
+         }
+
+         /** `pkg`/`model`'s answer to `malloy`, expected 200. */
+         async function answered(pkg: string, model: string, malloy: string) {
+            const answer = await run(pkg, model, malloy);
+            expect([malloy, answer.status, answer.body.reason]).toEqual([
+               malloy,
+               200,
+               undefined,
+            ]);
+            return rows(answer);
+         }
+
+         // The origin's orders are named Acme, ACME and Globex; every copy
+         // below holds only rows named COPY..., so an answer naming an
+         // origin row was read live.
+         const ORDERS_SQL = (table: string) => [
+            `CREATE TABLE ${table} AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 'COPY'::VARCHAR, 5.00::DECIMAL(12,2)), (2::BIGINT, 2::BIGINT, 'COPY2'::VARCHAR, 7.00::DECIMAL(12,2))) t(id, account_id, name, amount)`,
+         ];
+
+         it("loads every form", async () => {
+            for (const pkg of ["readers", "gated", "xconn"]) {
+               expect([pkg, await loadErrorsOf(pkg)]).toEqual([pkg, []]);
+            }
+         });
+
+         it("answers a source built on a named query target from its copy, before and after a build", async () => {
+            const calls = [
+               "run: r_orders -> { aggregate: revenue }",
+               "run: r_orders -> { group_by: name; aggregate: revenue }",
+            ];
+            await allNotBuilt("readers", "readers.malloy", calls);
+            await allNotBuilt("readers", "readers2.malloy", [
+               "run: r_orders2 -> { group_by: name; aggregate: revenue2 }",
+            ]);
+            const table = generationTable("readers", "credible.r_orders_q", 1);
+            await asBuild(table, ORDERS_SQL(table));
+            await bindGeneration("readers", "credible.r_orders_q", 1);
+            expect(
+               await answered(
+                  "readers",
+                  "readers.malloy",
+                  "run: r_orders -> { group_by: name; aggregate: revenue; order_by: name }",
+               ),
+            ).toEqual([
+               { name: "COPY", revenue: 5 },
+               { name: "COPY2", revenue: 7 },
+            ]);
+            expect(
+               await answered(
+                  "readers",
+                  "readers2.malloy",
+                  "run: r_orders2 -> { aggregate: revenue2 }",
+               ),
+            ).toEqual([{ revenue2: 12 }]);
+         });
+
+         it("answers a source built on a named query that calls a view target from the view's copy", async () => {
+            await allNotBuilt("readers", "readers.malloy", [
+               "run: r_acct -> { aggregate: total_n }",
+               "run: r_by_acct_q",
+            ]);
+            const table = generationTable("readers", "credible.r_by_acct", 1);
+            await asBuild(table, [
+               `CREATE TABLE ${table} AS SELECT * FROM (VALUES (7::BIGINT, 70::BIGINT)) t(account_id, n)`,
+            ]);
+            await bindGeneration("readers", "credible.r_by_acct", 1);
+            expect(
+               await answered(
+                  "readers",
+                  "readers.malloy",
+                  "run: r_acct -> { aggregate: total_n }",
+               ),
+            ).toEqual([{ total_n: 70 }]);
+            expect(
+               await answered("readers", "readers.malloy", "run: r_by_acct_q"),
+            ).toEqual([{ account_id: 7, n: 70 }]);
+         });
+
+         it("answers an extended query-shaped source target's measures, views and join from the copies, and a second file's extension alike", async () => {
+            const own = [
+               "run: r_sales -> { aggregate: revenue }",
+               "run: r_sales -> by_name",
+               "run: r_sales -> { group_by: name; aggregate: revenue }",
+            ];
+            const joined =
+               "run: r_sales -> { group_by: acct.acct_orders; aggregate: revenue; order_by: acct_orders }";
+            await allNotBuilt("readers", "readers.malloy", [...own, joined]);
+            await allNotBuilt("readers", "readers2.malloy", [
+               "run: r_sales2 -> { aggregate: sales_count, revenue }",
+            ]);
+            // Only r_sales built: its own reads answer, the join to the
+            // unbuilt r_accounts never runs live.
+            const sales = generationTable("readers", "credible.r_sales", 1);
+            await asBuild(sales, ORDERS_SQL(sales));
+            await bindGeneration("readers", "credible.r_sales", 1);
+            expect(await answered("readers", "readers.malloy", own[0])).toEqual(
+               [{ revenue: 12 }],
+            );
+            expect(await answered("readers", "readers.malloy", own[1])).toEqual(
+               [
+                  { name: "COPY", revenue: 5 },
+                  { name: "COPY2", revenue: 7 },
+               ],
+            );
+            expect(
+               await answered(
+                  "readers",
+                  "readers2.malloy",
+                  "run: r_sales2 -> { aggregate: sales_count, revenue }",
+               ),
+            ).toEqual([{ sales_count: 2, revenue: 12 }]);
+            await allNotBuilt("readers", "readers.malloy", [joined]);
+            const accounts = generationTable(
+               "readers",
+               "credible.r_accounts",
+               1,
+            );
+            await asBuild(accounts, [
+               `CREATE TABLE ${accounts} AS SELECT * FROM (VALUES (1::BIGINT, 11::BIGINT), (2::BIGINT, 22::BIGINT)) t(account_id, acct_orders)`,
+            ]);
+            await bindGeneration("readers", "credible.r_accounts", 1);
+            expect(await answered("readers", "readers.malloy", joined)).toEqual(
+               [
+                  { acct_orders: 11, revenue: 5 },
+                  { acct_orders: 22, revenue: 7 },
+               ],
+            );
+         });
+
+         // A contract question, pinned as the code stands: a gate on the
+         // target's own source (not in its copied query) is enforced at
+         // query time, and today also refuses the extract as
+         // caller-dependent. Never answered live either way.
+         it("enforces a gate on a query-shaped source target's own source at query time, and today refuses its extract", async () => {
+            const call = "run: g_sales -> { aggregate: revenue }";
+            const denied = await query("gated", "gated.malloy", {
+               query: call,
+               givens: { ROLE: "viewer" },
+            });
+            expect(denied.status).toBe(403);
+            const admitted = await query("gated", "gated.malloy", {
+               query: call,
+               givens: { ROLE: "admin" },
+            });
+            expect([admitted.status, admitted.body.reason]).toEqual([
+               409,
+               "EXTRACT_REFUSED",
+            ]);
+            expect(JSON.stringify(admitted.body)).toContain(
+               "extract-caller-dependent",
+            );
+            expect(JSON.stringify(admitted.body)).not.toMatch(/Acme|Globex/);
+         });
+
+         it("joins two extracts from two origins over the managed connection, answering from both copies", async () => {
+            const own = "run: x_orders -> { aggregate: revenue }";
+            const joined =
+               "run: x_orders -> { group_by: x_accounts.account_name; aggregate: revenue }";
+            await allNotBuilt("xconn", "xconn.malloy", [own, joined]);
+            // Only the orders copy built: the join is still a 409, never the
+            // other origin live.
+            const orders = generationTable("xconn", "credible.x_orders", 1);
+            await asBuild(orders, [
+               `CREATE TABLE ${orders} AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 5.00::DECIMAL(12,2)), (2::BIGINT, 1::BIGINT, 7.00::DECIMAL(12,2))) t(id, account_id, amount)`,
+            ]);
+            await bindGeneration("xconn", "credible.x_orders", 1);
+            expect(await answered("xconn", "xconn.malloy", own)).toEqual([
+               { revenue: 12 },
+            ]);
+            await allNotBuilt("xconn", "xconn.malloy", [joined]);
+            const accounts = generationTable("xconn", "credible.x_accounts", 1);
+            await asBuild(accounts, [
+               `CREATE TABLE ${accounts} AS SELECT * FROM (VALUES (1::BIGINT, 'COPY ACCT'::VARCHAR)) t(account_id, account_name)`,
+            ]);
+            await bindGeneration("xconn", "credible.x_accounts", 1);
+            expect(await answered("xconn", "xconn.malloy", joined)).toEqual([
+               { account_name: "COPY ACCT", revenue: 12 },
+            ]);
+            // The same join over the live origins is Malloy's cross-connection
+            // error: only the copies share a connection.
+            const live = await compile("xconn", "xconn.malloy", {
+               scope: "file",
+               source: `${XCONN}
+source: live_accounts is pg2.table('public.accounts') extend { primary_key: account_id }
+source: live_orders is pg.table('public.orders') extend {
+  join_one: live_accounts on account_id = live_accounts.account_id
+}
+`,
+            });
+            expect(JSON.stringify(live.body)).toMatch(
+               /Cannot join 'live_accounts', which is on connection 'pg2', into a source on connection 'pg'/,
+            );
+         });
       });
 
       it("indexes no generated name, and slices a view's code from the text the IR was built from", async () => {
