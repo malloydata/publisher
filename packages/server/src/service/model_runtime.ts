@@ -31,6 +31,7 @@ import {
 import { parseMalloynb } from "./deprecated/malloynb";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
 import { extractRerooterOf } from "./extracts/extract_rerooter";
+import { copiedFileOf } from "./variant_copy";
 import {
    compileNotebookCells,
    type RunnableNotebookCell,
@@ -149,8 +150,15 @@ export async function createModelRuntime(
          .relative(packagePath, fileURLToPath(url))
          .split(path.sep)
          .join("/");
-      if (relative.startsWith("..")) return text;
-      return binder.rerootedText(relative, text);
+      if (
+         relative === ".." ||
+         relative.startsWith("../") ||
+         path.isAbsolute(relative)
+      ) {
+         return text;
+      }
+      // A variant's copy of a declaring file reads as the file it copies.
+      return binder.rerootedText(copiedFileOf(relative), text);
    };
    // Only the model's own text: the Runtime lives as long as the Model, and imports' text is never asked for.
    let modelText: string | undefined;

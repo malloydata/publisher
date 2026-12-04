@@ -92,6 +92,10 @@
  * `#(rollup)` and its synonym `#@ preaggregate` alike.
  */
 
+import {
+   ROLLUP_AUTHOR_COPY_SUFFIX,
+   ROLLUP_COPY_SUFFIX,
+} from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import {
@@ -2407,7 +2411,7 @@ ${declaration}
          config: ctx.config,
          modelDef,
          sourceID: gated.sourceID,
-         copySuffix: stored ? ".rollup-copy.malloy" : ".rollup-author.malloy",
+         copySuffix: stored ? ROLLUP_COPY_SUFFIX : ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
          ...(stored
@@ -2493,7 +2497,7 @@ ${gateText}${sourceOverRollup(read.plan, { ...use, localName: variant.sourceName
          config: ctx.config,
          modelDef,
          sourceID: use.sourceID,
-         copySuffix: ".rollup-author.malloy",
+         copySuffix: ROLLUP_AUTHOR_COPY_SUFFIX,
          queryModelURL: ctx.queryModelURL,
          flags: flagLine(modelDef),
          declare: async ({

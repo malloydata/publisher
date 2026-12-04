@@ -43,6 +43,7 @@
  * only with gated sources on, which they are not until a security review.
  */
 
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import type {
    MalloyConfig,
@@ -736,7 +737,7 @@ export async function compilePersistedResultVariant(args: {
       config,
       modelDef: args.modelDef,
       ...args.redeclare,
-      copySuffix: ".view-author.malloy",
+      copySuffix: VIEW_AUTHOR_COPY_SUFFIX,
       queryModelURL: pathToFileURL(`${modelFile}.view.malloy`),
       flags: VARIANT_FLAGS,
       declare: ({ gates, sourceName, copyName, declaringURL, addFile }) => {

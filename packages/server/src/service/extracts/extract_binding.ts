@@ -1736,6 +1736,24 @@ const whatIf = new AsyncLocalStorage<{
    scan: ExtractScan;
 }>();
 
+/** Text that declares an extract, in any spelling of the tag. */
+const DECLARES_EXTRACT = /#[([{<|]\s*\(?\s*extract\b/;
+
+/**
+ * A compile asked for package file `modelPath`'s text re-rooted, but the
+ * text is not what the package's extract scan read (an edit not yet
+ * reloaded, a variant's rewrite of it): its extract targets cannot be
+ * re-rooted, and it is never compiled live.
+ */
+export class ExtractRerootTextChangedError extends Error {
+   constructor(readonly modelPath: string) {
+      super(
+         `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live`,
+      );
+      this.name = "ExtractRerootTextChangedError";
+   }
+}
+
 /** The extract binder of package config `config`, when its package has one. */
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
@@ -1939,19 +1957,28 @@ export class ExtractBinder {
    /**
     * `text` (package file `modelPath`, as a compile on this thread reads it)
     * with its extract targets re-rooted, as the load pool compiles it: under
-    * a what-if's scan when one is running, else the served one. Text the scan
-    * did not read is returned as it is.
+    * a what-if's scan when one is running, else the served one. Fails
+    * closed: text of a file the scan re-roots, or text declaring
+    * `#(extract)`, that is not the text the scan read throws
+    * {@link ExtractRerootTextChangedError} rather than compile live. Other
+    * text is returned as it is.
     */
    async rerootedText(modelPath: string, text: string): Promise<string> {
       const scoped = whatIf.getStore();
       const scan =
          (scoped?.binder === this ? scoped.scan : undefined) ??
          (await this.current().catch(() => undefined));
-      if (!scan || scan.texts?.get(modelPath) !== text) return text;
-      if (!scan.rewrites?.get(modelPath)?.length) return text;
+      const rewrites = scan?.rewrites?.get(modelPath);
+      if (scan?.texts?.get(modelPath) !== text) {
+         if (rewrites?.length || DECLARES_EXTRACT.test(text)) {
+            throw new ExtractRerootTextChangedError(modelPath);
+         }
+         return text;
+      }
+      if (!scan || !rewrites?.length) return text;
       const files = await this.rerootedFiles({
          ...scan,
-         rewrites: new Map([[modelPath, scan.rewrites.get(modelPath)!]]),
+         rewrites: new Map([[modelPath, rewrites]]),
       });
       return files[0]?.source ?? text;
    }

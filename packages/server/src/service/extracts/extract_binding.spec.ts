@@ -23,6 +23,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { createModelRuntime } from "../model_runtime";
+import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
    ExtractUnavailableError,
@@ -48,6 +50,7 @@ import { serializeSQL } from "../single_select";
 import {
    ExtractBinder,
    ExtractBoundConnection,
+   ExtractRerootTextChangedError,
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
@@ -1793,6 +1796,65 @@ query: q_extract is bq.table('p.sales.orders') -> { select: * }
       const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
       expect(errors.t).toContain(
          "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
+      );
+   });
+});
+
+describe("a declaring file's text a compile on this thread reads", () => {
+   it("fails closed for text its scan did not read, and re-roots a variant's copy of the text it did", async () => {
+      const dir = writePackage("stale", { "s.malloy": SALES });
+      const binder = binderFor("stale", dir);
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(
+         () =>
+            new FixedConnectionMap(
+               new Map([["credible", managed]]),
+               "credible",
+            ),
+      );
+      binder.register(config);
+      await binder.lookup("credible");
+      const text = fs.readFileSync(path.join(dir, "s.malloy"), "utf8");
+      expect(await binder.rerootedText("s.malloy", text)).toContain(
+         "orders_extract is credible.table(",
+      );
+      // Watch mode: an edit on disk its scan has not read.
+      const edited = `${text}\nsource: extra is orders extend {}\n`;
+      await expect(binder.rerootedText("s.malloy", edited)).rejects.toThrow(
+         ExtractRerootTextChangedError,
+      );
+      // Text that declares an extract, in a file the scan never read.
+      await expect(
+         binder.rerootedText(
+            "new.malloy",
+            `#(extract) into="credible.n"\nquery: n is pg.table('main.t') -> { select: id }\n`,
+         ),
+      ).rejects.toThrow(ExtractRerootTextChangedError);
+      // A file with no extract compiles as written.
+      const plain = "source: p is pg.table('main.t')\n";
+      expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);
+
+      // A variant's overlay of the declaring file is refused, never live.
+      const declaring = pathToFileURL(path.join(dir, "s.malloy")).href;
+      const variant = await createModelRuntime(dir, "s.malloy", config, {
+         overlay: new Map([[declaring, edited]]),
+      });
+      await expect(
+         variant.runtime.loadModel(variant.modelURL).getModel(),
+      ).rejects.toThrow(/is not the text its extracts were bound from/);
+      // A variant's copy of it, holding the text the scan read, re-roots.
+      const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
+      const copy = await createModelRuntime(dir, copyPath, config, {
+         overlay: new Map([
+            [pathToFileURL(path.join(dir, copyPath)).href, text],
+         ]),
+      });
+      await copy.runtime
+         .loadModel(copy.modelURL)
+         .getModel()
+         .catch(() => undefined);
+      expect(copy.rerootedTextFor(copy.modelURL)).toContain(
+         "orders_extract is credible.table(",
       );
    });
 });
