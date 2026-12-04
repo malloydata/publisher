@@ -83,6 +83,8 @@ describe("parseCredentialFile", () => {
          '{ "apiKey": 1 }',
          '{ "apiKey": "k", "headers": { "x-a": 1 } }',
          '{ "apiKey": "k", "headers": { "x-a": "a\\nb" } }',
+         // fetch refuses a value outside Latin-1, such as a pasted curly quote.
+         '{ "apiKey": "k", "headers": { "x-a": "\u201cquoted\u201d" } }',
          '{ "apiKey": "k", "headers": { "bad name": "v" } }',
          '{ "apiKey": "k", "baseUrl": "not a url" }',
          '{ "apiKey": null, "reason": 3 }',

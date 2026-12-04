@@ -503,14 +503,14 @@ The file is one JSON object:
 ```
 
 - `apiKey` (a string, or `null`): wins over `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` or
-  `PUBLISHER_RETRIEVAL_LLM_API_KEY`. Left out, the variable's key is used. `null` means there is no
-  key for now.
+  `PUBLISHER_RETRIEVAL_LLM_API_KEY`. Left out, the variable's key is used. `null` (or `""`) with a
+  `reason` means there is no key for now. `null` with no `reason` counts as no key at all.
 - `reason` (a string): why `apiKey` is `null`, in your own words. `get_context` quotes it in a
   warning; its `retrieval_reason` is always `credential-withheld`.
 - `baseUrl` (optional): wins over `retrieval.<kind>.baseUrl`.
 - `headers` (optional, names to strings): sent on every embedding request (the embedding file) or
-  chat request (the LLM file). A header the client already sends, `Authorization` among them, is
-  never replaced. A value of 8 characters or more is masked in errors; a shorter one is not treated
+  chat request (the LLM file). A value must be printable ASCII on one line. A header the client
+  already sends, `Authorization` among them, is never replaced. A value of 8 characters or more is masked in errors; a shorter one is not treated
   as a secret.
 - Any other field is ignored.
 
@@ -552,7 +552,7 @@ What `get_context` answers with an embedding credential file configured:
 | holds a key                                           | `semantic`, or `indexing` with `retrieval_progress`         | none                  |
 | gained a key, and the vectors are building            | `lexical`, with `retrieval_progress` once embedding starts | `vectors-rebuilding`  |
 | gained a key, and building the vectors failed         | `lexical`, until the build is tried again                  | `vectors-rebuild-failed` |
-| says `"apiKey": null`                                 | `lexical`, with the file's `reason` in `warnings`          | `credential-withheld` |
+| says `"apiKey": null` with a `reason`                 | `lexical`, with the file's `reason` in `warnings`          | `credential-withheld` |
 | is missing, unreadable, or holds no key and no reason | `error`                                                    | `no-credential`       |
 | holds a key, and the provider call fails (401 and 403 included) | `error`                                          | `provider-error`      |
 

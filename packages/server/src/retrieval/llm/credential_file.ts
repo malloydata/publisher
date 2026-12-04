@@ -84,9 +84,13 @@ function signatureOf(stat: fs.Stats): string {
    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
 }
 
-/** A header name as HTTP allows one (a token), and a value with no line break. */
+/**
+ * A header name as HTTP allows one (a token), and a value of printable ASCII
+ * and tabs. fetch refuses a value outside Latin-1 (a pasted curly quote), and
+ * that refusal would read as a provider error on every call.
+ */
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const HEADER_VALUE = /^[^\r\n\0]*$/;
+const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 
 /**
  * The file's content, or what is wrong with it. Never quotes the file: a
@@ -143,7 +147,7 @@ export function parseCredentialFile(text: string): CredentialFileRead {
          }
          if (typeof value !== "string" || !HEADER_VALUE.test(value)) {
             return invalid(
-               `the value of header ${position} is not a string on one line`,
+               `the value of header ${position} is not a string of printable ASCII on one line`,
             );
          }
          headers[name] = value;

@@ -40,6 +40,11 @@ export type FcjState =
          * before the next ({@link valueRetryDelayMs}).
          */
         valueFailures?: number;
+        /**
+         * Rebuilds in a row that failed. Each doubles the wait before the
+         * next; a rebuild that lands clears it.
+         */
+        rebuildFailures?: number;
         /** A rebuild for failed value reads is queued; this index serves until it lands. */
         rebuilding?: boolean;
         /**

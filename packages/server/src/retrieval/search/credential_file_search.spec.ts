@@ -661,6 +661,16 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(
          (await callPayload(handler, params("keep-vectors"))).payload.retrieval,
       ).toBe("semantic");
+      expect(
+         await pollUntil(() => {
+            const now = harness.registry.engineStates.get(pkg);
+            return (
+               now?.status === "ready" &&
+               now.index !== state.index &&
+               now.index.vectors.size > 0
+            );
+         }, 10_000),
+      ).toBe(true);
    });
 
    it("a status read starts no rebuild for unread values, only for a key that arrived", async () => {
@@ -707,6 +717,11 @@ describe("get_context with the embedding key in a credential file", () => {
          (await callPayload(handler, params("failed-without"))).payload
             .retrieval_reason,
       ).toBe("vectors-rebuilding");
+      expect(await pollUntil(() => !!readyWithVectors(pkg), 10_000)).toBe(true);
+      expect(
+         (await callPayload(handler, params("failed-without"))).payload
+            .retrieval,
+      ).toBe("semantic");
    });
 
    it("a rebuild queued before the key is withheld keeps the vectors", async () => {
@@ -870,6 +885,9 @@ describe("get_context with the embedding key in a credential file", () => {
       expect((await untilBuilt(handler, "retry")).payload.retrieval).toBe(
          "lexical",
       );
+      // Two builds in a row left values unread before this.
+      const lexical = harness.registry.engineStates.get(pkg);
+      if (lexical?.status === "ready") lexical.valueFailures = 2;
       failing.add("key-one");
       writeCredential(live("key-one"));
       await callPayload(handler, params("retry"));
@@ -889,6 +907,13 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(status.status).toBe("lexical");
       expect(status.reason).toBe("cooldown");
       expect(status.lastError?.retryAt).toBeDefined();
+      // The first failed rebuild waits a minute, whatever unread values
+      // came before it.
+      const failed = harness.registry.engineStates.get(pkg);
+      if (failed?.status !== "ready") throw new Error("not ready");
+      expect(failed.rebuildFailures).toBe(1);
+      expect(failed.valueFailures).toBe(2);
+      expect((failed.rebuildAt ?? 0) - Date.now()).toBeLessThanOrEqual(60_000);
 
       // The provider recovers; once the cool-down is over the next search
       // builds again, and the vectors land.

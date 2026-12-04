@@ -366,6 +366,7 @@ function rebuildBehind(
          }
          delete restored.rebuildError;
          delete restored.failedWithout;
+         delete restored.rebuildFailures;
          states.set(pkg, restored);
       };
       // What this rebuild runs without, read once and handed to the build,
@@ -405,8 +406,10 @@ function rebuildBehind(
             keepWaitingFor(noKey.label === "llm" ? "llm" : "embedding");
             return;
          }
-         const valueFailures = (state.valueFailures ?? 0) + 1;
-         const retryAfterMs = valueRetryDelayMs(valueFailures);
+         // Counted apart from unread values, so each wait doubles only with
+         // the rebuilds that failed in a row.
+         const rebuildFailures = (state.rebuildFailures ?? 0) + 1;
+         const retryAfterMs = valueRetryDelayMs(rebuildFailures);
          const message = error instanceof Error ? error.message : String(error);
          logger.warn(
             "[get_context fcj] The search index could not be built again; the earlier index keeps serving and is built again after a cool-down",
@@ -421,7 +424,10 @@ function rebuildBehind(
                : {}),
             ...(state.lacked ? { lacked: state.lacked } : {}),
             rebuildAt: Date.now() + retryAfterMs,
-            valueFailures,
+            ...(state.valueFailures !== undefined
+               ? { valueFailures: state.valueFailures }
+               : {}),
+            rebuildFailures,
             rebuildError: message,
             ...(lackedAtStart.embedding || lackedAtStart.llm
                ? { failedWithout: lackedAtStart }
