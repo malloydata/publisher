@@ -152,6 +152,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # model (a new source queries are rewritten to read).
                     # Default no: it can change what the agent finds.
                     "allow_model_changes": bool,
+                    # Whether a rollup may hold a distinct count whose field
+                    # is in its grain (Publisher #2140). Default yes; false
+                    # for a server older than that.
                     "rollup_distinct_counts": bool,
                     # The person said yes to replaying the workload against
                     # this warehouse (eval-loop's optimizing-locally.md): the

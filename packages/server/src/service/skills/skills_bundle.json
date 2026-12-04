@@ -44,8 +44,8 @@
                "size": 9253
             },
             "scripts/config.py": {
-               "digest": "sha256:a1af12730ee148d688007b5a4856cceaa3a140ea5e1299d0f0e98d8a8ca59169",
-               "size": 27192
+               "digest": "sha256:8328e874e616b98197142ede04327a6a09fe08279a5b80ebe58091e046a828ef",
+               "size": 27397
             },
             "scripts/golden_rows.py": {
                "digest": "sha256:a8841e76fdb71600f88d6533f59db1d2f48428435b8b6c7e5d1c43fe16fd37d7",
@@ -495,8 +495,8 @@
                "size": 13197
             },
             "scripts/simulate.py": {
-               "digest": "sha256:fda38dd3c7fb02651112129dedb15aaf0ed73a8462414823530bf806e6849271",
-               "size": 108546
+               "digest": "sha256:7058ed57e56cd43a5690214ced0d421d5dfd130fff2ffe417474aa2f0da81a94",
+               "size": 109817
             },
             "scripts/truth_query.py": {
                "digest": "sha256:f295b8e0ac69ae8411efc1c9387c5823c37f848ade4134a233ffa8af9b41b618",

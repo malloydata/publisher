@@ -195,7 +195,10 @@ def objective(cfg: Any) -> dict[str, Any]:
             "credible_free_storage_gb": get("credible_free_storage_gb"),
             "small_table_rows": get("small_table_rows"),
             "allow_model_changes": get("allow_model_changes") is True,
-            "rollup_distinct_counts": get("rollup_distinct_counts") is True,
+            # On unless set false: Publisher stores a distinct count whose
+            # field is in the grain (#2140), and without it a workload of
+            # distinct counts has no rollup that covers it.
+            "rollup_distinct_counts": get("rollup_distinct_counts") is not False,
             "table_read_ms": get("table_read_ms"),
             "slow_query_ms": get("slow_query_ms"),
             "latency_band": get("latency_band"),
@@ -497,7 +500,8 @@ def proposed_tables(rows: list[dict[str, Any]],
             seen.add(key)
             measures = sorted({m for r in rs if dims(r["shape"]) | set(r.get("needs_grain") or []) <= set(g)
                                and not r.get("unmergeable")
-                               for m in r["shape"].get("measures") or []})
+                               for m in r["shape"].get("measures") or []
+                               if rollup_measure(m, g, obj or {})})
             if measures:
                 out.append({"kind": "rollup", "source": src, "grain": g, "measures": measures,
                             "tier": "estimate"})
@@ -510,6 +514,25 @@ def proposed_tables(rows: list[dict[str, Any]],
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
     return out
+
+
+def rollup_measure(m: str, grain: list[str], obj: dict[str, Any]) -> bool:
+    """Whether a rollup at `grain` may hold `m`: a measure the model declares
+    (never a dimension, nor an aggregate written in the query) that adds up,
+    or a distinct count whose field is in the grain (Publisher #2140,
+    docs/preaggregation.md, "A distinct count needs its field in the
+    grain"). With no model text to read, every measure is allowed, as
+    before."""
+    kinds = obj.get("measure_kinds") or {}
+    if not kinds:
+        return True
+    name = m.split(".")[-1]
+    if name not in kinds:
+        return False
+    if kinds[name] is None:
+        return True
+    need = (obj.get("distinct_needs") or {}).get(name)
+    return need is not None and set(need) <= set(grain)
 
 
 def answer_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1826,6 +1849,9 @@ def main(argv: list[str] | None = None) -> int:
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
     distinct = (distinct_needs(pathlib.Path(repo) if repo else None)
                 if obj.get("rollup_distinct_counts") else {})
+    # What a rollup may hold, for proposed_tables: the model's own measures,
+    # mergeable ones, and a distinct count only with its field in the grain.
+    obj["measure_kinds"], obj["distinct_needs"] = kinds, distinct
     for r in rows:
         r["unmergeable"] = unmergeable(r.get("shape"), kinds)
         # A stored copy reads a distinct count far slower than a sum

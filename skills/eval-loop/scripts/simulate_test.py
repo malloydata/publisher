@@ -851,6 +851,40 @@ class MeasureNames(unittest.TestCase):
         self.assertIn("distinct count", kinds["users"])
         self.assertEqual(sim.unmergeable({"measures": ["call_count", "total_cost_usd"]}, kinds), [])
 
+
+
+class RollupMeasures(unittest.TestCase):
+    """Rollup options listed dimensions (event_date, package, user) and
+    distinct counts as measures, and no rollup put a distinct count's field
+    in its grain, so a workload of distinct counts had no coverage."""
+
+    OBJ = {"measure_kinds": {"total": None, "n_users": "a distinct count (count(x))",
+                             "avg_cost": "an average"},
+           "distinct_needs": {"total": set(), "n_users": {"user"}, "avg_cost": None}}
+
+    def test_only_the_models_mergeable_measures_are_held(self):
+        r = row("q", ["event_date"], ["event_date", "package", "total"], 900, source="usage")
+        (rollup,) = [t for t in sim.proposed_tables([r], self.OBJ) if t["kind"] == "rollup"]
+        self.assertEqual(rollup["measures"], ["total"])
+
+    def test_a_distinct_count_is_held_with_its_field_in_the_grain(self):
+        r = {**row("q", ["event_date"], ["n_users"], 900, source="usage"), "needs_grain": ["user"]}
+        (rollup,) = [t for t in sim.proposed_tables([r], self.OBJ) if t["kind"] == "rollup"]
+        self.assertEqual((rollup["grain"], rollup["measures"]), (["event_date", "user"], ["n_users"]))
+        self.assertTrue(sim.rollup_measure("n_users", ["user"], self.OBJ))
+        self.assertFalse(sim.rollup_measure("n_users", ["event_date"], self.OBJ))
+        self.assertFalse(sim.rollup_measure("avg_cost", ["user"], self.OBJ))
+        self.assertTrue(sim.rollup_measure("anything", [], {}))   # no model text: as before
+
+    def test_rollup_distinct_counts_is_on_by_default(self):
+        from unittest import mock
+        base = {"objective": "latency", "table_storage": "warehouse"}
+        cfg = mock.Mock()
+        cfg.get = lambda section, key: base.get(key)
+        self.assertTrue(sim.objective(cfg)["rollup_distinct_counts"])
+        cfg.get = lambda section, key: {**base, "rollup_distinct_counts": False}.get(key)
+        self.assertFalse(sim.objective(cfg)["rollup_distinct_counts"])
+
 if __name__ == "__main__":
     unittest.main()
 
