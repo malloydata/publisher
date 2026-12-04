@@ -127,7 +127,7 @@ export function renderSqlBound(
       case "timestamp":
          return `TIMESTAMP '${secondsPrecision(bound.value)}'`;
       case "number":
-         return renderNumber(bound.value);
+         return numberLiteral(renderNumber(bound.value), dialect);
       case "string":
          return `'${escapeSqlString(bound.value, dialect)}'`;
       default:
@@ -151,6 +151,62 @@ function renderNumber(value: string): string {
       throw new Error(`not a finite number: ${JSON.stringify(value)}`);
    }
    return text;
+}
+
+/** The largest magnitude an INT64 literal holds. */
+const INT64_MAX = 2n ** 63n - 1n;
+
+/**
+ * A number bound's exact text as a literal `dialect` reads exactly. A bare
+ * literal everywhere but BigQuery. There a bare integer literal is an INT64,
+ * invalid past 2^63, and a bare decimal a FLOAT64, which rounds one with
+ * more digits than a double holds: such a bound, read from a NUMERIC or
+ * BIGNUMERIC column, is spelled as the narrower of the two that holds it.
+ * Everything a bare literal already carried exactly stays bare, as it was.
+ */
+function numberLiteral(text: string, dialect: string | undefined): string {
+   if (dialect !== "standardsql" || /[eE]/.test(text)) return text;
+   const [whole, fraction = ""] = text.replace(/^-/, "").split(".");
+   if (fraction === "") {
+      const n = BigInt(text);
+      if (n <= INT64_MAX && n >= -INT64_MAX - 1n) return text;
+   } else if (String(Number(text)) === text) {
+      return text;
+   }
+   const integerDigits = whole.replace(/^0+/, "").length;
+   if (integerDigits <= 29 && fraction.length <= 9) return `NUMERIC '${text}'`;
+   if (integerDigits <= 38 && fraction.length <= 38) {
+      return `BIGNUMERIC '${text}'`;
+   }
+   return text;
+}
+
+/**
+ * A number frontier from a probe that read `MAX(watermark)` both as the
+ * driver's value (`raw`) and as the warehouse's text (`text`, see
+ * numberTextSql). Each is exact for one kind of column, and the plan's
+ * Malloy type cannot say which: Postgres's NUMERIC and float8, and
+ * BigQuery's NUMERIC and FLOAT64, are all a `float` number to Malloy.
+ *
+ * - A fixed-point column (an integer, NUMERIC, DECIMAL): the text is exact,
+ *   while a driver may round the value into a JS number past 2^53.
+ * - A floating column: the JS number is the double itself, and `String(n)`
+ *   round-trips it, while Snowflake (and Postgres before 12) print a float
+ *   to about 15 digits.
+ *
+ * So the text wins when it reads back as the same number the driver gave
+ * (it is at least as exact), and the driver's double when it does not (the
+ * text dropped digits). A value the driver did not make a JS number (a
+ * string, bigint or bignum) is already exact.
+ */
+export function numberFrontier(raw: unknown, text: unknown): WatermarkBound {
+   if (typeof raw === "number" && text !== null && text !== undefined) {
+      const spelled = String(text).trim();
+      if (DECIMAL_TEXT.test(spelled) && Number(spelled) === raw) {
+         return canonicalBoundValue("number", spelled);
+      }
+   }
+   return canonicalBoundValue("number", raw);
 }
 
 /** A decimal's text as an exact `mantissa × 10^exponent`. */
@@ -529,21 +585,30 @@ export async function probeMaxWatermark(
    malloyType: string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const column = quoteIdentifier(watermarkName, dialect);
-   // A number read as text, so a BIGINT or DECIMAL keeps every digit.
-   const max =
+   // A number is read twice, as the driver's value and as text, so whichever
+   // is exact for its column type can be kept (numberFrontier).
+   const asText =
       malloyType === "number"
-         ? numberTextSql(dialect, `MAX(${column})`)
-         : `MAX(${column})`;
+         ? `, ${numberTextSql(dialect, `MAX(${column})`)} AS ` +
+           probeAlias("watermark_text", dialect)
+         : "";
    const sql = probeSelect(
       dialect,
-      `SELECT ${max} AS ${probeAlias("watermark_max", dialect)} ` +
+      `SELECT MAX(${column}) AS ${probeAlias("watermark_max", dialect)}` +
+         `${asText} ` +
          fromSubselect(innerSelect, "__w"),
    );
    try {
       const result = await runner(sql);
-      const raw = probeRows(result.rows)[0]?.["watermark_max"];
+      const row = probeRows(result.rows)[0];
+      const raw = row?.["watermark_max"];
       if (raw === null || raw === undefined) return {};
-      return { bound: canonicalBoundValue(malloyType, raw) };
+      return {
+         bound:
+            malloyType === "number"
+               ? numberFrontier(raw, row?.["watermark_text"])
+               : canonicalBoundValue(malloyType, raw),
+      };
    } catch (err) {
       // The message can quote the value read (a watermark the parser
       // refused), so only the code may be logged.

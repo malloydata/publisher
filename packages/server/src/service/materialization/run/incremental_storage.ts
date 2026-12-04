@@ -19,6 +19,7 @@ import { projectToStoredColumns, storedColumnOf } from "./run_plan";
 import {
    canonicalBoundValue,
    deltaSelect,
+   numberFrontier,
    sqlDeltaTarget,
    type DeltaTarget,
    type IncrementalLineage,
@@ -391,13 +392,16 @@ export function storageDeltaTarget(params: {
             // and one row crosses instead of streaming every row.
             const column = quoteIdentifier(watermarkColumn, sourceDialect);
             const alias = quoteIdentifier("watermark_max", sourceDialect);
-            // A number as text, so a BIGINT or DECIMAL keeps every digit.
-            const max =
-               lineage.watermarkType === "number"
-                  ? numberTextSql(sourceDialect, `MAX(${column})`)
-                  : `MAX(${column})`;
+            // A number is read twice, as the value and as text, so whichever
+            // is exact for its column type can be kept (numberFrontier).
+            const number = lineage.watermarkType === "number";
+            const asText = number
+               ? `, ${numberTextSql(sourceDialect, `MAX(${column})`)} AS ` +
+                 quoteIdentifier("watermark_text", sourceDialect)
+               : "";
             const inner =
-               `SELECT ${max} AS ${alias} ` + fromSubselect(buildSQL, "__w");
+               `SELECT MAX(${column}) AS ${alias}${asText} ` +
+               fromSubselect(buildSQL, "__w");
             // NOT probeSelect(): its `row_to_json` wrapper is for Malloy's
             // PostgresConnection row rewrite, which this DuckDB session lacks.
             // Wrapping would make every probe read undefined and seed forever.
@@ -414,7 +418,9 @@ export function storageDeltaTarget(params: {
                const raw = rows[0]?.["watermark_max"];
                if (raw === null || raw === undefined) return {};
                return {
-                  bound: canonicalBoundValue(lineage.watermarkType, raw),
+                  bound: number
+                     ? numberFrontier(raw, rows[0]?.["watermark_text"])
+                     : canonicalBoundValue(lineage.watermarkType, raw),
                };
             } catch (err) {
                return { error: errMessage(err) };

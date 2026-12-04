@@ -669,10 +669,11 @@ export function watermarkTextSql(
 }
 
 /**
- * A number watermark expression as TEXT, so the bound is the warehouse's own
- * exact spelling (`canonicalBoundValue` in incremental_apply.ts keeps it as
- * text). Not the driver's value: a driver may hand a BIGINT or DECIMAL back
- * as a JS number, which rounds past 2^53 (9007199254740993 reads as …992).
+ * A number watermark expression as TEXT, the warehouse's own spelling, read
+ * beside the driver's value (`numberFrontier` in incremental_apply.ts keeps
+ * whichever is exact). For a fixed-point column the text is: a driver may
+ * hand a BIGINT or DECIMAL back as a JS number, which rounds past 2^53
+ * (9007199254740993 reads as …992). For a float the driver's double is.
  */
 export function numberTextSql(dialect: string, expression: string): string {
    const knownDialect = registeredDialect(dialect);

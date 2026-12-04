@@ -82,17 +82,41 @@ describe("renderSqlBound", () => {
          "12345.678901234567890123",
          "1.5e-7",
       ]) {
-         for (const dialect of [
-            "postgres",
-            "duckdb",
-            "snowflake",
-            "standardsql",
-         ]) {
+         for (const dialect of ["postgres", "duckdb", "snowflake"]) {
             expect(
                renderSqlBound({ malloyType: "number", value }, dialect),
             ).toBe(value);
          }
       }
+   });
+
+   it("spells a BigQuery number a bare literal cannot carry as NUMERIC or BIGNUMERIC", () => {
+      const bq = (value: string) =>
+         renderSqlBound({ malloyType: "number", value }, "standardsql");
+      // Bare where it already read exactly: an INT64, a double's own text.
+      expect(bq("9223372036854775807")).toBe("9223372036854775807");
+      expect(bq("-9223372036854775808")).toBe("-9223372036854775808");
+      expect(bq("12345.6789")).toBe("12345.6789");
+      expect(bq("1.5e-7")).toBe("1.5e-7");
+      // Past INT64 a bare integer literal is invalid.
+      expect(bq("9223372036854775808")).toBe("NUMERIC '9223372036854775808'");
+      expect(bq("123456789012345678901234567890123")).toBe(
+         "BIGNUMERIC '123456789012345678901234567890123'",
+      );
+      // A bare decimal is a FLOAT64, which would round these.
+      expect(bq("123456789012.123456789")).toBe(
+         "NUMERIC '123456789012.123456789'",
+      );
+      expect(bq("12345.678901234567890123")).toBe(
+         "BIGNUMERIC '12345.678901234567890123'",
+      );
+      // Every other dialect reads the bare text exactly.
+      expect(
+         renderSqlBound(
+            { malloyType: "number", value: "9223372036854775808" },
+            "postgres",
+         ),
+      ).toBe("9223372036854775808");
    });
 
    it("doubles a backslash only where it is an escape character", () => {
@@ -623,6 +647,84 @@ describe("probeMaxWatermark", () => {
       // Quoted so the read key stays exact on a case-folding dialect: Snowflake
       // returns a bare `AS watermark_max` as WATERMARK_MAX.
       expect(sql).toContain(`AS "watermark_max"`);
+   });
+
+   it("keeps a fixed-point frontier's exact text where the driver rounded it", async () => {
+      let sql = "";
+      const result = await probeMaxWatermark(
+         async (s) => {
+            sql = s;
+            // node-postgres via Malloy: a BIGINT maximum as a rounded number.
+            return {
+               rows: [
+                  {
+                     watermark_max: 9007199254740992,
+                     watermark_text: "9007199254740993",
+                  },
+               ],
+            };
+         },
+         "snowflake",
+         "SELECT * FROM base",
+         "id",
+         "number",
+      );
+      expect(result.bound).toEqual({
+         malloyType: "number",
+         value: "9007199254740993",
+      });
+      expect(sql).toContain(
+         `SELECT MAX("id") AS "watermark_max", CAST(MAX("id") AS VARCHAR) AS "watermark_text"`,
+      );
+   });
+
+   it("keeps every digit of a float frontier whose text the warehouse shortened", async () => {
+      // Snowflake (and Postgres before 12) print a float to ~15 digits.
+      const double = 0.12345678901234568;
+      const result = await probeMaxWatermark(
+         async () => ({
+            rows: [
+               { watermark_max: double, watermark_text: "0.123456789012346" },
+            ],
+         }),
+         "snowflake",
+         "SELECT * FROM base",
+         "score",
+         "number",
+      );
+      expect(result.bound).toEqual({
+         malloyType: "number",
+         value: String(double),
+      });
+      expect(Number(result.bound!.value)).toBe(double);
+   });
+
+   it("reads a float and a fixed-point frontier exactly on a real warehouse", async () => {
+      const probe = (select: string, column: string) =>
+         probeMaxWatermark(
+            (s) => duckdb.runSQL(s) as Promise<{ rows: unknown[] }>,
+            "duckdb",
+            select,
+            column,
+            "number",
+         );
+      const float = await probe(
+         "SELECT CAST(0.12345678901234568 AS DOUBLE) AS k " +
+            "UNION ALL SELECT CAST(0.1 AS DOUBLE)",
+         "k",
+      );
+      expect(Number(float.bound!.value)).toBe(0.12345678901234568);
+      const fixed = await probe(
+         "SELECT CAST('12345.67890123456789013' AS DECIMAL(38, 20)) AS k " +
+            "UNION ALL SELECT CAST('1' AS DECIMAL(38, 20))",
+         "k",
+      );
+      expect(fixed.bound!.value).toMatch(/^12345\.67890123456789013/);
+      const big = await probe(
+         "SELECT CAST(9007199254740993 AS BIGINT) AS k",
+         "k",
+      );
+      expect(big.bound!.value).toBe("9007199254740993");
    });
 
    it("reports no bound for a NULL maximum, which is an empty input", async () => {
