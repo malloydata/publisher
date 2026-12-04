@@ -705,11 +705,7 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
                yield rows[i];
             }
             if (runStats) {
-               (
-                  options as {
-                     onRunStats?: (stats: { queryCostBytes?: number }) => void;
-                  }
-               ).onRunStats?.(runStats);
+               options?.onRunStats?.(runStats);
             }
          },
       } as unknown as StreamingConnection;

@@ -42,16 +42,6 @@ export interface StreamBudget {
    maxBytes: number;
 }
 
-/**
- * `RunSQLOptions` with the callback a streaming driver calls with its query's
- * stats before its stream ends (Malloy's `onRunStats`). Declared here until
- * the Malloy release that adds it; a driver that predates it ignores the
- * field, and the answer then carries no stats, as before.
- */
-type StatsRunSQLOptions = RunSQLOptions & {
-   onRunStats?: (stats: QueryRunStats) => void;
-};
-
 /** A row the driver yielded as `undefined`: it returned rows it cannot read. */
 export class UnreadableRowError extends Error {
    constructor() {
@@ -94,7 +84,7 @@ export async function streamSqlWithBudget(
          : capAc.signal;
 
    let runStats: QueryRunStats | undefined;
-   const streamOptions: StatsRunSQLOptions = {
+   const streamOptions: RunSQLOptions = {
       ...runSQLOptions,
       abortSignal: composedSignal,
       onRunStats: (stats) => {
