@@ -1110,8 +1110,8 @@ export class ExtractBoundConnection implements Connection {
    private readonly problemLogged = new Map<string, string>();
    /**
     * The snapshots each generation table was last read to have been changed
-    * by (`snapshotsChangingTables`), at most {@link KNOWN_CHANGING_TABLES}
-    * tables.
+    * by (`snapshotsChangingTables`), by destination, schema, metadata schema
+    * and table, at most {@link KNOWN_CHANGING_TABLES} tables.
     */
    private readonly knownChanging = new Map<string, ReadonlySet<number>>();
    /** Predictions in flight or made, by address. */
@@ -2056,15 +2056,27 @@ export class ExtractBoundConnection implements Connection {
             string,
             unknown
          >[];
+      // Keyed by everything that finds the table, so a destination rebuilt
+      // under another catalog, schema or metadata schema reads afresh.
+      const keyOf = (table: string) =>
+         JSON.stringify([d.name, d.schema, d.metadataSchema ?? null, table]);
+      // Taken once, so a clear while a table is read cannot lose one.
+      const known = new Map(
+         generations.map((g) => [
+            g.table,
+            this.knownChanging.get(keyOf(g.table)),
+         ]),
+      );
       const read = new Set(
          generations
-            .filter((g) => !this.knownChanging.get(g.table)?.has(g.snapshot))
+            .filter((g) => !known.get(g.table)?.has(g.snapshot))
             .map((g) => g.table),
       );
       const changing = new Map<string, ReadonlySet<number>>();
-      for (const table of new Set(generations.map((g) => g.table))) {
-         if (!read.has(table)) {
-            changing.set(table, this.knownChanging.get(table)!);
+      for (const table of known.keys()) {
+         const cached = known.get(table);
+         if (!read.has(table) && cached) {
+            changing.set(table, cached);
             continue;
          }
          const ids = await Promise.resolve()
@@ -2083,7 +2095,7 @@ export class ExtractBoundConnection implements Connection {
             if (this.knownChanging.size >= KNOWN_CHANGING_TABLES) {
                this.knownChanging.clear();
             }
-            this.knownChanging.set(table, found);
+            this.knownChanging.set(keyOf(table), found);
          }
          changing.set(table, found);
       }

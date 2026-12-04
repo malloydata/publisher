@@ -430,6 +430,26 @@ interface QueryContext {
    mode?: Snapshot["mode"];
 }
 
+/**
+ * `servedBy`, unless the query read extracts: then it was answered by them,
+ * their tables the only answer its readers get (docs/extracts.md, "The path
+ * report"), and the report is theirs alone. No stored table's fields carry
+ * over, whether one answered beside them or an attempt at one fell back
+ * live; how a mixed answer reports both is not settled yet.
+ */
+export function servedByExtracts(
+   servedBy: ApiQueryPath["servedBy"],
+   extractReads: readonly ExtractRead[] | undefined,
+   mode: QueryContext["mode"],
+): ApiQueryPath["servedBy"] {
+   if (!extractReads || extractReads.length === 0) return servedBy;
+   return {
+      kind: "extract",
+      extracts: [...extractReads],
+      ...(mode ? { mode } : {}),
+   };
+}
+
 export class ModelServing {
    constructor(private readonly host: ModelServingHost) {}
 
@@ -1589,16 +1609,12 @@ export class ModelServing {
          },
       );
       if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
-      // A query that read extracts was answered by them: their tables are
-      // the only answer its readers get (docs/extracts.md, "The path report").
-      // A stored table that answered beside them keeps its own fields.
-      if (path && ran.extractReads && ran.extractReads.length > 0) {
-         path.servedBy = {
-            ...path.servedBy,
-            kind: "extract",
-            extracts: [...ran.extractReads],
-            ...(ctx.mode ? { mode: ctx.mode } : {}),
-         };
+      if (path) {
+         path.servedBy = servedByExtracts(
+            path.servedBy,
+            ran.extractReads,
+            ctx.mode,
+         );
       }
       const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;

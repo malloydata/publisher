@@ -20,6 +20,7 @@ import {
    extractBinderOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
+import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type {
    BoundStorageColumns,
    BoundStorageContract,
@@ -612,9 +613,6 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
  * host's manifest poll or plan read costs one catalog read per window.
  */
 const CONTAINER_RECHECK_MS = 10_000;
-
-/** How long a load waits on planning its extracts, as a status read waits (extract_status_cache.ts). */
-const EXTRACT_PLAN_TIMEOUT_MS = 10_000;
 
 /**
  * `work`, or past `ms` a rejection with `timedOut()`; `work` carries on
@@ -2315,66 +2313,40 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.mz.withIndexUpstreams(
             this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
          ),
-         this.extractPlan,
+         this.getExtractPlan(),
       );
    }
 
    /** The extracts the served models declare, as their binding plans them. */
-   private extractPlan: readonly PlannedExtract[] = [];
-   /** The last planning started, and the latest whose plan landed. */
-   private extractPlanSeq = 0;
-   private extractPlanLanded = 0;
+   private readonly extractPlan = new ExtractPlanState(
+      () => this.packageName,
+      (error) =>
+         logger.warn("Could not plan the package's extracts", {
+            packageName: this.packageName,
+            code: errorCodeOf(error),
+         }),
+   );
 
-   /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
+   /**
+    * The extracts the package declares (`PlannedExtract`), as its load
+    * planned them; while that planning outlasts its bound, a
+    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.extractPlan;
+      return this.extractPlan.current();
    }
 
    /**
     * Plan the extracts the served models declare again (each one's address,
     * destination, compiled query and refusal), and read their states again.
     * Never fails the load: an extract that cannot be planned is left out of
-    * the plan, and one whose status cannot be read reports none.
+    * the plan, one whose planning outlasts its bound leaves the plan
+    * pending, and one whose status cannot be read reports none.
     */
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      // Bounded, as a status read is: a hung origin or destination leaves
-      // the plan as it was rather than stalling the load. A plan that lands
-      // after the bound still replaces it, unless a later one landed first.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const seq = ++this.extractPlanSeq;
-      const planned = binder.planExtracts().then((plan) => {
-         if (seq > this.extractPlanLanded) {
-            this.extractPlan = plan;
-            this.extractPlanLanded = seq;
-         }
-      });
-      try {
-         await Promise.race([
-            planned,
-            new Promise<never>((_, reject) => {
-               timer = setTimeout(
-                  () =>
-                     reject(
-                        new Error(
-                           `planning took longer than ${EXTRACT_PLAN_TIMEOUT_MS} ms`,
-                        ),
-                     ),
-                  EXTRACT_PLAN_TIMEOUT_MS,
-               );
-               timer.unref?.();
-            }),
-         ]);
-      } catch (error) {
-         planned.catch(() => undefined);
-         logger.warn("Could not plan the package's extracts", {
-            packageName: this.packageName,
-            code: errorCodeOf(error),
-         });
-      } finally {
-         clearTimeout(timer);
-      }
+      await this.extractPlan.refresh(() => binder.planExtracts());
       await this.refreshExtractStatuses();
    }
 

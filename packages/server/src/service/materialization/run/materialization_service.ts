@@ -876,6 +876,10 @@ export class MaterializationService {
             `Version ${version} of package ${packageName} is not its latest, and the package's materialization scope is "package": its versions share the package's tables, so an auto-run of this version would rebuild what latest serves. Build latest, give each version tables of its own with "materialization": { "scope": "version" } in publisher.json, or pass buildInstructions to build into tables you name.`,
          );
       }
+      // An extract plan still being made refuses the run before it starts,
+      // retryably (503, Retry-After): a standalone run builds the extracts
+      // it names, and instructions are checked against it.
+      pkg.getExtractPlan?.();
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
          // edit re-derives it (build_plan_connection_refresh.spec.ts), and so

@@ -541,8 +541,11 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          );
          return await fn();
       } finally {
-         await origin.runSQL("DELETE FROM public.orders WHERE id = 99");
-         await origin.close();
+         try {
+            await origin.runSQL("DELETE FROM public.orders WHERE id = 99");
+         } finally {
+            await origin.close();
+         }
       }
    }
 
