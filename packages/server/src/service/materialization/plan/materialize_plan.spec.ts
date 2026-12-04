@@ -47,6 +47,9 @@ const packages = planPackages({}, { keepIncrementalUnbuildable: true });
 
 const compiled = async (files: ModelFiles) => (await packages.plan(files)).c;
 
+/** As the load plans: an incremental source a dialect cannot refresh is refused. */
+const asLoaded = planPackages();
+
 describe("the generated companion, compiled into the build plan", () => {
    it(
       "plans orders__mat: dimensions stored under their own names, a private one with its modifier (P3), measures, views and joins left out",
@@ -175,11 +178,18 @@ source: own_private_in_lake is shouting include { public: *; private: region } e
          ]);
          // A DuckDB database table cannot hold both either: it renames the
          // second column, so reading one name reads the other's value.
-         expect(columnsOf("inherited")).toBeUndefined();
-         expect(columnsOf("inherited_in_duckdb")).toBeUndefined();
-         const findings = (c.annotationFindings ?? []).filter(
+         // Recorded on the plan, and settled once every stage has spoken.
+         const clashOf = (name: string) =>
+            generatedPlans(c).find((p) => p.sourceName === name)?.caseFoldClash;
+         expect(clashOf("inherited")).toBeDefined();
+         expect(clashOf("inherited_in_duckdb")).toBeDefined();
+         // Settled as the load settles it, once every stage has refused what
+         // it refuses.
+         const settled = derivePackagePlan(c as never, null).annotationFindings;
+         const findings = settled.filter(
             (f) => f.code === "materialize-invalid",
          );
+
          expect(findings.map((f) => f.subject).sort()).toEqual([
             "alias_in_lake",
             "inherited",
@@ -189,7 +199,7 @@ source: own_private_in_lake is shouting include { public: *; private: region } e
          ]);
          // A column the source makes private itself is lifted by its build
          // copy and stored, so it still clashes.
-         expect(columnsOf("own_private_in_lake")).toBeUndefined();
+         expect(clashOf("own_private_in_lake")).toBeDefined();
          // Either side being the other under another case is as harmless.
          expect(columnsOf("twins_in_duckdb")).toEqual([
             "id",
@@ -224,6 +234,30 @@ source: own_private_in_lake is shouting include { public: *; private: region } e
          ).toContain(
             '#(materialize) on source "inherited" is invalid: it inherits dimension "AMOUNT" from a source it extends, and its stored table would also hold column "amount", a name storage destination "lake" treats as the same, so it cannot be built. Rename the dimension where it is declared (for example "AMOUNT_value"), or, if it only renames the column, replace it there with `rename: AMOUNT is amount`.',
          );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "answers live, rather than failing the publish, a clashing source a later stage refuses",
+      async () => {
+         // DuckDB does not refresh incrementally, so the build plan refuses
+         // this source after its columns are planned, and it is answered
+         // live: it is never built, so its case clash fails nothing.
+         const { c } = await asLoaded.plan(`${BASE}
+source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
+
+#(materialize) refresh="incremental" watermark="order_date"
+source: incremental_in_duckdb is named extend { primary_key: id }
+`);
+         expect(
+            (c.annotationFindings ?? []).map((f) => [f.code, f.subject]),
+         ).toEqual([["materialize-not-built", "incremental_in_duckdb"]]);
+         expect(
+            derivePackagePlan(c as never, null).annotationFindings.filter(
+               (f) => f.code === "materialize-invalid",
+            ),
+         ).toEqual([]);
       },
       { timeout: 30000 },
    );

@@ -2065,12 +2065,11 @@ function planSource(
    });
    if (layout instanceof Declined) return declined(layout);
    if (free) return free;
-   // Last: a source another stage refuses is answered live, so it does not
-   // fail the publish for a clash its table would never meet.
+   // Recorded, not returned: a source a later stage refuses is answered
+   // live, so the clash fails the publish only once the plan is settled.
    const folded = foldsCase
       ? caseFoldedInheritedDecline(def, columns, persist, ctx.map)
       : undefined;
-   if (folded) return folded;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
@@ -2107,6 +2106,7 @@ function planSource(
       buildSourceName: build,
       columns,
       persist,
+      ...(folded ? { caseFoldClash: folded.reason } : {}),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),
