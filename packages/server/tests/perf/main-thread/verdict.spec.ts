@@ -75,6 +75,12 @@ function run(over: Partial<StormResult> = {}): StormResult {
          mainThreadCpuMsPerLoad: 1300,
          maxBlockMs: 250,
       },
+      persistedIndexLoad: {
+         ok: true,
+         fixture: "mat-index",
+         builds: 4,
+         byCaller: { getDatabaseInfo: 4 },
+      },
       maxRssBytes: 1e9,
       ...over,
    };
@@ -210,7 +216,37 @@ describe("judge at the limits", () => {
          indexedLoadQueryModelBuilds: 20,
          largeIndexedBlockedRatio: 1.4,
          largeIndexedBlockedFloorMs: 200,
+         persistedIndexMainThreadReach: 0,
       });
+   });
+
+   it("fails a persisted indexed load whose index reach compiled on the main thread", () => {
+      const name =
+         "main-thread index-reach compiles on a persisted indexed load";
+      const fellBack = run({
+         persistedIndexLoad: {
+            ...run().persistedIndexLoad,
+            builds: 12,
+            byCaller: { getDatabaseInfo: 4, buildIdOf: 8 },
+         },
+      });
+      expect(outcomeOf(judge([run()], [fellBack]), name)).toBe("fail");
+      expect(outcomeOf(judge([run()], [run()]), name)).toBe("pass");
+      // A load the hook counted nothing in proves nothing.
+      expect(
+         judge(
+            [run()],
+            [
+               run({
+                  persistedIndexLoad: {
+                     ...run().persistedIndexLoad,
+                     builds: 0,
+                     byCaller: {},
+                  },
+               }),
+            ],
+         ).outcome,
+      ).toBe("invalid");
    });
 
    it("fails a large indexed load that blocks more than 1.4x the baseline's, above 200 ms", () => {

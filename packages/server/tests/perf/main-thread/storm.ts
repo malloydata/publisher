@@ -170,6 +170,20 @@ export interface StormResult {
       mainThreadCpuMsPerLoad: number;
       maxBlockMs: number;
    };
+   /**
+    * One quiet load of the indexed fixture whose indexes reach persisted
+    * sources (`mat-index`), from unloaded: the main-thread QueryModel builds
+    * by caller. An index reach walked on this thread compiles each
+    * persisted struct it reaches (`buildIdOf`); the load worker walks it,
+    * so the count by that caller is 0. `builds` (any caller) is the
+    * positive control that the hook counted the load at all.
+    */
+   persistedIndexLoad: {
+      ok: boolean;
+      fixture: string;
+      builds: number;
+      byCaller: Record<string, number>;
+   };
    maxRssBytes: number;
 }
 
@@ -807,6 +821,38 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          };
       }
 
+      // Quiet check: one load of the indexed package whose indexes reach
+      // persisted sources, from unloaded.
+      const persistedIndexed = fixtures.find(
+         (f) => f.kind === "materializing" && (f.indexedDimensions ?? 0) > 0,
+      );
+      const pp = persistedIndexed
+         ? placement.find((x) => x.pkg === persistedIndexed.name)
+         : undefined;
+      let persistedIndexLoad: StormResult["persistedIndexLoad"] = {
+         ok: false,
+         fixture: persistedIndexed?.name ?? "",
+         builds: 0,
+         byCaller: {},
+      };
+      if (pp) {
+         await call("DELETE", `${pkgUrl(pp)}/versions/${pp.version}`);
+         quietMs.push(await waitQuiet(s));
+         await readProbe(s, true);
+         const a = await call(
+            "POST",
+            `${s.api}/environments/${pp.env}/packages`,
+            { name: pp.pkg, location: pp.dir },
+         );
+         const loaded = await settle(s);
+         persistedIndexLoad = {
+            ...persistedIndexLoad,
+            ok: a.status >= 200 && a.status < 300,
+            builds: loaded.queryModelBuilds,
+            byCaller: loaded.queryModelByCaller,
+         };
+      }
+
       const random = rng(o.seed);
       // The whole script is drawn up front, so it never depends on timing.
       const script = Array.from({ length: o.ops }, () => {
@@ -1003,6 +1049,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
          },
          indexedLoad,
          largeIndexedLoad,
+         persistedIndexLoad,
          maxRssBytes: maxRss,
       };
       writeFileSync(o.out, JSON.stringify(result, null, 2));

@@ -38,6 +38,12 @@ export interface Limits {
    largeIndexedBlockedRatio: number;
    /** ...once the candidate's is above this (ms per load). */
    largeIndexedBlockedFloorMs: number;
+   /**
+    * Main-thread compiles of a persisted struct for an index's reach
+    * (`buildIdOf`) in one load of `mat-index`, at most: the load worker
+    * computes the reach, so any is a load that fell back to this thread.
+    */
+   persistedIndexMainThreadReach: number;
 }
 
 /** What `run.ts` knows about the machine, for the runner check. */
@@ -78,6 +84,9 @@ export interface RunEnv {
 //    yet on the runner: 0.18.10 276-321, 0.18.11 487-522 (#2190's
 //    main-thread reach walk), main with the walk moved to the load worker
 //    279-295. Hence 1.4x, above a 200 ms floor.
+//  - persisted indexed load (mat-index): 0.18.11 compiles two persisted
+//    structs per indexed source on the main thread (buildIdOf); 0.18.10,
+//    which has no reach, and the worker-side reach compile none.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
    statusP90Ratio: 1.6,
@@ -89,6 +98,7 @@ export const DEFAULT_LIMITS: Limits = {
    indexedLoadQueryModelBuilds: 20,
    largeIndexedBlockedRatio: 1.4,
    largeIndexedBlockedFloorMs: 200,
+   persistedIndexMainThreadReach: 0,
 };
 
 export type Outcome = "pass" | "fail" | "invalid";
@@ -201,6 +211,17 @@ export function judge(
             problems.push(
                "the quiet load of the indexed package did not succeed",
             );
+         }
+         if (r.persistedIndexLoad?.fixture) {
+            if (!r.persistedIndexLoad.ok) {
+               problems.push(
+                  `the quiet load of ${r.persistedIndexLoad.fixture} did not succeed`,
+               );
+            } else if (r.persistedIndexLoad.builds < 1) {
+               problems.push(
+                  `the quiet load of ${r.persistedIndexLoad.fixture} counted no QueryModel build, so its zero proves nothing`,
+               );
+            }
          }
          if (r.largeIndexedLoad?.fixture && !r.largeIndexedLoad.ok) {
             problems.push(
@@ -396,6 +417,25 @@ export function judge(
       });
    }
 
+   const persisted = candidate.filter((r) => r.persistedIndexLoad?.ok);
+   if (persisted.length > 0) {
+      const reach = Math.max(
+         ...persisted.map((r) => r.persistedIndexLoad.byCaller.buildIdOf ?? 0),
+      );
+      checks.push({
+         name: "main-thread index-reach compiles on a persisted indexed load",
+         kind: "absolute",
+         outcome:
+            reach > limits.persistedIndexMainThreadReach ? "fail" : "pass",
+         value: `${reach} in a load of ${persisted[0].persistedIndexLoad.fixture}`,
+         limit: `<= ${limits.persistedIndexMainThreadReach}`,
+         detail:
+            reach > 0
+               ? "the index reach was walked on the main thread (buildIdOf), not in the load worker"
+               : undefined,
+      });
+   }
+
    const outcome: Outcome = checks.some((c) => c.outcome === "invalid")
       ? "invalid"
       : checks.some((c) => c.outcome === "fail")
@@ -488,6 +528,11 @@ export function summarize(
    row("large indexed load, blocked per load", (r) =>
       r.largeIndexedLoad?.ok
          ? `${r.largeIndexedLoad.blockedMsOver50PerLoad} ms (CPU ${r.largeIndexedLoad.mainThreadCpuMsPerLoad} ms)`
+         : "n/a",
+   );
+   row("persisted indexed load, main-thread reach compiles", (r) =>
+      r.persistedIndexLoad?.ok
+         ? String(r.persistedIndexLoad.byCaller.buildIdOf ?? 0)
          : "n/a",
    );
    row(
