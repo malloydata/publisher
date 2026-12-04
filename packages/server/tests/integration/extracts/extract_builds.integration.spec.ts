@@ -1019,7 +1019,8 @@ describe.skipIf(!url)("extract builds", () => {
          build(pa, 2, a1, { read }),
          build(pb, 2, b1, { read }),
       ]);
-      expect([a.failure, b.failure]).toEqual([undefined, undefined]);
+      expect(a.failure).toBeUndefined();
+      expect(b.failure).toBeUndefined();
       expect(await idsAt(`${pa.address}__g1`)).toEqual([1, 2, 3]);
       expect(await idsAt(`${pb.address}__g1`)).toEqual([1, 2, 3]);
    });
