@@ -442,10 +442,10 @@ issue drops the hold, since the release reads only the open issue.
 **The release gates failed.**
 The commit's statuses show which gate failed and link its run. Nothing waits on it: canaries keep
 publishing, and the release takes the newest commit that passed. A failure that is the code's fault
-is fixed on `main` like any other, and the gate run its push starts marks the fixed commit. A push
-that changes only tests, docs or CI starts no gate run, so after a fix that only changes a test, run
-`Release gates` by hand on `main`; the "Next release" issue says when nothing is testing `main`'s
-head.
+is fixed on `main` like any other, and the gate run its push starts marks the fixed commit, a fix
+that changes only a test included. A push that changes only docs or CI starts no gate run; run
+`Release gates` by hand on `main` when one needs testing, and the "Next release" issue says when
+nothing is testing `main`'s head.
 
 **A release failed.**
 If it failed before its tag, nothing was claimed: the next run stages again, and nothing needs

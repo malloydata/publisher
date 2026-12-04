@@ -259,7 +259,8 @@ it is the merge base and not the tag.
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
   `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
-  `main` that ships something (its `paths-ignore` mirrors `scripts/release/paths.mjs`) and on
+  `main` that ships something or changes a test it runs (its `paths-ignore` is
+  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
   about an hour the next one tests the newest commit. When a run on `main` ends, **`preview`**

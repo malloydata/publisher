@@ -10,8 +10,10 @@
 #   concurrency group debounces: one run at a time, and while one runs, only
 #   the newest push waits. A push that arrives while another waits replaces
 #   it, so after a run ends the next one tests the newest commit, which holds
-#   every change since. A push that ships nothing (paths-ignore, mirroring
-#   scripts/release/paths.mjs) does not start a run.
+#   every change since. A push that changes only docs, CI or the tests the
+#   gates do not run (paths-ignore) does not start one. A push that changes
+#   only a test the gates run does, though it ships nothing: the test decides
+#   the gates' result, and its run is how a fix to it reaches a release.
 # - workflow_dispatch: gate main's head now.
 #
 # Nothing on the merge path waits on a gate. When a run on main ends, the
@@ -23,9 +25,6 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - "**/*.spec.*"
-      - "**/*.test.*"
-      - "**/tests/**"
       - "e2e/**"
       - "hammer/**"
       - ".github/**"

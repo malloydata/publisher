@@ -180,7 +180,7 @@ export function previewBody({
     ) {
       wait.push(
         "> [!TIP]",
-        `> No gate run is testing ${short(head)}, \`main\`'s head: a push that changes only tests, docs or CI starts none. [Run Release gates](${repoUrl}/actions/workflows/${GATES_WORKFLOW}) on \`main\` to test it.`,
+        `> No gate run is testing ${short(head)}, \`main\`'s head: a push that changes only docs or CI starts none. [Run Release gates](${repoUrl}/actions/workflows/${GATES_WORKFLOW}) on \`main\` to test it.`,
         "",
       );
     }
