@@ -21,7 +21,7 @@ import * as path from "path";
 import { logger } from "../../logger";
 import { recordConnectionType } from "../connection_type";
 import {
-   describerCastTypes,
+   describerRelayTable,
    describeExtractColumns,
    type ExtractQuery,
    extractQueryOf,
@@ -38,8 +38,8 @@ import {
 const matching = (
    d: Parameters<typeof matchingRequest>[0],
    r: Parameters<typeof matchingRequest>[1],
-   castTypes = describerCastTypes(),
-) => matchingRequest(d, r, castTypes);
+   table = describerRelayTable(),
+) => matchingRequest(d, r, table);
 
 type Mode =
    | "describe"
@@ -986,7 +986,7 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
             fix: [],
          }),
       ]);
-      const pi = relayed({
+      const pi = {
          columns: [
             {
                name: "pi",
@@ -1002,10 +1002,56 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
          ],
          findings: [],
          notices: [],
+      };
+      const comparisonOf = (comparisons: string[]) =>
+         relayedDescription(pi, comparisons).columns[0].strings[0].comparison;
+      // No describer here reports it: it reads as unknown.
+      expect(comparisonOf([])).toEqual({
+         kind: "unknown",
+         reason: "the remote reports a comparison this server does not know",
       });
+      // A describer that declares it (Snowflake's) relays it as itself.
+      expect(comparisonOf(["unsupported"])).toEqual({
+         kind: "unsupported",
+         collation: "en-pi",
+      });
+   });
+
+   it("writes a column's code into a template as written, never as a replacement pattern", () => {
+      const table = {
+         ...describerRelayTable(),
+         templates: { "st_aswkt!string({})": "text" as const },
+      };
+      const code = "a$&b";
+      const answer = {
+         columns: [{ name: "geo", originType: "GEOGRAPHY", strings: [] }],
+         notices: [],
+         findings: [
+            finding("extract-type-unmapped", "geo", `st_aswkt!string(${code})`),
+         ],
+      };
+      const ask = { sql: "SELECT 1", columns: [{ name: "geo", code }] };
       expect(
-         typeof pi === "string" ? pi : pi.columns[0].strings[0].comparison,
-      ).toEqual({ kind: "unsupported", collation: "en-pi" });
+         matchingRequest(relayedDescription(answer), ask, table).findings[0]
+            .fix[0].edits[0],
+      ).toMatchObject({ expression: "st_aswkt!string(a$&b)" });
+      // `$&` expanded would have read `st_aswkt!string({}b)`.
+      expect(() =>
+         matchingRequest(
+            relayedDescription({
+               ...answer,
+               findings: [
+                  finding(
+                     "extract-type-unmapped",
+                     "geo",
+                     "st_aswkt!string({}b)",
+                  ),
+               ],
+            }),
+            ask,
+            table,
+         ),
+      ).toThrow("not this server's cast of geo");
    });
 
    it("relays a template cast and a NUMBER cast only once a describer declares them", () => {
@@ -1030,11 +1076,13 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
       expect(relayed(number)).toBe(
          "an edit's expression is not this server's cast of n",
       );
-      // A Snowflake describer's table declares both.
+      // A Snowflake describer declares both: a template and a cast type.
+      const base = describerRelayTable();
       const snowflake = {
-         ...describerCastTypes(),
-         "st_aswkt!string({})": "text" as const,
-         "NUMBER(p,s)": "numeric" as const,
+         ...base,
+         castTypes: { ...base.castTypes, "NUMBER(p,s)": "numeric" as const },
+         templates: { "st_aswkt!string({})": "text" as const },
+         comparisons: ["unsupported"],
       };
       const withSnowflake = (answer: object) =>
          matchingRequest(relayedDescription(answer), request, snowflake);

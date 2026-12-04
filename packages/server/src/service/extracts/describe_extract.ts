@@ -57,6 +57,7 @@ import {
    describeThroughProxy,
    ProxyOriginRefused,
    proxyConfigOf,
+   type RelayTable,
 } from "./proxy_describe";
 
 export type {
@@ -122,12 +123,14 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
    },
 };
 
-/** The type of every cast any describer writes, by family: what a proxy may relay. */
-export function describerCastTypes(): Readonly<Record<string, CastFamily>> {
-   return Object.assign(
-      {},
-      ...Object.values(ORIGIN_DESCRIBERS).map((d) => d.castTypes),
-   );
+/** What every describer writes and reports, together: what a proxy may relay. */
+export function describerRelayTable(): RelayTable {
+   const describers = Object.values(ORIGIN_DESCRIBERS);
+   return {
+      castTypes: Object.assign({}, ...describers.map((d) => d.castTypes)),
+      templates: Object.assign({}, ...describers.map((d) => d.templates ?? {})),
+      comparisons: [...new Set(describers.flatMap((d) => d.comparisons ?? []))],
+   };
 }
 
 /** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
@@ -232,7 +235,7 @@ export async function describeExtractColumns(
                timeoutMs: deadline.ms,
             },
             deadline,
-            describerCastTypes(),
+            describerRelayTable(),
          );
       } catch (err) {
          return err instanceof ProxyOriginRefused

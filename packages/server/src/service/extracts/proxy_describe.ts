@@ -14,8 +14,11 @@
  * - only the columns this server asked about, and paths under them;
  * - an edit's expression only as this server writes a cast of that column:
  *   its head, then a cast type one of this server's describers declares
- *   (`OriginDescriber.castTypes`), or a describer's template; every relayed
- *   fix needs confirmation, whatever the remote says;
+ *   (`OriginDescriber.castTypes`), or a template one declares
+ *   (`OriginDescriber.templates`); every relayed fix needs confirmation,
+ *   whatever the remote says;
+ * - a comparison kind beyond bytewise, order, equality and unknown only
+ *   when a describer reports it (`OriginDescriber.comparisons`);
  * - a finding of a code this server's describe reports
  *   ({@link EXTRACT_FINDING_CODES});
  * - every location, edit and notice names the target and file this server
@@ -116,7 +119,10 @@ function obj(v: unknown, what: string): Record<string, unknown> {
    return v as Record<string, unknown>;
 }
 
-function comparison(v: unknown): TextComparison {
+function comparison(
+   v: unknown,
+   comparisons: readonly string[],
+): TextComparison {
    const c = obj(v, "a comparison");
    switch (c.kind) {
       case "bytewise":
@@ -126,20 +132,20 @@ function comparison(v: unknown): TextComparison {
       case "equality":
       case "unknown":
          return { kind: c.kind, reason: str(c.reason, "a reason") };
-      case "unsupported":
-         return {
-            kind: "unsupported",
-            collation: str(c.collation, "a collation"),
-         };
-      default:
-         // An open set: a kind this server does not know reads as unknown.
-         return {
-            kind: "unknown",
-            reason:
-               optStr(c.reason, "a reason") ??
-               "the remote reports a comparison this server does not know",
-         };
    }
+   if (c.kind === "unsupported" && comparisons.includes("unsupported")) {
+      return {
+         kind: "unsupported",
+         collation: str(c.collation, "a collation"),
+      };
+   }
+   // An open set: a kind no describer here reports reads as unknown.
+   return {
+      kind: "unknown",
+      reason:
+         optStr(c.reason, "a reason") ??
+         "the remote reports a comparison this server does not know",
+   };
 }
 
 /** DuckDB types a describe can map a column to (with DECIMAL, lists and structs). */
@@ -215,7 +221,10 @@ function relayedDuckdbType(text: string): string {
    return written;
 }
 
-function column(v: unknown): ExtractDescribedColumn {
+function column(
+   v: unknown,
+   comparisons: readonly string[],
+): ExtractDescribedColumn {
    const c = obj(v, "a column");
    const declared = optStr(c.duckdbType, "a DuckDB type");
    const duckdbType =
@@ -232,7 +241,7 @@ function column(v: unknown): ExtractDescribedColumn {
             }
             return {
                path: str(p.path, "a path"),
-               comparison: comparison(p.comparison),
+               comparison: comparison(p.comparison, comparisons),
                acknowledged: p.acknowledged,
             };
          },
@@ -337,11 +346,18 @@ function notice(v: unknown): ExtractNotice | undefined {
    };
 }
 
-/** A remote's answer, read as an {@link ExtractDescription}; throws when it is not one. */
-export function relayedDescription(answer: unknown): ExtractDescription {
+/**
+ * A remote's answer, read as an {@link ExtractDescription}; throws when it is
+ * not one. A comparison kind outside the four every describe reports is
+ * relayed only when `comparisons` names it, and read as unknown otherwise.
+ */
+export function relayedDescription(
+   answer: unknown,
+   comparisons: readonly string[] = [],
+): ExtractDescription {
    const a = obj(answer, "the answer");
    return {
-      columns: list(a.columns, "columns").map(column),
+      columns: list(a.columns, "columns").map((c) => column(c, comparisons)),
       findings: list(a.findings, "findings").map(finding),
       notices: list(a.notices, "notices")
          .map(notice)
@@ -398,8 +414,17 @@ function isUnder(path: string, name: string): boolean {
    );
 }
 
-/** The cast types this server's describers write, by family (`OriginDescriber.castTypes`). */
-export type CastTypes = Readonly<Record<string, CastFamily>>;
+/**
+ * What this server's describers write and report, the union of their
+ * `OriginDescriber` declarations: the casts and templates of their fixes,
+ * by family, and the comparison kinds beyond the four every describe
+ * reports. The relay admits nothing else.
+ */
+export interface RelayTable {
+   readonly castTypes: Readonly<Record<string, CastFamily>>;
+   readonly templates: Readonly<Record<string, CastFamily>>;
+   readonly comparisons: readonly string[];
+}
 
 /**
  * Whether cast type `type` is declared key `key`: the same text, or, for a
@@ -415,20 +440,20 @@ function castTypeIs(key: string, type: string): boolean {
 }
 
 /**
- * The cast `expression` writes on Malloy `code`, as one of `castTypes`
- * declares it: a template key (`st_aswkt!string({})`, `{}` the code) whose
- * text it is, or the code's head ({@link castHead}), `::`, and a quoted
- * type a key declares. Undefined when it is neither.
+ * The cast `expression` writes on Malloy `code`, as `table` declares it: a
+ * template (`st_aswkt!string({})`, `{}` the code) whose text it is, or the
+ * code's head ({@link castHead}), `::`, and a quoted cast type. Undefined
+ * when it is neither.
  */
 function castOf(
    expression: string,
    code: string,
-   castTypes: CastTypes,
+   table: RelayTable,
 ): { type: string; family: CastFamily } | undefined {
-   const keys = Object.entries(castTypes);
-   for (const [key, family] of keys) {
-      if (key.includes("{}") && expression === key.replace("{}", code)) {
-         return { type: key, family };
+   for (const [template, family] of Object.entries(table.templates)) {
+      // A function replacement: `code` is never read as a pattern (`$&`).
+      if (expression === template.replace("{}", () => code)) {
+         return { type: template, family };
       }
    }
    const head = `${castHead(code)}::"`;
@@ -436,8 +461,8 @@ function castOf(
       return undefined;
    }
    const type = expression.slice(head.length, -1);
-   const declared = keys.find(
-      ([key]) => !key.includes("{}") && castTypeIs(key, type),
+   const declared = Object.entries(table.castTypes).find(([key]) =>
+      castTypeIs(key, type),
    );
    return declared ? { type, family: declared[1] } : undefined;
 }
@@ -499,7 +524,7 @@ function castNote(
  * every edit names an asked column exactly, and every expression an edit
  * sets is exactly what this server writes to cast that column: its head
  * ({@link castHead} of the code it sent), `::`, and a quoted type one of
- * `castTypes` declares, or a declared template ({@link castOf}), of a
+ * `table` declares, or a declared template ({@link castOf}), of a
  * family the finding's code
  * admits ({@link castFits}). An edit's column is the root of its finding's
  * column; a fix sets at most one query column; a `set_column_compare` comes
@@ -512,7 +537,7 @@ function castNote(
 export function matchingRequest(
    d: ExtractDescription,
    request: ExtractDescribeRequest,
-   castTypes: CastTypes,
+   table: RelayTable,
 ): ExtractDescription {
    const asked = new Map(request.columns.map((c) => [c.name, c]));
    // The asked names by their first segment, so a path is checked only
@@ -579,7 +604,7 @@ export function matchingRequest(
             if (cast !== undefined) {
                throw new BadAnswer("a fix that sets a query column twice");
             }
-            const found = castOf(e.expression, col.code ?? col.name, castTypes);
+            const found = castOf(e.expression, col.code ?? col.name, table);
             if (found === undefined) {
                throw new BadAnswer(
                   `an edit's expression is not this server's cast of ${clipped(e.column)}`,
@@ -738,7 +763,7 @@ export async function describeThroughProxy(
    connection: Connection,
    request: ExtractDescribeRequest,
    deadline: DescribeDeadline,
-   castTypes: CastTypes,
+   table: RelayTable,
 ): Promise<ExtractDescription> {
    const publisher = proxyConfigOf(connection);
    if (!publisher?.connectionUri) {
@@ -805,9 +830,9 @@ export async function describeThroughProxy(
       try {
          return pinnedTo(
             matchingRequest(
-               relayedDescription(JSON.parse(text)),
+               relayedDescription(JSON.parse(text), table.comparisons),
                request,
-               castTypes,
+               table,
             ),
             request,
          );
