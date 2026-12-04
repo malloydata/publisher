@@ -470,10 +470,10 @@ a stream in batches:
   snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
   `snapshotId` of the load that committed in `detail` when known (when a later compaction took the load's files and lost them, the message names that compaction's snapshot and there is no `detail`), and so is every later load of the
   table, and a retry with the same `Idempotency-Key`, until the table is restored: have it exported from the
-  last known good snapshot (`detail.snapshotId - 1`, or the one the message names when there is no
-  `detail`), then rebuild it from that export. A resend of a `{source}` copy that created the table and
-  lost its files says instead to delete the table and send the copy again, since there is no earlier
-  snapshot of it. The export happens outside Publisher: DuckLake reads a table as of a snapshot
+  last known good snapshot (`detail.snapshotId - 1`; with no `detail`, the one the message names, or
+  when it names none, the snapshot before the one that lost its files), then rebuild it from that
+  export. When the message names a `{source}` copy that created the table, it says instead to delete
+  the table and send the copy again, since there is no earlier snapshot of it. The export happens outside Publisher: DuckLake reads a table as of a snapshot
   (`AT (VERSION => n)`), so attach the catalog with DuckDB and write that read to a Parquet file under the
   catalog's data path. A `{source}` table PUT of that file then replaces the table. The export holds the
   table's rows in plain Parquet, even in an encrypted catalog, so delete it once the PUT answers. The

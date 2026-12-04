@@ -644,8 +644,9 @@ paths:
         are present (the retry flushes what it left inlined). A table whose
         files are missing answers `LOAD_FILES_LOST` to every load of it until it
         is rebuilt: have the table exported from the last known good snapshot
-        (`detail.snapshotId - 1`, or the one the message names when there is
-        no `detail`), then rebuild it from that export; a
+        (`detail.snapshotId - 1`; with no `detail`, the one the message names,
+        or when it names none, the snapshot before the one that lost its
+        files), then rebuild it from that export; a
         retry does not cure it. Until then `GET …/loads/{id}` still shows the
         load as committed, and snapshots before its `snapshotId` should not be
         expired.
@@ -752,7 +753,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known; when a later compaction took the load's files and lost them, the message names that compaction's snapshot instead and there is no `detail`. Have the table exported from the last known good snapshot, which the message names (`detail.snapshotId - 1` when there is a `detail`), then rebuild it from that export; a retry doesn't cure it
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known; when a later compaction took the load's files and lost them, the message names that compaction's snapshot instead and there is no `detail`. Have the table exported from the last known good snapshot (`detail.snapshotId - 1`; with no `detail`, the one the message names, or when it names none, the snapshot before the one that lost its files), then rebuild it from that export; a retry doesn't cure it
           content:
             application/json:
               schema:
@@ -1803,8 +1804,8 @@ components:
             write whose commit reply was lost can leave this: the commit landed,
             then DuckLake deleted its files (DuckLake issue 1985). When the
             files are a known load's own, `detail` is a `FilesLostDetail`;
-            otherwise (a copy, or a compaction, including one that took a
-            load's files) the message names the snapshot instead. A retry with the same
+            otherwise the message names the snapshot when it knows one (a
+            copy, or a compaction, including one that took a load's files). A retry with the same
             `Idempotency-Key` answers it too, until the rebuild.
             Treat an unrecognized value as absent.
         detail:
