@@ -12,7 +12,8 @@
    },
    "files": [
       "dist",
-      "templates"
+      "templates",
+      "CHANGELOG.md"
    ],
    "keywords": [
       "malloy",
