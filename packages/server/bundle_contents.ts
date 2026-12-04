@@ -53,13 +53,15 @@ function scan(code: string): {
          ([, alias]) => alias.replaceAll("$", String.raw`\$`),
       ),
    ].join("|");
-   const call = String.raw`(?<![\w$.])(?:[\w$]+\.)?(?:${factories})\(${ARGUMENT}\)`;
+   // A member `createRequire` follows any expression (`__require("module").createRequire(u)`,
+   // `(0, m.createRequire)(u)`); a bare name or alias must not be a member itself.
+   const call = String.raw`(?:\.createRequire\d*\)?|(?<![\w$.])(?:${factories}))\(${ARGUMENT}\)`;
 
    // A binding holds a createRequire result, as in `var r = createRequire(u)` or,
    // inside Bun's `__esm` wrappers, a bare `r = createRequire(u)` hoisted by `var r;`.
    // A call on the result, as in `x = createRequire(u)("p")`, is not one.
    const bindings = new RegExp(
-      String.raw`(?<![\w$.])([\w$]+)\s*=\s*(?:\/\*[^*]*\*\/\s*)?(?:[\w$]+\.)?(?:${factories})\(${ARGUMENT}\)(?!\s*[.(\[])`,
+      String.raw`(?<![\w$.])([\w$]+)\s*=\s*(?:\/\*[^*]*\*\/\s*)?(?:(?:\(0,\s*)?(?:[\w$]+(?:\([^()]*\))?\.)*createRequire\d*\)?|${factories})\(${ARGUMENT}\)(?!\s*[.(\[])`,
       "g",
    );
    const requires = new Set(["__require"]);

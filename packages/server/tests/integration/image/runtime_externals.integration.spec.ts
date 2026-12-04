@@ -77,10 +77,20 @@ describe("runtimeLoads", () => {
          path.join(root, "node_modules/alias-dep/index.js"),
          'import { createRequire as cr } from "module";\nconst r = cr(import.meta.url);\nexport const i = r("target-i");\n',
       );
+      pkg(root, "cjs-cr", { version: "1.0.0" });
+      fs.writeFileSync(
+         path.join(root, "node_modules/cjs-cr/index.js"),
+         'exports.a = require("module").createRequire(__filename)("target-x1");\nvar r3 = require("node:module").createRequire(__filename);\nexports.c = r3("target-x3");\n',
+      );
+      pkg(root, "builtin-dep", { version: "1.0.0", type: "module" });
+      fs.writeFileSync(
+         path.join(root, "node_modules/builtin-dep/index.js"),
+         'export const g = process.getBuiltinModule("module").createRequire(import.meta.url)("target-g2");\n',
+      );
       // Required from the entry, esm-dep becomes one of Bun's lazy __esm wrappers.
       fs.writeFileSync(
          path.join(root, "entry.js"),
-         'import * as alias from "alias-dep";\nimport cjs from "cjs-dep";\nconst esm = require("esm-dep");\nconsole.log(alias, cjs, esm);\n',
+         'import * as alias from "alias-dep";\nimport * as builtin from "builtin-dep";\nimport cjs from "cjs-dep";\nimport cr from "cjs-cr";\nconst esm = require("esm-dep");\nconsole.log(alias, builtin, cjs, cr, esm);\n',
       );
       const built = await Bun.build({
          entrypoints: [path.join(root, "entry.js")],
@@ -92,6 +102,7 @@ describe("runtimeLoads", () => {
       const output = await built.outputs[0].text();
       expect(output).toContain("__esm(");
       expect(runtimeLoads(output)).toEqual([
+         "cjs-cr",
          "cjs-dep",
          "target-a",
          "target-b",
@@ -99,7 +110,10 @@ describe("runtimeLoads", () => {
          "target-d",
          "target-e",
          "target-f",
+         "target-g2",
          "target-i",
+         "target-x1",
+         "target-x3",
          "ws",
       ]);
    });
@@ -111,8 +125,16 @@ describe("runtimeLoads", () => {
          'var hoisted; hoisted = /* @__PURE__ */ createRequire2(import.meta.url); hoisted.resolve("hoisted-load")',
          'const h = createRequire(u)("p"); h("span")',
          'entry = loaded(x); entry("result-call")',
+         'var r5 = (0, import_module.createRequire)(u); r5("t5")',
+         'import_module.default.createRequire(u)("t6")',
       ].join(";\n");
-      expect(runtimeLoads(code)).toEqual(["alias-load", "hoisted-load", "p"]);
+      expect(runtimeLoads(code)).toEqual([
+         "alias-load",
+         "hoisted-load",
+         "p",
+         "t5",
+         "t6",
+      ]);
    });
 
    it("skips builtins, URL schemes, member calls and relative paths", () => {
@@ -321,20 +343,31 @@ describe("the Console's SBOM list", () => {
       return found;
    }
 
-   it("leaves no package the sdk or app source imports out of the Console's SBOM list", () => {
+   it("leaves out no package, at the version the importer resolves, that the sdk or app source imports", () => {
       const listed = new Set(
          consolePackages({
             appDir: path.join(packages, "app"),
             sdkDir: path.join(packages, "sdk"),
-         }).map((pkg) => pkg.name),
+         }).map((pkg) => `${pkg.name}@${pkg.version}`),
       );
       const missing = ["sdk", "app"].flatMap((dir) =>
          [...importedPackages(path.join(packages, dir))]
             .filter(
                (name) =>
-                  !name.startsWith("@malloy-publisher/") && !listed.has(name),
+                  !name.startsWith("@malloy-publisher/") &&
+                  !name.startsWith("@types/"),
             )
-            .map((name) => `${dir}: ${name}`),
+            .map((name) => {
+               // The first entry is the root, the package as `dir` resolves it.
+               const [resolved] = dependencyClosure({
+                  from: path.join(packages, dir),
+                  roots: [name],
+               }).values();
+               return `${dir}: ${resolved.name}@${resolved.version}`;
+            })
+            .filter(
+               (entry) => !listed.has(entry.slice(entry.indexOf(" ") + 1)),
+            ),
       );
       expect(missing).toEqual([]);
    });
