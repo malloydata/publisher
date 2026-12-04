@@ -58,10 +58,7 @@ describe("REST route parity with api-doc.yaml", () => {
     * is checked not to be served yet, so the entry is removed when its route
     * lands.
     */
-   const PENDING = [
-      // The proxy describe route, served by #2218 (docs/extracts.md).
-      "POST /environments/{}/connections/{}/extractDescribe",
-   ];
+   const PENDING: string[] = [];
 
    it("serves exactly the operations the spec declares", () => {
       expect(served).toEqual(

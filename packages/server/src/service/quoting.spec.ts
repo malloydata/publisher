@@ -12,6 +12,7 @@ import {
    isUsableTableName,
    foldedTablePathParts,
    readTablePath,
+   sqlStringLiteral,
    tablePathParts,
    UnquotableIdentifierError,
 } from "./quoting";
@@ -657,6 +658,14 @@ describe("tablePathParts: the one parser of a bound table name", () => {
             ).toEqual(path.split("."));
          }
       }
+   });
+});
+
+describe("sqlStringLiteral", () => {
+   it("quotes a value as a standard string, doubling a single quote", () => {
+      expect(sqlStringLiteral("it's")).toBe("'it''s'");
+      expect(sqlStringLiteral("a\\b")).toBe("'a\\b'");
+      expect(sqlStringLiteral("")).toBe("''");
    });
 });
 

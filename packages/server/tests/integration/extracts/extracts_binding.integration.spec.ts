@@ -1013,19 +1013,23 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          }, 120_000);
          expect(status).toBe("MANIFEST_FILE_READY");
          // b reads a's re-rooted file only through m: answered from the
-         // bound model, so a read of the extract through m fails closed
-         // while it is unbuilt, never live from the origin, and the join to
-         // its reader never reads the decoy in main.
-         expectNotBuilt(
-            await run("served2", "b.malloy", "run: mid -> { aggregate: cnt }"),
+         // bound model. The run built the extract's first generation too
+         // (phase 3), so a read of the extract through m answers from that
+         // copy, and the join to its reader never reads the decoy in main.
+         const counted = await run(
+            "served2",
+            "b.malloy",
+            "run: mid -> { aggregate: cnt }",
          );
-         expectNotBuilt(
-            await run(
-               "served2",
-               "b.malloy",
-               "run: kept2_x -> { group_by: o.name; aggregate: n }",
-            ),
+         expect([counted.status, rows(counted)]).toEqual([200, [{ cnt: 3 }]]);
+         const joined = await run(
+            "served2",
+            "b.malloy",
+            "run: kept2_x -> { group_by: o.name; aggregate: n }",
          );
+         expect(joined.status).toBe(200);
+         expect(JSON.stringify(joined.body)).not.toContain("DECOY");
+         expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
 
       it("reads its targets again on a reload after an edit: a new target never resolves to the database's own table", async () => {
@@ -1561,15 +1565,14 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                "MANIFEST_FILE_READY",
                undefined,
             ]);
+            // The run built the extract's first generation too (phase 3), so
+            // the join through its reader answers from that copy.
             const joined =
                "run: st_kept_x -> { group_by: o.name; aggregate: n; order_by: name }";
-            await allNotBuilt("stored", "b.malloy", [joined]);
-            const table = generationTable("stored", "credible.st_q", 1);
-            await asBuild(table, ORDERS_SQL(table));
-            await bindGeneration("stored", "credible.st_q", 1);
             expect(await answered("stored", "b.malloy", joined)).toEqual([
-               { name: "COPY", n: 1 },
-               { name: "COPY2", n: 1 },
+               { name: "ACME", n: 1 },
+               { name: "Acme", n: 1 },
+               { name: "Globex", n: 1 },
             ]);
          });
 

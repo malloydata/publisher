@@ -173,6 +173,10 @@ export type ErrorReason =
    // 400: a refinement of an extract's target that its stored copy cannot
    // answer; the message names what it needs in the target's model names.
    | "EXTRACT_REFINEMENT_REFUSED"
+   // 400: the extract describe route refuses a DuckDB, DuckLake or
+   // MotherDuck connection before anything binds: DuckDB reads files at
+   // bind, and the route never reads one. Retrying unchanged fails the same.
+   | "EXTRACT_DESCRIBE_ORIGIN_REFUSED"
    // 409: a materialization run conflicts with another run or the package's
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
@@ -696,6 +700,18 @@ export class DuckDBQueryCrashedError extends BadRequestError {
 export class BuildInstructionsInvalidError extends BadRequestError {
    override get kind(): "build_instructions_invalid" {
       return "build_instructions_invalid";
+   }
+}
+
+/**
+ * The extract describe route refuses a DuckDB-family origin (DuckDB,
+ * DuckLake, MotherDuck) before anything binds. 400 with `reason`
+ * `EXTRACT_DESCRIBE_ORIGIN_REFUSED`; the message names the file the SQL
+ * reads, when its parse finds one.
+ */
+export class ExtractDescribeOriginRefusedError extends BadRequestError {
+   override get kind(): "extract_describe_origin_refused" {
+      return "extract_describe_origin_refused";
    }
 }
 
@@ -2605,6 +2621,7 @@ type BadRequestKind =
    | "build_instructions_invalid"
    | "extract_sql_refused"
    | "extract_refinement_refused"
+   | "extract_describe_origin_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -2642,6 +2659,7 @@ interface ErrorByKind {
    build_instructions_invalid: BuildInstructionsInvalidError;
    extract_sql_refused: ExtractSqlRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
+   extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -2752,6 +2770,7 @@ const ERROR_CLASSES: {
    build_instructions_invalid: BuildInstructionsInvalidError,
    extract_sql_refused: ExtractSqlRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
+   extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -3013,6 +3032,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   extract_describe_origin_refused: {
+      status: 400,
+      reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. A publisher proxy's extract origin is never a DuckDB, DuckLake or MotherDuck connection: DuckDB reads files when it describes a query.",
+         ],
+      },
+   },
    build_instructions_invalid: {
       status: 400,
       reason: "BUILD_INSTRUCTIONS_INVALID",
