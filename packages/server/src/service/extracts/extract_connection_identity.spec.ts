@@ -506,3 +506,183 @@ describe("an extract's connection identity", () => {
       expect(found).toEqual({ missing: ["defaultProjectId"] });
    });
 });
+
+/** More fixtures, one per connection kind the table above does not cover. */
+const MORE_CONFIGS: Record<string, ApiConnection | undefined> = {
+   unconfigured: undefined,
+   ducklake: {
+      name: "origin",
+      type: "ducklake",
+      ducklakeConnection: {
+         storage: { bucketUrl: "s3://b/lake/" },
+         catalog: {
+            metadataSchema: "m",
+            postgresConnection: { host: "cat", databaseName: "lake" },
+         },
+      },
+   },
+   publisher: {
+      name: "origin",
+      type: "publisher",
+      publisherConnection: {
+         connectionUri:
+            "https://pub.example.com/api/v0/environments/sales/connections/wh",
+      },
+   },
+   unknownType: {
+      name: "origin",
+      type: "newdb",
+      postgresConnection: { host: "h" },
+   },
+   duckdbAttached: {
+      name: "origin",
+      type: "duckdb",
+      duckdbConnection: {
+         attachedDatabases: [
+            {
+               name: "pg",
+               type: "postgres",
+               postgresConnection: { host: "db.internal", databaseName: "s" },
+            },
+            {
+               name: "lake",
+               type: "azure",
+               azureConnection: {
+                  sasUrl: "https://acct.blob.core.windows.net/c/x.duckdb",
+               },
+            },
+         ],
+      },
+   },
+} as never;
+
+/**
+ * A DuckDB connection's `setupSQL`, what it reads as datasets, and the
+ * extract's address over it. Rows with a block comment, an `E'…'` string, a
+ * `$tag$` string or a `\r`-ended line comment pin how the statements are split.
+ */
+const SETUP_CASES: {
+   setupSQL: string;
+   datasets: string[];
+   unread?: string[];
+   /** Absent when a setting leaves the connection with no identity. */
+   address?: string;
+}[] = [
+   {
+      setupSQL: "ATTACH 'a.duckdb' AS a; USE a",
+      datasets: ["attach a.duckdb as a", "use a"],
+      address: "orders__xfcc8eadb4032863b",
+   },
+   {
+      setupSQL: "-- note; ATTACH 'x.duckdb' AS x\nATTACH 'a.duckdb' AS a",
+      datasets: ["attach a.duckdb as a"],
+      address: "orders__x248d13b8b1553e0c",
+   },
+   {
+      setupSQL: "ATTACH 'a;b.duckdb' AS a",
+      datasets: ["attach a;b.duckdb as a"],
+      address: "orders__x6f7f45759e6a9c59",
+   },
+   {
+      setupSQL: 'ATTACH "a.duckdb" AS "A"',
+      datasets: ['attach a.duckdb as "a"'],
+      address: "orders__x803e59a9bdda6e93",
+   },
+   {
+      setupSQL: "ATTACH 'it''s.duckdb' AS a",
+      datasets: ["attach it's.duckdb as a"],
+      address: "orders__x7e68a3888f81440c",
+   },
+   {
+      setupSQL: "SET threads=4; ATTACH 'a.duckdb' AS a;; USE a;",
+      datasets: ["attach a.duckdb as a", "use a"],
+      address: "orders__xfcc8eadb4032863b",
+   },
+   {
+      setupSQL: "SET file_search_path='/x'; ATTACH 'a.duckdb' AS a",
+      datasets: ["attach a.duckdb as a"],
+      unread: ["file_search_path"],
+   },
+   {
+      setupSQL: "/* setup; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
+      datasets: ["attach x.duckdb as x"],
+      address: "orders__xed6c31ac8ee4bcd4",
+   },
+   {
+      setupSQL: "/* lake */ ATTACH 'a.duckdb' AS a",
+      datasets: [],
+      address: "orders__xb8d22c8aa1815a3b",
+   },
+   {
+      setupSQL: "ATTACH 'a.duckdb' /* the lake */ AS a",
+      datasets: ["attach a.duckdb as "],
+      address: "orders__x74eacfb59dc018af",
+   },
+   {
+      setupSQL:
+         "CREATE MACRO m() AS E'it\\'s; ATTACH ''x.duckdb'' AS x'; ATTACH 'a.duckdb' AS a",
+      datasets: ["attach  as "],
+      address: "orders__xbc7e53663973e9a5",
+   },
+   {
+      setupSQL:
+         "CREATE MACRO m() AS $$x; ATTACH 'x.duckdb' AS x$$; ATTACH 'a.duckdb' AS a",
+      datasets: ["attach x.duckdb as x$$", "attach a.duckdb as a"],
+      address: "orders__xcf325360ba2f10dd",
+   },
+   {
+      setupSQL:
+         "CREATE MACRO m() AS $body$x; SET file_search_path='/x'$body$; ATTACH 'a.duckdb' AS a",
+      datasets: ["attach a.duckdb as a"],
+      unread: ["file_search_path"],
+   },
+   {
+      setupSQL: "-- c\rATTACH 'a.duckdb' AS a",
+      datasets: [],
+      address: "orders__xb8d22c8aa1815a3b",
+   },
+];
+
+describe("pinned extract addresses", () => {
+   const ADDRESSES: Record<string, string> = {
+      postgres: "orders__x2490d7e162336638",
+      postgresString: "orders__xfdc5ace253421e4a",
+      bigquery: "orders__xbb1af58e49e93a52",
+      snowflake: "orders__x5b55cebc688eb8d0",
+      trino: "orders__x4204c493569efd83",
+      mysql: "orders__xd6e55d207e3c6a2e",
+      databricks: "orders__x7d2dad5c25bda952",
+      sqlserver: "orders__x7ad76293fd78b054",
+      duckdb: "orders__xb8d22c8aa1815a3b",
+      unconfigured: "orders__xa854edf108f7bc82",
+      ducklake: "orders__xc78b0c8d90a7dfe4",
+      publisher: "orders__x50fd542592fad2c2",
+      unknownType: "orders__x41726314c0865091",
+      duckdbAttached: "orders__x97ad40eef0d19a5d",
+   };
+   for (const [label, config] of Object.entries({
+      ...CONFIGS,
+      ...MORE_CONFIGS,
+   })) {
+      it(label, () => {
+         expect(name(config as ApiConnection)).toBe(ADDRESSES[label]);
+      });
+   }
+
+   for (const c of SETUP_CASES) {
+      it(`duckdb setupSQL ${JSON.stringify(c.setupSQL)}`, () => {
+         expect(setupSqlDatasets(c.setupSQL)).toEqual({
+            datasets: c.datasets,
+            unread: c.unread ?? [],
+         });
+         if (c.address === undefined) return;
+         expect(
+            name({
+               name: "origin",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: c.setupSQL },
+            } as ApiConnection),
+         ).toBe(c.address);
+      });
+   }
+});
