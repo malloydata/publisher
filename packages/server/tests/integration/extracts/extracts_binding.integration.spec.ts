@@ -470,7 +470,24 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
          served: { "served.malloy": SERVED },
-         shapes: { "shapes.malloy": SHAPES },
+         shapes: {
+            "shapes.malloy": SHAPES,
+            "far.malloy": `source: pfar is pg.table('public.orders') extend {
+  view: by_acct is { group_by: name }
+}
+`,
+         },
+         // Astral characters before a view target, before its source's
+         // name, and in a compact named query on the line before it.
+         astral: {
+            "astral.malloy": `#(extract) into="credible.aq"
+query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
+/* \u{1F600} */ source: abase is pg.table('public.orders') extend {
+  #(extract) into="credible.a_acct"
+  /* \u{1F600} */ view: a_acct is { group_by: account_id; aggregate: n is count() }
+}
+`,
+         },
       };
       for (const [name, contents] of Object.entries(files)) {
          const dir = tempDir(`extracts-${name}-`);
@@ -499,9 +516,10 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
    describe("on a server watching its packages", () => {
       beforeAll(async () => {
-         await start(["sales", "other", "plain", "edges", "served", "shapes"], {
-            PUBLISHER_WATCH: ENV,
-         });
+         await start(
+            ["sales", "other", "plain", "edges", "served", "shapes", "astral"],
+            { PUBLISHER_WATCH: ENV },
+         );
       });
 
       it("loads a package before its extract is built, and its readers fail EXTRACT_NOT_BUILT", async () => {
@@ -873,13 +891,24 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          });
          expect(rows(headRest)).toEqual([{ account_id: 7, n: 40 }]);
 
-         // An unrelated source's own view of that name runs as it runs.
+         // A source in another file with its own view of that name runs as
+         // it runs; one in the target's own file is never told apart by
+         // guesswork, and is refused rather than run.
          const other = await run(
+            "shapes",
+            "far.malloy",
+            "run: pfar -> by_acct",
+         );
+         expect([other.status, rows(other).length]).toEqual([200, 3]);
+         const near = await run(
             "shapes",
             "shapes.malloy",
             "run: pother -> by_acct",
          );
-         expect([other.status, rows(other).length]).toEqual([200, 3]);
+         expect([near.status, near.body.reason]).toEqual([
+            400,
+            "EXTRACT_REFINEMENT_REFUSED",
+         ]);
 
          // Every other use of the view target is refused, never live and
          // never the copy under another row scope.
@@ -949,6 +978,39 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: locked -> { aggregate: total }",
          );
          expect(gated.status).toBe(403);
+      });
+
+      it("never answers a view target live past an astral character, before or after a build", async () => {
+         const calls = ["run: abase -> a_acct", "run: aq"];
+         for (const malloy of calls) {
+            const answer = await run("astral", "astral.malloy", malloy);
+            expect([malloy, answer.status, answer.body.reason]).toEqual([
+               malloy,
+               409,
+               "EXTRACT_NOT_BUILT",
+            ]);
+         }
+         const viewTable = generationTable("astral", "credible.a_acct", 1);
+         await asBuild(viewTable, [
+            `CREATE TABLE ${viewTable} AS SELECT * FROM (VALUES (9::BIGINT, 90::BIGINT)) t(account_id, n)`,
+         ]);
+         const queryTable = generationTable("astral", "credible.aq", 1);
+         await asBuild(queryTable, [
+            `CREATE TABLE ${queryTable} AS SELECT * FROM (VALUES ('COPY')) t(name)`,
+         ]);
+         await bindGeneration("astral", "credible.a_acct", 1);
+         await bindGeneration("astral", "credible.aq", 1);
+         const view = await run(
+            "astral",
+            "astral.malloy",
+            "run: abase -> a_acct",
+         );
+         expect([view.status, rows(view)]).toEqual([
+            200,
+            [{ account_id: 9, n: 90 }],
+         ]);
+         const named = await run("astral", "astral.malloy", "run: aq");
+         expect([named.status, rows(named)]).toEqual([200, [{ name: "COPY" }]]);
       });
 
       it("binds a compile_model what-if to the targets its own text declares", async () => {

@@ -14,6 +14,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    MalloyConfig,
+   Runtime,
    type Connection,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -21,6 +22,7 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import {
    BadRequestError,
    ExtractUnavailableError,
@@ -1005,6 +1007,47 @@ source: after is pg.table('main.src_orders')
       expect(one.source).toContain(
          "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc }",
       );
+   });
+
+   it("places a view target's and its source's names as Malloy's IR does, in code points, past an astral character", async () => {
+      const text = `/* \u{1F600} */ source: src is pg.table('main.src_orders') extend {
+  /* \u{1F600}\u{1F600} */ #(extract) into="credible.astral"
+  /* \u{1F600} */ view: astral is { group_by: name }
+}
+`;
+      const dir = writePackage("astral", { "a.malloy": text });
+      const scan = await binderFor("astral", dir).scan();
+      const [d] = scan.declarations;
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => text },
+         connections: {
+            lookupConnection: async () => origin,
+         },
+      });
+      const model = await runtime
+         .loadModel(pathToFileURL(path.join(dir, "a.malloy")))
+         .getModel();
+      const def = (
+         model as unknown as {
+            _modelDef: {
+               contents: Record<
+                  string,
+                  {
+                     location: { range: { start: unknown } };
+                     fields: {
+                        name: string;
+                        location: { range: { start: unknown } };
+                     }[];
+                  }
+               >;
+            };
+         }
+      )._modelDef.contents.src;
+      const view = def.fields.find((f) => f.name === "astral")!;
+      const at = (p?: { line: number; character: number }) =>
+         p && { line: p.line, character: p.character };
+      expect(at(d.sourceAt) as unknown).toEqual(def.location.range.start);
+      expect(at(d.viewAt) as unknown).toEqual(view.location.range.start);
    });
 
    it("fails a declaration it cannot bind, with every finding", async () => {

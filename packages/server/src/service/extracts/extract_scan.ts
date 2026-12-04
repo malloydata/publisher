@@ -616,9 +616,14 @@ function positionOfToken(
    file: ParsedFile,
    token: ParseToken,
 ): { line: number; character: number } {
+   // Malloy's IR counts a location's column in code points, as the lexer
+   // does: never UTF-16 units, which an astral character counts twice.
    const offset = file.at(token.start);
    const lineStart = file.text.lastIndexOf("\n", offset - 1) + 1;
-   return { line: token.line - 1, character: offset - lineStart };
+   return {
+      line: token.line - 1,
+      character: [...file.text.slice(lineStart, offset)].length,
+   };
 }
 
 /** {@link Definition}'s name position, statement end and expression start. */

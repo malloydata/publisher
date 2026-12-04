@@ -104,8 +104,24 @@ function targetCalled(
    );
    if (!field) return undefined;
    const target = targets.find((t) => isAt(field.location, t.viewAt));
-   if (!target) return undefined;
-   return { target, itself: isAt(def?.location, target.sourceAt) };
+   if (target) {
+      return { target, itself: isAt(def?.location, target.sourceAt) };
+   }
+   // Fail closed: a view named as a target, on a source or a view declared
+   // in the target's own file, whose location matched none, is never run:
+   // a view target is never answered live because matching it missed.
+   const named = targets.find(
+      (t) =>
+         t.viewName === view &&
+         (field.location?.url === t.viewAt.url ||
+            def?.location?.url === t.sourceAt.url),
+   );
+   if (named) {
+      throw refused(
+         `${source} -> ${view} could not be told apart from ${named.sourceName}.${named.viewName}, an extract's target declared in the same file, which is answered only from its stored copy and never live: give the view another name, or call the target as run: ${named.sourceName} -> ${named.viewName}`,
+      );
+   }
+   return undefined;
 }
 
 /** `name` as a regular expression, backticked or not. */
