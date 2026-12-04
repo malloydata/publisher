@@ -6,7 +6,7 @@
 /**
  * What a data-app page is served with, over HTTP: the injected page context,
  * the versioned static URL (`.../versions/<v>/public/...`), the floating URLs
- * that serve latest directly, and the short URL's `?versionId=`.
+ * that serve latest directly, and the redirect from a short URL's `?versionId=`.
  *
  * `ver` is a published package with two versions whose pages say which they
  * are, `plain` is a package with no versions, and a third version of `ver`
@@ -602,7 +602,7 @@ describe("data-app page context and versioned static URLs", () => {
       }
    });
 
-   it("serves latest directly, whatever the query says", async () => {
+   it("serves latest directly, without a redirect, whatever the query says", async () => {
       const res = await noFollow(
          versioned(
             "latest",
@@ -654,7 +654,7 @@ describe("data-app page context and versioned static URLs", () => {
          expect(((await res.json()) as { reason?: string }).reason).toBe(
             "VERSION_ARCHIVED",
          );
-         // The short URL's ?versionId= is refused the same way.
+         // The short URL's ?versionId= is refused the same way, not redirected to the dead version.
          const shortRes = await noFollow(short("index.html?versionId=0.5.0"));
          expect(shortRes.status).toBe(410);
          expect(shortRes.headers.get("location")).toBeNull();
@@ -717,17 +717,15 @@ describe("data-app page context and versioned static URLs", () => {
       }
    });
 
-   it("serves an explicit version of the package directly, whatever else the query says", async () => {
+   it("redirects only an explicit version of the package, keeping the rest of the query", async () => {
       const pinned = await noFollow(
          short("index.html?embed_token=a&versionId=1.0.0&filter[x]=1"),
       );
-      expect(pinned.status).toBe(200);
-      expect(pinned.headers.get("location")).toBeNull();
-      expect(pinned.headers.get("cache-control")).toBe("private, no-cache");
-      expect(pinned.headers.get("etag")).toStartWith('W/"');
-      expect(pinned.headers.get("vary")).toContain("Sec-Fetch-Dest");
-      // The version named pins the page's queries.
-      expect(contextOf(await pinned.text()).versionId).toBe("1.0.0");
+      expect(pinned.status).toBe(302);
+      expect(pinned.headers.get("location")).toBe(
+         absolute("1.0.0", "index.html?embed_token=a&filter[x]=1"),
+      );
+      expect(pinned.headers.get("cache-control")).toBe("no-store");
       // A pin that names no version of the package opens from latest.
       const unknown = await noFollow(short("index.html?versionId=7.7.7"));
       expect(unknown.status).toBe(200);
@@ -735,15 +733,18 @@ describe("data-app page context and versioned static URLs", () => {
       expect(contextOf(await unknown.text()).versionId).toBe("2.0.0");
    });
 
-   it("serves a nested page from the version the short URL names", async () => {
-      const res = await noFollow(short("sub/page.html?versionId=1.0.0"));
+   it("ends on the page of the version the redirect named", async () => {
+      const res = await fetch(short("sub/page.html?versionId=1.0.0"));
       expect(res.status).toBe(200);
+      expect(new URL(res.url).pathname).toBe(
+         absolute("1.0.0", "sub/page.html"),
+      );
       const body = await res.text();
       expect(body).toContain("sub v1");
       expect(contextOf(body).versionId).toBe("1.0.0");
    });
 
-   it("serves a non-HTML asset of a versioned package, revalidated", async () => {
+   it("serves a non-HTML asset of a versioned package with no redirect, revalidated", async () => {
       const res = await noFollow(short("app.js"));
       expect(res.status).toBe(200);
       expect(await res.text()).toBe("/* js v2 */");
@@ -752,7 +753,7 @@ describe("data-app page context and versioned static URLs", () => {
       expect(await pinned.text()).toBe("/* js v1 */");
    });
 
-   it("404s a missing page and a dotfile", async () => {
+   it("404s a missing page and a dotfile without redirecting", async () => {
       expect((await noFollow(short("nope.html"))).status).toBe(404);
       for (const url of [
          short(".hidden.html"),
@@ -768,7 +769,7 @@ describe("data-app page context and versioned static URLs", () => {
       }
    });
 
-   it("refuses an HTML path that leaves public/, on every route", async () => {
+   it("refuses an HTML path that leaves public/ before any redirect, on every route", async () => {
       for (const url of [
          short("..%2f..%2fpublisher.html"),
          short("sub/..%2f..%2f..%2fpublisher.html"),
@@ -804,6 +805,14 @@ describe("data-app page context and versioned static URLs", () => {
          ]);
          await res.text();
       }
+   });
+
+   it("builds the redirect from the normalized path under public/", async () => {
+      expect(
+         (
+            await noFollow(short("sub%2f..%2fsub%2fpage.html?versionId=1.0.0"))
+         ).headers.get("location"),
+      ).toBe(absolute("1.0.0", "sub/page.html"));
    });
 
    it("serves a package with no versions directly, with a null versionId", async () => {
