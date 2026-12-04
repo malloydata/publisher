@@ -19,6 +19,7 @@ import type { ServingReader } from "../versions/materialization_scope";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import type { ColumnContract } from "./domain/column_contract";
+import type { PlannedExtract } from "./domain/extract_generation";
 import type { KeptTable, LateRows } from "./domain/types";
 import type {
    IncrementalCheckFinding,
@@ -49,6 +50,12 @@ export interface BoundTables {
     * (extracts/extract_binding.ts).
     */
    boundExtractEntries(): readonly ManifestEntry[];
+   /**
+    * Every bound storage entry, a `storage=` table's or an extract
+    * generation's: what a caller's drop of a destination table refuses
+    * (Reclaimer.dropDestinationTable).
+    */
+   boundStorageEntries(): readonly ManifestEntry[];
    /**
     * The `lateRows` the bound entries report, by content address, which an
     * incremental delta carries until a rebuild.
@@ -88,11 +95,17 @@ export interface BoundTables {
 }
 
 /** The package surface a run reads: its plan, its metadata, its connections. */
-interface MaterializationPackage extends BuildPlanPackage {
+export interface MaterializationPackage extends BuildPlanPackage {
    getPackageName(): string;
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
    getBuildPlan(): BuildPlan | null;
+   /**
+    * The extracts the package declares, as its binding plans them
+    * (`PlannedExtract`): what an extract instruction is checked against and
+    * a standalone run builds. Absent, or empty, it declares none.
+    */
+   getExtractPlan?(): readonly PlannedExtract[];
    /**
     * Resolves once the plan reflects the current connections (a connection
     * edit re-derives it).
@@ -200,6 +213,13 @@ interface MaterializationPackage extends BuildPlanPackage {
     * them (Reclaimer.dropConnectionTable).
     */
    boundTableNames?(): string[];
+   /**
+    * The tables in storage destination `destination` (every destination
+    * when absent) this copy is bound to
+    * now, a `storage=` table's or an extract generation's, by bare name: a
+    * caller's drop refuses any of them (Reclaimer.dropDestinationTable).
+    */
+   boundStorageTableNames?(destination?: string): string[];
 }
 
 /** The part of an environment's version registry a run consults. */

@@ -57,6 +57,7 @@ import {
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
@@ -111,6 +112,7 @@ let destinations: MalloyConfig;
 
 const env: ExtractEnvironment = {
    environmentName: "e",
+   snapshotsChanging,
    destinations: () => [destinationConfig as never],
    destinationConfig: () => destinations,
 };
@@ -1277,6 +1279,123 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       } finally {
          destinations = previous;
       }
+   });
+
+   it("binds an incremental entry only on an earlier full generation's table, at a snapshot id", async () => {
+      const { manifest, address, reason } = await setUp("badincr");
+      const table = `credible.extracts.${address}__g1`;
+      const snapshot = await tagged(
+         address,
+         2,
+         `INSERT INTO ${table} VALUES (2)`,
+      );
+      const full = entryOf("credible.badincr", address, 1);
+      const good = {
+         ...full,
+         extract: {
+            ...full.extract!,
+            generation: 2,
+            snapshot,
+            base: { generation: 1 },
+         },
+      };
+      for (const bad of [
+         { ...good, physicalTableName: `${address}__g2` },
+         { ...good, physicalTableName: `${address}__g3` },
+         { ...good, physicalTableName: `${address}__g01` },
+         { ...good, extract: { ...good.extract, snapshot: -1 } },
+         { ...good, extract: { ...good.extract, snapshot: 1.5 } },
+         { ...good, extract: { ...good.extract, base: undefined } },
+         { ...good, extract: { ...good.extract, base: { generation: 2 } } },
+      ]) {
+         manifest.splice(0, manifest.length, bad);
+         expect([bad, await reason()]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
+      }
+      manifest.splice(0, manifest.length, good);
+      expect(await reason()).toBeUndefined();
+   });
+
+   it("binds nothing at a snapshot tagged as the generation that did not change its table", async () => {
+      const { manifest, address, reason } = await setUp("othertable");
+      // Tagged as generation 2 of this address, but its commit changed
+      // another table: the tag alone is not the generation.
+      const snapshot = await tagged(
+         address,
+         2,
+         `CREATE TABLE credible.extracts.othertable_unrelated AS SELECT 1 AS id`,
+      );
+      const full = entryOf("credible.othertable", address, 1);
+      manifest.push({
+         ...full,
+         extract: {
+            ...full.extract!,
+            generation: 2,
+            snapshot,
+            base: { generation: 1 },
+         },
+      });
+      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+   });
+
+   it("binds nothing at a snapshot carrying the generation's tag under another author", async () => {
+      const { manifest, address, reason } = await setUp("otherauthor");
+      const table = `credible.extracts.${address}__g1`;
+      const tag = JSON.stringify({
+         publisherExtract: { address, generation: 2 },
+      });
+      await lakeSQL("BEGIN TRANSACTION");
+      await lakeSQL(
+         `CALL credible.set_commit_message('someone-else', 'extract', extra_info => '${tag}')`,
+      );
+      await lakeSQL(`INSERT INTO ${table} VALUES (2)`);
+      await lakeSQL("COMMIT");
+      const full = entryOf("credible.otherauthor", address, 1);
+      manifest.push({
+         ...full,
+         extract: {
+            ...full.extract!,
+            generation: 2,
+            snapshot: await latestSnapshot(),
+            base: { generation: 1 },
+         },
+      });
+      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+   });
+
+   it("binds nothing when the catalog's changing snapshots cannot be read, or there is no reader", async () => {
+      const { manifest, address, reason } = await setUp("noreader");
+      manifest.push(entryOf("credible.noreader", address, 1));
+      const reader = env.snapshotsChanging;
+      try {
+         env.snapshotsChanging = async () => {
+            throw new Error("metadata unreadable");
+         };
+         expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+         (env as { snapshotsChanging?: unknown }).snapshotsChanging = undefined;
+         expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+      } finally {
+         env.snapshotsChanging = reader;
+      }
+      expect(await reason()).toBeUndefined();
+   });
+
+   it("answers EXTRACT_NOT_BUILT, naming no snapshot, when the snapshot it names was expired", async () => {
+      const { manifest, address, bound } = await setUp("expiredsnap");
+      const full = entryOf("credible.expiredsnap", address, 1);
+      manifest.push({
+         ...full,
+         extract: {
+            ...full.extract!,
+            generation: 2,
+            snapshot: 999_999,
+            base: { generation: 1 },
+         },
+      });
+      const error = await failureOf(
+         bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_NOT_BUILT");
+      expect(String((error as Error).message)).not.toMatch(/__g[0-9]|__x/);
    });
 });
 

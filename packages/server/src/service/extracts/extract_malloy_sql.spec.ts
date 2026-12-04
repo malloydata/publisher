@@ -20,6 +20,7 @@ import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { ExtractBinder, ExtractBoundConnection } from "./extract_binding";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-malloy-sql-"));
 const lake = path.join(tmp, "data") + "/";
@@ -100,6 +101,7 @@ beforeAll(async () => {
       { packageName: "sales", packagePath: dir },
       {
          environmentName: "e",
+         snapshotsChanging,
          destinations: () =>
             [
                {

@@ -2438,6 +2438,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake` | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
 | ------------------------------- | -------------------- | ------------------ | ------------- | ----------- | ------------ | ------- | -------- | ------- | ----------- |
 | `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?    | none         | none    | none     | none    | none        |
+| `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `castsToIntegerType`            | **yes**              | **yes**            | yes?          | yes?        | yes?         | **yes** | yes?     | **no**  | yes?        |
 | `catalogHidesTables`            | no                   | no                 | no            | yes?        | no           | no      | no       | **yes** | no          |
 | `containerCatalog`              | **`duckdb_schemas`** | **`pg_namespace`** | `dataset`?    | `schemata`? | none         | none    | none     | none    | none        |
@@ -2452,6 +2453,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | `liveWritesFloat4Shortest`      | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
 | `merge`                         | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `mergeGatedByServerVersion`     | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
+| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | no      | no          |
 | `needsQualifiedTable`           | no                   | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `nestedColumns`                 | **yes**              | no                 | yes?          | no          | no           | no      | no       | no      | no          |
 | `onlyBigIntegerType`            | none                 | none               | `INT64`?      | none        | none         | none    | none     | none    | none        |

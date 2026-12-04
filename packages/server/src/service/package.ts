@@ -20,6 +20,7 @@ import {
    extractBinderOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
+import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type {
    BoundStorageColumns,
    BoundStorageContract,
@@ -148,6 +149,10 @@ import {
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
+import { errorCodeOf } from "../error_code";
+import { withExtractPlan } from "./extracts/extract_plan";
+import { ExtractStatusCache } from "./extracts/extract_status_cache";
+import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
@@ -2092,6 +2097,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          extractBinderOf(malloyConfig)?.setManifestEntries(() =>
             pkg.mz.boundTables().boundExtractEntries(),
          );
+         // What the build plan and `/status` say of each extract.
+         await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
@@ -2228,6 +2235,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return [...names];
    }
 
+   /** The host port's `boundStorageTableNames`. */
+   public boundStorageTableNames(destination?: string): string[] {
+      return this.mz
+         .boundTables()
+         .boundStorageEntries()
+         .filter(
+            (e) =>
+               (destination === undefined ||
+                  e.storageDestinationName === destination) &&
+               e.physicalTableName,
+         )
+         .map((e) => e.physicalTableName!);
+   }
+
    /**
     * The host port's `noteIncrementalCheck`: what a run found of a source's
     * incremental checks (see PackageMaterialization.noteIncrementalCheck).
@@ -2288,9 +2309,79 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return this.mz.withIndexUpstreams(
-         this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+      return withExtractPlan(
+         this.mz.withIndexUpstreams(
+            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+         ),
+         this.getExtractPlan(),
       );
+   }
+
+   /** The extracts the served models declare, as their binding plans them. */
+   private readonly extractPlan = new ExtractPlanState(
+      () => this.packageName,
+      (error) =>
+         logger.warn("Could not plan the package's extracts", {
+            packageName: this.packageName,
+            code: errorCodeOf(error),
+         }),
+   );
+
+   /**
+    * The extracts the package declares (`PlannedExtract`), as its load
+    * planned them; while that planning outlasts its bound, a
+    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    */
+   public getExtractPlan(): readonly PlannedExtract[] {
+      return this.extractPlan.current();
+   }
+
+   /**
+    * Plan the extracts the served models declare again (each one's address,
+    * destination, compiled query and refusal), and read their states again.
+    * Never fails the load: an extract that cannot be planned is left out of
+    * the plan, one whose planning outlasts its bound leaves the plan
+    * pending, and one whose status cannot be read reports none.
+    */
+   public async refreshExtracts(): Promise<void> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return;
+      await this.extractPlan.refresh(() => binder.planExtracts());
+      await this.refreshExtractStatuses();
+   }
+
+   /** `/status`'s extract states, made once the package binds extracts. */
+   private extractStatusCache: ExtractStatusCache | undefined;
+
+   private extractStatuses(): ExtractStatusCache | undefined {
+      if (!extractBinderOf(this.malloyConfig)) return undefined;
+      this.extractStatusCache ??= new ExtractStatusCache({
+         statuses: async () =>
+            (await extractBinderOf(this.malloyConfig)?.statuses()) ?? [],
+         boundEntries: () => this.mz.boundTables().boundExtractEntries(),
+         readFailed: (error) =>
+            logger.warn("Could not read the package's extract states", {
+               packageName: this.packageName,
+               code: errorCodeOf(error),
+            }),
+      });
+      return this.extractStatusCache;
+   }
+
+   /** Read each extract's state on this replica again, for `/status`. */
+   public async refreshExtractStatuses(): Promise<void> {
+      await this.extractStatuses()?.refresh();
+   }
+
+   /**
+    * Each extract target's state on this replica, for `/status`
+    * (`ExtractStatus`), or undefined when the package declares none
+    * (extracts/extract_status_cache.ts).
+    */
+   public extractStatusesNow():
+      | components["schemas"]["ExtractStatus"][]
+      | undefined {
+      return this.extractStatuses()?.now();
    }
 
    /** The plan of a package that declares no persist source. */

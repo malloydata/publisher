@@ -122,6 +122,7 @@ import {
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
+   snapshotsChanging,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
@@ -1457,6 +1458,7 @@ export class Environment {
          destinations: () => this.namedDestinations(),
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
+         snapshotsChanging,
       };
    }
 
@@ -1854,6 +1856,7 @@ export class Environment {
             boundManifestDigest: binding.boundManifestDigest,
          }),
          ...materializationDigestOf(loaded),
+         ...extractStatusesOf(loaded),
       };
    }
 
@@ -3378,6 +3381,7 @@ export class Environment {
             // Absent when nothing is bound from storage, so set either way.
             storageServeBindings: operational.storageServeBindings,
             ...materializationDigestOf(pkg),
+            ...extractStatusesOf(pkg),
          };
       } catch (error) {
          logger.error("Could not describe a package for /status", {
@@ -7223,6 +7227,28 @@ function reportSimulationFinished(args: SimulationReport): void {
       timedOut,
       durationMs: args.durationMs,
    });
+}
+
+/**
+ * A loaded copy's extract targets as this replica serves them, for its
+ * `/status` entry (`extracts`); nothing when it is not loaded or declares
+ * none. Reporting only: one that cannot be read is logged, never fails the
+ * poll.
+ */
+function extractStatusesOf(pkg: Package | undefined): {
+   extracts?: ApiPackageStatusEntry["extracts"];
+} {
+   if (!pkg) return {};
+   try {
+      const extracts = pkg.extractStatusesNow();
+      return extracts ? { extracts } : {};
+   } catch (error) {
+      logger.warn("Could not read the package's extract states", {
+         packageName: pkg.getPackageName(),
+         code: errorCodeOf(error),
+      });
+      return {};
+   }
 }
 
 /**

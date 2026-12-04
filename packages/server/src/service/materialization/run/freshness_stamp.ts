@@ -170,6 +170,13 @@ export function stampDeclaredFreshness(
       return anchor;
    };
    for (const [address, entry] of Object.entries(entries)) {
+      // An extract's entry carries the `dataAsOf` its build read its rows
+      // at, which its age is measured from, and no freshness facts:
+      // Publisher enforces only its declaration's `freshness.max`.
+      if (entry.extract !== undefined) {
+         stamped[address] = entry;
+         continue;
+      }
       const facts = index.factsAt(address);
       const bare = withoutFreshness(entry);
       if (facts === undefined) {

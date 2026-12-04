@@ -51,6 +51,7 @@
  */
 
 import {
+   PersistSource,
    Runtime,
    type Connection,
    type FetchSchemaOptions,
@@ -102,7 +103,16 @@ import {
    managedTablePathRefusal,
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import {
+   tableGeneration,
+   type PlannedExtract,
+} from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import {
+   watermarkLookback,
+   watermarkType,
+} from "../materialization/domain/extract_watermark";
+import { capabilitiesOf } from "../materialization/domain/dialect";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
 import { managedTablesReadableOn } from "../same_catalog_tables";
@@ -116,6 +126,8 @@ import {
 import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { identifier } from "../malloy_text";
+import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
+import { duckdbString } from "../materialization/domain/duckdb_sql";
 import { originStateVerdict } from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
@@ -141,6 +153,21 @@ export interface ExtractEnvironment {
    destinationConfig(): MalloyConfig;
    /** The environment's root, which an identity names local paths relative to. */
    root?: string;
+   /**
+    * Each snapshot of DuckLake catalog `catalog` that changed
+    * `schema`.`table`, read through `run` (materialization's
+    * `snapshotsChanging`, the one the build confirms a generation by):
+    * undefined when no such live table exists, and a throw when the
+    * catalog's metadata cannot be read. Given, not imported, since the
+    * materialization module imports this one.
+    */
+   snapshotsChanging(
+      run: (sql: string) => Promise<Record<string, unknown>[]>,
+      catalog: string,
+      metadataSchema: string | undefined,
+      schema: string,
+      table: string,
+   ): Promise<number[] | undefined>;
 }
 
 /** The package a binder binds. */
@@ -163,6 +190,187 @@ interface ExtractRefusal {
    code: string;
    message: string;
    why?: string;
+   /** The finding's fixes, when it offers an edit. */
+   fix?: components["schemas"]["ExtractFix"][];
+}
+
+/**
+ * An incremental declaration as a build plan carries it: `lookback=` as
+ * seconds when it is a duration, otherwise as the number it is (which one
+ * fits the watermark's type is checked at load, {@link incrementalRefusal}).
+ */
+function plannedIncremental(
+   inc: NonNullable<ExtractDeclaration["incrementalBuild"]>,
+   columns: PlannedExtract["columns"],
+): NonNullable<PlannedExtract["incremental"]> {
+   const seconds =
+      inc.lookback !== undefined
+         ? freshnessWindowSeconds(inc.lookback)
+         : undefined;
+   // Each key as the column is really named, by the load check's rule
+   // (case-blind): the build quotes it.
+   const real = (name: string) =>
+      columns.find((c) => c.name.toLowerCase() === name.toLowerCase())?.name ??
+      name;
+   return {
+      watermark: real(inc.watermark),
+      ...(inc.mergeKey !== undefined ? { mergeKey: real(inc.mergeKey) } : {}),
+      ...(seconds !== undefined ? { lookbackSeconds: seconds } : {}),
+      ...(inc.lookback !== undefined && seconds === undefined
+         ? { lookbackNumber: inc.lookback }
+         : {}),
+   };
+}
+
+/**
+ * A query's output fields as a plan's columns: each one's Malloy type, and
+ * its origin's own type when Malloy has none for it (`sql native`).
+ */
+function fieldColumns(
+   fields: readonly CompiledExtractQuery["fields"][number][],
+): PlannedExtract["columns"] {
+   return fields.flatMap((f) => {
+      if (!("name" in f) || typeof f.name !== "string") return [];
+      const raw = (f as { rawType?: unknown }).rawType;
+      const element = (f as { elementTypeDef?: { type?: unknown } })
+         .elementTypeDef?.type;
+      return [
+         {
+            name: f.name,
+            type: String(f.type),
+            ...(typeof raw === "string"
+               ? { originType: raw.toLowerCase() }
+               : {}),
+            ...(f.type === "array" && typeof element === "string"
+               ? { elementType: element }
+               : {}),
+         },
+      ];
+   });
+}
+
+/** How a finding names its target: a query by name, a view as `s.v`. */
+function targetLabel(d: ExtractDeclaration): string {
+   return d.targetKind === "view" && d.sourceName && d.viewName
+      ? `${d.sourceName}.${d.viewName}`
+      : d.queryName;
+}
+
+/**
+ * Why an incremental extract is refused at load, from its output columns
+ * and its origin's dialect (docs/extracts.md, "Incremental extracts"): a
+ * `watermark=` or `merge_key=` that is not an output column
+ * (`extract-key-not-output`), or a watermark the build cannot bound exactly
+ * (`extract-watermark-unsupported`: its type, a `lookback=` that does not
+ * fit it, or a naive timestamp on a dialect whose zone is not pinned).
+ */
+export function incrementalRefusal(
+   d: ExtractDeclaration,
+   columns: readonly { name: string; type: string; originType?: string }[],
+   originConnection: string,
+   originDialect: string | undefined,
+   /** A Postgres origin's server_encoding, read for a string watermark. */
+   originEncoding?: string,
+): ExtractRefusal | undefined {
+   const inc = d.incrementalBuild;
+   if (!inc) return undefined;
+   const q = targetLabel(d);
+   const byName = new Map(columns.map((c) => [c.name.toLowerCase(), c]));
+   for (const [key, column] of [
+      ["watermark", inc.watermark],
+      ["merge_key", inc.mergeKey],
+   ] as const) {
+      if (column === undefined || byName.has(column.toLowerCase())) continue;
+      return {
+         code: "extract-key-not-output",
+         message: `${q}'s ${key}="${column}" is not an output column of ${q}: an incremental extract reads its watermark and merge key on its stored copy, which holds only ${q}'s output columns. Name one of them, or add ${column} to ${q}'s output`,
+         why: "each delta is found and merged on the stored copy, so its keys must be columns the copy holds",
+         fix: [],
+      };
+   }
+   const watermark = byName.get(inc.watermark.toLowerCase())!;
+   const exact = d.exactCompare.some(
+      (c) => c.toLowerCase() === inc.watermark.toLowerCase(),
+   );
+   const kind = watermarkType(watermark.type, watermark.originType);
+   const why =
+      "each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy";
+   const read = watermarkLookback(kind, exact, inc.lookback);
+   if ("problem" in read && read.problem === "type") {
+      const stringFix = watermark.type === "string" && !exact;
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is ${watermark.originType ?? watermark.type} on ${originConnection}, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`,
+         why,
+         fix: stringFix
+            ? [
+                 {
+                    requiresConfirmation: true,
+                    edits: [
+                       {
+                          kind: "set_column_compare",
+                          ...(d.targetKind === "view"
+                             ? {
+                                  sourceName: d.sourceName,
+                                  viewName: d.viewName,
+                               }
+                             : d.targetKind === "source"
+                               ? { sourceName: d.sourceName }
+                               : { queryName: d.queryName }),
+                          column: watermark.name,
+                          value: "exact",
+                       },
+                    ],
+                 },
+              ]
+            : [],
+      };
+   }
+   if ("problem" in read) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s lookback="${inc.lookback}" does not fit its ${watermark.type} watermark="${inc.watermark}": a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      kind === "timestamp" &&
+      originDialect !== undefined &&
+      !capabilitiesOf(originDialect).naiveWatermarkExact
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a timestamp without a time zone on ${originConnection}, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      kind === "string" &&
+      originDialect !== undefined &&
+      !capabilitiesOf(originDialect).bytewiseStringCompare
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a string on ${originConnection}, whose comparison Publisher cannot make bytewise, so its bound would not select the rows its bytewise copy replaces`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      kind === "string" &&
+      originEncoding !== undefined &&
+      originEncoding.toUpperCase() !== "UTF8"
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a string on ${originConnection}, whose server_encoding is ${originEncoding}, not UTF8, so COLLATE "C" does not order it as its copy's code points do and its bound would not select the rows its bytewise copy replaces`,
+         why,
+         fix: [],
+      };
+   }
+   return undefined;
 }
 
 /** One target as a binding resolves it. */
@@ -190,17 +398,26 @@ interface BoundTarget {
 }
 
 /** The generation a statement reads in place of a target's address. */
-interface ServedGeneration {
+export interface ServedGeneration {
    generation: number;
-   /** `<address>__g<generation>`, lower case, in the destination's schema. */
+   /**
+    * The table it is read from, lower case, in the destination's schema:
+    * `<address>__g<generation>` for a full generation; for an incremental
+    * one, the table of the full generation its chain of bases began at.
+    */
    table: string;
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
    /**
-    * The DuckLake snapshot it is read at, `AT (VERSION => <snapshot>)`:
-    * the commit its build tagged with its address and generation.
+    * The DuckLake snapshot the generation is read at, its entry's
+    * `extract.snapshot`, which the catalog must tag as this generation
+    * (extract_snapshots.ts). A table holds every later incremental
+    * generation's rows too, so a generation is read `AT (VERSION =>
+    * <snapshot>)`.
     */
    snapshot: number;
+   /** An incremental generation (its entry names a base). */
+   incremental?: true;
 }
 
 /**
@@ -212,10 +429,15 @@ type TargetState =
    | { state: "refused"; refusal: ExtractRefusal }
    | { state: "not_built"; problem?: string };
 
+/** How many generation tables a bound connection remembers the changing snapshots of. */
+const KNOWN_CHANGING_TABLES = 256;
+
 /** The destination a managed connection's extracts are built in. */
 interface ExtractDestination {
    name: string;
    schema: string;
+   /** The catalog's configured metadata schema, where its tables are found. */
+   metadataSchema?: string;
 }
 
 /**
@@ -240,8 +462,40 @@ function destinationFor(
       );
    const chosen = same[0];
    return chosen?.name
-      ? { name: chosen.name, schema: destinationSchemaOf(chosen) }
+      ? {
+           name: chosen.name,
+           schema: destinationSchemaOf(chosen),
+           metadataSchema:
+              chosen.ducklakeConnection?.catalog?.metadataSchema || undefined,
+        }
       : undefined;
+}
+
+/** One extract generation a query read, as the path report names it (`QueryPathExtract`). */
+export type ExtractRead = components["schemas"]["QueryPathExtract"];
+
+/** The extract generations the statements of the current query read. */
+const extractReads = new AsyncLocalStorage<ExtractRead[]>();
+
+/**
+ * Run `fn` (a query's run), recording each extract generation its
+ * statements read: each once, by target and generation.
+ */
+export async function recordingExtractReads<T>(
+   fn: () => Promise<T>,
+): Promise<{ value: T; reads: ExtractRead[] }> {
+   const reads: ExtractRead[] = [];
+   const value = await extractReads.run(reads, fn);
+   const seen = new Set<string>();
+   return {
+      value,
+      reads: reads.filter((r) => {
+         const key = `${r.target}\u0000${r.generation}`;
+         if (seen.has(key)) return false;
+         seen.add(key);
+         return true;
+      }),
+   };
 }
 
 /** The extract tables whose predictions the current compile is inside. */
@@ -534,9 +788,13 @@ export interface ExtractManifestEntry {
       target?: string;
       address?: string;
       generation?: number;
-      /** An incremental generation's DuckLake snapshot. */
+      /** The DuckLake snapshot the generation is read at. */
       snapshot?: number;
-      /** The generation an incremental one extends, whose table it shares. */
+      /** The high-water mark an incremental extract reached. */
+      watermark?: string;
+      /** For a chained extract, each upstream generation it read. */
+      upstreams?: { target?: string; generation?: number }[];
+      /** For an incremental generation, the generation it extends. */
       base?: { generation?: number };
    };
 }
@@ -584,36 +842,50 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   // Every generation is read at its snapshot, the commit its build tagged:
-   // a full one at the snapshot that created its table, an incremental one
-   // (with a base) as its base's table at the snapshot holding its delta.
+   // Every generation names the snapshot it is read at (required): a full
+   // one the snapshot that created its table, an incremental one the
+   // snapshot that holds its delta, beside the generation it extends.
    const snapshot = entry.extract?.snapshot;
    const base = entry.extract?.base?.generation;
+   if (snapshot === undefined) {
+      return { problem: "its entry has no snapshot" };
+   }
    if (
       typeof snapshot !== "number" ||
       !Number.isSafeInteger(snapshot) ||
       snapshot < 0
    ) {
       return {
-         problem: `its entry's snapshot ${String(snapshot)} is not a whole number`,
+         problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
       };
    }
-   if (
-      entry.extract?.base !== undefined &&
-      (typeof base !== "number" ||
+   let table = `${target.address}__g${generation}`;
+   if (entry.extract?.base === undefined) {
+      if (entry.physicalTableName !== table) {
+         return {
+            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
+         };
+      }
+   } else {
+      // Its base is the generation it extends; its table is that of the
+      // full generation its chain of bases began at, no later than the base.
+      if (
+         typeof base !== "number" ||
          !Number.isSafeInteger(base) ||
          base < 1 ||
-         base >= generation)
-   ) {
-      return {
-         problem: `its entry's base generation ${String(base)} is not an earlier generation`,
-      };
-   }
-   const table = `${target.address}__g${base === undefined ? generation : base}`;
-   if (entry.physicalTableName !== table) {
-      return {
-         problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
-      };
+         base >= generation
+      ) {
+         return {
+            problem: `its entry's base generation ${String(base)} is not an earlier generation than ${generation}`,
+         };
+      }
+      const k = tableGeneration(entry.physicalTableName, target.address);
+      if (k === undefined || k > base) {
+         return {
+            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<n> for a generation no later than its base ${base}, as an incremental generation's snapshot needs`,
+         };
+      }
+      table = entry.physicalTableName!;
    }
    if (
       (entry.storageDestinationName ?? "").toLowerCase() !==
@@ -638,7 +910,13 @@ export function generationOf(
          problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
       };
    }
-   return { generation, table, dataAsOf: entry.dataAsOf, snapshot };
+   return {
+      generation,
+      table,
+      dataAsOf: entry.dataAsOf,
+      snapshot,
+      ...(base !== undefined ? { incremental: true as const } : {}),
+   };
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -749,6 +1027,18 @@ export function renameIdentifiers(
          i = j + 1;
          continue;
       }
+      // A dollar-quoted string (`$$…$$`, `$tag$…$tag$`), as DuckDB and
+      // Postgres read one: nothing in it is a name.
+      if (c === "$" && (i === 0 || !/[A-Za-z0-9_$]/.test(sql[i - 1]))) {
+         const open = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+         if (open) {
+            const end = sql.indexOf(open[0], i + open[0].length);
+            const j = end < 0 ? n : end + open[0].length;
+            token(sql.slice(i, j), "'");
+            i = j;
+            continue;
+         }
+      }
       if (c === "-" && sql[i + 1] === "-") {
          const end = sql.indexOf("\n", i);
          const j = end < 0 ? n : end;
@@ -818,6 +1108,12 @@ export class ExtractBoundConnection implements Connection {
    private readonly lastServed = new Map<string, ServedGeneration>();
    /** The last problem logged for each address, so a problem logs once. */
    private readonly problemLogged = new Map<string, string>();
+   /**
+    * The snapshots each generation table was last read to have been changed
+    * by (`snapshotsChangingTables`), by destination, schema, metadata schema
+    * and table, at most {@link KNOWN_CHANGING_TABLES} tables.
+    */
+   private readonly knownChanging = new Map<string, ReadonlySet<number>>();
    /** Predictions in flight or made, by address. */
    private readonly predictions = new Map<
       string,
@@ -839,6 +1135,10 @@ export class ExtractBoundConnection implements Connection {
          digest: string;
          predictor: ExtractColumnPredictor;
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
+         /** The Malloy dialect of an origin connection, when it resolves. */
+         originDialect: (connection: string) => Promise<string | undefined>;
+         /** A Postgres origin's server_encoding (undefined for any other origin). */
+         originEncoding: (connection: string) => Promise<string | undefined>;
          /** The bound manifest entries that name an extract's generation. */
          manifestEntries: () => readonly ExtractManifestEntry[];
          /** Report what the describe noticed of a declaration's columns. */
@@ -865,6 +1165,152 @@ export class ExtractBoundConnection implements Connection {
    /** The addresses this binding binds, lower case: what its readers compile to. */
    get addresses(): ReadonlySet<string> {
       return new Set([...this.args.targets.values()].map((t) => t.address));
+   }
+
+   /** The destination this binding's extracts are built in, when one is configured. */
+   get destination(): ExtractDestination | undefined {
+      return this.args.destination;
+   }
+
+   /**
+    * Each target this binding binds, with why it was refused at load when
+    * it was: refused for want of an address, or by its describe (a target
+    * whose query was never described is described now, once).
+    */
+   async boundTargets(): Promise<
+      { target: BoundTarget; refusal?: ExtractRefusal }[]
+   > {
+      const out: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      for (const target of this.args.targets.values()) {
+         if (target.unaddressable) {
+            out.push({ target, refusal: target.unaddressable });
+            continue;
+         }
+         let predicted = this.predictions.get(target.address);
+         if (!predicted) {
+            predicted = predictingNow.run(new Set([target.address]), () =>
+               this.predict(target),
+            );
+            this.predictions.set(target.address, predicted);
+         }
+         const prediction = await predicted;
+         const refusal = "error" in prediction ? undefined : prediction.refused;
+         if (refusal) this.refusals.set(target.address, refusal);
+         out.push({ target, ...(refusal ? { refusal } : {}) });
+      }
+      return out;
+   }
+
+   /**
+    * What each target's readers get here now, as `/status` reports it
+    * (`ExtractStatus`): refused at load, bound to a generation (or expired
+    * past its `freshness.max=`), or not built, with the generation the
+    * bound manifest names and why its entry does not serve, when it does
+    * not.
+    */
+   async statuses(
+      now: number = Date.now(),
+   ): Promise<components["schemas"]["ExtractStatus"][]> {
+      const targets = await this.boundTargets();
+      const d = this.args.destination;
+      const destination = d
+         ? await this.destinationConnection().catch(() => undefined)
+         : undefined;
+      const states = destination
+         ? await this.targetStates(
+              targets.map((t) => t.target),
+              destination,
+           ).catch(() => undefined)
+         : undefined;
+      const entries = d ? this.args.manifestEntries() : [];
+      return targets.map(({ target, refusal }) => {
+         const declaration = target.declaration;
+         const base = {
+            target: target.declared,
+            queryName: declaration.queryName,
+            modelPath: declaration.modelPath,
+            address: target.address,
+         };
+         const max = declaration.freshnessMax
+            ? freshnessWindowSeconds(declaration.freshnessMax)
+            : undefined;
+         const named = entries.filter(
+            (e) =>
+               typeof e.extract?.target === "string" &&
+               e.extract.target.toLowerCase() === target.declared.toLowerCase(),
+         );
+         const manifestGeneration =
+            named.length === 1 &&
+            typeof named[0].extract?.generation === "number"
+               ? named[0].extract.generation
+               : undefined;
+         if (refusal) {
+            return {
+               ...base,
+               state: "refused" as const,
+               finding: {
+                  code: refusal.code as components["schemas"]["ExtractFindingCode"],
+                  severity: "error" as const,
+                  location: {
+                     file: declaration.modelPath,
+                     line: declaration.at.line,
+                     queryName: declaration.queryName,
+                  },
+                  message: refusal.message,
+                  why: refusal.why ?? "",
+                  fix: refusal.fix ?? [],
+               },
+               ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            };
+         }
+         const state = states?.get(target.address);
+         const common = {
+            ...base,
+            ...(manifestGeneration !== undefined ? { manifestGeneration } : {}),
+            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+         };
+         if (!state || state.state !== "bound") {
+            const problem =
+               state?.state === "not_built" && state.problem
+                  ? state.problem === "not found"
+                     ? `the generation the manifest names, ${String(manifestGeneration)}, was not found in the destination`
+                     : state.problem
+                  : !states && d
+                    ? "the destination's catalog could not be read"
+                    : undefined;
+            return {
+               ...common,
+               state: "not_built" as const,
+               ...(problem ? { problem } : {}),
+            };
+         }
+         const served = state.served;
+         const asOf = dateOf(served.dataAsOf)!.getTime();
+         const expired =
+            max !== undefined && Math.floor((now - asOf) / 1000) > max;
+         const lagging =
+            manifestGeneration !== undefined &&
+            manifestGeneration !== served.generation;
+         return {
+            ...common,
+            state: expired ? ("expired" as const) : ("bound" as const),
+            physicalTableName: served.table,
+            storageDestinationName: d!.name,
+            generation: served.generation,
+            dataAsOf: served.dataAsOf,
+            ...(served.incremental && served.snapshot !== undefined
+               ? { snapshot: served.snapshot }
+               : {}),
+            ...(max !== undefined
+               ? { expiresAt: new Date(asOf + max * 1000).toISOString() }
+               : {}),
+            ...(lagging
+               ? {
+                    problem: `the generation the manifest names, ${manifestGeneration}, is not in the destination yet; generation ${served.generation} serves until it is`,
+                 }
+               : {}),
+         };
+      });
    }
 
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
@@ -1158,8 +1604,30 @@ export class ExtractBoundConnection implements Connection {
             (n) => !exact.has(n.column.toLowerCase()),
          ),
       );
-      return "refused" in prediction
-         ? { columns: prediction.standIn, refused: prediction.refused }
+      if ("refused" in prediction) {
+         return { columns: prediction.standIn, refused: prediction.refused };
+      }
+      const columns = fieldColumns(compiled.fields);
+      const watermark = target.declaration.incrementalBuild?.watermark;
+      // The origin's encoding, read only for a string watermark.
+      const stringWatermark =
+         watermark !== undefined &&
+         columns.some(
+            (c) =>
+               c.name.toLowerCase() === watermark.toLowerCase() &&
+               c.type === "string",
+         );
+      const incremental = incrementalRefusal(
+         target.declaration,
+         columns,
+         compiled.connectionName,
+         await this.args.originDialect(compiled.connectionName),
+         stringWatermark
+            ? await this.args.originEncoding(compiled.connectionName)
+            : undefined,
+      );
+      return incremental
+         ? { columns: prediction.columns, refused: incremental }
          : { columns: prediction.columns };
    }
 
@@ -1229,6 +1697,8 @@ export class ExtractBoundConnection implements Connection {
             snapshot: state.served.snapshot,
          });
       }
+      // Each generation read at its snapshot: its table holds every later
+      // generation built on it too (extract_snapshots.ts).
       const renamed = renameIdentifiers(
          sql,
          renames,
@@ -1264,6 +1734,21 @@ export class ExtractBoundConnection implements Connection {
       }
       const snapshot = await this.snapshotOf(destination);
       await this.checkTables(read.reads, destination, scope);
+      // What the path report names as having answered (servedBy.extracts).
+      const reads = extractReads.getStore();
+      if (reads) {
+         for (const target of named) {
+            const state = states.get(target.address)!;
+            if (state.state !== "bound") continue;
+            reads.push({
+               target: target.declared,
+               physicalTableName: state.served.table,
+               generation: state.served.generation,
+               dataAsOf: state.served.dataAsOf,
+               snapshot: state.served.snapshot,
+            });
+         }
+      }
       return { sql: renamed, admission: { snapshot, reads: read.reads } };
    }
 
@@ -1345,12 +1830,18 @@ export class ExtractBoundConnection implements Connection {
          ]),
          destination,
       );
-      // Its table is one base table, and its snapshot exists, tagged with
-      // its address and generation (docs/extracts.md, "Binding checks the
-      // echoed snapshot").
+      const changing = await this.snapshotsChangingTables(
+         wanted.flatMap((w) => [w.named!, ...(w.last ? [w.last] : [])]),
+         destination,
+      );
+      // Its table is one base table, and its snapshot exists, changed that
+      // table, and is tagged with its address and generation (docs/
+      // extracts.md, "Binding checks the echoed snapshot"): a tag alone
+      // could be another table's commit.
       const holds = (g: ServedGeneration | undefined, address?: string) =>
          g !== undefined &&
          facts.get(g.table)?.baseTable === true &&
+         changing.get(g.table)?.has(g.snapshot) === true &&
          tags.get(g.snapshot)?.address === address &&
          tags.get(g.snapshot)?.generation === g.generation;
       for (const { target, named, last, outlasted } of wanted) {
@@ -1546,10 +2037,77 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
+    * The snapshots of the destination's catalog known to have changed each
+    * table among `generations`, found through its metadata in its
+    * configured metadata schema. A table is read again only when one of
+    * `generations` names a snapshot not yet known to have changed it: a
+    * snapshot that changed a table always did, and whether it still exists
+    * is the tag check's, run every time. A table whose metadata cannot be
+    * read, or a catalog with no reader, changed none, so no generation of
+    * it binds.
+    */
+   private async snapshotsChangingTables(
+      generations: readonly ServedGeneration[],
+      destination: Connection,
+   ): Promise<Map<string, ReadonlySet<number>>> {
+      const d = this.args.destination!;
+      const run = async (sql: string) =>
+         (await this.internalSQL(destination, sql)).rows as Record<
+            string,
+            unknown
+         >[];
+      // Keyed by everything that finds the table, so a destination rebuilt
+      // under another catalog, schema or metadata schema reads afresh.
+      const keyOf = (table: string) =>
+         JSON.stringify([d.name, d.schema, d.metadataSchema ?? null, table]);
+      // Taken once, so a clear while a table is read cannot lose one.
+      const known = new Map(
+         generations.map((g) => [
+            g.table,
+            this.knownChanging.get(keyOf(g.table)),
+         ]),
+      );
+      const read = new Set(
+         generations
+            .filter((g) => !known.get(g.table)?.has(g.snapshot))
+            .map((g) => g.table),
+      );
+      const changing = new Map<string, ReadonlySet<number>>();
+      for (const table of known.keys()) {
+         const cached = known.get(table);
+         if (!read.has(table) && cached) {
+            changing.set(table, cached);
+            continue;
+         }
+         const ids = await Promise.resolve()
+            .then(() =>
+               this.args.env.snapshotsChanging(
+                  run,
+                  d.name,
+                  d.metadataSchema,
+                  d.schema,
+                  table,
+               ),
+            )
+            .catch(() => undefined);
+         const found = new Set(ids ?? []);
+         if (found.size > 0) {
+            if (this.knownChanging.size >= KNOWN_CHANGING_TABLES) {
+               this.knownChanging.clear();
+            }
+            this.knownChanging.set(keyOf(table), found);
+         }
+         changing.set(table, found);
+      }
+      return changing;
+   }
+
+   /**
     * The address and generation each of `snapshots` is tagged with: its
     * commit's `commit_extra_info`, `{"publisherExtract":{"address",
-    * "generation"}}`, as an extract's build writes it. A snapshot that does
-    * not exist, or carries no such tag, is absent.
+    * "generation"}}`, as an extract's build writes it, under its author
+    * (`SNAPSHOT_AUTHOR`). A snapshot that does not exist, carries no such
+    * tag, or was committed by another author, is absent.
     */
    private async snapshotTags(
       snapshots: readonly number[],
@@ -1564,7 +2122,7 @@ export class ExtractBoundConnection implements Connection {
       const rows = (
          await this.internalSQL(
             destination,
-            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")})`,
+            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")}) AND author = ${duckdbString(SNAPSHOT_AUTHOR)}`,
          )
       ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
       for (const row of rows) {
@@ -2428,6 +2986,26 @@ export class ExtractBinder {
          digest,
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
+         originDialect: async (connection) =>
+            (await this.base(connection).catch(() => undefined))?.dialectName,
+         originEncoding: async (connection) => {
+            // Postgres's server_encoding: COLLATE "C" orders by code point
+            // only under UTF8. Unread, a string watermark is refused.
+            const base = await this.base(connection).catch(() => undefined);
+            if (!base || base.dialectName !== "postgres") return undefined;
+            // Wrapped as Malloy's Postgres connection reads every result:
+            // one JSON `row` per row, which it unwraps.
+            const result = await base
+               .runSQL(
+                  "SELECT row_to_json(x) AS row FROM (SELECT current_setting('server_encoding') AS e) x",
+               )
+               .catch(() => undefined);
+            const first = result?.rows?.[0] as
+               | { e?: unknown; row?: { e?: unknown } }
+               | undefined;
+            const e = first?.e ?? first?.row?.e;
+            return typeof e === "string" ? e : "unknown";
+         },
          manifestEntries: () => this.manifestEntries(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
@@ -2520,6 +3098,140 @@ export class ExtractBinder {
       };
    }
 
+   /**
+    * The bound connection of each managed connection the served scan
+    * extracts into, by name.
+    */
+   private async boundConnections(
+      scan: ExtractScan,
+   ): Promise<Map<string, ExtractBoundConnection>> {
+      const out = new Map<string, ExtractBoundConnection>();
+      for (const name of new Set(scan.declarations.map((d) => d.connection))) {
+         const bound = await this.lookup(name, scan);
+         if (bound instanceof ExtractBoundConnection) out.set(name, bound);
+      }
+      return out;
+   }
+
+   /**
+    * Every extract the served models declare, as its build plan carries it
+    * (`PlannedExtract`): its address, destination, compiled SQL and output
+    * columns, the package's extracts it reads (a chained extract, whose SQL
+    * names their addresses until a build renames them), and why it was
+    * refused at load, when it was. An extract whose query does not compile
+    * on its own is left out: nothing could build it.
+    */
+   async planExtracts(): Promise<PlannedExtract[]> {
+      const scan = await this.current();
+      const bound = await this.boundConnections(scan);
+      const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
+      const destinationOf = new Map<string, ExtractDestination | undefined>();
+      for (const [name, connection] of bound) {
+         for (const t of await connection.boundTargets()) {
+            all.push(t);
+            destinationOf.set(t.target.address, connection.destination);
+         }
+         void name;
+      }
+      const planned: PlannedExtract[] = [];
+      for (const { target, refusal } of all) {
+         const d = target.declaration;
+         let compiled: CompiledExtractQuery | undefined;
+         try {
+            compiled = await this.compile(d, scan);
+         } catch {
+            compiled = undefined;
+         }
+         if (!compiled && !refusal) continue;
+         const sql = compiled
+            ? await this.buildSqlOf(d, scan).catch(() => undefined)
+            : "";
+         if (sql === undefined && !refusal) continue;
+         const lower = (sql ?? "").toLowerCase();
+         const upstreams = all.filter(
+            (u) =>
+               u.target !== target &&
+               !u.target.unaddressable &&
+               lower.includes(u.target.address),
+         );
+         const originConnection = compiled?.connectionName ?? d.connection;
+         const origin = await this.base(originConnection).catch(
+            () => undefined,
+         );
+         const destination = destinationOf.get(target.address);
+         const window = d.freshnessWindow
+            ? freshnessWindowSeconds(d.freshnessWindow)
+            : undefined;
+         const max = d.freshnessMax
+            ? freshnessWindowSeconds(d.freshnessMax)
+            : undefined;
+         planned.push({
+            sourceEntityId: target.address,
+            sourceID: `${d.queryName}@${d.modelPath}`,
+            target: target.declared,
+            connection: d.connection,
+            address: target.address,
+            queryName: d.queryName,
+            label: targetLabel(d),
+            modelPath: d.modelPath,
+            line: d.at.line,
+            ...(destination ? { destination: { ...destination } } : {}),
+            originConnection,
+            originDialect: origin?.dialectName ?? "",
+            sql: sql ?? "",
+            columns: fieldColumns(compiled?.fields ?? []),
+            upstreams: upstreams.map((u) => u.target.declared.toLowerCase()),
+            upstreamAddresses: Object.fromEntries(
+               upstreams.map((u) => [
+                  u.target.declared.toLowerCase(),
+                  u.target.address,
+               ]),
+            ),
+            ...(d.incrementalBuild
+               ? {
+                    incremental: plannedIncremental(
+                       d.incrementalBuild,
+                       fieldColumns(compiled?.fields ?? []),
+                    ),
+                 }
+               : {}),
+            ...(window !== undefined
+               ? {
+                    freshnessWindow: d.freshnessWindow,
+                    freshnessWindowSeconds: window,
+                 }
+               : {}),
+            ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            exactCompare: [...d.exactCompare],
+            ...(refusal
+               ? {
+                    refusal: {
+                       code: refusal.code,
+                       message: refusal.message,
+                       ...(refusal.why ? { why: refusal.why } : {}),
+                       ...(refusal.fix ? { fix: refusal.fix } : {}),
+                    },
+                 }
+               : {}),
+         });
+      }
+      return planned.sort((a, b) =>
+         a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+      );
+   }
+
+   /** Each extract target the served models declare, as this replica serves it now (`/status`). */
+   async statuses(): Promise<components["schemas"]["ExtractStatus"][]> {
+      const scan = await this.current();
+      const out: components["schemas"]["ExtractStatus"][] = [];
+      for (const connection of (await this.boundConnections(scan)).values()) {
+         out.push(...(await connection.statuses()));
+      }
+      return out.sort((a, b) =>
+         a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+      );
+   }
+
    /** The extract query compiled on its own, from its declaration's text. */
    private async compile(
       d: ExtractDeclaration,
@@ -2551,6 +3263,34 @@ export class ExtractBinder {
             ? { orderBy: structDef.resultMetadata.orderBy }
             : {}),
       };
+   }
+
+   /**
+    * The SQL an extract's build runs: the query's bare `SELECT`, the rows
+    * its table holds, compiled as Malloy compiles a persisted query's
+    * (`PersistSource`), never the SQL a query runs to answer a caller,
+    * which a dialect may wrap in a final stage (Postgres returns each row
+    * as one JSON column) and may bound by a default row limit.
+    */
+   private async buildSqlOf(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<string> {
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("an extract query compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      // malloy-text: the extract's own model, as its declaration's scan wrote it
+      const text = `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.queryName)}\n`;
+      const model = await runtime.loadModel(text).getModel();
+      return new PersistSource(
+         model.getExploreByName(EXTRACT_BUILD_SOURCE),
+         model,
+      ).getSQL();
    }
 
    /**
@@ -2617,3 +3357,6 @@ export class ExtractBinder {
       return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
    }
 }
+
+/** The source an extract's build SQL is compiled from, over its query. */
+const EXTRACT_BUILD_SOURCE = "__publisher_extract_build";

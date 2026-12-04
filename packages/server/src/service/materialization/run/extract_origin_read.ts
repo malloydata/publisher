@@ -1,0 +1,167 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * How an extract's rows are read from its origin, beyond the passthrough's
+ * own conversion: which origins a build reads ({@link ORIGIN_BUILDS}), and
+ * each origin's exact read ({@link originReadFor}), the SQL it runs, the
+ * check columns it adds, and the findings those checks fail the build with
+ * before anything commits ({@link refuseOnFindings}).
+ */
+
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import type { components } from "../../../api";
+import { POSTGRES } from "../../dialects/postgres";
+import { quoteIdentifier } from "../../quoting";
+import { STORAGE_DIALECT } from "../domain/dialect";
+import type {
+   ExtractColumn,
+   PlannedExtract,
+} from "../domain/extract_generation";
+import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
+import { fromSubselect } from "../subselect";
+import { resultRows } from "./build_read_cost";
+import { ExtractBuildFindingError } from "./extract_build_errors";
+
+type ExtractFinding = components["schemas"]["ExtractFinding"];
+
+/** The origin types whose rows a build reads: the passthrough warehouses. */
+export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
+   PASSTHROUGH_SOURCE_TYPES,
+);
+
+/**
+ * How one origin's rows are read exactly: the SQL the origin runs, which may
+ * add check columns the build reads and drops, and the findings a row of
+ * those checks' first values fails the build with.
+ */
+export interface ExtractOriginRead {
+   /** The SQL the origin runs, the extract's columns and any check column. */
+   readonly sql: string;
+   /** The check columns `sql` adds: each read, then left out of the copy. */
+   readonly checks: readonly string[];
+   /** The findings the checks' first values (`min` of each) fail the build with. */
+   findings(row: Record<string, unknown>): ExtractFinding[];
+}
+
+/** Each origin type's exact read of an extract's SQL, where it has one. */
+export type ExtractOriginReads = ReadonlyMap<
+   string,
+   (planned: PlannedExtract) => ExtractOriginRead
+>;
+
+/** The read of an origin with no exact read of its own: the extract's SQL as it is. */
+export function plainRead(sql: string): ExtractOriginRead {
+   return { sql, checks: [], findings: () => [] };
+}
+
+/**
+ * Postgres's read: the extract's SQL, plus a check column per numeric
+ * output column that is 0 on a row holding NaN in a Postgres `numeric`,
+ * which the copy's DECIMAL cannot hold (the passthrough would store it as
+ * 0): the build fails `extract-precision-lost` before it commits. A
+ * `double precision` NaN is held by the copy's DOUBLE, and passes.
+ */
+function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
+   // A number column, and an array of numbers: each may be a numeric.
+   const watched = planned.columns.filter(
+      (c) =>
+         c.type === "number" ||
+         (c.type === "array" && c.elementType === "number"),
+   );
+   if (watched.length === 0) return plainRead(planned.sql);
+   // By position: an identifier is cut at 63 bytes, so a check named after
+   // its column could be cut, or meet another's.
+   const checkOf = (i: number) => `__publisher_nan_${i}`;
+   const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
+   // Whether a NaN value may not be held: true unless its type is proven a
+   // float at bottom (a float4 or float8, a domain over one followed to its
+   // base type, or an array of either followed to its element type). A
+   // chain not resolved within its depth fails closed.
+   const notFloatAtBottom = (col: string) =>
+      `(WITH RECURSIVE __t(oid, typtype, typbasetype, typelem, typcategory, depth) AS (` +
+      `SELECT oid, typtype, typbasetype, typelem, typcategory, 0 FROM pg_catalog.pg_type WHERE oid = pg_typeof(${col}) ` +
+      `UNION ALL SELECT p.oid, p.typtype, p.typbasetype, p.typelem, p.typcategory, __t.depth + 1 FROM pg_catalog.pg_type p JOIN __t ` +
+      `ON p.oid = CASE WHEN __t.typtype = 'd' THEN __t.typbasetype WHEN __t.typcategory = 'A' THEN __t.typelem END WHERE __t.depth < 8) ` +
+      `SELECT NOT coalesce(bool_or(oid IN ('pg_catalog.float4'::regtype, 'pg_catalog.float8'::regtype)), false) FROM __t)`;
+   // CASE evaluates in order: the type is read only for a NaN value (a
+   // double's NaN equals a numeric's, so the type decides).
+   const nanCheck = (c: ExtractColumn) => {
+      const col = `__o.${q(c.name)}`;
+      const nan =
+         c.type === "array"
+            ? `'NaN'::numeric = ANY(${col})`
+            : `${col} = 'NaN'::numeric`;
+      return `CASE WHEN ${nan} THEN CASE WHEN ${notFloatAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
+   };
+   const sql = `SELECT __o.*, ${watched
+      .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
+      .join(", ")} ${fromSubselect(planned.sql, "__o")}`;
+   const label = planned.label ?? planned.queryName;
+   return {
+      sql,
+      checks: watched.map((_, i) => checkOf(i)),
+      findings: (row) =>
+         watched
+            // min() of an empty read is NULL: no row, no NaN.
+            .filter((_, i) => {
+               const v = row[checkOf(i)];
+               return v !== null && v !== undefined && Number(v) === 0;
+            })
+            .map((c) => ({
+               code: "extract-precision-lost",
+               severity: "error",
+               location: {
+                  file: planned.modelPath,
+                  line: planned.line,
+                  queryName: planned.queryName,
+               },
+               message: `${label}.${c.name} holds NaN on ${planned.originConnection}, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
+               why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
+               fix: [],
+            })),
+   };
+}
+
+/** The exact reads production builds use, by origin connection type. */
+const ORIGIN_READS: ExtractOriginReads = new Map([
+   [POSTGRES.type, postgresOriginRead],
+]);
+
+/**
+ * `planned`'s read from an origin of connection type `type`: its exact read
+ * (`reads`, production's by default), or its SQL as it is.
+ */
+export function originReadFor(
+   type: string,
+   planned: PlannedExtract,
+   reads: ExtractOriginReads = ORIGIN_READS,
+): ExtractOriginRead {
+   return reads.get(type)?.(planned) ?? plainRead(planned.sql);
+}
+
+/**
+ * Fail the build with the first finding `read`'s checks raise over the rows
+ * of `relation` (the table being written, or a delta's stage), in the
+ * transaction that writes them, so nothing of it commits.
+ */
+export async function refuseOnFindings(
+   session: DuckDBConnection,
+   relation: string,
+   read: ExtractOriginRead,
+): Promise<void> {
+   if (read.checks.length === 0) return;
+   const [row] = resultRows(
+      await session.runSQL(
+         `SELECT ${read.checks
+            .map((c) => {
+               const q = quoteIdentifier(c, STORAGE_DIALECT);
+               return `min(${q}) AS ${q}`;
+            })
+            .join(", ")} FROM ${relation}`,
+         { rowLimit: 1_000_000 },
+      ),
+   );
+   const [finding] = read.findings(row ?? {});
+   if (finding) throw new ExtractBuildFindingError(finding);
+}

@@ -117,6 +117,16 @@ export interface ExtractDeclaration {
     */
    callerDependent?: string;
    /**
+    * `refresh="incremental"` with its `watermark=`, and optionally
+    * `merge_key=` and `lookback=` (in seconds): each refresh commits a delta
+    * as a generation of its own (docs/extracts.md, "Incremental extracts").
+    */
+   incrementalBuild?: {
+      watermark: string;
+      mergeKey?: string;
+      lookback?: string;
+   };
+   /**
     * The query's definition (its name, `is`, and expression; no note), as
     * Malloy's lexer reads it: its tokens, comments and layout dropped, so an
     * edit to either is not an edit to the query.
@@ -2094,6 +2104,14 @@ function declarationsOf(
    // Case-insensitively: an address lower-cases the target's name.
    for (const declared of byTarget.values()) {
       if (declared.length < 2) continue;
+      // By file and line: files are read concurrently, in no fixed order.
+      declared.sort((a, b) =>
+         a.modelPath === b.modelPath
+            ? a.at.line - b.at.line
+            : a.modelPath < b.modelPath
+              ? -1
+              : 1,
+      );
       for (const d of declared) {
          findings.push({
             code: "extract-target-duplicate",
@@ -2139,6 +2157,80 @@ function declarationsOf(
    };
 }
 
+/**
+ * An incremental extract's keys (`refresh="incremental"`, `watermark=`, and
+ * `merge_key=` and `lookback=`), or undefined for an extract built in full.
+ * Each that is wrong is reported through `fail`: a `refresh=` other than
+ * `incremental` or `full`, an incremental one with no `watermark=`, a
+ * `watermark=`, `merge_key=` or `lookback=` on an extract that is not
+ * incremental, a name that is not one plain column, and a `lookback=` that
+ * is not a positive duration. That the columns are the query's outputs is
+ * checked where the query's columns are known, at its build.
+ */
+function readIncremental(
+   tag: Tag,
+   fail: (message: string) => void,
+): NonNullable<ExtractDeclaration["incrementalBuild"]> | undefined {
+   const refresh = tag.has("refresh") ? tag.text("refresh") : undefined;
+   if (tag.has("refresh") && refresh !== "incremental" && refresh !== "full") {
+      fail(
+         'refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
+      );
+      return undefined;
+   }
+   const keys = ["watermark", "merge_key", "lookback"].filter((k) =>
+      tag.has(k),
+   );
+   if (refresh !== "incremental") {
+      if (keys.length > 0) {
+         fail(
+            `${keys.map((k) => `${k}=`).join(", ")} ${keys.length > 1 ? "are" : "is"} read only with refresh="incremental"`,
+         );
+      }
+      return undefined;
+   }
+   const column = (key: string): string | undefined => {
+      if (!tag.has(key)) return undefined;
+      const name = tag.text(key);
+      if (name === undefined || !PLAIN.test(name)) {
+         fail(`${key}= names one output column, as ${key}="updated_at"`);
+         return undefined;
+      }
+      return name;
+   };
+   const watermark = column("watermark");
+   if (!tag.has("watermark")) {
+      fail(
+         'refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
+      );
+   }
+   const mergeKey = column("merge_key");
+   // A duration for a temporal watermark, a number in the column's own
+   // units for a numeric one: which one the watermark's type takes is
+   // checked where its type is known, at its plan.
+   let lookback: string | undefined;
+   if (tag.has("lookback")) {
+      const text = tag.text("lookback");
+      if (
+         text === undefined ||
+         (freshnessWindowSeconds(text) === undefined &&
+            !/^\d+(\.\d+)?$/.test(text))
+      ) {
+         fail(
+            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+         );
+      } else {
+         lookback = text;
+      }
+   }
+   if (watermark === undefined) return undefined;
+   return {
+      watermark,
+      ...(mergeKey !== undefined ? { mergeKey } : {}),
+      ...(lookback !== undefined ? { lookback } : {}),
+   };
+}
+
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
 function readDeclaration(
    tag: Tag,
@@ -2152,6 +2244,7 @@ function readDeclaration(
         | "freshnessWindow"
         | "freshnessMax"
         | "incremental"
+        | "incrementalBuild"
      >
    | undefined {
    let ok = true;
@@ -2213,10 +2306,14 @@ function readDeclaration(
       const value = tag.text(key);
       if (value !== undefined) incremental[key] = value;
    }
+   const incrementalBuild = readIncremental(tag, (m) =>
+      fail("extract-invalid", m),
+   );
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
       target: parts[1],
+      ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
       ...(Object.keys(incremental).length > 0 ? { incremental } : {}),
