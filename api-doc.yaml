@@ -8666,12 +8666,11 @@ components:
             path, so a link keeps opening this version after `latest` moves, and
             the files the page loads by relative URL come from it too. The short
             URL reads a `?versionId=` only when it names a version the package
-            has, and serves that version's file, whose relative URLs still load
-            from `latest`; otherwise (a package with no versions, or a
-            `versionId` that is no version of this package) it serves the files
-            of `latest`, so a router that forwards a page's query string
-            unchanged keeps working. The page's queries, through the data-app
-            runtime, follow the version the page was served from.
+            has, and redirects to that version's path; otherwise (a package with
+            no versions, or a `versionId` that is no version of this package) it
+            serves the files of `latest`, so a router that forwards a page's
+            query string unchanged keeps working. The page's queries, through
+            the data-app runtime, follow the version the page was served from.
         path:
           type: string
           description: Relative path to the HTML file within its package directory
