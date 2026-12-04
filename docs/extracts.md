@@ -111,7 +111,12 @@ and never to the origin. When the table cannot answer, the query fails with a 40
 `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` (refused when the package loaded; the message says why) or
 `EXTRACT_EXPIRED` (older than `freshness.max=`; with no `freshness.max` the last good table
 serves). The destination must build into its own `destinationSchema`, never `main` or a schema the
-managed connection reads. A package reads only its own extracts; `.sql()` and `sql_*` are refused
+managed connection reads. In a package that declares extracts, a `.table()` path names an extract target `<t>` as the
+managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<t>')`,
+`('<connection>.<t>')` and `('<connection>.main.<t>')` all name it, case-insensitively, even when
+the managed connection has a readable schema named `<connection>`; a path that names no target and
+is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is
+refused. A package reads only its own extracts; `.sql()` and `sql_*` are refused
 on a connection a package extracts into.
 
 At package scope, a connection the package extracts into does not show a declared target in `main`

@@ -2507,6 +2507,21 @@ source: orders is pg.table('public.orders') -> {
       );
    });
 
+   it("a .table() path names an extract target in main, however it is spelled", () => {
+      const bound = flat(
+         docs.slice(
+            docs.indexOf("## Readers are bound at load"),
+            docs.indexOf("## Targets, and running them"),
+         ),
+      );
+      expect(bound).toContain(
+         "In a package that declares extracts, a `.table()` path names an extract target `<t>` as the managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<t>')`, `('<connection>.<t>')` and `('<connection>.main.<t>')` all name it, case-insensitively, even when the managed connection has a readable schema named `<connection>`",
+      );
+      expect(bound).toContain(
+         "a path that names no target and is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is refused.",
+      );
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
