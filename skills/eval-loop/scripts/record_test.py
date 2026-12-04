@@ -1897,7 +1897,8 @@ class SetRowsTest(Base):
                          [f"opt_{t}__{record.slug(TARGET)}_seed" for t in ("case", "golden", "set_meta")])
         self.assertEqual(len({n.rsplit("_", 1)[1] for n in names}), 1)  # one batch, named by its content
         (g,) = self.rows("opt_golden__")
-        self.assertEqual((g["key"], g["revision"], g["status"]), (f"{TARGET}|a", "1", "verified"))
+        self.assertEqual((g["key"].rsplit("|", 1)[0], g["revision"], g["status"]), (f"{TARGET}|a", "1", "verified"))
+        self.assertEqual(g["key"].rsplit("|", 1)[1], g["content_sha"][:16])  # the content is in the key
 
     def a_set(self, status="provisional", value=1):
         d = self.tmp / "s"
@@ -2082,6 +2083,49 @@ class ReviewTest(Base):
         self.assertEqual(cases["a"]["golden"]["status"], "verified")
         (held,) = set_store.read_jsonl(dst / set_store.NOT_SELECTED)
         self.assertEqual((held["qid"], held["state"], "golden" in held), ("b", "retired", False))
+
+
+class WriteAgainTest(unittest.TestCase):
+    """A batch written again after it shipped goes out under a new name, so its rows reach storage."""
+
+    def setUp(self):
+        self.out = pathlib.Path(tempfile.mkdtemp())
+        self.row = {"candidate_id": "w_c1", "workflow_run_id": "w", "target": "t", "event": "undecided",
+                    "at": "2026-12-04T01:00:00+00:00", "reason": "replay_aborted"}
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def ship(self, name):
+        with (self.out / record.FLUSHED).open("a") as f:
+            f.write(name + "\n")
+
+    def test_changed_rows_after_shipping_get_the_next_name(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
+            self.ship("opt_candidate_event__w_c1_ud.csv")
+            record.write(self.out, "candidate_event", "w_c1_ud", [{**self.row, "at": "2026-12-04T02:00:00+00:00",
+                                                                 "reason": "rows_moved"}])
+        names = sorted(f.name for f in self.out.glob("opt_*.csv"))
+        self.assertEqual(names, ["opt_candidate_event__w_c1_ud.csv", "opt_candidate_event__w_c1_ud_w2.csv"])
+        self.assertIn("replay_aborted", (self.out / names[0]).read_text())  # the shipped file is kept as loaded
+        self.assertIn("rows_moved", (self.out / names[1]).read_text())
+
+    def test_the_same_rows_again_write_nothing_new(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
+            self.ship("opt_candidate_event__w_c1_ud.csv")
+            record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
+        self.assertEqual(len(list(self.out.glob("opt_*.csv"))), 1)
+
+    def test_not_yet_shipped_is_overwritten_in_place(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "candidate_event", "w_c1_ud", [self.row])
+            record.write(self.out, "candidate_event", "w_c1_ud", [{**self.row, "reason": "rows_moved"}])
+        self.assertEqual(len(list(self.out.glob("opt_*.csv"))), 1)
+
+    def test_resume_reads_a_written_again_name_as_its_batch(self):
+        self.assertEqual(record.AGAIN.sub("", "w_c1_ud_w2"), "w_c1_ud")
 
 
 class PushTest(Base):
@@ -2498,9 +2542,30 @@ class HistoryModelTest(unittest.TestCase):
 
     def test_the_highest_revision_wins_then_the_last_batch(self):
         sql = history_model.raw_sql("golden", ["a", "b"], None)
-        self.assertIn('order by try_cast("revision" as integer) desc nulls last, "__part" desc', sql)
+        self.assertIn('partition by "target", "qid" order by try_cast("revision" as integer) desc nulls last, '
+                      'try_cast("at" as timestamp) desc nulls last, "__part" desc', sql)
         sql = history_model.raw_sql("answer", ["a", "b"], None)
-        self.assertIn('partition by "key" order by "__part" desc', sql)
+        self.assertIn('partition by "run_id", "qid", "attempt" order by "__part" desc', sql)
+
+    def test_two_contents_at_one_revision_are_decided_by_when_written_not_load_order(self):
+        """The demo held one key twice at revision 1, in two batches: the later write must win whichever
+        batch is read last."""
+        import shutil as sh
+        import subprocess
+        import tempfile
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        old = {"target": "t", "qid": "a", "revision": 1, "workflow_run_id": "w", "at": "2026-12-02T10:00:00+00:00",
+               "kind": "scalar", "status": "provisional", "value_json": "1"}
+        new = {**old, "at": "2026-12-03T10:00:00+00:00", "status": "verified"}
+        for name, r in (("seed", old), ("d2", new)):
+            record.write(d, "golden", name, [r])
+        for order in (["d2", "seed"], ["seed", "d2"]):
+            parts = [f"read_csv('{d}/opt_golden__{b}.csv', all_varchar = true)" for b in order]
+            sql = history_model.raw_sql("golden", parts, None)
+            out = subprocess.run(["duckdb", "-json", "-c", f"select status from ({sql})"], capture_output=True, text=True)
+            self.assertEqual(json.loads(out.stdout), [{"status": "verified"}], (order, out.stderr))
 
     def test_the_dedupe_runs_in_duckdb(self):
         import shutil as sh

@@ -155,7 +155,8 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # Candidate events, in the order a candidate moves through them, (candidate,
 # event) the key. The last three are a confirm replay's outcome: a candidate
 # may be confirmed more than once, and a later outcome of the same kind
-# replaces the earlier row (the store reads the later write of a key). Among
+# replaces the earlier row: written again, it goes out as a new batch
+# (`write`, AGAIN), and the reader keeps the row written later (`at`). Among
 # outcomes the latest wins, whatever its kind (history_model.py
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
@@ -334,7 +335,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("input_tokens", "bigint", V), ("output_tokens", "bigint", V),
         # The model entities the golden depends on, and the ones of those
         # retrieval returned to the answerer: entity ids, comma-joined.
-        ("entities_required", "varchar", V), ("entities_delivered", "varchar", V)]),
+        ("entities_required", "varchar", V), ("entities_delivered", "varchar", V),
+        # The content of the key it was scored against (golden.content_sha).
+        ("golden_sha", "varchar", V)]),
     "timing": (("run_id", "query_id"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("query_id", "varchar", V), ("source_name", "varchar", V), ("median_ms", "double", V),
@@ -452,7 +455,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Only `selected` cases are measured.
         ("state", "varchar", CASE_STATES), ("source", "varchar", V),
         # Every other case field (tags, paraphrases, weight, context, ...).
-        ("extra_json", "varchar", V)]),
+        ("extra_json", "varchar", V),
+        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
+        # never replaces different content that shares a revision.
+        ("content_sha", "varchar", V)]),
     "golden": (("target", "qid"), [
         ("target", "varchar", V), ("qid", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
@@ -464,12 +470,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("derived_at", "varchar", V), ("data_as_of", "varchar", V), ("truth_package", "varchar", V),
         # The rest of the golden (rubric, mustState, evidence, ...), and both
         # derivations' rows.
-        ("golden_json", "varchar", V), ("record_json", "varchar", V)]),
+        ("golden_json", "varchar", V), ("record_json", "varchar", V),
+        # A hash of the row's content (record.CONTENT_SKIP left out), in its key: a load
+        # never replaces different content that shares a revision.
+        ("content_sha", "varchar", V)]),
     # A person's decision on one revision of a golden that needs review.
     "review": (("target", "qid", "revision"), [
         ("target", "varchar", V), ("qid", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("decision", "varchar", REVIEW_DECISIONS),
-        ("reviewer", "varchar", V), ("at", "timestamp", V)]),
+        ("reviewer", "varchar", V), ("at", "timestamp", V),
+        # What the person saw: a review settles that content only (set_store.effective_status).
+        ("golden_sha", "varchar", V)]),
     # How often a question was asked in one log sample.
     "case_ask": (("target", "qid", "sample_id"), [
         ("target", "varchar", V), ("qid", "varchar", V), ("sample_id", "varchar", V),
@@ -572,7 +583,23 @@ def check_row(table: str, row: dict) -> dict:
         if row.get(k) in (None, ""):
             raise SystemExit(f"Missing {table}.{k}: it is part of the key.")
     row["key"] = "|".join(str(row[k]) for k in keys)
+    if table in CONTENT_TABLES:
+        row["content_sha"] = content_sha(row)
+        row["key"] += "|" + row["content_sha"][:16]
     return row
+
+
+# The eval set's revisioned tables carry a hash of their content, in their
+# key too: two rows of one question at one revision with different content
+# then stay two rows in a keyed table, and a review names the content it saw.
+CONTENT_TABLES = ("case", "golden")
+CONTENT_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha", "target")
+
+
+def content_sha(row: dict) -> str:
+    norm = {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))
+            for k, v in row.items() if k not in CONTENT_SKIP}
+    return hashlib.sha256(json.dumps(norm, sort_keys=True).encode()).hexdigest()
 
 
 def table_name(table: str, batch: str) -> str:
@@ -613,6 +640,22 @@ def load_line(path: pathlib.Path, table: str, rows: int) -> str:
                        "keyed_table": f"{KEYED_SCHEMA}.{table}", "load_key": list(LOAD_KEYS[table])})
 
 
+# A batch written again after it was loaded or printed to load keeps its
+# first file and goes out under the next name, `<batch>_w2`, `_w3` ...: a load
+# is done once per name, so rows written again under the same name would never
+# reach storage. `begin --resume` reads a batch name without this ending.
+AGAIN = re.compile(r"_w\d+$")
+
+
+def shipped(out: pathlib.Path) -> set[str]:
+    """The batch files a push loaded or a flush printed."""
+    names: set[str] = set()
+    for f, cut in ((out / ".loaded", True), (out / FLUSHED, False)):
+        if f.is_file():
+            names |= {(l.split("\t")[0] if cut else l) for l in f.read_text().splitlines() if l.strip()}
+    return names
+
+
 def write(out: pathlib.Path, table: str, batch: str, rows: list[dict]) -> None:
     name = table_name(table, batch)
     if not rows:
@@ -620,7 +663,20 @@ def write(out: pathlib.Path, table: str, batch: str, rows: list[dict]) -> None:
     rows = [check_row(table, dict(r)) for r in rows]
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.csv"
-    write_csv(path, columns(table), rows)
+    if path.is_file() and path.name in shipped(out):
+        tmp = out / f".{name}.new"
+        write_csv(tmp, columns(table), rows)
+        if tmp.read_bytes() == path.read_bytes():
+            tmp.unlink()
+            return
+        n = 2
+        while (out / f"{table_name(table, f'{batch}_w{n}')}.csv").exists():
+            n += 1
+        name = table_name(table, f"{batch}_w{n}")
+        path = out / f"{name}.csv"
+        tmp.rename(path)
+    else:
+        write_csv(path, columns(table), rows)
     with (out / WRITTEN).open("a") as f:
         f.write(path.name + "\n")
     if (out / BATCHING).exists():
@@ -968,6 +1024,7 @@ def resume(a) -> int:
         if not n.startswith(PREFIX) or "__" not in n:
             continue
         table, batch = n[len(PREFIX):].split("__", 1)
+        batch = AGAIN.sub("", batch)  # a batch written again names the same thing
         if not batch.startswith(wf + "_") and not (table == "measurement" and f"_{wf}_" in batch):
             continue
         rest = batch[len(wf) + 1:]
@@ -1638,10 +1695,19 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
     if kind == "quality":
         q = quality_summary(run, a.set_dir)
         rows = q["rows"]
+        import set_store
+        sc = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")} \
+            if (a.set_dir / "cases.jsonl").is_file() else {}
+        # Which key scored it: the run's own record, else the set it was run against
+        # (a case with a golden and no revision is revision 1, as set_store stores it).
+        def key_rev(r: dict):
+            c = sc.get(r["qid"]) or {}
+            return r.get("golden_revision") or c.get("goldenRevision") or (1 if c.get("golden") else None)
         write(a.out, "answer", rid, [{
             **base_row(st), "run_id": rid, "qid": r["qid"], "attempt": r.get("sample") or 0,
             "split": r.get("split") or "", "verdict": r.get("verdict"), "passed": r.get("passed"),
-            "golden_revision": r.get("golden_revision"), "doubted": r["qid"] in q["doubted"],
+            "golden_revision": key_rev(r), "golden_sha": (sc.get(r["qid"]) or {}).get("goldenSha") or "",
+            "doubted": r["qid"] in q["doubted"],
             "no_golden": r["qid"] in q["no_golden"],
             **q["detail"].get((r["qid"], r.get("sample")), {})} for r in rows])
         if (run / "events.jsonl").is_file():
@@ -2879,7 +2945,7 @@ def cmd_set_rows(a) -> int:
 
 # What makes two stored rows of a case or a golden the same row; the rest
 # (when and by which run it was written, its revision, its key) does not.
-ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch")
+ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch", "content_sha")
 
 
 def stored_rows(a, table: str) -> list[dict]:
@@ -2975,6 +3041,7 @@ def cmd_review(a) -> int:
     batch = f"{wf}_rv{n}"
     write(a.out, "review", batch, [
         {"target": target, "qid": q, "revision": int(measured[q].get("goldenRevision") or 1),
+         "golden_sha": measured[q].get("goldenSha") or "",
          "workflow_run_id": wf, "decision": d, "reviewer": a.reviewer, "at": at}
         for d, qids in (("accept", accept), ("reject", reject)) for q in qids])
     write(a.out, "case", batch, [
@@ -3052,6 +3119,7 @@ def cmd_repair(a) -> int:
         gp = a.set_dir / "gold" / f"{a.qid}.json"
         rec = json.loads(gp.read_text()) if gp.is_file() else None
     row = set_store.golden_row(case, rec, target, wf, now())
+    case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
     done.append(a.qid)
     st.update(repaired=done, repair_n=n + 1)
     st.save()
@@ -3461,8 +3529,8 @@ def cmd_push(a) -> int:
     if stale:
         raise Refused(f"{len(stale)} batch(es) were loaded before and have changed since, so storage still "
                       f"holds the old rows: {', '.join(stale)}.",
-                      "store the new rows under a new batch name (R set-rows without --batch names it "
-                      "by its content; else --batch <new name>), then R push")
+                      "do not edit a batch file by hand: run the R verb that wrote it again, which writes "
+                      "changed rows under a new batch name (<batch>_w2), then R push")
     failed = 0
     if st["kind"] == "local":
         init_local_store(st["dir"])

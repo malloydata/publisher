@@ -428,6 +428,20 @@ not written, and a changed one (a status edited by hand keeps its
 cannot read the host's storage back, so bump `goldenRevision` (or
 `caseRevision`) by hand there.
 
+Each `case` and `golden` row also carries `content_sha`, a hash of its
+content, and the hash is part of its `key`. So two different contents at one
+revision (two runs that each wrote revision 2) are both kept, and the one
+written later (`at`) is read, whatever order they were loaded in. A review
+records the `golden_sha` it decided, and settles that content only: an
+accept never carries over to a key nobody reviewed. An answer records the
+`golden_revision` and `golden_sha` it was scored against.
+
+A batch is loaded once, by its name. When a step writes a batch again after
+it was loaded or flushed, and its rows changed (a confirm replay decided a
+second time, diagnose run again), `R` writes it under the next name,
+`<batch>_w2`, so the new rows reach storage. Never edit a batch file by
+hand.
+
 A question (`case.state`):
 
 - `selected`: measured. `R sample-logs keys` and `R set-rows` store a new

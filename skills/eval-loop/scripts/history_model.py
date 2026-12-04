@@ -132,10 +132,18 @@ def raw_sql(table: str, batches: list[str], target: str | None, every_revision: 
         f'try_cast("{c}" as {t}) as "{c}"' if t != "varchar" else f'"{c}"::varchar as "{c}"'
         for c, t, _ in cols]
     where = f"\n    where \"target\" = '{target}'" if target else ""
-    order = ('try_cast("revision" as integer) desc nulls last, ' if "revision" in names else "") + '"__part" desc'
+    # Revision first, then the row written later, then the batch read later:
+    # two rows of one key and revision (the set's tables keep both contents,
+    # record.CONTENT_TABLES) are decided by when they were written, never by
+    # the order they were loaded in.
+    order = (('try_cast("revision" as integer) desc nulls last, ' if "revision" in names else "")
+             + ('try_cast("at" as timestamp) desc nulls last, ' if "at" in names else "") + '"__part" desc')
+    # One row per declared key (the key's columns, not the `key` text, which
+    # also carries a content hash in the set's tables).
+    part = ", ".join(f'"{k}"' for k in SCHEMA[table][0])
     return ("select * exclude (\"__part\") from (\n    select " + ",\n      ".join(casts) + ', "__part"'
             f"\n    from (\n        {union}\n    ){where}"
-            f"\n    qualify row_number() over (partition by \"key\""
+            f"\n    qualify row_number() over (partition by {part}"
             + (', "revision"' if every_revision else "") + f" order by {order}) = 1\n    )")
 
 
@@ -613,6 +621,7 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
           group by a.target, a.qid) c
     left join ({golden}) g on g.target = c.target and g.qid = c.qid
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
+      and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)
     left join (select qid, count(*) filter (where passed) as answers_right,
                       count(*) filter (where passed is not null) as answers_scored
                from ({answer}) group by qid) a on a.qid = c.qid
@@ -635,7 +644,8 @@ KEY_HISTORY = """select g.target, g.qid, g.revision, g.target || '|' || g.qid ||
       g.record_json,
       r.decision as review_decision, r.reviewer, r."at" as reviewed_at
     from ({golden_all}) g
-    left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision"""
+    left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
+      and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)"""
 
 # One row per answer, with what a page of it shows: the question's text, the
 # measurement it belongs to, and the class of its flip when the two runs of

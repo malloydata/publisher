@@ -14,7 +14,9 @@ module turns one into the other, so the scripts stay as they are:
 Rules, each defined here once:
 
 - A row is never changed. A change is a new row with a higher `revision`;
-  readers take the highest revision per key.
+  readers take the highest revision per key, then the row written later
+  (`at`). A `case` or `golden` row carries `content_sha` (record.py), so a
+  review settles the content it saw (`golden_sha`), not only a number.
 - A case's split is chosen once and never moves: a later revision keeps the
   split of the first.
 - Only cases whose state is `selected` are measured. A `retired` case is
@@ -47,7 +49,7 @@ CASE_COLUMNS = {"qid": "qid", "question": "question", "questionSha": "question_s
                 "split": "split", "state": "state", "source": "source"}
 # Never stored on the case: the golden has its own table, and the revisions
 # are columns.
-CASE_SKIP = {"golden", "goldenRevision", "caseRevision"}
+CASE_SKIP = {"golden", "goldenRevision", "caseRevision", "goldenSha", "caseSha"}
 # The derivation record's fields that have a column of their own, or are the
 # golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
@@ -158,13 +160,20 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
 # ---------------------------------------------------------------- rows -> set
 
 def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
-    """The highest revision per key. On a tie the later row wins, so a run's
-    own rows, read last, win over the same revision read from storage."""
+    """The highest revision per key. On a tie the row written later (`at`,
+    when both rows carry one) wins, else the row read later, so the order
+    rows were loaded in does not decide between two contents
+    (history_model.raw_sql reads the same way)."""
     out: dict[tuple, dict] = {}
     for r in rows:
         k = tuple(str(r.get(c) or "") for c in keys)
-        if k not in out or revision(r) >= revision(out[k]):
+        prev = out.get(k)
+        if prev is None or revision(r) > revision(prev):
             out[k] = r
+        elif revision(r) == revision(prev):
+            a, b = str(r.get("at") or ""), str(prev.get("at") or "")
+            if not (a and b) or a >= b:
+                out[k] = r
     return out
 
 
@@ -183,8 +192,11 @@ def effective_status(g: dict, reviews: Iterable[dict]) -> str:
     st = g.get("status") or "provisional"
     if st not in REVIEWABLE:
         return st
+    # A review settles the content it saw: one that names another content
+    # (golden_sha) is not about this row, even at the same revision.
     mine = [r for r in reviews if r.get("qid") == g.get("qid") and revision(r) == revision(g)
-            and str(r.get("target") or "") == str(g.get("target") or "")]
+            and str(r.get("target") or "") == str(g.get("target") or "")
+            and (not r.get("golden_sha") or not g.get("content_sha") or r["golden_sha"] == g["content_sha"])]
     if not mine:
         return st
     last = max(mine, key=lambda r: str(r.get("at") or ""))
@@ -201,6 +213,8 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
             case[field] = c[field]
     case.update(loads(c.get("extra_json")) or {})
     case["caseRevision"] = revision(c)
+    if c.get("content_sha"):
+        case["caseSha"] = c["content_sha"]
     if g:
         golden = {"kind": g.get("kind") or None, "status": effective_status(g, reviews)}
         golden.update(loads(g.get("golden_json")) or {})
@@ -212,6 +226,8 @@ def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> 
             golden["verification"] = {**(golden.get("verification") or {}), "verifyQuery": g["verify_query"]}
         case["golden"] = {k: v for k, v in golden.items() if v is not None}
         case["goldenRevision"] = revision(g)
+        if g.get("content_sha"):
+            case["goldenSha"] = g["content_sha"]
     return case
 
 

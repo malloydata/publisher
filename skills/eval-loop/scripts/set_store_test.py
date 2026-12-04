@@ -143,6 +143,16 @@ class Rules(unittest.TestCase):
         self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()},
                          {"a": "repaired", "b": "verified", "c": "invalid"})
 
+    def test_a_review_counts_only_for_the_content_it_saw(self):
+        r = self.rows()
+        r["case"] = [self.case(q, 1) for q in "ab"]
+        r["golden"] = [{**self.golden(q, 1, "needs_review", 1), "content_sha": "new"} for q in "ab"]
+        r["review"] = [{"target": "t", "qid": "a", "revision": 1, "decision": "accept", "at": "1", "golden_sha": "old"},
+                       {"target": "t", "qid": "b", "revision": 1, "decision": "accept", "at": "1", "golden_sha": "new"}]
+        _, cases = self.written(r)
+        self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()}, {"a": "needs_review", "b": "verified"})
+        self.assertEqual(cases["b"]["goldenSha"], "new")
+
     def test_a_key_that_needs_review_is_scored_only_after_an_accept(self):
         r = self.rows()
         r["case"] = [self.case(q, 1) for q in "abcd"]
