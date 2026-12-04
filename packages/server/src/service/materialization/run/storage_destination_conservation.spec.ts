@@ -241,6 +241,7 @@ const load = (dest: ApiConnection) =>
             requestDigest: "d",
             created: true,
          },
+         assertLockHeld: async () => undefined,
       }),
    );
 /** A build from a stubbed Postgres warehouse; the session's opening SETs too. */

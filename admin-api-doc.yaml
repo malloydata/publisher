@@ -381,7 +381,9 @@ paths:
         A copy takes this server's load slot (the one a load takes, waited on
         for up to 60 seconds before `503 LOAD_BUSY` with `detail.cause` `slot`)
         and the table's lock (`503 LOAD_BUSY` with `detail.cause` `lock` when
-        another write holds it).
+        another write holds it). A copy whose lock connection is lost before it
+        commits rolls back and answers `503 LOAD_BUSY` with `detail.cause`
+        `lost`: retry.
 
         A copy takes an **`Idempotency-Key`**, with the rules a load's has
         (the key's own section, under the loads operation): the copy record
@@ -413,7 +415,8 @@ paths:
         (`400 SCHEMA_RESERVED`), as a load is, and answers `201` with the table
         and `rowCount` 0. It takes the table's lock, as a load does, and
         answers `503 LOAD_BUSY` with `detail.cause` `lock` when any other write
-        holds it; it takes no load slot, since it writes no data. The snapshot
+        holds it, and with `lost` when its lock connection is lost before the
+        commit; it takes no load slot, since it writes no data. The snapshot
         carries a define record (`{"publisherTable":1,"kind":"define"}`).
 
         A table a define made is no contract until a load writes it: while it
@@ -487,7 +490,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "424":
-          description: A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`; have the table exported from the snapshot before the one that lost its files, then rebuild it from that export
+          description: A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`, and its message names the snapshot the copy committed; have the table exported from the snapshot before the one that lost its files, then rebuild it from that export
           content:
             application/json:
               schema:
@@ -858,9 +861,10 @@ paths:
         Merges the files a table's many small loads leave behind. It flushes the
         rows the table holds inlined in the catalog database to files, rewrites
         the data files whose deleted rows pass DuckLake's threshold (95% of a
-        file's rows by default), then merges adjacent small files into a
-        bounded number of new files a call: a table with more to merge answers
-        non-zero again until it answers zeros. It changes no row. It takes no
+        file's rows by default), then merges adjacent small files. The merge
+        alone is bounded, to a number of new files a call, so a table with more
+        to merge answers non-zero again until it answers zeros; the rewrite has
+        no per-call bound. It changes no row. It takes no
         body and no query parameter (`400` otherwise), and no
         `Idempotency-Key`, as a repeat is safe: the second compaction of a
         table that needs no more answers zeros and commits nothing.
@@ -915,7 +919,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's commit was in doubt and DuckLake then deleted its files, or the table's files were already missing when the compaction read them. A commit's message names the snapshot that lost its files; have the table exported from the snapshot before it, then rebuild it from that export. When the message names none, export from the snapshot before the one that lost its files
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's flush or commit was in doubt and DuckLake then deleted its files, or the table's files were already missing when the compaction read them. A commit's message names the snapshot that lost its files; have the table exported from the snapshot before it, then rebuild it from that export. When the message names none, export from the snapshot before the one that lost its files
           content:
             application/json:
               schema:
@@ -1486,11 +1490,12 @@ components:
           type: string
           enum: [write_null, refuse]
           description: |
-            What a column of the table that the objects lack does. `write_null`
+            What a column of the table that an object lacks does. `write_null`
             (the default) writes NULL for the rows the load writes; `refuse`
             refuses the load as a `LOAD_COLUMN_MISMATCH` with violation
-            `missing_column`. A column the objects have but type NULL in every
-            object is one they have
+            `missing_column` when any one of the objects lacks the column,
+            though another has it. An object that has the column but types it
+            NULL has it
         scope:
           type: object
           required: [column, values]
@@ -1870,15 +1875,16 @@ components:
             `no_columns`: the objects leave no column. `not_null`: a column the
             table holds NOT NULL is missing from the objects (`loadType` is
             null) or has a NULL among the rows the load writes.
-            `missing_column`: the request's `missingColumns` is `refuse` and the
-            objects lack a column of the table (`loadType` is null).
+            `missing_column`: the request's `missingColumns` is `refuse` and an
+            object lacks a column of the table (`loadType` is null).
             `scope_column`: the `scope` column is not a column of the objects
             and of the table, or is not a string, an integer type or `DATE`.
             `scope_value`: a scope value does not cast to the column's type and
             back to the same text (`tableType` is the type it is cast to).
             `out_of_scope`: a row of the objects holds NULL or a value outside
             the scope's `values` in the scope column, or a key of the objects is
-            stored with such a value.
+            stored with such a value (a row dropped as stale is not checked
+            against its stored key).
 
     DeleteLimitDetail:
       type: object

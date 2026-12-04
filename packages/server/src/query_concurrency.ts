@@ -44,17 +44,18 @@ const queryConcurrencyRejections = lazyCounter(
 
 const loadRejections = lazyCounter(
    "publisher_load_rejections_total",
-   "Admin table loads and copies refused with 503 LOAD_BUSY, by what was busy",
+   "Admin table writes refused with 503 LOAD_BUSY or 409 LOAD_IN_PROGRESS, by what was busy",
 );
 
 /**
- * Counts a load refused with 503 `LOAD_BUSY`, by what was busy: this pod's
- * load slot (`slot`), the table's lock held by another replica (`lock`), or
- * the lock's connection gone (`lost`), or an earlier load's catalog connection
- * that would not end (`predecessor`).
+ * Counts a write refused with 503 `LOAD_BUSY` or 409 `LOAD_IN_PROGRESS`, by
+ * what was busy: this pod's load slot (`slot`), the table's lock held by
+ * another replica (`lock`), the lock's connection gone (`lost`), an earlier
+ * write's catalog connection that would not end (`predecessor`), or a send of
+ * the same `Idempotency-Key` still running past the wait (`in_progress`).
  */
 export function countLoadRejection(
-   cause: "slot" | "lock" | "lost" | "predecessor",
+   cause: "slot" | "lock" | "lost" | "predecessor" | "in_progress",
 ): void {
    loadRejections().add(1, { cause });
 }

@@ -172,6 +172,8 @@ export async function loadStorageTable(params: {
    options?: LoadOptions;
    mode: "create" | "replace";
    record: CopyRecord;
+   /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+   assertLockHeld: () => Promise<void>;
 }): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
    const reader = readerSql(params.uri, params.format, params.options);
    return withLoadSession(
@@ -344,6 +346,8 @@ export async function writeTableAs(
       mode: "create" | "replace";
       /** Committed with the table, on its snapshot. */
       record: CopyRecord;
+      /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+      assertLockHeld: () => Promise<void>;
    },
    from: string,
    refused?: (error: unknown) => Error | null,
@@ -375,6 +379,7 @@ export async function writeTableAs(
                `put ${schemaName}.${tableName}`,
                params.record,
             );
+            await params.assertLockHeld();
          },
          "Failed to roll back a table write",
       );
@@ -472,7 +477,7 @@ async function flushInlinedRows(
    );
 }
 
-/** The columns of a table or temporary table, as DuckDB names and types them; `notNull` only when the column is NOT NULL. */
+/** The columns of a table, temporary table or `SELECT`, as DuckDB names and types them; `notNull` only when the column is NOT NULL. */
 async function describeColumns(
    session: DuckDBConnection,
    relation: string,
@@ -705,8 +710,8 @@ function contractRefusal(
  * null for a table that does not exist yet. `nullTyped` names the columns
  * every object types NULL ({@link sourceColumns}), which are not in `stage`: a
  * key among them is a NULL key, and a cursor among them has no value. Under
- * `missingColumns: "refuse"` a table column the objects lack is refused; one
- * they type NULL they do have. A `scope` column is a string, integer or DATE
+ * `missingColumns: "refuse"` a table column that any object lacks (`partial`,
+ * from {@link sourceColumns}) is refused; one they type NULL they do have. A `scope` column is a string, integer or DATE
  * column of both sides, like a key.
  */
 export function loadLayout(
@@ -719,6 +724,7 @@ export function loadLayout(
    stage: readonly Column[],
    table: readonly Column[] | null,
    nullTyped: readonly string[] = [],
+   partial: readonly string[] = [],
 ): LoadLayout {
    const shadowing = table?.find((c) => fold(c.name).startsWith(HELPER_PREFIX));
    if (shadowing) {
@@ -790,11 +796,14 @@ export function loadLayout(
    const keys = keyColumns.map((k) => k.name);
    const keyNames = new Set(keys.map(fold));
    const loaded = columns.filter((c) => !keyNames.has(fold(c.name)));
+   const named = (names: readonly string[], c: LoadColumn) =>
+      names.some((n) => fold(n) === fold(c.name));
    const absent =
       params.missingColumns === "refuse"
          ? loaded.find(
               (c) =>
-                 !c.inStage && !nullTyped.some((n) => fold(n) === fold(c.name)),
+                 c.inTable &&
+                 (named(partial, c) || (!c.inStage && !named(nullTyped, c))),
            )
          : undefined;
    if (absent) {
@@ -973,8 +982,11 @@ function topLevelColumns(
 export function sourceColumns(shapes: readonly SchemaShape[]): {
    columns: string[];
    nullTyped: string[];
+   /** The columns some schema lacks, whatever their type in the others. */
+   partial: string[];
 } {
    const nullTyped = new Map<string, boolean>();
+   const held = new Map<string, number>();
    for (const shape of shapes) {
       const seen = new Set<string>();
       for (const { name, from } of topLevelColumns(shape)) {
@@ -986,6 +998,7 @@ export function sourceColumns(shapes: readonly SchemaShape[]): {
             );
          }
          seen.add(name);
+         held.set(name, (held.get(name) ?? 0) + 1);
          nullTyped.set(
             name,
             (nullTyped.get(name) ?? true) && isNullTyped(shape.kinds[from]),
@@ -1030,6 +1043,7 @@ export function sourceColumns(shapes: readonly SchemaShape[]): {
    return {
       columns: present.map(([name]) => name),
       nullTyped: [...nullTyped].filter(([, absent]) => absent).map(([n]) => n),
+      partial: [...held].filter(([, n]) => n < shapes.length).map(([n]) => n),
    };
 }
 
@@ -1177,7 +1191,7 @@ export function objectUnreadable(
 async function readObjectColumns(
    session: DuckDBConnection,
    uris: readonly string[],
-): Promise<{ columns: string[]; nullTyped: string[] }> {
+): Promise<ReturnType<typeof sourceColumns>> {
    const shapes = await readSchemaShapes(session, uris);
    const source = sourceColumns(shapes);
    await assertObjectTypesConvert(session, uris, typeVariants(shapes));
@@ -1194,12 +1208,14 @@ async function readObjectColumns(
 async function createStage(
    session: DuckDBConnection,
    uris: readonly string[],
-): Promise<{ columns: Column[]; nullTyped: string[] }> {
+): Promise<{ columns: Column[]; nullTyped: string[]; partial: string[] }> {
    let nullTyped: string[];
+   let partial: string[];
    try {
       const source = await readObjectColumns(session, uris);
       const columns = source.columns;
       nullTyped = source.nullTyped;
+      partial = source.partial;
       const positions = uris
          .map((uri, i) => `('${escapeSQL(uri)}', ${i})`)
          .join(", ");
@@ -1231,6 +1247,7 @@ async function createStage(
          (c) => !c.name.startsWith(HELPER_PREFIX),
       ),
       nullTyped,
+      partial,
    };
 }
 
@@ -1272,12 +1289,12 @@ async function assertScopeValues(
  * The stage's row count and, when it can hold two rows of one key, the later
  * row of each (by object position, then place in the object). Refuses an
  * object whose name is not the URI it was given, a NULL key, a staged row
- * outside the scope (or a staged key already stored outside it, in `stored`,
- * the table a keyed load plans against, null when there is none), and a NULL
- * in a column the table holds NOT NULL (among the rows left). A staged row
- * whose key is stored with a greater cursor is dropped first, and its key is
- * kept in {@link STALE}. Returns the rows left, the cursor's greatest value over
- * them, and the rows dropped as stale.
+ * outside the scope (or, among the rows left, a staged key already stored
+ * outside it, in `stored`, the table a keyed load plans against, null when
+ * there is none), and a NULL in a column the table holds NOT NULL (among the
+ * rows left). A staged row whose key is stored with a greater cursor is
+ * dropped first, and its key is kept in {@link STALE}. Returns the rows left,
+ * the cursor's greatest value over them, and the rows dropped as stale.
  */
 async function settleStage(
    session: DuckDBConnection,
@@ -1331,29 +1348,18 @@ async function settleStage(
          "The objects hold a row with a NULL key.",
       );
    }
-   if (scope) {
-      const outside = (what: string) =>
-         contractRefusal(
-            "out_of_scope",
-            scope.name,
-            `${what} outside the scope's values for '${scope.name}'.`,
-            { tableType: scope.type },
-         );
-      if (stats.outOfScope > 0) {
-         throw outside("The objects hold a row with a NULL or a value");
-      }
-      // Matched against the whole table: a key stored outside the scope must not be written a second time.
-      if (
-         stored !== null &&
-         rows(
-            await session.runSQL(
-               `SELECT 1 FROM ${STAGE} AS __s JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} ` +
-                  `WHERE NOT coalesce(${inScope(scope, `__t.${q(scope.name)}`)}, FALSE) LIMIT 1`,
-            ),
-         ).length > 0
-      ) {
-         throw outside("A key of the objects is stored with a value");
-      }
+   const outside = (
+      what: string,
+      { name, type }: NonNullable<LoadLayout["scope"]>,
+   ) =>
+      contractRefusal(
+         "out_of_scope",
+         name,
+         `${what} outside the scope's values for '${name}'.`,
+         { tableType: type },
+      );
+   if (scope && stats.outOfScope > 0) {
+      throw outside("The objects hold a row with a NULL or a value", scope);
    }
    let stale = 0;
    if (stored !== null && cursor?.comparable && keys.length > 0) {
@@ -1370,6 +1376,19 @@ async function settleStage(
          );
          stats = await measure();
       }
+   }
+   // After the stale drop, which leaves rows this load never writes; matched against the whole table, since a key stored outside the scope must not be written a second time.
+   if (
+      scope &&
+      stored !== null &&
+      rows(
+         await session.runSQL(
+            `SELECT 1 FROM ${STAGE} AS __s JOIN ${stored} AS __t ON ${keyJoin(layout.keys)} ` +
+               `WHERE NOT coalesce(${inScope(scope, `__t.${q(scope.name)}`)}, FALSE) LIMIT 1`,
+         ),
+      ).length > 0
+   ) {
+      throw outside("A key of the objects is stored with a value", scope);
    }
    if (keys.length > 0 && stats.rows !== stats.distinctKeys) {
       await session.runSQL(
@@ -1695,17 +1714,17 @@ export class PostApplyError extends Error {
 export class CommittedLoadError extends PostApplyError {}
 
 /**
- * A load's flush of inlined rows failed, which may have written files whose
- * reply was lost (DuckLake issue 1985 then deletes them). A post-apply 500
+ * A flush of inlined rows failed, which may have written files whose reply was
+ * lost (DuckLake issue 1985 then deletes them). A load's is a post-apply 500
  * unless the caller finds the files written above `fromSnapshot` missing.
  */
 export class FlushOutcomeUnknownError extends PostApplyError {
    constructor(
       cause: unknown,
-      /** The snapshot the load read: the floor of every file its commit or flush wrote. */
+      /** The snapshot the load or compaction read: the floor of every file its commit or flush wrote. */
       readonly fromSnapshot: number,
-      /** What the load applied before its flush; `committedAfter` is absent for a load that changed nothing. */
-      readonly outcome: LoadOutcome,
+      /** What the load applied before its flush (`committedAfter` is absent for a load that changed nothing); absent for a compaction, whose flush is its first step. */
+      readonly outcome?: LoadOutcome,
    ) {
       super(cause);
    }
@@ -1924,6 +1943,8 @@ export async function defineStorageTable(params: {
    tableName: string;
    key: string[];
    objects: string[];
+   /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
+   assertLockHeld: () => Promise<void>;
 }): Promise<void> {
    return withLoadSession(
       { ...params, purpose: "load", uris: params.objects },
@@ -1940,6 +1961,7 @@ export async function createEmptyTable(
       tableName: string;
       key: readonly string[];
       objects: readonly string[];
+      assertLockHeld: () => Promise<void>;
    },
 ): Promise<void> {
    const { destinationName, schemaName, tableName, objects } = params;
@@ -1972,6 +1994,7 @@ export async function createEmptyTable(
                `define ${schemaName}.${tableName}`,
                { publisherTable: 1, kind: "define" },
             );
+            await params.assertLockHeld();
          },
          "Failed to roll back a table define",
       );
@@ -2010,6 +2033,23 @@ export async function flushCommittedLoad(params: {
          .catch(afterCommit),
    );
 }
+
+async function currentSnapshot(
+   session: DuckDBConnection,
+   destinationName: string,
+): Promise<number> {
+   const [snapshot] = rows(
+      await runInternalSQL(
+         session,
+         `SELECT id FROM ${q(destinationName)}.current_snapshot()`,
+      ),
+   );
+   return Number(snapshot.id);
+}
+
+/** The message a compaction's snapshots carry, which with no record is how a reader finds them. */
+export const compactionMessage = (schema: string, table: string) =>
+   `compact ${schema}.${table}`;
 
 /** DuckLake merges every group in one call unless capped, and a cap counts the files the merge creates; 8 keeps one call's merge (and the table lock it holds) short, and the caller repeats until a call merges nothing. */
 const MAX_COMPACTED_FILES = 8;
@@ -2054,8 +2094,16 @@ export async function compactTable(
    const { destinationName, schemaName, tableName } = params;
    const target = [destinationName, schemaName, tableName].map(q).join(".");
    await params.assertLockHeld();
-   // Nothing has committed yet, so a flush failure is a compaction step's, not a post-commit one.
-   await flushInlinedRows(session, destinationName, schemaName, tableName);
+   const snapshotBefore = await currentSnapshot(session, destinationName);
+   // Nothing has committed yet, so a failed flush is no post-commit failure, but its files may have been written and lost.
+   await flushInlinedRows(
+      session,
+      destinationName,
+      schemaName,
+      tableName,
+   ).catch((error: unknown) => {
+      throw new FlushOutcomeUnknownError(error, snapshotBefore);
+   });
    // A merge does not see the files a rewrite made in its own transaction, so each step commits on its own and one call leaves nothing for the next.
    const step = (fn: string, options = "") =>
       inTransaction(
@@ -2072,16 +2120,14 @@ export async function compactTable(
             await setCommitRecord(
                session,
                destinationName,
-               `compact ${schemaName}.${tableName}`,
+               compactionMessage(schemaName, tableName),
             );
-            const [snapshot] = rows(
-               await runInternalSQL(
-                  session,
-                  `SELECT id FROM ${q(destinationName)}.current_snapshot()`,
-               ),
+            const committedAfter = await currentSnapshot(
+               session,
+               destinationName,
             );
             await params.assertLockHeld();
-            return { files, committedAfter: Number(snapshot.id) };
+            return { files, committedAfter };
          },
          "Failed to roll back a table compaction",
          (done) => done.committedAfter,
@@ -2234,7 +2280,11 @@ async function planAndApply(
    session: DuckDBConnection,
    params: KeyedLoadParams,
    target: string,
-   stage: { columns: readonly Column[]; nullTyped: readonly string[] },
+   stage: {
+      columns: readonly Column[];
+      nullTyped: readonly string[];
+      partial: readonly string[];
+   },
 ): Promise<LoadOutcome> {
    const present =
       rows(
@@ -2258,6 +2308,7 @@ async function planAndApply(
       stage.columns,
       exists ? tableColumns : null,
       stage.nullTyped,
+      stage.partial,
    );
    const stats = await settleStage(session, layout, exists ? target : null);
    const plan: LoadPlan = !exists

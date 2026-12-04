@@ -22,6 +22,7 @@ import {
    compactTable,
    createEmptyTable,
    filesPresent,
+   FlushOutcomeUnknownError,
    LOAD_COMMIT_AUTHOR,
    LOAD_RECORD_PREFIX,
    LoadRefusalError,
@@ -139,6 +140,7 @@ describe("loadStorageTable refuses before attaching", () => {
       format: "csv" as const,
       mode: "create" as const,
       record: copyRecord,
+      assertLockHeld: async () => undefined,
    };
 
    it("reads nothing outside the destination's own prefix, a sibling prefix included", async () => {
@@ -515,6 +517,7 @@ describe("writeTableAs: a table PUT's write", () => {
       tableName: "t",
       mode,
       record: copyRecord,
+      assertLockHeld: async () => undefined,
    });
    const ROWS = "(SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v(id, label))";
 
@@ -598,6 +601,27 @@ describe("writeTableAs: a table PUT's write", () => {
       expect((error as Error).message).toContain("failed to pin block");
       const stored = await conn.runSQL("SELECT count(*) AS n FROM lake.s.t");
       expect(Number(stored.rows[0].n)).toBe(2);
+   });
+
+   it("confirms the lock right before it commits, and a lost lock commits nothing", async () => {
+      const conn = await attached();
+      const lost = new Error("lock lost");
+      await expect(
+         writeTableAs(
+            conn,
+            {
+               ...params("create"),
+               assertLockHeld: async () => {
+                  throw lost;
+               },
+            },
+            ROWS,
+         ),
+      ).rejects.toBe(lost);
+      const tables = await conn.runSQL(
+         "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't'",
+      );
+      expect(Number(tables.rows[0].n)).toBe(0);
    });
 
    it("throws what `refused` returns for a failed write, and the failure itself otherwise", async () => {
@@ -921,6 +945,49 @@ describe("loadLayout: the objects' columns against the table's", () => {
       ).toMatchObject({ violation: "missing_key" });
    });
 
+   it("refuses, under missingColumns refuse, a table column that some object lacks though the stage has it, and not for a column the table lacks", () => {
+      const withExtra = [...stage, { name: "extra", type: "INTEGER" }];
+      expect(
+         contract(() =>
+            loadLayout(
+               { key: ["id"], missingColumns: "refuse" },
+               withExtra,
+               table,
+               [],
+               ["extra"],
+            ),
+         ).detail,
+      ).toEqual({
+         column: "extra",
+         tableType: "INTEGER",
+         loadType: null,
+         violation: "missing_column",
+      });
+      // Without refuse the column is written, NULL for the keys of the object that lacks it.
+      expect(
+         loadLayout({ key: ["id"] }, withExtra, table, [], ["extra"]),
+      ).toBeDefined();
+      // A column the table does not have, or a table that does not exist, has nothing to miss.
+      expect(
+         loadLayout(
+            { key: ["id"], missingColumns: "refuse" },
+            withExtra,
+            table.filter((c) => c.name !== "extra"),
+            [],
+            ["extra"],
+         ),
+      ).toBeDefined();
+      expect(
+         loadLayout(
+            { key: ["id"], missingColumns: "refuse" },
+            withExtra,
+            null,
+            [],
+            ["extra"],
+         ),
+      ).toBeDefined();
+   });
+
    it("settles a scope on a column of both sides that is a string, an integer or a DATE, in the table's spelling and type", () => {
       for (const type of ["VARCHAR", "INTEGER", "UBIGINT", "DATE"]) {
          const layout = loadLayout(
@@ -1102,16 +1169,39 @@ describe("sourceColumns: the columns the objects' schemas hold", () => {
                shape(["root", 2], ["id", 0], ["gone", 0, nullType]),
                shape(["root", 3], ["id", 0], ["gone", 0, nullType], ["v", 0]),
             ]),
-         ).toEqual({ columns: ["id", "v"], nullTyped: ["gone"] });
+         ).toEqual({
+            columns: ["id", "v"],
+            nullTyped: ["gone"],
+            partial: ["v"],
+         });
          // Typed in one object, NULL in another: the column stays.
          expect(
             sourceColumns([
                shape(["root", 2], ["id", 0], ["x", 0, nullType]),
                shape(["root", 2], ["id", 0], ["x", 0]),
             ]),
-         ).toEqual({ columns: ["id", "x"], nullTyped: [] });
+         ).toEqual({ columns: ["id", "x"], nullTyped: [], partial: [] });
       },
    );
+
+   it("names the columns some schema lacks, whatever its type in the others", () => {
+      expect(
+         sourceColumns([
+            shape(["root", 3], ["id", 0], ["v", 0], ["gone", 0, "UNKNOWN"]),
+            shape(["root", 1], ["id", 0]),
+            shape(["root", 2], ["id", 0], ["w", 0]),
+         ]),
+      ).toEqual({
+         columns: ["id", "v", "w"],
+         nullTyped: ["gone"],
+         partial: ["v", "gone", "w"],
+      });
+      expect(sourceColumns([shape(["root", 2], ["id", 0], ["v", 0])])).toEqual({
+         columns: ["id", "v"],
+         nullTyped: [],
+         partial: [],
+      });
+   });
 
    it("refuses objects that leave no column: none at all, or only ones typed NULL", () => {
       expect(contract(() => sourceColumns([shape(["root", 0])]))).toEqual({
@@ -1795,6 +1885,7 @@ describe("a define, and the first load after it", () => {
       tableName: table,
       key,
       objects,
+      assertLockHeld: async () => undefined,
    });
 
    const mergeParams = (
@@ -1989,6 +2080,24 @@ describe("a define, and the first load after it", () => {
       ).rejects.toBeInstanceOf(ConflictError);
    });
 
+   it("confirms the lock right before it commits, and a lost lock defines nothing", async () => {
+      const session = await attached();
+      const file = await object(session, "SELECT 1 AS id");
+      const lost = new Error("lock lost");
+      await expect(
+         createEmptyTable(session, {
+            ...defineParams("t", [file]),
+            assertLockHeld: async () => {
+               throw lost;
+            },
+         }),
+      ).rejects.toBe(lost);
+      const tables = await session.runSQL(
+         "SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = 'lake' AND table_name = 't'",
+      );
+      expect(Number(tables.rows[0].n)).toBe(0);
+   });
+
    it("commits a record that no load reader reads: its own prefix, on the table's snapshot", async () => {
       const session = await attached();
       const file = await object(session, "SELECT 1 AS id");
@@ -2001,6 +2110,7 @@ describe("a define, and the first load after it", () => {
             tableName: "c",
             mode: "create",
             record: copyRecord,
+            assertLockHeld: async () => undefined,
          },
          "(SELECT 1 AS id)",
       );
@@ -2252,6 +2362,7 @@ describe("a create another transaction won, or a schema another dropped", () => 
             tableName: "t",
             mode,
             record: copyRecord,
+            assertLockHeld: async () => undefined,
          },
          "(SELECT 1 AS id)",
       );
@@ -2444,18 +2555,20 @@ describe("compacting a table", () => {
       expect(await table(session)).toEqual(rowsBefore);
    });
 
-   it("lets a failed flush through as the engine's own error, not as a post-commit one, since nothing has committed", async () => {
+   it("answers a failed flush as one whose outcome is unknown, carrying the engine's own error and the snapshot it read, and opens no transaction", async () => {
       const oom = new Error("Out of Memory Error: failed to pin block");
       const sent: string[] = [];
       const session = {
          runSQL: async (sql: string) => {
             sent.push(sql);
             if (sql.includes("ducklake_flush_inlined_data")) throw oom;
-            return { rows: [] };
+            return { rows: [{ id: 7 }] };
          },
       } as unknown as IsolatedSessionConnection;
       const failure = await compact(session).catch((error) => error);
-      expect(failure).toBe(oom);
+      expect(failure).toBeInstanceOf(FlushOutcomeUnknownError);
+      expect(failure.cause).toBe(oom);
+      expect(failure.fromSnapshot).toBe(7);
       expect(failure).not.toBeInstanceOf(CommittedLoadError);
       expect(sent.some((sql) => sql.startsWith("BEGIN"))).toBe(false);
    });

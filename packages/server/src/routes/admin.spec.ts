@@ -552,6 +552,9 @@ describe("the admin listener's configuration", () => {
          capacity: 1,
          waitMillis: 60_000,
       });
+      expect(
+         new CatalogAdmin(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" })).slots,
+      ).toMatchObject({ capacity: 3, waitMillis: 60_000 });
    });
 
    it("is null without a catalog database, and reads each storage provider", () => {

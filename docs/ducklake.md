@@ -347,19 +347,20 @@ a stream in batches:
   value of that column, counted in `rowsStale`, so a late or replayed batch does not overwrite newer data;
   a keyed replace does not delete the stored row of a stale key either. It applies when the table has the
   column too, and a NULL on either side is never stale. A row is stale only against the stored row of its
-  key: among one load's rows of a key, the later object, then the later row, still wins, whatever their
-  cursor values, so a cursor does not order rows across the objects of one load. `cursorMax` is the
-  greatest value among the rows kept.
-- `missingColumns` says what a column of the table that the objects lack does: `write_null` (the default)
+  key, and each row is checked against it first: among one load's rows of a key that survive, the later
+  object, then the later row, wins, whatever their cursor values, so a cursor does not order the rows of
+  one load's objects among themselves. `cursorMax` is the greatest value among the rows kept.
+- `missingColumns` says what a column of the table that an object lacks does: `write_null` (the default)
   writes NULL for the rows the load writes, and `refuse` refuses the load as `422 LOAD_COLUMN_MISMATCH` with
-  the violation `missing_column`.
+  the violation `missing_column` when any one of the objects lacks the column, though another has it.
 - A keyed replace may take a `scope`, `{column, values}` (`400` on a merge or a keyless load): it then makes
   the table equal to the objects only among the rows whose `column` holds one of `values`, and leaves every
   other row as it is, so a stream that delivers one partition at a time cannot delete the others. The column
   is a column of the objects and of the table, and a string, an integer type or `DATE`; each value must
   cast to the column's type and back to the same text (`'1.5'` is no INTEGER). A staged row with a NULL or
-  other value in the column, or a staged key already stored with a value outside `values`, is
-  `422 LOAD_COLUMN_MISMATCH` (`out_of_scope`), so no key is ever stored twice. `rowCount` and the delete
+  other value in the column, or a staged key already stored with a value outside `values` (a row dropped
+  as stale is not checked against its stored key), is `422 LOAD_COLUMN_MISMATCH` (`out_of_scope`), so no
+  key is ever stored twice. `rowCount` and the delete
   limit's `rowsBefore` stay whole-table counts, and a stored row outside the scope is never counted as
   deleted.
 - A load that commits records `commitMessage` (optional; `load <schema>.<table>` when absent) as its
@@ -453,7 +454,7 @@ a stream in batches:
   `max_connections` for the writes that may run or wait together, not for the slots alone.
 - A load, copy or compaction first ends any connection an earlier write of the table left open on the
   catalog database (`pg_terminate_backend(pid, timeout)`, found by the `application_name` Publisher gives
-  each table's load sessions), so a commit that was in doubt is final before it reads. One that will not
+  each table's load sessions), so a commit that was in doubt is final before it reads; a keyed request that replays a write does the same before it checks the write's files. One that will not
   end is `503 LOAD_BUSY` with `cause` `predecessor`: retry. A request with an `Idempotency-Key` answers
   `409 LOAD_IN_PROGRESS` instead, since the connection may be its own first send's: resend the same
   request, and it replays the first send if that committed. A define takes no such step. This needs

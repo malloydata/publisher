@@ -980,7 +980,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             }
          }
 
-         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits or replays, and none to a no-op", async () => {
+         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits, three to a replay, and none to a no-op", async () => {
             const a = await rowsObject("a");
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
@@ -993,9 +993,9 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
                noop + 2,
             );
-            // A replay asks nothing of a define, but reads the next load's snapshot, to bound the check, and the files its load wrote.
+            // A replay asks nothing of a define, but reads the next load's and the oldest compaction's snapshots, to bound the check, and the files its load wrote.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 2,
+               noop + 3,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
@@ -1960,6 +1960,38 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          }
       });
 
+      it("refuses a table column that one of several objects lacks, though another carries it, and writes nothing", async () => {
+         await seed("miss_some");
+         const whole = await parquet("SELECT 2 AS id, 'b' AS v, 20 AS extra");
+         const lacking = await parquet("SELECT 3 AS id, 'c' AS v");
+         const before = await snapshotId();
+         for (const objects of [
+            [whole, lacking],
+            [lacking, whole],
+         ]) {
+            const error = await refusal(
+               merge("miss_some", objects, { missingColumns: "refuse" }),
+            );
+            expect([error.status, error.reason, error.detail]).toEqual([
+               422,
+               "LOAD_COLUMN_MISMATCH",
+               {
+                  column: "extra",
+                  tableType: "INTEGER",
+                  loadType: null,
+                  violation: "missing_column",
+               },
+            ]);
+         }
+         expect(await snapshotId()).toBe(before);
+         const another = await parquet("SELECT 4 AS id, 'd' AS v, 40 AS extra");
+         expect(
+            await merge("miss_some", [whole, another], {
+               missingColumns: "refuse",
+            }),
+         ).toMatchObject({ rowsInserted: 2 });
+      });
+
       it("refuses nothing when the objects carry every column, or the table is new", async () => {
          await seed("miss_ok");
          const whole = await parquet("SELECT 2 AS id, 'b' AS v, 20 AS extra");
@@ -2073,6 +2105,68 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             { id: 2, region: "a", c: 7 },
             { id: 3, region: "c", c: 5 },
          ]);
+      });
+
+      it("drops a stale staged row whose key is stored outside the scope, instead of refusing the load for a row it never writes", async () => {
+         await merge(
+            "sc_stale_out",
+            [
+               await parquet(
+                  "SELECT * FROM (VALUES (1, 'a', 5), (2, 'c', 10), (3, 'b', 5)) t(id, region, c)",
+               ),
+            ],
+            { cursor: "c" },
+         );
+         const object = await parquet(
+            "SELECT * FROM (VALUES (2, 'a', 3), (3, 'b', 9)) t(id, region, c)",
+         );
+         expect(
+            await replaceIn("sc_stale_out", object, { cursor: "c" }),
+         ).toMatchObject({
+            rowsStale: 1,
+            rowsReplaced: 1,
+            rowsDeleted: 1,
+            rowsInserted: 0,
+            cursorMax: "9",
+         });
+         expect(
+            await rowsOf(
+               "sc_stale_out",
+               "id::INTEGER AS id, region, c::INTEGER AS c",
+            ),
+         ).toEqual([
+            { id: 2, region: "c", c: 10 },
+            { id: 3, region: "b", c: 9 },
+         ]);
+      });
+
+      it("still refuses a key stored outside the scope when its staged row is newer, and a staged row whose own scope value is outside, stale or not", async () => {
+         await merge(
+            "sc_stale_refused",
+            [
+               await parquet(
+                  "SELECT * FROM (VALUES (1, 'a', 5), (2, 'c', 10)) t(id, region, c)",
+               ),
+            ],
+            { cursor: "c" },
+         );
+         const before = await snapshotId();
+         for (const select of [
+            "SELECT 2 AS id, 'a' AS region, 20 AS c",
+            "SELECT 2 AS id, 'z' AS region, 3 AS c",
+            "SELECT 1 AS id, 'z' AS region, 9 AS c",
+         ]) {
+            const error = await refusal(
+               replaceIn("sc_stale_refused", await parquet(select), {
+                  cursor: "c",
+               }),
+            );
+            expect(error.detail).toMatchObject({
+               column: "region",
+               violation: "out_of_scope",
+            });
+         }
+         expect(await snapshotId()).toBe(before);
       });
 
       it("counts the delete limit against the whole table", async () => {
@@ -3057,21 +3151,35 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(await rowsOf("arrive")).toHaveLength(3);
          });
 
-         it("answers 409 LOAD_IN_PROGRESS with Retry-After once the running send outlasts the wait", async () => {
+         it("answers 409 LOAD_IN_PROGRESS with Retry-After once the running send outlasts the wait, and counts it as in_progress", async () => {
+            const harness = await startMetricsHarness();
+            resetInstrumentsForTesting();
             const object = await parquet("SELECT 1 AS id, 'x' AS v");
             const impatient = new CatalogAdmin({
                catalogDatabase: conninfo,
                arrivalWaitMillis: 300,
             });
             let busy: CatalogAdminError | undefined;
-            const first = await beforeCommit(
-               async () => {
-                  busy = await refusal(
-                     keyed(impatient, "impatient", [object], "slow"),
-                  );
-               },
-               () => keyed(admin, "impatient", [object], "slow"),
-            );
+            let first: Awaited<ReturnType<typeof keyed>>;
+            try {
+               first = await beforeCommit(
+                  async () => {
+                     busy = await refusal(
+                        keyed(impatient, "impatient", [object], "slow"),
+                     );
+                  },
+                  () => keyed(admin, "impatient", [object], "slow"),
+               );
+               expect(
+                  await harness.collectCounter(
+                     "publisher_load_rejections_total",
+                     { cause: "in_progress" },
+                  ),
+               ).toBe(1);
+            } finally {
+               resetInstrumentsForTesting();
+               await harness.shutdown();
+            }
             expect([busy?.status, busy?.reason, busy?.headers]).toEqual([
                409,
                "LOAD_IN_PROGRESS",
@@ -5286,6 +5394,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             tableName: "defined_twice",
             key: ["id"],
             objects: [a],
+            assertLockHeld: async () => undefined,
          };
          const settled = await Promise.allSettled([
             defineStorageTable(params),

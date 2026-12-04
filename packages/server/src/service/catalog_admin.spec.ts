@@ -1151,6 +1151,7 @@ describe("a table PUT that outgrows its write session", () => {
             fn({
                pg,
                tag: "publisher-load:00ff00ff00ff00ff",
+               assertLockHeld: async () => undefined,
                fence: async () => ({ ended: 0, stuck: [] }),
             })) as never),
          spyOn(internals, "requireCatalog" as never).mockResolvedValue(
@@ -2157,8 +2158,13 @@ describe("a load's fence", () => {
       ]).toEqual([409, "LOAD_IN_PROGRESS", undefined, { "Retry-After": "10" }]);
       expect(order).toEqual(["fence"]);
       expect(
+         await harness.collectCounter("publisher_load_rejections_total", {
+            cause: "predecessor",
+         }),
+      ).toBe(1);
+      expect(
          await harness.collectCounter("publisher_load_rejections_total"),
-      ).toBe(0);
+      ).toBe(1);
    });
 
    it("does not refuse for a backend that ended", async () => {
@@ -2203,14 +2209,18 @@ describe("a load whose commit or flush outcome is unknown", () => {
       key?: string;
       /** What the merge does; by default it commits after snapshot 5. */
       merge?: () => Promise<unknown>;
-      /** What each fence after the acquire's (which is clean) answers. */
+      /** What each fence after the first answers. */
       fences?: ({ ended: number; stuck: number[] } | Error)[];
+      /** What the first fence, the write's admission, answers: clean by default. */
+      firstFence?: { ended: number; stuck: number[] };
       /** Whether the read-back finds the load, or why it cannot read. */
       committed?: boolean | Error;
       /** A keyed retry finds this load at snapshot 9. */
       earlier?: boolean;
       /** The table's next load after snapshot 9, at this snapshot. */
       later?: number;
+      /** The table's first compaction after snapshot 9, at this snapshot. */
+      compaction?: number;
       check?: "present" | "missing" | Error;
       flush?: Error;
       filesError?: Error;
@@ -2280,6 +2290,10 @@ describe("a load whose commit or flush outcome is unknown", () => {
                   ? [stored(s.later, { id: "later", requestDigest: "" })]
                   : [];
             }
+            if (sql.includes("commit_message = ")) {
+               order.push("compaction");
+               return s.compaction ? [{ snapshot_id: s.compaction }] : [];
+            }
             order.push("readBack");
             if (s.committed instanceof Error) throw s.committed;
             return s.committed === false || !record ? [] : [stored(6, record)];
@@ -2323,7 +2337,8 @@ describe("a load whose commit or flush outcome is unknown", () => {
                tag: "publisher-load:00ff00ff00ff00ff",
                fence: async () => {
                   order.push("fence");
-                  const answer = fenced++ === 0 ? undefined : answers.shift();
+                  const answer =
+                     fenced++ === 0 ? s.firstFence : answers.shift();
                   if (answer instanceof Error) throw answer;
                   return answer ?? { ended: 0, stuck: [] };
                },
@@ -2446,10 +2461,33 @@ describe("a load whose commit or flush outcome is unknown", () => {
          const same = await run({ key: "k1", earlier: true, early }, digest);
          expect(same.outcome.load.id).toBe(EARLIER);
          expect(same.order).not.toContain("merge");
-         // The early read answers with no fence: nothing is ended for a replay.
-         if (early) expect(same.order).not.toContain("fence");
       },
    );
+
+   it("fences before it replays what the early read found, and answers 409 LOAD_IN_PROGRESS, replaying nothing, when an earlier backend will not end", async () => {
+      const digest = await requestDigest();
+      const stuck = await run(
+         {
+            key: "k1",
+            earlier: true,
+            early: true,
+            firstFence: { ended: 0, stuck: [42] },
+         },
+         digest,
+      );
+      expect([stuck.outcome.status, stuck.outcome.reason]).toEqual([
+         409,
+         "LOAD_IN_PROGRESS",
+      ]);
+      expect(stuck.outcome.headers).toEqual({ "Retry-After": "10" });
+      expect(stuck.order).toEqual([]);
+      const clean = await run(
+         { key: "k1", earlier: true, early: true },
+         digest,
+      );
+      expect(clean.outcome.load.id).toBe(EARLIER);
+      expect(clean.order).toContain("flush");
+   });
 
    it("goes on past a miss at the early read, and replays what the read after the fence finds", async () => {
       const digest = await requestDigest();
@@ -2718,6 +2756,23 @@ describe("a load whose commit or flush outcome is unknown", () => {
       expect(unbounded.order).toContain("files(8)");
    });
 
+   it("bounds a replay's file check to the files before the table's next compaction too, so a compaction's gone files never name this load", async () => {
+      const digest = await requestDigest();
+      const cases: [Scenario, string][] = [
+         [{ compaction: 12 }, "files(8,11)"],
+         [{ compaction: 12, later: 15 }, "files(8,11)"],
+         [{ compaction: 15, later: 12 }, "files(8,11)"],
+      ];
+      for (const [scenario, files] of cases) {
+         const bounded = await run(
+            { key: "k1", earlier: true, ...scenario },
+            digest,
+         );
+         expect(bounded.outcome.load.id).toBe(EARLIER);
+         expect(bounded.order).toContain(files);
+      }
+   });
+
    it("answers a replay whose check fails as a post-commit 500, never a 409 or a 422", async () => {
       const { outcome, order } = await run(
          {
@@ -2843,7 +2898,7 @@ describe("a table compaction", () => {
             if (sql.startsWith("SELECT 1 WHERE")) {
                return s.table === false ? [] : [{}];
             }
-            if (sql.includes("commit_message")) {
+            if (sql.includes(tableLoad.compactionMessage("s", "t"))) {
                return s.landed === undefined ? [] : [{ snapshot_id: s.landed }];
             }
             return sql.includes("ducklake_schema") ? [{}] : [];
@@ -2866,6 +2921,10 @@ describe("a table compaction", () => {
                   filesMerged: 2,
                })) as never,
          );
+         const checking = spyOn(
+            tableLoad,
+            "checkFilesPresent",
+         ).mockImplementation((async () => s.check ?? "present") as never);
          const spies = [
             spyOn(target, "withTableLock").mockImplementation(((
                _name: string,
@@ -2880,9 +2939,7 @@ describe("a table compaction", () => {
                "o" as never,
             ),
             compacting,
-            spyOn(tableLoad, "checkFilesPresent").mockImplementation(
-               (async () => s.check ?? "present") as never,
-            ),
+            checking,
          ];
          const warn = spyOn(logger, "warn").mockImplementation(() => logger);
          const error = spyOn(logger, "error").mockImplementation(() => logger);
@@ -2894,6 +2951,7 @@ describe("a table compaction", () => {
             return {
                outcome,
                sent,
+               filesChecked: checking.mock.calls.length,
                compactions: compacting.mock.calls.length,
                errors: error.mock.calls.map((c) => String(c[0])),
             };
@@ -2982,7 +3040,11 @@ describe("a table compaction", () => {
             },
          });
          expect(outcome).not.toBeInstanceOf(CatalogAdminError);
-         expect(sent.some((sql) => sql.includes("commit_message"))).toBe(false);
+         expect(
+            sent.some((sql) =>
+               sql.includes(tableLoad.compactionMessage("s", "t")),
+            ),
+         ).toBe(false);
       });
 
       it("answers 424 LOAD_FILES_LOST, without an Idempotency-Key to retry with, for a table whose files were already missing", async () => {
@@ -3001,6 +3063,75 @@ describe("a table compaction", () => {
             "the snapshot before the one that lost its files",
          );
          expect(outcome.message).not.toContain("Idempotency-Key");
+      });
+
+      describe("when its flush fails with the outcome unknown", () => {
+         const flushFailed = (cause: Error) =>
+            new FlushOutcomeUnknownError(cause, EARLIER_SNAPSHOT);
+         const lostFlush = new Error("IO Error: flush reply lost");
+
+         it("answers 424 LOAD_FILES_LOST, without a snapshot to name, when the files it wrote are gone", async () => {
+            const { outcome, errors } = await run({
+               compact: async () => {
+                  throw flushFailed(lostFlush);
+               },
+               check: "missing",
+            });
+            expect([outcome.status, outcome.reason]).toEqual([
+               424,
+               "LOAD_FILES_LOST",
+            ]);
+            expect(outcome.detail).toBeUndefined();
+            expect(outcome.message).toContain(
+               "the snapshot before the one that lost its files",
+            );
+            expect(outcome.message).not.toContain("Idempotency-Key");
+            expect(errors).toContain(
+               "A table's files are missing from storage",
+            );
+         });
+
+         it("answers the failure itself, as a memory failure keeps its 422, when the files are present", async () => {
+            const { outcome } = await run({
+               compact: async () => {
+                  throw flushFailed(
+                     new Error(
+                        "Out of Memory Error: failed to pin block of size 256.0 KiB",
+                     ),
+                  );
+               },
+               check: "present",
+            });
+            expect([outcome.status, outcome.reason]).toEqual([
+               422,
+               "LOAD_TOO_LARGE",
+            ]);
+         });
+
+         it("answers the failure itself, not a post-apply one, when the files are present and it is nothing known", async () => {
+            const { outcome } = await run({
+               compact: async () => {
+                  throw flushFailed(lostFlush);
+               },
+               check: "present",
+            });
+            expect(outcome).toBe(lostFlush);
+         });
+
+         it("answers the failure itself without reading any file when an earlier backend will not end", async () => {
+            let fences = 0;
+            const { outcome, filesChecked } = await run({
+               compact: async () => {
+                  throw flushFailed(lostFlush);
+               },
+               check: "missing",
+               get stuck() {
+                  return fences++ === 0 ? [] : [42];
+               },
+            });
+            expect(outcome).toBe(lostFlush);
+            expect(filesChecked).toBe(0);
+         });
       });
 
       it("answers a conflicting commit as 409 LOAD_CONFLICT", async () => {
@@ -3160,6 +3291,8 @@ describe("a define (PUT … columnsFrom)", () => {
       table?: string;
       /** Whether this process's only load slot is held while the define runs. */
       slotHeld?: boolean;
+      /** Whether the lock's connection is gone by the time the define fails. */
+      lockLost?: boolean;
    }
 
    /** The define, with the lock, the catalog database and the write doubled. */
@@ -3188,7 +3321,20 @@ describe("a define (PUT … columnsFrom)", () => {
             locked.push([name, schema, table]);
             return s.lock
                ? s.lock()
-               : fn({ pg, tag: "publisher-load:00ff00ff00ff00ff" });
+               : fn({
+                    pg,
+                    tag: "publisher-load:00ff00ff00ff00ff",
+                    assertLockHeld: async () => {
+                       if (s.lockLost) {
+                          throw new CatalogAdminError(
+                             503,
+                             "LOAD_BUSY",
+                             "The lock was lost; retry the write.",
+                             { cause: "lost" },
+                          );
+                       }
+                    },
+                 });
          }) as never),
          spyOn(internals, "requireCatalog" as never).mockResolvedValue(
             undefined as never,
@@ -3274,6 +3420,21 @@ describe("a define (PUT … columnsFrom)", () => {
       );
    });
 
+   it("answers 503 LOAD_BUSY lost for a define whose session the next write's fence ended, and the plain failure while the lock is held", async () => {
+      const failure = () =>
+         Promise.reject(
+            new Error("terminating connection due to administrator command"),
+         );
+      const victim = await run({ define: failure, lockLost: true });
+      expect([victim.outcome.status, victim.outcome.reason]).toEqual([
+         503,
+         "LOAD_BUSY",
+      ]);
+      const held = await run({ define: failure });
+      expect(held.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(held.outcome.message).toContain("terminating connection");
+   });
+
    it("answers a table another transaction created first as 412 TABLE_EXISTS", async () => {
       const { outcome } = await run({
          define: () =>
@@ -3339,6 +3500,9 @@ describe("a {source} PUT", () => {
       visible?: () => boolean;
       fence?: { ended: number; stuck: number[] };
       body?: unknown;
+      /** What the copy fails with, and whether the lock's connection is gone by then. */
+      fail?: Error;
+      lockLost?: boolean;
    }
 
    const put = async (
@@ -3349,6 +3513,7 @@ describe("a {source} PUT", () => {
       outcome: {
          status: number;
          reason: string;
+         message: string;
          detail?: unknown;
          headers?: unknown;
          created?: boolean;
@@ -3404,7 +3569,16 @@ describe("a {source} PUT", () => {
             const lock = {
                pg,
                pgAfterCommit: pg,
-               assertLockHeld: async () => undefined,
+               assertLockHeld: async () => {
+                  if (s.lockLost) {
+                     throw new CatalogAdminError(
+                        503,
+                        "LOAD_BUSY",
+                        "The lock was lost; retry the write.",
+                        { cause: "lost" },
+                     );
+                  }
+               },
                tag: "publisher-load:00ff00ff00ff00ff",
                fence: async () => {
                   order.push("fence");
@@ -3428,9 +3602,10 @@ describe("a {source} PUT", () => {
             _name: string,
             _schema: string,
             _table: string,
-            snapshotId: number,
+            committed: { snapshotId: number; what?: string },
          ) => {
-            order.push(`confirm(${snapshotId})`);
+            expect(committed.what).toBe("copy");
+            order.push(`confirm(${committed.snapshotId})`);
             return Promise.resolve();
          }) as never),
          spyOn(target, "getTable").mockResolvedValue({} as never),
@@ -3439,7 +3614,9 @@ describe("a {source} PUT", () => {
          ) => {
             written.push(params);
             order.push("write");
-            return Promise.resolve({ rowCount: 1, columns: [] });
+            return s.fail
+               ? Promise.reject(s.fail)
+               : Promise.resolve({ rowCount: 1, columns: [] });
          }) as never),
       ];
       try {
@@ -3463,6 +3640,25 @@ describe("a {source} PUT", () => {
       expect(
          queries.some((q) => q.includes("lower(t.table_name) = 'orders'")),
       ).toBe(true);
+   });
+
+   it("answers 503 LOAD_BUSY lost for a copy whose session the next write's fence ended, and the plain failure while the lock is held", async () => {
+      const fail = new Error(
+         "terminating connection due to administrator command",
+      );
+      const victim = await put(true, { fail, lockLost: true });
+      expect([victim.outcome.status, victim.outcome.reason]).toEqual([
+         503,
+         "LOAD_BUSY",
+      ]);
+      const held = await put(true, { fail });
+      expect(held.outcome).not.toBeInstanceOf(CatalogAdminError);
+      expect(held.outcome.message).toContain("terminating connection");
+   });
+
+   it("passes the lock check to the copy, for it to run right before its commit", async () => {
+      const { written } = await put(true);
+      expect(typeof written[0].assertLockHeld).toBe("function");
    });
 
    it("commits a copy record that says whether the table is new, with the digest of its source", async () => {
@@ -3511,10 +3707,24 @@ describe("a {source} PUT", () => {
          });
          expect(outcome.created).toBe(created);
          expect(written).toEqual([]);
-         expect(order).toEqual(["earlier", `confirm(${SNAPSHOT})`]);
-         expect(order).not.toContain("fence");
+         expect(order).toEqual(["earlier", "fence", `confirm(${SNAPSHOT})`]);
       },
    );
+
+   it("answers 409 LOAD_IN_PROGRESS, replaying nothing, when an earlier backend will not end before the replay the early read found", async () => {
+      const { outcome, order } = await put(true, {
+         key: "k",
+         early: true,
+         exists: true,
+         earlier: { created: true },
+         fence: { ended: 0, stuck: [42] },
+      });
+      expect([outcome.status, outcome.reason]).toEqual([
+         409,
+         "LOAD_IN_PROGRESS",
+      ]);
+      expect(order).toEqual(["earlier", "fence"]);
+   });
 
    it("replays the status of the copy that committed, not the resend's own If-None-Match", async () => {
       const { outcome } = await put(false, {
@@ -3590,6 +3800,107 @@ describe("a {source} PUT", () => {
             }
          ).ducklakeConnection.catalog.postgresConnection.connectionString,
       ).toContain("application_name=publisher-load:00ff00ff00ff00ff");
+   });
+});
+
+describe("confirming a replay of a committed write", () => {
+   async function confirm(
+      committed: { id?: string; snapshotId: number; what?: "copy" },
+      later: { loads?: number; compaction?: number } = {},
+   ) {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const pg = async (sql: string) => {
+         if (sql.includes("commit_message = ")) {
+            return later.compaction ? [{ snapshot_id: later.compaction }] : [];
+         }
+         if (sql.includes("ducklake_snapshot_changes")) {
+            return later.loads
+               ? [
+                    {
+                       snapshot_id: later.loads,
+                       committed_at: "2026-01-01T00:00:00.000Z",
+                       commit_extra_info: JSON.stringify({
+                          publisherLoad: 1,
+                          table: "s.t",
+                          id: "later",
+                          mode: "merge",
+                          requestDigest: "",
+                          result: {},
+                       }),
+                    },
+                 ]
+               : [];
+         }
+         return [];
+      };
+      const spies = [
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(tableLoad, "checkFilesPresent").mockImplementation(
+            (async () => "missing") as never,
+         ),
+         spyOn(tableLoad, "flushCommittedLoad").mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(logger, "error").mockImplementation(() => logger),
+      ];
+      const sql: string[] = [];
+      const lock = {
+         pg,
+         pgAfterCommit: async (query: string) => {
+            sql.push(query);
+            return [];
+         },
+         assertLockHeld: async () => undefined,
+         tag: "publisher-load:00ff00ff00ff00ff",
+         fence: async () => ({ ended: 0, stuck: [] }),
+      };
+      try {
+         const error = await (
+            internals.confirmReplay as (...a: unknown[]) => Promise<void>
+         )
+            .call(target, lock, "c", "s", "t", committed)
+            .catch((e: unknown) => e);
+         return { error: error as CatalogAdminError, sql };
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   }
+
+   it("names a copy's snapshot, with no detail, when the copy's files are gone", async () => {
+      const { error } = await confirm({ snapshotId: 9, what: "copy" });
+      expect([error.status, error.reason]).toEqual([424, "LOAD_FILES_LOST"]);
+      expect(error.detail).toBeUndefined();
+      expect(error.message).toContain("a copy committed snapshot 9");
+      expect(error.message).toContain("snapshot 8, the last known good");
+   });
+
+   it("names a load by its id and snapshot, whatever a compaction after it lost", async () => {
+      const { error } = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 12 },
+      );
+      expect(error.detail).toEqual({ id: "L", snapshotId: 9 });
+      expect(error.message).toContain("snapshot 8, the last known good");
+   });
+
+   it("reads the files of the write alone: up to the snapshot before the next load or compaction, whichever comes first", async () => {
+      for (const [later, through] of [
+         [{ compaction: 12 }, 11],
+         [{ loads: 12 }, 11],
+         [{ compaction: 15, loads: 12 }, 11],
+         [{ compaction: 12, loads: 15 }, 11],
+      ] as const) {
+         const { sql } = await confirm({ snapshotId: 9, what: "copy" }, later);
+         const bound = sql.find((query) =>
+            query.includes("ducklake_data_file"),
+         );
+         expect(bound).toContain(`snapshot_id <= ${through}`);
+      }
    });
 });
 

@@ -41,7 +41,7 @@ export const admin = [
       type: integer({ min: 1 }),
       default: 1,
       description:
-         "How many admin table loads, table PUTs and compactions this process runs at once; each is a DuckDB session capped at admin.memoryLimit.",
+         "How many admin table loads, table copies and compactions this process runs at once; each is a DuckDB session capped at admin.memoryLimit.",
       notes: "How many admin table loads, table copies (`PUT` of a `source`) and compactions this process runs at once. Each is its own DuckDB session capped at `PUBLISHER_ADMIN_MEMORY_LIMIT` and `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE`, so size the pod for this many of them together. One that finds every slot busy waits up to 60 seconds for one, then answers `503 LOAD_BUSY` with `detail.cause` `slot`.",
    }),
    // Strings because DuckDB parses them; assertDuckDBResourceConfig checks them at boot.

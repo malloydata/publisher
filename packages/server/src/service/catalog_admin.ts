@@ -84,6 +84,7 @@ import {
    LoadRefusalError,
    PostApplyError,
    checkFilesPresent,
+   compactionMessage,
    compactStorageTable,
    defineStorageTable,
    lostCreateRace,
@@ -145,15 +146,20 @@ const loadBusy = (
    return new CatalogAdminError(503, "LOAD_BUSY", message, { cause });
 };
 
-/** A keyed write whose key is held by a write that has not ended (409): the caller resends, and the resend replays it. */
-const loadInProgress = (message: string) =>
-   new CatalogAdminError(409, "LOAD_IN_PROGRESS", message, undefined, {
+/** A keyed write whose key is held by a write that has not ended (409), counted by what held it: the caller resends, and the resend replays it. */
+const loadInProgress = (
+   cause: "predecessor" | "in_progress",
+   message: string,
+) => {
+   countLoadRejection(cause);
+   return new CatalogAdminError(409, "LOAD_IN_PROGRESS", message, undefined, {
       "Retry-After": "10",
    });
+};
 
-/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a compaction none); only a restore from the snapshot before it repairs it. `takesKey` is whether the write has an `Idempotency-Key` to retry with. */
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it. `takesKey` is whether the write has an `Idempotency-Key` to retry with. */
 const loadFilesLost = (
-   lost?: { id?: string; snapshotId: number },
+   lost?: { id?: string; snapshotId: number; what?: "copy" },
    cause?: unknown,
    takesKey = true,
 ) => {
@@ -167,7 +173,7 @@ const loadFilesLost = (
       ? ""
       : lost.id
         ? `; load ${lost.id} committed snapshot ${lost.snapshotId}`
-        : `; a compaction committed snapshot ${lost.snapshotId}`;
+        : `; a ${lost.what ?? "compaction"} committed snapshot ${lost.snapshotId}`;
    const restore = lost
       ? `snapshot ${lost.snapshotId - 1}, the last known good`
       : "the snapshot before the one that lost its files";
@@ -809,13 +815,10 @@ export class CatalogAdmin {
          }
          const earlier = found.stored;
          return async (lock: TableLock) => {
-            await this.confirmReplay(
-               lock,
-               name,
-               schema,
-               table,
-               earlier.snapshotId,
-            );
+            await this.confirmReplay(lock, name, schema, table, {
+               snapshotId: earlier.snapshotId,
+               what: "copy",
+            });
             return earlier.created;
          };
       };
@@ -825,7 +828,7 @@ export class CatalogAdmin {
          table,
          keyDigest ? { keyDigest, replayOf } : undefined,
          async (lock) => {
-            const { pg, tag } = lock;
+            const { pg, tag, assertLockHeld } = lock;
             const owner = await this.schemaOwner(pg, name);
             const exists = await liveTableExists(pg, name, schema, table);
             if (exists && ifAbsent) {
@@ -862,6 +865,7 @@ export class CatalogAdmin {
                            requestDigest,
                            created: !exists,
                         },
+                        assertLockHeld,
                      }),
                   (r) => r.rowCount,
                );
@@ -873,9 +877,13 @@ export class CatalogAdmin {
                }
                const mapped = this.redacted(error);
                // Once the table is committed, "nothing was written" would mislead.
-               throw error instanceof CommittedLoadError
-                  ? mapped
-                  : (this.tooLarge(mapped, "Write less") ?? mapped);
+               return this.failedUnderLock(
+                  error instanceof CommittedLoadError
+                     ? mapped
+                     : (this.tooLarge(mapped, "Write less") ?? mapped),
+                  error,
+                  assertLockHeld,
+               );
             }
             logger.info("Loaded a table into a DuckLake catalog", {
                catalog: name,
@@ -915,42 +923,56 @@ export class CatalogAdmin {
             "'columnsFrom' takes no Idempotency-Key: a resend answers 412 TABLE_EXISTS.",
          );
       }
-      await this.withTableLock(name, schema, table, async ({ pg, tag }) => {
-         await this.requireCatalog(pg, name);
-         await requireRecordedSchema(pg, name, schema);
-         // On the lock's connection and by folded name, as a load finds its table.
-         if (await liveTableExists(pg, name, schema, table)) {
-            throw tableExistsRefusal(name, schema, table);
-         }
-         const owner = await this.schemaOwner(pg, name);
-         try {
-            await withStatementUsage(
-               {
-                  environment: "",
-                  connection: name,
-                  catalog: name,
-                  surface: "load",
-               },
-               () =>
-                  defineStorageTable({
-                     destinationName: name,
-                     destinationConnection: this.connection(name, owner, tag),
-                     schemaName: schema,
-                     tableName: table,
-                     ...definition,
-                  }),
-            );
-         } catch (error) {
-            // Another define or load created it between the check and the commit.
-            if (error instanceof ConflictError) {
+      await this.withTableLock(
+         name,
+         schema,
+         table,
+         async ({ pg, tag, assertLockHeld }) => {
+            await this.requireCatalog(pg, name);
+            await requireRecordedSchema(pg, name, schema);
+            // On the lock's connection and by folded name, as a load finds its table.
+            if (await liveTableExists(pg, name, schema, table)) {
                throw tableExistsRefusal(name, schema, table);
             }
-            if (schemaDroppedMeanwhile(error)) {
-               throw noSuchSchema(name, schema);
+            const owner = await this.schemaOwner(pg, name);
+            try {
+               await withStatementUsage(
+                  {
+                     environment: "",
+                     connection: name,
+                     catalog: name,
+                     surface: "load",
+                  },
+                  () =>
+                     defineStorageTable({
+                        destinationName: name,
+                        destinationConnection: this.connection(
+                           name,
+                           owner,
+                           tag,
+                        ),
+                        schemaName: schema,
+                        tableName: table,
+                        ...definition,
+                        assertLockHeld,
+                     }),
+               );
+            } catch (error) {
+               // Another define or load created it between the check and the commit.
+               if (error instanceof ConflictError) {
+                  throw tableExistsRefusal(name, schema, table);
+               }
+               if (schemaDroppedMeanwhile(error)) {
+                  throw noSuchSchema(name, schema);
+               }
+               return this.failedUnderLock(
+                  this.loadFailure(error),
+                  error,
+                  assertLockHeld,
+               );
             }
-            throw this.loadFailure(error);
-         }
-      });
+         },
+      );
       logger.info("Defined a table in a DuckLake catalog", {
          catalog: name,
          schema,
@@ -1145,6 +1167,7 @@ export class CatalogAdmin {
          } catch (error) {
             if ((error as { code?: string }).code === "55P03") {
                throw loadInProgress(
+                  "in_progress",
                   `Another send of this Idempotency-Key to '${schema}.${table}' is still running; resend it shortly and it replays that write.`,
                );
             }
@@ -1313,9 +1336,8 @@ export class CatalogAdmin {
     *
     * A load that committed has an id and its snapshot (`created`). An
     * `idempotencyKey` that an earlier load of this table with the same body
-    * committed under replays that load, answered before any slot is taken or
-    * earlier load's backend is ended, and the same key with another body is
-    * refused (409 `IDEMPOTENCY_KEY_REUSED`).
+    * committed under replays that load, answered with no slot taken, and the
+    * same key with another body is refused (409 `IDEMPOTENCY_KEY_REUSED`).
     */
    async loadTable(
       name: string,
@@ -1350,14 +1372,7 @@ export class CatalogAdmin {
          }
          const earlier = found.stored;
          return async (lock: TableLock) => {
-            await this.confirmReplay(
-               lock,
-               name,
-               schema,
-               table,
-               earlier.load.snapshotId,
-               earlier.load,
-            );
+            await this.confirmReplay(lock, name, schema, table, earlier.load);
             return { load: earlier.load, created: true as const };
          };
       };
@@ -1437,20 +1452,21 @@ export class CatalogAdmin {
                if (error instanceof FlushOutcomeUnknownError) {
                   // A flush that failed leaves rows inlined: the caller's retry (a keyed replay) flushes them, so only lost files change the answer.
                   const failed = () =>
-                     error.outcome.committedAfter === undefined
+                     error.outcome?.committedAfter === undefined
                         ? new PostApplyError(error.cause)
                         : new CommittedLoadError(error.cause);
-                  if (!(await confirmed())) throw failed();
-                  let files: "present" | "missing";
-                  try {
-                     files = await checkFiles(error.fromSnapshot);
-                  } catch (checkError) {
-                     unconfirmed(errMessage(checkError));
+                  if (
+                     !(await flushLostFiles(
+                        error,
+                        confirmed,
+                        checkFiles,
+                        unconfirmed,
+                     ))
+                  ) {
                      throw failed();
                   }
-                  if (files === "present") throw failed();
                   const [found] =
-                     error.outcome.committedAfter === undefined
+                     error.outcome?.committedAfter === undefined
                         ? []
                         : await readBack(error.outcome.committedAfter).catch(
                              () => [],
@@ -1646,8 +1662,22 @@ export class CatalogAdmin {
                   why: redactPgSecrets(why),
                },
             );
-         /** A commit in doubt answers 424 when it landed and its files are gone; otherwise the failure itself. */
+         /** A commit or flush in doubt answers 424 when its files are gone; otherwise the failure itself. */
          const settle = async (error: unknown): Promise<never> => {
+            if (error instanceof FlushOutcomeUnknownError) {
+               // The flush is the compaction's first step: nothing else is in doubt, so the failure itself maps as any other (a memory failure is a 422).
+               if (
+                  await flushLostFiles(
+                     error,
+                     () => outcomeFinal(fence, unconfirmed),
+                     (from) => checkCommittedFiles(pgAfterCommit, target, from),
+                     unconfirmed,
+                  )
+               ) {
+                  throw loadFilesLost(undefined, error, false);
+               }
+               throw error.cause;
+            }
             if (error instanceof CommitOutcomeUnknownError) {
                const snapshotId = await landedInDoubt(
                   error,
@@ -1785,7 +1815,7 @@ export class CatalogAdmin {
 
    /**
     * Lets a heavy write in. A keyed one waits at its key, reads what the key
-    * committed and replays it with no slot; a miss takes a slot on the lock's
+    * committed and replays it, fenced, with no slot; a miss takes a slot on the lock's
     * connection (see {@link withTableLock}). An unkeyed one takes the slot
     * first, so a busy slot opens no connection to the catalog database. Either
     * way `fn` runs under the table's lock after the fence, once the key has been
@@ -1800,11 +1830,14 @@ export class CatalogAdmin {
       fn: (lock: TableLock) => Promise<T>,
    ): Promise<T> {
       const keyDigest = keyed?.keyDigest;
-      const admit = async (lock: TableLock) => {
-         // An earlier write's backend may still be committing: end it before anything is read.
+      // An earlier write's backend may still be committing: end it before anything is read or flushed.
+      const fenced = async (lock: TableLock) => {
          if ((await lock.fence()).stuck.length > 0) {
             throw predecessorStuck(keyDigest);
          }
+      };
+      const admit = async (lock: TableLock) => {
+         await fenced(lock);
          await this.requireCatalog(lock.pg, name);
          await requireRecordedSchema(lock.pg, name, schema);
          // A send whose reply was lost can commit after the early read: the fence made it final, so a read above that read finds it.
@@ -1839,7 +1872,14 @@ export class CatalogAdmin {
                table,
                keyed.keyDigest,
             );
-            return found ? { replay: replayOf(found) } : { scanned };
+            return found
+               ? {
+                    replay: async (lock: TableLock) => {
+                       await fenced(lock);
+                       return replayOf(found)(lock);
+                    },
+                 }
+               : { scanned };
          },
       });
    }
@@ -1850,9 +1890,9 @@ export class CatalogAdmin {
       name: string,
       schema: string,
       table: string,
-      snapshotId: number,
-      load?: Load,
+      committed: { id?: string; snapshotId: number; what?: "copy" },
    ): Promise<void> {
+      const { snapshotId } = committed;
       const target = {
          destinationName: name,
          destinationConnection: this.connection(
@@ -1864,20 +1904,31 @@ export class CatalogAdmin {
          tableName: table,
       };
       try {
-         // A later load's files are its own, and a gone one must not fail this replay.
+         // A later load's or compaction's files are its own: a gone one must not fail this replay, nor send it to a restore from before this write.
          const [next] = await readLoads(lock.pg, name, schema, table, {
             above: snapshotId,
             oldestFirst: true,
             limit: 1,
          });
+         const compaction = await readCompaction(
+            lock.pg,
+            name,
+            schema,
+            table,
+            snapshotId,
+            true,
+         );
+         const ends = [next?.load.snapshotId, compaction].filter(
+            (id) => id !== undefined,
+         );
          // The snapshot before the write's is the floor of the file ids it wrote.
          const files = await checkCommittedFiles(
             lock.pgAfterCommit,
             target,
             Math.max(0, snapshotId - 1),
-            next ? next.load.snapshotId - 1 : undefined,
+            ends.length > 0 ? Math.min(...ends) - 1 : undefined,
          );
-         if (files === "missing") throw loadFilesLost(load);
+         if (files === "missing") throw loadFilesLost(committed);
          await flushCommittedLoad({
             ...target,
             assertLockHeld: lock.assertLockHeld,
@@ -2469,18 +2520,19 @@ const noSuchTable = (catalog: string, schema: string, table: string) =>
       `No table '${schema}.${table}' in catalog '${catalog}'.`,
    );
 
-/** The snapshot of a compaction of the table above `above`, found by the plain message it commits under and the record it never carries (a load's caller may choose the same message). */
+/** The newest snapshot of a compaction of the table above `above` (the oldest with `oldest`), found by the plain message it commits under and the record it never carries (a load's caller may choose the same message). */
 async function readCompaction(
    pg: CatalogQuery,
    catalog: string,
    schema: string,
    table: string,
    above: number,
+   oldest = false,
 ): Promise<number | undefined> {
    const [row] = await pg(
       `SELECT snapshot_id FROM ${pgIdent(catalog)}.ducklake_snapshot_changes ` +
          `WHERE snapshot_id > ${above} AND commit_extra_info IS NULL AND author = ${pgLiteral(LOAD_COMMIT_AUTHOR)} ` +
-         `AND commit_message = ${pgLiteral(`compact ${schema}.${table}`)} ORDER BY snapshot_id DESC LIMIT 1`,
+         `AND commit_message = ${pgLiteral(compactionMessage(schema, table))} ORDER BY snapshot_id ${oldest ? "ASC" : "DESC"} LIMIT 1`,
    );
    return row === undefined ? undefined : Number(row.snapshot_id);
 }
@@ -2703,6 +2755,22 @@ async function outcomeFinal(
    return false;
 }
 
+/** Whether a flush that failed left the files it wrote gone: only a final outcome and a check that read can say so, else false. */
+async function flushLostFiles(
+   error: FlushOutcomeUnknownError,
+   confirmed: () => Promise<boolean>,
+   checkFiles: (fromSnapshot: number) => Promise<"present" | "missing">,
+   unconfirmed: (why: string) => void,
+): Promise<boolean> {
+   if (!(await confirmed())) return false;
+   try {
+      return (await checkFiles(error.fromSnapshot)) === "missing";
+   } catch (checkError) {
+      unconfirmed(errMessage(checkError));
+      return false;
+   }
+}
+
 /** What a commit in doubt left behind: after the fence makes its outcome final, what `readBack` finds above `error.fromSnapshot`; the failure itself when the fence or the read could not confirm, or nothing landed. */
 async function landedInDoubt<T>(
    error: CommitOutcomeUnknownError,
@@ -2764,6 +2832,7 @@ const keyReused = () =>
 const predecessorStuck = (keyDigest: string | undefined) =>
    keyDigest
       ? loadInProgress(
+           "predecessor",
            "An earlier write of this table has not ended; resend with the same Idempotency-Key shortly.",
         )
       : loadBusy(
