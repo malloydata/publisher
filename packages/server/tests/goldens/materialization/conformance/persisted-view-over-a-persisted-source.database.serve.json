@@ -138,6 +138,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "pv_base",
             "tableId": "8c98767eac2f2caa728cf31081e45f40c637955c2a62deaea2247369207b6792"
           }
         ],

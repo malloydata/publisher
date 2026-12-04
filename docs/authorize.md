@@ -705,7 +705,7 @@ as it strips the authorize-bypass header below.
 
 ### Authorize bypass, for trusted data-management callers
 
-A `POST /…/query` request carrying the header `x-publisher-bypass-authorize` with the value of the server's `PUBLISHER_AUTHORIZE_BYPASS_SECRET` runs with gate evaluation **skipped**. The bypass is unavailable unless that variable is set: with it unset the header is ignored and gates are enforced. It exists for data management: an indexer or similar back-office caller is a machine identity with no givens, so a gated source returns 403 and is never scanned — an author who tags a dimension `#(index)` on a gated source otherwise gets an empty index, the tag having opted in and the gate having silently revoked it.
+A `POST /…/query` request carrying the header `x-publisher-bypass-authorize` with the value of the server's `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`) runs with gate evaluation **skipped**. The bypass is unavailable unless that variable is set: with it unset the header is ignored and gates are enforced. It exists for data management: an indexer or similar back-office caller is a machine identity with no givens, so a gated source returns 403 and is never scanned — an author who tags a dimension `#(index)` on a gated source otherwise gets an empty index, the tag having opted in and the gate having silently revoked it.
 
 What it does and does not touch:
 
@@ -717,7 +717,7 @@ What it does and does not touch:
 
 Note what the residual case is if the strip is missing. Publisher has no tenant boundary of its own, so a fronting application's own authorization still decides which packages a caller reaches; what the header removes is the **in-model** gating — role- or row-level policy _within_ data that caller is otherwise entitled to reach.
 
-Every use is counted (`publisher_authorize_bypass_total`, labelled `entry_point`) and logged (`authorize bypass`, with source / model / package). The counter is the rate signal; the log line is what an investigation reads. Read the two carefully: `runnable` fires once per bypassed query; `source` fires once for the run target resolved before compile, locked or not, plus once for each additional locked name. Alert on the sum.
+Every use is counted (`publisher_authorize_bypass_total`, labelled `entry_point`) and logged (`authorize bypass`, with source / model / package). The counter is the rate signal; the log line is what an investigation reads. Read the two carefully: `runnable` fires once per bypassed query; `source` fires once for the run target resolved before compile, locked or not, plus once for each additional locked name. Alert on the sum. A request admitted by the previous secret during a rotation also counts in `publisher_authorize_bypass_previous_secret_total`; see [rotating the secret](authorize-bypass-deployment.md#rotating-the-secret).
 
 ### Gate metrics
 

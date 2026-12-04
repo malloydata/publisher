@@ -997,12 +997,10 @@ paths:
         `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at bind time to learn
         its columns, so a describe could return what a file holds, and the environment's shared
         DuckDB instance keeps the paths its setup reads allowed and is locked after that setup,
-        so the route cannot turn file access off for one describe. The message is `<file> reads
-        a file: an extract's origin is never a file read through a publisher proxy` when the
-        SQL's parse finds a file read, and otherwise `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher
+        so the route cannot turn file access off for one describe. The message is `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment), and otherwise `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher
         proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 maps locally to `extract-origin-unsupported`, which is permanent, never to `extract-origin-unreachable`. A local DuckDB or DuckLake origin is unchanged.
 
-        A proxy reads at most 4 MB of the response and relays only its documented fields, dropping
+        A proxy relays only its documented fields, dropping
         any other. It overwrites every relayed finding's and notice's `location` and target form
         with the values it sent, relays `message` and `why` as text only, and accepts a
         `duckdbType` only when it is a type Publisher maps. An unknown finding code, a severity
@@ -1013,6 +1011,83 @@ paths:
         A describe whose request carries no columns fails closed as `extract-origin-unreachable`
         too: the proxy admits no column, finding or notice it did not ask about, so it can
         accept none.
+
+        These rules bind every implementer of the proxy client, a Credible host included.
+
+        Transport. The client sends `POST {connectionUri}/extractDescribe`, its access token
+        as a bearer token, and never follows a redirect, which would send the request, and
+        the token, elsewhere: a redirect fails as `could not connect to the remote`. It
+        reads the response as it streams and abandons it past 4,000,000 bytes (`the remote
+        answered more than it may`).
+
+        Bounds. Every list in the answer holds at most 10,000 entries, or the answer fails
+        closed, and every string is cut to 4,000 characters.
+
+        Asked columns only. A described column's name must equal a requested column name. A
+        finding's `location.column`, a notice's `path` and a string's `path` must equal a
+        requested name or sit under it (`<name>.` or `<name>[`). An edit's `column` must
+        equal a requested name exactly. A request with no columns admits none.
+
+        Closed cast set. A `set_query_column` edit's `expression` must be exactly
+        `<head>::"<type>"`. The head is the requested column's `code`, or its name when it
+        has no code, written as it is when it is a name or a call
+        (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as `(<code>)` otherwise; never the output
+        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+
+        Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
+        numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
+        or float (`float8` only). A finding may relay a cast only of a family its code
+        admits, as the client's own describe would offer one: `extract-type-unmapped` a text
+        or numeric cast, and `float8` only when the relayed column's `originType` is `real`
+        or `float4`; `extract-numeric-unconstrained` a numeric cast only;
+        `extract-collation-unacknowledged` a text cast only; any other code no
+        `set_query_column` at all. A cast that does not fit fails the whole describe as
+        `extract-origin-unreachable`.
+
+        Confirmation. Every relayed fix is `requiresConfirmation: true`, whatever the remote
+        says: whether an edit changes answers is the client's call, never the remote's.
+
+        Edits and notes. A `set_column_compare` edit is relayed only under
+        `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time
+        check of the annotation, which no describe produces, so it never crosses the proxy),
+        and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every
+        edit's `column` is an asked name and the root of the finding's `location.column`,
+        and a fix holds at most one `set_query_column`. Every
+        relayed fix's `note` is the client's own, and the remote's note is never shown: for
+        a cast with `set_column_compare`, `casts to text and declares the column
+        compare="exact": the copy compares the stored values exactly, which can answer
+        differently from the origin's comparison`; otherwise for `VARCHAR`, `the extract
+        holds the value's text, which a reader cannot compare or aggregate as the original
+        type`; for `float8`, `widens to float8: the extract holds the double nearest each
+        value, so 0.1 reads 0.10000000149011612`; and by family for any other type, text
+        `the extract holds the value's text, not the original type: a reader cannot compare
+        or aggregate it as the original type`, numeric `the extract holds the value at the
+        cast's precision and scale: digits past the scale are rounded at the origin, and a
+        value past the precision cannot be held`. A fix that only declares `compare="exact"`
+        gets the client's default compare note, `the stored copy compares the column
+        exactly; a filter, a grouping, a join or an access gate over it may answer
+        differently`. Every relayed fix needs confirmation. The `float8` gate trusts the
+        remote's `originType` (#2218's L5); the client's own note and the forced
+        confirmation cover it.
+
+        Fixed messages. A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of eight fixed messages: `the proxy names no remote connection`, `could not
+        connect to the remote`, `the remote did not answer within the describe's timeout`,
+        `the remote answered more than it may`, `the remote does not describe extracts
+        (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>` and `the remote answered something other than a description`, each `extract-origin-unreachable`. The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its
+        message `<conn> is a <dialect> connection, which an extract cannot read from` and
+        its why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck
+        connection: DuckDB reads a file at bind time to learn its columns, so a describe
+        could return what a file holds. Retrying fails the same; extract from the data's own
+        warehouse, or on the remote itself`. Every other failure maps to
+        `extract-origin-unreachable`. The detail (the URL, with its userinfo and query
+        dropped, a status, a body excerpt, a driver's text) is logged on the client's server
+        only, never handed on.
+
+        The remote's side. An unreachable origin's finding leaves the remote with one of two
+        fixed messages, `the origin refused the extract query's describe or could not be
+        reached; the remote's log has the detail` or, for a describe that ran out of time,
+        `the origin did not answer within the describe's timeout`; the driver's text goes to
+        the remote's log.
       parameters:
         - name: environmentName
           in: path
@@ -2011,7 +2086,9 @@ paths:
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
         route: 400 `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is
-        there is not a build manifest, and otherwise 500 `MANIFEST_BIND_FAILED`. That holds on a
+        there is not a build manifest, 503 `MANIFEST_BIND_FAILED` when it failed on a transient
+        database error (the database had no session to read the tables it binds, say; send it
+        again shortly), and otherwise 500 `MANIFEST_BIND_FAILED`. That holds on a
         versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
         they were, and it serves what it served before, the manifest it had bound or, with none,
         live (or this server's own store, where the server restores unversioned packages from it).
@@ -2384,10 +2461,12 @@ paths:
         400 with `reason` `MANIFEST_NOT_FOUND` when nothing is at the location (no such file, or
         an object store's no such object or bucket); 422 with `reason` `MANIFEST_INVALID` when
         what is there does not parse, is not a JSON object, or has an `entries` that is not an
-        object; and 500 with `reason` `MANIFEST_BIND_FAILED` otherwise (the fetch timed out, the
-        network failed, the store refused the server's credentials, or the bind threw). The
-        first two are the caller's input and fail the same way until it changes; the last is the
-        server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
+        object; 503 with `reason` `MANIFEST_BIND_FAILED` when it failed on a transient database
+        error (the database had no session to read the tables it binds, say), which the same
+        request may clear in a moment; and 500 with `reason` `MANIFEST_BIND_FAILED` otherwise (the
+        fetch timed out, the network failed, the store refused the server's credentials, or the
+        bind threw). The first two are the caller's input and fail the same way until it changes;
+        the last two are the server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
         is not marked host-owned, and it serves what it served before the request, the manifest
         it had bound or, with none, live (or this server's own runs' tables, for a version no
         host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
@@ -4987,6 +5066,22 @@ components:
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
             in-flight queries are already running on this pod.
+          * A DuckDB instance invalidated by a fatal error. With
+            `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
+            connection's instance is being replaced, or died under this
+            statement: retry shortly. With `reason: CONNECTION_UNRECOVERABLE`
+            and no `Retry-After` the instance could not be closed safely, and
+            this server does not reopen that connection until it restarts or
+            is redeployed (or, for a refusal held only while a dead instance
+            drains, until the drain ends); its other connections are
+            unaffected. Either way
+            the fault is this pod's own and the query never ran to an answer,
+            so a router reruns it on another replica. A DuckLake catalog lost
+            from its locked instance answers the first form.
+          * This server's own database (publisher.db) could not be reopened
+            after a fatal error: `reason: STORE_UNRECOVERABLE` and
+            `Retry-After: 30`. `/health/liveness` fails, so the server
+            restarts, and a retry after that succeeds.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -5027,11 +5122,13 @@ components:
       description: |
         The connection is misconfigured, so the query never ran. `reason`
         says how: CONNECTION_AUTH_FAILED (the database rejected the
-        connection's credentials) or CONNECTION_NOT_FOUND (the model names a
-        connection the environment does not have). The query is fine, and a
-        retry fails the same way until the connection is fixed. For
-        CONNECTION_AUTH_FAILED the body carries a fixed message, because the
-        driver's text can name a user; it is logged.
+        connection's credentials), CONNECTION_NOT_FOUND (the model names a
+        connection the environment does not have) or CONNECTION_SETUP_CRASHED
+        (the connection's own setup, an attached database or its setup SQL,
+        crashes its DuckDB engine). The query is fine, and a retry fails the
+        same way until the connection is fixed; a server restart
+        reruns the same setup. For CONNECTION_AUTH_FAILED the body carries a fixed
+        message, because the driver's text can name a user; it is logged.
       content:
         application/json:
           schema:
@@ -5471,9 +5568,10 @@ components:
                 description: >-
                   When true, the database refused: a transient database error
                   (out of sessions, shutting down or not yet accepting them, a
-                  session lost, a connect refused or timed out), not a fault in
-                  the package. Without stale, the package's first load failed
-                  on every attempt the server made for about 5 minutes,
+                  session lost, a connect refused or timed out, a DuckDB
+                  instance being replaced, a lost DuckLake catalog), not a
+                  fault in the package. Without stale, the package's first
+                  load failed on every attempt the server made for about 5 minutes,
                   retrying in the background with backoff, so it is not
                   serving (the next request for it tries again). With stale =
                   true, the package still serves: a version's rebind from the
@@ -5507,6 +5605,59 @@ components:
                 description:
                   The last attempt's error, as the database or its driver
                   reported it. Only present alongside transient = true.
+        unrecoverable:
+          type: array
+          readOnly: true
+          description: >-
+            The connections, storage destinations and package sandboxes that
+            answer 503 `CONNECTION_UNRECOVERABLE`: a DuckDB instance a fatal
+            error invalidated could not be closed safely, so nothing reopens
+            it in this process until a restart (an entry held only while its
+            dead instance drains clears on its own). The server's
+            other connections are unaffected. An entry clears on a restart, on
+            an edit that opens the connection under a new file or new settings
+            (the same file stays refused), and, for one held only because its
+            dead instance was still draining, when that instance closes. A
+            connection whose own setup crashes DuckDB is not listed: it
+            answers 424 `CONNECTION_SETUP_CRASHED`, which a restart would
+            rerun, so it is not listed. A connection or destination the environment's
+            current config no longer names drops out. Names only, never paths. Present only when
+            something is down, so a healthy server omits the field.
+            `GET /health/liveness?strict=true` reads this same list: it answers
+            503 exactly while the list is non-empty (or the server's own
+            database is lost), so an orchestrator that restarts on it recovers
+            the pod. A scope nothing live owns (a deleted environment, a package
+            version not loaded, a connection test, a build session) is in
+            neither; the server log
+            names it (`duckdb_connection_unrecoverable`).
+          items:
+            type: object
+            required:
+              - environment
+              - kind
+              - name
+            properties:
+              environment:
+                type: string
+                description: Name of the environment the entry belongs to.
+              kind:
+                type: string
+                enum: ["connection", "destination", "package"]
+                description: >-
+                  Whether it is one of the environment's connections, one of
+                  its storage destinations, or a package's own DuckDB sandbox.
+              name:
+                type: string
+                description: >-
+                  The connection's or destination's configured name, or the
+                  package's name.
+              versionId:
+                type: string
+                description: >-
+                  With `kind: package`, the id of the loaded version whose
+                  sandbox is down; a package is listed once per version. Absent
+                  for a package held in the single unversioned slot, and for
+                  the other kinds.
         frozenConfig:
           type: boolean
           description:
@@ -7051,7 +7202,8 @@ components:
             declares, which rules out an inline time truncation such as
             `order_time.day`; a measure that cannot be correctly
             re-aggregated to a coarser grain, whether because its aggregate has no
-            exact merge function (`count(distinct)`, `median`, percentiles, `mode`,
+            exact merge function (a distinct count `count(x)` whose `x` is not in
+            the grain, `median`, percentiles, `mode`,
             and `avg` until it is decomposed) or because it carries its own filter,
             an ungrouping (`all`, `exclude`), or a required group-by; a measure
             whose expression cannot be POSITIVELY classified as re-aggregatable,
@@ -7425,6 +7577,15 @@ components:
             `deprecated-filter-annotation`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
+            `filter-annotation-invalid`: a `#(filter)` annotation that does
+            not parse; it is ignored and the source's other filters still
+            apply (`warn`), or, when it is `required` or `implicit`, the
+            source answers no query until it is fixed (`error`); one per annotation, `model`
+            naming its file and `subject` the source.
+            `filter-annotation-not-read`: a `#(filter)` annotation written
+            where filters are not read (on the source's name rather than
+            above its statement), so it does not apply (`warn`); one per
+            annotation, `model` naming its file and `subject` the source.
             `deprecated-preaggregate-annotation`: a measure declaring
             `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
             whose v2 spelling is `#(rollup)`; the message names the
@@ -10443,6 +10604,28 @@ components:
             names it. `kind: materialized` is `persist` or `materialize`.
             Absent when `kind` is `live`, or when the table's mechanism is not
             known.
+        sourceName:
+          type: string
+          description: >-
+            The source the table materializes; for a rollup, the source it
+            rolls up, as `QueryPathNearby.sourceName`. A name to say to a
+            person, beside `tableId`, which is the table's identity. Absent
+            for a persisted view's or named query's table (the query's
+            `viewName` names it), for a source the caller cannot list, and
+            when the source is not known.
+        grain:
+          type: array
+          description: >-
+            For a rollup: the dimensions it groups by, the ones a query may
+            name (a `private` or `internal` grain dimension is left out), so
+            two rollups of one source can be told apart ("the rollup of
+            `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
+            rollup of a source with a row-level gate or one read past an entry
+            point's gate, used or skipped (a gate's fields are grain
+            dimensions, and the report never names what a gate reads), and for
+            any other kind of table.
+          items:
+            type: string
         outcome:
           type: string
           enum: [used, skipped]
@@ -11802,6 +11985,37 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
+            CONNECTION_REPLACING, on a 503 with `Retry-After: 5`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and is being replaced, or died under this statement. The query
+            never ran to an answer, and the next one gets a fresh instance, so
+            retry shortly. The fault is this pod's own, so a router reruns the
+            query on another replica. A DuckLake catalog lost from its locked
+            instance carries the same reason and the same advice.
+
+            CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and could not be closed safely, so this server does not reopen
+            that connection until it restarts or is redeployed, unless the
+            connection recovers on its own (a drain that was its only reason
+            ends) or an edit opens it fresh. Its other connections are
+            unaffected. A router reruns the query on another replica;
+            retrying here fails the same way. `/health/liveness?strict=true`
+            answers 503, and plain `/health/liveness` does not.
+
+            STORE_UNRECOVERABLE, on a 503 with `Retry-After: 30`, means this
+            server's own database (publisher.db) could not be reopened after a
+            fatal error. `/health/liveness` answers 503, so the server
+            restarts; retry after that.
+
+            CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
+            the request crashed its connection's DuckDB instance (an INTERNAL
+            or FATAL error; the message names the class but not DuckDB's text,
+            which can quote a value). The connection is replaced
+            for the next request, or held down as above. Do not resend the
+            request unchanged, here or on another replica: each run takes a
+            connection down. Report it to the operator with the request.
+
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
             than it reported and no row limit cut them: a BigQuery answer
             larger than one results page (about 10 MB) whose later pages were
@@ -11823,6 +12037,20 @@ components:
             CONNECTION_NOT_FOUND, on a 424, means the model names a connection
             the environment does not have, usually one deleted after the
             package was loaded.
+
+            CONNECTION_SETUP_CRASHED, on a 424, means the connection's own
+            setup (an attached database, its setup SQL, a DuckLake attach, a
+            package sandbox's session setup) crashed its DuckDB engine with an
+            INTERNAL or FATAL error; the message names the class but not
+            DuckDB's text, which can quote a value. It is the connection's
+            configuration, so no request reruns the setup and a retry fails
+            the same way and a server restart reruns the same setup. Fix the connection; an edit of
+            that connection clears the latch, and an unrelated edit does not.
+            A file connection whose attach crashed also keeps its file refused
+            until a restart: a lookup of the edited connection that meets that
+            file answers 503 `CONNECTION_UNRECOVERABLE` and is listed.
+            `/status` `unrecoverable` does not list it and
+            `/health/liveness?strict=true` does not fail on it.
 
             STORAGE_ACCESS_DENIED, on a 403, means an object store refused the
             database's read under a data path the environment configures (a
@@ -11965,7 +12193,8 @@ components:
             package's versions share (name tables of its own in
             `buildInstructions`). The message says which.
 
-            MANIFEST_BIND_FAILED, on a 500 from
+            MANIFEST_BIND_FAILED, on a 500 (503 when it failed on a transient
+            database error, which a retry may clear) from
             `set-package-version-manifest` or the deprecated `update-package`
             PATCH that names a `manifestLocation` (on a versioned or an
             unversioned package), means the manifest could not be fetched or
@@ -12058,7 +12287,9 @@ components:
                 the manifest does not declare.
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
-            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
+            CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
+            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
@@ -12958,7 +13189,16 @@ components:
             the source's build: an unbound parameter or a given with no
             value); `eligibility_check_failed` (an eligibility gate failed
             with an error rather than a refusal); `projection_failed` (the
-            plan entry could not otherwise be computed);
+            plan entry could not otherwise be computed, among others because
+            the source's connection did not resolve);
+            `address_shared_across_connections` (a source on another
+            connection compiles to the same content address, or to the key
+            the compiler files its table under, so no stored table at it is
+            told apart by connection: the source is neither built nor served,
+            and a host should not serve or bind what it holds at that
+            address); `upstream_address_shared_across_connections` (the
+            source reads such a source, or shares a table with one: likewise
+            neither built nor served);
             `rollup_companion_failed` (the generated `#(rollup)` rollup
             companion, which also plans v1 `#@ preaggregate` rollups, did not
             plan or compile); `rollup_companion_blanking_failed` (that companion was
@@ -13124,6 +13364,7 @@ components:
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
+              extract_reader_stored,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -13131,8 +13372,17 @@ components:
 
             `extract_finding` (in development; not yet emitted by any
             release): an extract (`#(extract) into=`) refused by a load
-            finding, which `extractFinding` carries; its readers fail
-            `EXTRACT_REFUSED`, never live.
+            finding, which `extractFinding` carries; its readers fail `EXTRACT_REFUSED`, never live.
+
+
+            `extract_reader_stored` (in development; not yet emitted by any
+            release): a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`,
+            `#@ preaggregate`) that builds on, derives from or joins a definition
+            reading an extract's target, whose table an extract's refresh would
+            not rebuild. Only that source is refused, never the package's load;
+            the package also gets a `warn` load warning
+            `[extract-reader-stored]` with the same message, and a query on the
+            source runs over the extract's copy, never the origin.
 
 
             On every mechanism: `free_parameter` (the source declares a
@@ -13901,6 +14151,11 @@ components:
             partial rollup and no per-measure omission to check: a measure that
             cannot be correctly re-aggregated is refused at publish, so a rollup
             that exists carries everything that asked to be in it.
+
+
+            A measure declared over these alone, with no line of its own
+            (`aov is revenue / order_count`), is served from this rollup too
+            and is not listed here; `docs/preaggregation.md` has the rule.
 
     Realization:
       type: string
@@ -14686,8 +14941,21 @@ components:
             plan refused since the caller read it is a refusal carrying the
             plan's reason, and any other unmatched instruction fails with
             `instruction_unresolved`; none is dropped.
-            `extract-precision-lost` (in development: an extract's build met a
-            timestamp with a digit past the microsecond; `reason` is the
+            `upstream_connection_unproven` (the build
+            reads a stored upstream whose entry, carried or in
+            `referenceManifest`, does not prove it was built on this source's
+            connection: it names no `connectionName` while another configured
+            connection may share that connection's digest, or it names another
+            connection). Never a refusal: `refused` and `refusalReason` are
+            absent. Deterministic, `retryable: false`: the same references
+            fail the same way until the host sets `connectionName` on every
+            entry and reference (or gives the connections distinct
+            fingerprints). Except when the only cause is a connection digest
+            that could not be read (a proxy tunnel that did not open in time):
+            then `retryable: true`, and its `reason` says the digest could
+            not be read.
+            The source's table is not written.
+            `extract-precision-lost` (in development: an extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `reason` is the
             finding's message and `extractFinding` carries it with its fix;
             previous generations keep serving, and with none bound the extract
             stays `not_built`). It is not `retryable`: a rebuild fails the same
@@ -14698,8 +14966,7 @@ components:
             with a full generation). `extract-generation-unconfirmed` (in
             development: the build's transaction committed but its snapshot
             could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). Neither carries
-            `extractFinding`. An open set; absent for a failure that has
+            exist: the host builds the next generation). `extract-build-conflict` (in development: a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set; absent for a failure that has
             none.
         staleUpstreams:
           type: array
@@ -15184,10 +15451,7 @@ components:
         stored copy, never live. A `storage=` declaration (`#(materialize)
         storage=`, `#@ persist storage=`) is retired: at load it is rewritten
         into a generated extract, which carries `generatedFrom`, and its
-        target is re-rooted on the copy. The query is built for no caller,
-        which is stricter than a stored table's build: one that reads a
-        given, or passes through a gated source at any depth, a joined
-        source's gate included, is refused (`extract-caller-dependent`).
+        target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, then the model
@@ -15314,12 +15578,7 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, updates the address's row of `__publisher_extract_heads`
-        (a table in the destination schema, one row per address: `address`,
-        `generation`) to its new generation inside its transaction, and
-        DuckLake conflicts on that write, so two builds of one generation
-        number, on any tables, never both commit. Garbage collection never
-        drops that table or its rows. Each build tags its commit with its
+        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
         confirmed fails, never retryable (v0 `code`
@@ -15372,7 +15631,7 @@ components:
         never from the echoed `watermark`, which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
-        for where to start. A row whose watermark is NULL is in every delta:
+        for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
         a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
@@ -15501,12 +15760,7 @@ components:
         manifest bound to a loaded version names it AND no serving replica's
         `/status` reports it as an extract's `generation`, any generation on
         that table included: an incremental generation shares its base's
-        table. Snapshot expiry spares exactly the snapshots that stored or
-        bound manifests name and the `snapshot` every serving replica's
-        `/status` reports, the same as the drop rule: it expires an explicit
-        list of the address's other snapshots, never everything older than a
-        cut-off; and it does not spare every tagged snapshot, which would free
-        nothing. Publisher drops an extract's tables only (a) a failed
+        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
         build's tables it created itself, and (b) in `auto` mode, an auto
         run's tables once their version is archived or deleted and no other
         run and no stored or bound manifest names them; it then expires the
@@ -15575,13 +15829,12 @@ components:
             the base's mark is NULL, every row's watermark being NULL.
             Informational: the next delta starts from `max(<watermark column>)`
             read at the base snapshot, never from this. A watermark is a date,
-            a timestamp, a timestamptz, an integer or a decimal, or a string
+            a timestamp, a timestamptz, a Malloy `number`, or a string
             declared `#(column) compare="exact"`; any other type refuses the
             extract at load (`extract-watermark-unsupported`), as do a
             `lookback=` that does not fit the type (a duration on a date,
-            timestamp or timestamptz watermark, a number on an integer or
-            decimal one, none on a string) and a naive timestamp watermark on a
-            dialect whose session zone Publisher cannot pin to UTC. Publisher's own
+            timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
+            dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
             rendering: a host echoes it unchanged and never parses it.
         upstreams:
           type: array
@@ -15654,7 +15907,7 @@ components:
               with `manifestGeneration` ahead of `generation` and `problem`
               saying so.
             * `not_built`: no table is bound here: the bound manifest names
-              no generation for the target, or names one this replica did not
+              no generation for the target, or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`), or names one this replica did not
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
@@ -15758,11 +16011,7 @@ components:
         `extract-watermark-unsupported` (a watermark of a type an incremental
         extract cannot bound exactly) refuse the extract at load.
 
-        `extract-merge-key-invalid` and `extract-generation-unconfirmed` are
-        not `ExtractFindingCode`s: each fails one build, as its
-        `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID` or
-        `EXTRACT_GENERATION_UNCONFIRMED`), with no `extractFinding`, never
-        retryable.
+        `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build, as its `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` or `EXTRACT_BUILD_CONFLICT`), with no `extractFinding`; the first two are never retryable, and `extract-build-conflict` is retryable.
 
         `extract-collation-order` is not an `ExtractFindingCode`: it is a
         notice, which refuses nothing and is never an `ExtractFinding`. It
@@ -15990,9 +16239,7 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. A table column an
-        output column reads. Only `kind` `table` with a
-        name-only `tablePath` is used; any other reference is dropped, and the
-        column reads as unknown.
+        output column reads. Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown. A projection or an operand is read only when the SQL reads its table: on Postgres when its parts, folded as Postgres folds them (a plain identifier lower-cased, a quoted one as written), equal a table the SQL's parse reads, folded the same way, and a `tablePath` segment that is neither a plain nor a quoted identifier is refused; on BigQuery when the dry run lists its table, a two-part path matching only in the connection's resolved project (none while the project is a `{{projectId}}` placeholder); on any other dialect never.
       required: [kind]
       properties:
         kind:

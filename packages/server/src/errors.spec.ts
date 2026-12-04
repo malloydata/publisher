@@ -356,6 +356,19 @@ describe("connection failure vs a rejected query", () => {
       });
    });
 
+   it("keeps the environment's connection names out of a query caller's 424", () => {
+      const error = new UnconfiguredConnectionError("bq_demo", {
+         known: ["warehouse", "finance_pg"],
+      });
+      // The author reads the list at the model line.
+      expect(error.message).toContain('"warehouse", "finance_pg"');
+      const { status, json } = internalErrorToHttpError(error);
+      expect(status).toBe(424);
+      expect(json.message).toBe(
+         'No connection named "bq_demo" found in config',
+      );
+   });
+
    it("keeps a plain ConnectionError's 502 free of a reason", () => {
       // A statement the warehouse rejected on the sqlQuery route is also a
       // ConnectionError. It must not claim the database was unreachable.

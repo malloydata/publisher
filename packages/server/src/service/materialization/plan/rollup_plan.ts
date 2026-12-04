@@ -1655,6 +1655,23 @@ function rollupMeasureOf(
               `its definition is outside what #(rollup) reads (${d.detail})`,
            );
    }
+   // A distinct count merges only over a field the grain stores: each group
+   // then holds one value of it, and the merge counts the stored values.
+   const counted = d.leaves.map((leaf) =>
+      leaf.counted ? leaf.counted.join(".") : undefined,
+   );
+   const unstored = counted.find(
+      (c) => c !== undefined && !decl.grain.includes(c),
+   );
+   if (unstored !== undefined) {
+      return {
+         tier: "malformed",
+         code: "rollup-not-mergeable",
+         message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": it counts the distinct values of \`${unstored}\` (\`count(${unstored})\`), which its grain [${decl.grain.join(", ")}] does not store, so its partials cannot be merged. Put \`${unstored}\` in the grain to store it`,
+         sourceName,
+         measure: decl.measure,
+      };
+   }
    // A join-level aggregate merges only when each joined row falls in
    // one group, which the join's key in the grain guarantees.
    let joinProblem: string | undefined;
@@ -1678,7 +1695,12 @@ function rollupMeasureOf(
       }
       const read = new Set<string>();
       let unknown = false;
-      for (const path of [leaf.joinPath, ...leaf.reads]) {
+      // A distinct count's field is a grain entry, stored in the group: its
+      // join, if any, is the grain's, judged with the grain. Its filters are
+      // read through their joins like any leaf's.
+      const countedPath = leaf.counted?.join(".");
+      const reads = leaf.reads.filter((r) => r.join(".") !== countedPath);
+      for (const path of [leaf.joinPath, ...reads]) {
          const js = joinsRead(path);
          if (js === undefined) unknown = true;
          else for (const j of js) read.add(j);
@@ -1720,7 +1742,10 @@ function rollupMeasureOf(
          column: columns[i] as string,
          leaf,
       })),
-      merged: d.merged(columns),
+      merged: d.merged(
+         columns,
+         counted.map((c) => (c === undefined ? undefined : grainColumnOf(c))),
+      ),
       fanOutDimensions: [...measureFanOut].sort(byCodepoint),
    };
 }

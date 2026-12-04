@@ -1,0 +1,308 @@
+// conformance: rollup: a distinct count of a grain field [materialize]: files generated while serving
+
+// ==== <pkg>/m.malloy (text 1 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+type: orders__rollup__customer_id_region__a9f844a2__type is {
+   customer_id::number,
+   region::string,
+   buyers__partial::number,
+   revenue__partial::number,
+   revenue_per_buyer__partial0::number,
+   revenue_per_buyer__partial1::number,
+   shipped_buyers__partial::number
+}
+source: orders__rollup__customer_id_region__a9f844a2__served is __served_copy_alias_of_lake.virtual('c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa')::orders__rollup__customer_id_region__a9f844a2__type extend {
+  internal rename:
+    customer_id__tf is customer_id
+  dimension:
+    customer_id is customer_id__tf::"HUGEINT"
+  measure:
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    buyers is count(customer_id) { where: buyers__partial > 0 }
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    revenue is revenue__partial.sum()
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    revenue_per_buyer is revenue_per_buyer__partial0.sum() / count(customer_id) { where: revenue_per_buyer__partial1 > 0 }
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    shipped_buyers is count(customer_id) { where: shipped_buyers__partial > 0 }
+}
+source: orders is orders__rollup__customer_id_region__a9f844a2__served include { internal: buyers__partial, revenue__partial, revenue_per_buyer__partial0, revenue_per_buyer__partial1, shipped_buyers__partial public: * }
+export { orders, edges, edges_nocase, no_orders }
+
+// ==== <pkg>/m.malloy (text 2 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+type: orders__rollup__customer_id_region_status__4fe4fff0__type is {
+   customer_id::number,
+   region::string,
+   status::string,
+   buyers_rs__partial::number,
+   orders_rs__partial::number,
+   statuses__partial::number
+}
+source: orders__rollup__customer_id_region_status__4fe4fff0__served is __served_copy_alias_of_lake.virtual('9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2')::orders__rollup__customer_id_region_status__4fe4fff0__type extend {
+  internal rename:
+    customer_id__tf is customer_id
+  dimension:
+    customer_id is customer_id__tf::"HUGEINT"
+  measure:
+    #(rollup) grain=["region", "customer_id", "status"] storage="lake"
+    buyers_rs is count(customer_id) { where: buyers_rs__partial > 0 }
+    #(rollup) grain=["region", "customer_id", "status"] storage="lake"
+    orders_rs is orders_rs__partial.sum()
+    #(rollup) grain=["region", "customer_id", "status"] storage="lake"
+    statuses is count(status) { where: statuses__partial > 0 }
+}
+source: orders is orders__rollup__customer_id_region_status__4fe4fff0__served include { internal: buyers_rs__partial, orders_rs__partial, statuses__partial public: * }
+export { orders, edges, edges_nocase, no_orders }
+
+// ==== <pkg>/m.malloy (text 3 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+type: orders__rollup__customers_segment_region__f4c3cf90__type is {
+   customers__segment::string,
+   region::string,
+   segments__partial::number
+}
+source: orders__rollup__customers_segment_region__f4c3cf90__served is __served_copy_alias_of_lake.virtual('6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac')::orders__rollup__customers_segment_region__f4c3cf90__type extend {
+  measure:
+    #(rollup) grain=["region", "customers.segment"] storage="lake"
+    segments is count(customers__segment) { where: segments__partial > 0 }
+}
+source: orders is orders__rollup__customers_segment_region__f4c3cf90__served include { internal: segments__partial, customers__segment public: * } extend {
+  dimension:
+    customers is {
+      segment is customers__segment
+    }
+}
+export { orders, edges, edges_nocase, no_orders }
+
+// ==== <pkg>/m.malloy (text 4 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+type: orders__rollup__region_twin_status__95354ee0__type is {
+   region::string,
+   twin__status::string,
+   twin_statuses__partial::number
+}
+source: orders__rollup__region_twin_status__95354ee0__served is __served_copy_alias_of_lake.virtual('332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de')::orders__rollup__region_twin_status__95354ee0__type extend {
+  measure:
+    #(rollup) grain=["region", "twin.status"] storage="lake"
+    twin_statuses is count(twin__status) { where: twin_statuses__partial > 0 }
+}
+source: orders is orders__rollup__region_twin_status__95354ee0__served include { internal: twin_statuses__partial, twin__status public: * } extend {
+  dimension:
+    twin is {
+      status is twin__status
+    }
+}
+export { orders, edges, edges_nocase, no_orders }
+
+// ==== <pkg>/m.malloy (text 5 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+type: orders__rollup__lines_sku_region__b0495ef5__type is {
+   lines__sku::string,
+   region::string,
+   skus__partial::number
+}
+source: orders__rollup__lines_sku_region__b0495ef5__served is __served_copy_alias_of_lake.virtual('d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b')::orders__rollup__lines_sku_region__b0495ef5__type extend {
+  measure:
+    #(rollup) grain=["region", "lines.sku"] storage="lake"
+    skus is count(lines__sku) { where: skus__partial > 0 }
+}
+source: orders is orders__rollup__lines_sku_region__b0495ef5__served include { internal: skus__partial, lines__sku public: * } extend {
+  dimension:
+    lines is {
+      sku is lines__sku
+    }
+}
+export { orders, edges, edges_nocase, no_orders }
+
+// ==== <pkg>/m.malloy (text 6 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+type: orders__rollup__created_day_region__40c3d535__type is {
+   created_day::timestamp,
+   region::string,
+   order_days__partial::number
+}
+source: orders__rollup__created_day_region__40c3d535__served is __served_copy_alias_of_lake.virtual('ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b')::orders__rollup__created_day_region__40c3d535__type extend {
+  internal rename:
+    created_day__tf is created_day
+  dimension:
+    created_day is created_day__tf.day
+  measure:
+    #(rollup) grain=["region", "created_day"] storage="lake"
+    order_days is count(created_day) { where: order_days__partial > 0 }
+}
+source: orders is orders__rollup__created_day_region__40c3d535__served include { internal: order_days__partial public: * }
+export { orders, edges, edges_nocase, no_orders }
+
+// ==== <pkg>/m.malloy (text 7 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges_nocase, no_orders, orders } from "m.malloy.rollup-author.malloy"
+
+type: edges__rollup__region_who__1853ab9b__type is {
+   region::string,
+   who::string,
+   whos__partial::number
+}
+source: edges__rollup__region_who__1853ab9b__served is __served_copy_alias_of_lake.virtual('b2dd79c0a03df002129d9666bcf3d2c3a43621278c33ec28bbf081619b2c1926')::edges__rollup__region_who__1853ab9b__type extend {
+  measure:
+    #(rollup) grain=["region", "who"] storage="lake"
+    whos is count(who) { where: whos__partial > 0 }
+}
+source: edges is edges__rollup__region_who__1853ab9b__served include { internal: whos__partial public: * }
+export { edges, edges_nocase, no_orders, orders }
+
+// ==== <pkg>/m.malloy (text 8 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges_nocase, no_orders, orders } from "m.malloy.rollup-author.malloy"
+
+type: edges__rollup__region_x__ef7c0114__type is {
+   region::string,
+   x::number,
+   xs__partial::number
+}
+source: edges__rollup__region_x__ef7c0114__served is __served_copy_alias_of_lake.virtual('52da1388b0ed640119b22fc0e216e294721f4e061f36d2accfc96e0afe24c95d')::edges__rollup__region_x__ef7c0114__type extend {
+  measure:
+    #(rollup) grain=["region", "x"] storage="lake"
+    xs is count(x) { where: xs__partial > 0 }
+}
+source: edges is edges__rollup__region_x__ef7c0114__served include { internal: xs__partial public: * }
+export { edges, edges_nocase, no_orders, orders }
+
+// ==== <pkg>/m.malloy (text 9 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, no_orders, orders } from "m.malloy.rollup-author.malloy"
+
+type: edges_nocase__rollup__region_who__7fb48f05__type is {
+   region::string,
+   who::string,
+   whos__partial::number
+}
+source: edges_nocase__rollup__region_who__7fb48f05__served is __served_copy_alias_of_lake.virtual('2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a')::edges_nocase__rollup__region_who__7fb48f05__type extend {
+  measure:
+    #(rollup) grain=["region", "who"] storage="lake"
+    whos is count(who) { where: whos__partial > 0 }
+}
+source: edges_nocase is edges_nocase__rollup__region_who__7fb48f05__served include { internal: whos__partial public: * }
+export { edges_nocase, edges, no_orders, orders }
+
+// ==== <pkg>/m.malloy (text 10 of 10)
+##! experimental { access_modifiers persistence virtual_source }
+import { edges, edges_nocase, orders } from "m.malloy.rollup-author.malloy"
+
+type: no_orders__rollup__customer_id_region__7b76d6d5__type is {
+   customer_id::number,
+   region::string,
+   none_buyers__partial::number
+}
+source: no_orders__rollup__customer_id_region__7b76d6d5__served is __served_copy_alias_of_lake.virtual('ef96ad4963250ead3c0eaa923beb5c060daab87fa3ca858c23558a1ca5e37079')::no_orders__rollup__customer_id_region__7b76d6d5__type extend {
+  internal rename:
+    customer_id__tf is customer_id
+  dimension:
+    customer_id is customer_id__tf::"HUGEINT"
+  measure:
+    #(rollup) grain=["region", "customer_id"] storage="lake"
+    none_buyers is count(customer_id) { where: none_buyers__partial > 0 }
+}
+source: no_orders is no_orders__rollup__customer_id_region__7b76d6d5__served include { internal: none_buyers__partial public: * }
+export { no_orders, edges, edges_nocase, orders }
+
+// ==== <pkg>/m.malloy.rollup-author.malloy
+##! experimental { persistence }
+import "raw.malloy"
+
+source: orders is orders_raw extend {
+  join_one: customers is customers_raw with customer_id
+  join_one: twin is orders_raw with id
+  join_many: lines is lines_raw on lines.order_id = id
+  dimension: created_day is created_at.day
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: buyers is count(customer_id)
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: shipped_buyers is count(customer_id) { where: status = 'shipped' }
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: revenue is amount.sum()
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: revenue_per_buyer is amount.sum() / count(customer_id)
+  #(rollup) grain=["region", "customers.segment"] storage="lake"
+  measure: segments is count(customers.segment)
+  #(rollup) grain=["region", "twin.status"] storage="lake"
+  measure: twin_statuses is count(twin.status)
+  #(rollup) grain=["region", "lines.sku"] storage="lake"
+  measure: skus is count(lines.sku)
+  #(rollup) grain=["region", "customer_id", "status"] storage="lake"
+  measure: buyers_rs is count(customer_id)
+  #(rollup) grain=["region", "customer_id", "status"] storage="lake"
+  measure: statuses is count(status)
+  #(rollup) grain=["region", "customer_id", "status"] storage="lake"
+  measure: orders_rs is count()
+  #(rollup) grain=["region", "created_day"] storage="lake"
+  measure: order_days is count(created_day)
+}
+
+source: edges is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who, CAST(x AS DOUBLE) AS x
+  FROM (VALUES (1, 'north', 'Bob', '0.0'), (2, 'south', 'bob', '-0.0'),
+               (3, 'north', 'BOB', 'NaN'), (4, 'south', 'al', 'NaN'),
+               (5, 'east', NULL, NULL), (6, 'east', 'al', '1.5')) t(id, region, who, x)
+""") extend {
+  primary_key: id
+  #(rollup) grain=["region", "who"] storage="lake"
+  measure: whos is count(who)
+  #(rollup) grain=["region", "x"] storage="lake"
+  measure: xs is count(x)
+}
+
+source: edges_nocase is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
+  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
+               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
+""") extend {
+  primary_key: id
+  #(rollup) grain=["region", "who"] storage="lake"
+  measure: whos is count(who)
+}
+
+source: no_orders is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, CAST(customer_id AS BIGINT) AS customer_id
+  FROM (VALUES (1, 'north', 1)) t(id, region, customer_id) WHERE false
+""") extend {
+  primary_key: id
+  #(rollup) grain=["region", "customer_id"] storage="lake"
+  measure: none_buyers is count(customer_id)
+}
+
+// ==== <pkg>/m.malloy.rollup.malloy (text 1 of 4)
+##! experimental { access_modifiers persistence virtual_source }
+import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
+import { orders } from "m.malloy"
+import { edges, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+
+// ==== <pkg>/m.malloy.rollup.malloy (text 2 of 4)
+##! experimental { access_modifiers persistence virtual_source }
+import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
+import { orders, edges_nocase, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges } from "m.malloy"
+
+// ==== <pkg>/m.malloy.rollup.malloy (text 3 of 4)
+##! experimental { access_modifiers persistence virtual_source }
+import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
+import { orders, edges, no_orders } from "m.malloy.rollup-author.malloy"
+import { edges_nocase } from "m.malloy"
+
+// ==== <pkg>/m.malloy.rollup.malloy (text 4 of 4)
+##! experimental { access_modifiers persistence virtual_source }
+import { orders_raw, customers_raw, lines_raw } from "raw.malloy"
+import { orders, edges, edges_nocase } from "m.malloy.rollup-author.malloy"
+import { no_orders } from "m.malloy"

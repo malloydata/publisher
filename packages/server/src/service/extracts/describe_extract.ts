@@ -92,6 +92,18 @@ export interface OriginDescriber {
     * to the value; `p` and `s` stand for a precision and scale.
     */
    readonly castTypes: Readonly<Record<string, CastFamily>>;
+   /**
+    * Every Malloy expression its fixes write in place of a cast, `{}`
+    * standing for the column (`st_aswkt!string({})`), by what it does to the
+    * value.
+    */
+   readonly templates?: Readonly<Record<string, CastFamily>>;
+   /**
+    * The text comparisons it reports beyond `bytewise`, `order`, `equality`
+    * and `unknown`: `unsupported`, which it reports as
+    * `extract-collation-unsupported`.
+    */
+   readonly comparisons?: readonly "unsupported"[];
 }
 
 /** Each dialect that describes, by Malloy's dialect name. */
@@ -231,7 +243,10 @@ export async function describeExtractColumns(
    if (connectionTypeOf(connection) === "motherduck") {
       return unsupported(MOTHERDUCK_UNSUPPORTED);
    }
-   const describer = ORIGIN_DESCRIBERS[dialect];
+   // Own entries only: a dialect named `constructor` is no describer.
+   const describer = Object.hasOwn(ORIGIN_DESCRIBERS, dialect)
+      ? ORIGIN_DESCRIBERS[dialect]
+      : undefined;
    if (describer === undefined) {
       return unsupported(
          "an extract's columns are described from its origin, which this dialect cannot do yet",

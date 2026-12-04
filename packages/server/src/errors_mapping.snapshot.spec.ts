@@ -20,10 +20,12 @@ import {
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
    UpstreamContractUnreadError,
+   UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
    ConnectionNotFoundError,
@@ -36,6 +38,10 @@ import {
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    SimulationActiveError,
@@ -51,6 +57,7 @@ import {
    TableOwnershipError,
    BuildInstructionsInvalidError,
    ExtractDescribeOriginRefusedError,
+   DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -362,6 +369,11 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
+   [
+      "DuckDBInstanceUnrecoverableError",
+      () => new DuckDBInstanceUnrecoverableError(),
+   ],
+   ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
    ["ResultShapeError", () => new ResultShapeError()],
    [
@@ -460,6 +472,21 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamConnectionUnprovenError",
+      () =>
+         new UpstreamConnectionUnprovenError(
+            "daily",
+            [
+               {
+                  name: "orders",
+                  detail:
+                     "'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it",
+               },
+            ],
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -493,6 +520,17 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractDescribeOriginRefusedError(
             "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+         ),
+   ],
+   [
+      "ConnectionSetupCrashedError",
+      () => new ConnectionSetupCrashedError("INTERNAL"),
+   ],
+   [
+      "DuckDBQueryCrashedError",
+      () =>
+         new DuckDBQueryCrashedError(
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
          ),
    ],
    [
@@ -627,6 +665,17 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ManifestBindFailedError (transient)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("sorry, too many clients already"),
+            false,
+            undefined,
+            true,
+         ),
+   ],
+   [
       "ManifestBindFailedError (invalid)",
       () =>
          new ManifestBindFailedError(
@@ -668,6 +717,11 @@ const CASES: Array<[string, () => unknown]> = [
             "pg",
             "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
          ),
+   ],
+   ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   [
+      "DuckLakeCatalogUnavailableError",
+      () => new DuckLakeCatalogUnavailableError("lake"),
    ],
    [
       "DryRunCapacityError",

@@ -1,0 +1,526 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Releasing Publisher
+
+Releases here are automatic. Every merge that changes shipped code publishes a prerelease to npm,
+and on a schedule the release tags the newest commit that passed the release gates and publishes it.
+A release is tags on a commit already on `main`: nothing is committed to make one, and no PR waits
+to merge. Nothing you can forget decides whether a change ships, and an optional changeset adds the
+story. A breaking change is declared in its PR and released as a minor, with its migration note.
+No step waits on a particular person: where a review or an approval is required, a maintainer or an agent acting for
+one can give it.
+
+The short version:
+
+- **Every hour that `main` has moved and changed shipped code, its newest commit publishes as a
+  `canary` prerelease**, to npm and as the Docker image, under one version. The comment on each PR
+  says when the canary that contains it is out.
+- **Every merged change to shipped code is in the next release, and in its notes.** A release is a
+  patch unless it is a breaking release, and the PR's conventional title (`feat:`, `fix:`, …) says
+  where its entry goes in the notes.
+- **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
+  release note. Without one, the change is listed by its PR title.
+- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, and the
+  main-thread check), one run at a time on the newest commit, and mark each commit they test with
+  the result. On its schedule, today once a day, the release takes the newest commit since the last
+  release whose marks pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
+  that fails a gate is passed over; nothing on the merge path waits for a gate.
+- **The "Next release" issue** shows what the next release would publish, rewritten on every push.
+  A `hold-release` label on it holds the release.
+- **A breaking change is a `!` PR with a migration note**, and the next release is a minor. Only
+  the current line is supported: a fix ships from `main`, and the fix for an older line is to
+  upgrade.
+- **The repository holds no version numbers and no changelog.** Package versions read `0.0.0-dev`;
+  a release's versions come from its tags, and its notes live on its GitHub Release. Nobody creates
+  a release tag by hand.
+
+## What gets published
+
+| Package | Registry | Version line |
+|---|---|---|
+| `@malloy-publisher/sdk`, `@malloy-publisher/app`, `@malloy-publisher/server`, `@malloy-publisher/cli` | npm | One shared version: a change to any of them releases all four at the same number. "The Publisher version" means this one. |
+| `ms2data/malloy-publisher` | Docker Hub | The Publisher version. |
+| `@malloy-publisher/skills` | npm | Its own line, released when a merge changes it. |
+| `@malloy-publisher/create-malloy-package` | npm | Its own line, released with every Publisher release and when a merge changes it: the workspaces it scaffolds pin the Publisher version released beside it. |
+
+The sdk, app, server and CLI share a version because they are tested and run together. Each version
+line has its own tags: `v0.19.4` for the Publisher version, and `@malloy-publisher/skills@0.2.3` and
+`@malloy-publisher/create-malloy-package@0.0.85` for the other two. A line's last release is its
+newest tag.
+
+### What counts as shipped
+
+Everything in the repository counts as shipped except these paths, which cannot reach a user:
+
+- tests: `**/*.spec.*`, `**/*.test.*`, `**/tests/**`, `e2e/`, `hammer/`
+- CI and repository tooling: `.github/`, `.claude/`, `.changeset/`
+- repository docs: `docs/`, `changelog/`, and Markdown files at the top level
+
+The rule runs that way round on purpose. A path nobody thought to classify, such as the
+`Dockerfile`, the root `bun.lock` or a new top-level directory, counts as shipped, so a mistake costs
+an unneeded patch release instead of a change that ships unannounced. A shipped path is attributed
+to a package by where it lives: `packages/skills/` and `skills/` to skills,
+`packages/create-malloy-package/` to the scaffolder, and everything else to the Publisher version.
+Two server sources the skills build loads, `skill_files.ts` and `compare_text.ts`, count for both.
+
+`examples/` is shipped too: a release's server and image fetch the bundled sample packages at the
+release's own tag, which the release creates before it publishes, so a release serves the examples
+it was tested with. A canary fetches `main`'s, which is what it is built from.
+
+## Channels
+
+| Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
+|---|---|---|---|---|---|
+| Canary | `canary` | `canary`, plus the exact version | No | Hourly, when `main` has moved and its shipped code changed | `0.19.5-canary.20261215183012.g3f2a9c1` |
+| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | On the release schedule, from the newest commit whose release gates passed | `0.19.4` |
+
+A prerelease version is the version the next release will have, then the commit's merge time and its
+short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
+merged. Merges do not wait for one another's prereleases, and a tag only moves forward: a prerelease
+that finishes after a newer one is published without moving the tag, under the `build` dist-tag,
+since npm sets a tag on every publish. A release publishes no canary,
+so after a release `@canary` keeps naming the last canary until the next hour publishes a newer one.
+
+The canary is hourly rather than per push because every npm version is permanent (npm allows an
+unpublish only within 72 hours) and every install reads a package's whole version list, and because
+the image, a multi-arch build and a signature, is the expensive part. One run publishes both, so the
+npm canary and the image share one version string, and the image's `canary` tag moves only when
+npm's has moved to the same version, so it only moves forward too. Nothing installs a prerelease
+unless it asks for the `canary` tag or names an exact prerelease version.
+
+## Titles, levels and changesets
+
+### Versions while Publisher is pre-1.0
+
+Publisher versions as `0.MINOR.PATCH`. **A minor is a breaking release; everything else is a
+patch**, features included. npm's caret already reads 0.x that way: `^0.19.0` means
+`>=0.19.0 <0.20.0`, so a range, Dependabot, Renovate and the Docker tag `:0.19` all mean "no
+breaking changes" with nothing extra to configure.
+
+1.0 is a milestone, not a schedule: it comes when the maintainers commit to Publisher's REST, MCP and
+configuration surfaces as stable. From 1.0 on, the scheme becomes standard semver, with features in
+minors and breaking changes in majors, and nothing else in this process changes.
+
+### The PR title sets the level
+
+The repository squash-merges, so a PR's title becomes the commit on `main`, and its
+[conventional](https://www.conventionalcommits.org) type decides two things: whether the change is
+breaking, and where its entry goes in the notes.
+
+| PR title | Level | In the notes | Examples |
+|---|---|---|---|
+| `feat: …` | patch | Features | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
+| `fix: …`, `perf: …` | patch | Fixes | A wrong status code corrected to match the docs; a faster query path |
+| `refactor: …`, `chore: …`, or any other type | patch | Other changes | A dependency bump; an internal restructuring |
+| Any type with `!`, such as `feat!: …` | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking) |
+
+The level only applies when the PR changes shipped code; a PR that touches only tests releases
+nothing. Choose the type by what users experience, not by how much code moved: a large refactor
+that changes no behavior is a `refactor:`. Reviewers check the title like any other part of the PR,
+and can correct it before merging, including on a PR from a fork.
+
+### How the version number is chosen
+
+The level belongs to a PR; the version belongs to a release. A release bumps the version once, by
+the highest level among the PRs that changed shipped code since the last release. Starting from
+`0.19.4`:
+
+| Merged since `0.19.4` | Next release |
+|---|---|
+| `fix:`, `feat:`, `chore(deps):` | `0.19.5`: one patch, however many PRs |
+| A `!` PR, plus anything else | `0.20.0` |
+| Only tests, CI or repository docs | No release |
+
+A release held for three days becomes one release.
+
+There is no separate build number. Each push's prerelease carries the version the next release
+would have, plus its merge time and commit hash: `0.19.5-canary.<time>.g<hash>`, sorting above every
+earlier prerelease and below `0.19.5`. After `0.19.5` ships, the next one is `0.19.6-canary…`, and
+after a `!` PR merges, `0.20.0-canary…`.
+
+`skills` and `create-malloy-package` follow the same rule on their own lines, counting only the PRs
+whose paths are theirs.
+
+### A changeset adds the story
+
+Write a changeset when a change deserves more than its title: a behavior users will notice, a new
+feature worth explaining, a deprecation, a migration step. Write the file by hand, in the format
+[Changesets](https://github.com/changesets/changesets) uses. Name it
+`.changeset/<date>-<short-title>.md`, dated the day you write it, so the directory sorts by date;
+this one is `.changeset/2026-12-02-sql-server-connections.md`. Nothing checks the name, so any
+unique one still works:
+
+```md
+---
+"@malloy-publisher/server": patch
+---
+
+SQL Server connections
+
+A connection of `type: "sqlserver"` reaches Microsoft SQL Server through
+`@malloydata/db-sqlserver`. The Console's connection dialogs offer it, and the schema browser
+lists the schemas that own a table or a view. See
+[docs/connections.md](docs/connections.md#sql-server-type-sqlserver).
+```
+
+- **The first line is the title.** It becomes a heading on the release page, so it says what changed
+  for a user, not what the code did.
+- **The rest is the note**, as long as the change needs: what users will notice, what to do, where
+  the docs are.
+- **The packages it names are added to the ones its paths imply.** A change whose code is in the
+  server but whose effect is in the Console can name `@malloy-publisher/sdk` too. A changeset that
+  names several packages still appears once in the notes.
+- **The level is `patch`**, or `minor` for a breaking change. A feature is a `patch` too, although
+  the Changesets tool calls `minor` a feature: the `Release` check refuses `minor` unless the title
+  carries `!`, and `major`, which would make 1.0.0.
+- **A breaking change must carry one.** The note is the migration step, and the `Release` check
+  refuses a `!` title without a changeset.
+
+A changeset belongs to the first release whose commit includes the PR that added it, and the
+release reads it as it stands on that commit, so a later PR can fix its wording until then. A
+follow-up PR can also give an earlier PR the note it lacked: end the changeset with `Covers #1234`,
+and it replaces #1234's entry in the notes. A released changeset is never read again, so deleting
+one changes nothing: any PR can prune old ones when the directory grows long.
+
+### The `Release` check
+
+Every PR runs the `Release` check, on `pull_request` and `merge_group` and with no secrets. It fails
+when:
+
+- the title has `!` and the PR carries no changeset;
+- a changeset is `minor` and the title has no `!`, or a changeset is `major`;
+- a changeset does not parse, or names a package that does not exist.
+
+A title it cannot read as `type(scope): subject` only warns: the release lists it under Other
+changes, as a patch. Any lowercase word is a type, so `skills(malloy-analysis): …` is read, and
+sorted under Other changes like any type other than feat, fix and perf.
+
+Apart from a breaking change, nothing in it asks whether a changeset exists, because a missing one
+changes nothing about what ships.
+
+## How a release happens
+
+```text
+ your PR ──merge queue──▶ main ──┬──▶ status comment on every PR in the push: queued
+  (title sets level,             ├──▶ "Next release" issue rewritten
+   changeset optional)           ├──▶ hourly, when main moved ──▶ npm @canary and Docker :canary,
+                                 │       one version; mark publisher/canary; comment on its PRs
+                                 │
+                                 └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
+                                      on the newest commit         publisher/main-thread
+                                         │
+                                         ▼
+                     on the schedule: newest commit since the last release whose marks pass
+                                         │
+                                         ▼
+                stage: build, pack, check, sign ──▶ draft GitHub Release (nothing released)
+                                         │
+                                         ▼
+                commit: tags ──▶ publish what was staged: npm @latest, Docker :latest,
+                                 the draft published as the GitHub Release
+                       (each step marks the commit: publisher/npm, /docker, /release)
+```
+
+PRs reach `main` through a merge queue, which may land several PRs in one push. The jobs live in
+`.github/workflows/release.yml`, and the gates in `.github/workflows/release-gates.yml`.
+
+1. **On every push**, each PR the push carries gets a release-status comment saying the next canary
+   contains it (or that it ships nothing), and the "Next release" issue is rewritten. **Every hour**
+   that `main` has moved and changed shipped code, the canary publishes its newest commit to npm
+   under `canary`, at the version the next release would give it, and builds and signs its image
+   under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
+   canary gets the version it published, or the failure and its run link.
+2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
+   requests run it on Linux only) and the main-thread regression check against the anchor release.
+   Each marks the commit it tested with a commit status, `publisher/cross-platform` and
+   `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
+   macOS and Windows both, not just a green run. A run takes about an hour, so only one runs at a
+   time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
+   the next one tests the newest commit, which holds every change since. A push that ships nothing
+   starts no run, and `main` never waits for one.
+3. **On its schedule, the release takes the newest commit since the last release that carries both
+   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
+   off the hour, since GitHub delays scheduled runs most at the top of the hour.
+   Nothing else depends on it, so releasing more often is a change to that one line. It lists every
+   PR between the last published release and that commit. A PR with a changeset is described by it; a
+   PR without one is listed by its title, at the level its title implies, for the packages its paths
+   touch. A line with nothing shipped since its last release is not released, and with nothing to
+   release, the run ends. If the newest gate run failed, the release takes an earlier commit that
+   passed, a run or a few earlier, so a red run still releases what was green.
+4. **It stages the release, with nothing released yet.** It builds that commit with each package's
+   version written in, checks the packages (the scaffolder's smoke test among them) and packs them
+   into the tarballs npm will get. It builds the multi-arch Docker image, pushes it under a
+   `stage-<version>` tag only, and signs and verifies it with cosign. Then it puts the tarballs, the
+   plan and the notes into a draft GitHub Release. Anything that can fail because
+   of the commit fails here.
+5. **It tags the commit** (`v0.19.4`, and `@malloy-publisher/skills@0.2.3` for an independent
+   package that changed). This is the release's point of no return: the tag claims the version. Each
+   tag is annotated with the release's record: the commit, each staged tarball's integrity hash and
+   the signed image's digest.
+6. **It publishes only what was staged,** in order: the tarballs go to npm with trusted publishing
+   and provenance, then the version and floating tags are pointed at the signed image digest, then
+   the draft becomes the GitHub Release. It adds `Released in v0.19.4` to the release-status comment on every
+   PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
+   `publisher/docker`, `publisher/release`. Last, the "Next release" issue is rewritten.
+
+**A commit's marks are its record.** Its commit statuses say which gates it passed, which canary it
+is, and which release published it. The release reads them before it tags anything, and the job that
+tags reads them again. A mark counts only when the CI evidence App posted it. Anyone with write
+access can post a status, and a workflow on any branch can post one with its own token, but only
+workflows on `main` can use that App, and it can do nothing else.
+
+**A failed release either claimed nothing or is finished from its draft.** A run that fails while
+staging (step 4) released nothing (only a `stage-<version>` image tag is visible); the next run deletes its draft and stages afresh, from the
+newest passing commit. A run that fails after tagging left a draft that holds everything already
+built and checked, and marks the commit `publisher/release` failed. A release is finished only when
+its last step marks the commit `publisher/release` with its tag, not when its GitHub Release is
+published, so leave the draft alone: publishing or editing it by hand changes nothing about what
+the release publishes, and the next release run still finishes it. That run finishes the release
+from its draft, or from its published release, before anything new; a tag it has not created yet is
+created then. It trusts the draft only as far as the tag's
+record: anyone with push access can edit a draft, so every tarball has to match its recorded hash,
+the image is the recorded digest, and the commit has to be the tag's, on `main`, with its gates
+passed. The steps it repeats skip what already
+exists: a version npm already has with the same contents (by its integrity hash), a tag already on
+the signed digest, a release already published. **Re-run failed jobs** finishes it sooner. Never cut
+a new version to work around a failure.
+
+**One release runs at a time.** A release run that starts while another is going waits for it, then
+finds what the first one left. Only one run waits: a third replaces the waiting one, which is fine,
+since each run finds the same state. The run that plans is the only one reading or changing the drafts and
+tags.
+
+**Provenance names the release run.** npm's provenance for a release's packages names the release
+workflow run that published them, and so the commit that run started on, which is `main`'s head at
+the time; the tag names the commit the packages were built from. Images are signed by
+`docker-image.yml` run from `main`.
+
+**Staging leaves tags on Docker Hub.** A release's image is pushed under `stage-<version>` before it
+is signed, and canaries under one rolling `stage-canary` tag. They are never pulled by anything; only
+a signed digest gets a version, `latest`, `0.N` or `canary` tag.
+
+**Names only move forward.** npm's `latest`, the Docker `latest` and `0.N` tags and GitHub's latest
+release are moved only to a version newer than every other tag, so a run re-run after a newer
+release publishes its version without moving them back.
+
+Signing is verified when the image is staged, and again before a tag names it. A registry can take
+a moment to serve a new signature, so verifying retries for about two and a half minutes before it
+fails.
+
+## Breaking changes
+
+### What counts as breaking
+
+Something that worked on the previous release fails, or behaves differently, without the user
+changing anything:
+
+- A package that loaded no longer loads: an annotation newly refused, or a model newly rejected,
+  including by a Malloy upgrade.
+- An endpoint, response field, query parameter, MCP tool, tool argument, CLI command or flag, config
+  key or environment variable is removed or renamed, or changes meaning.
+- A default changes, for a config key, a request parameter, an SDK component prop, or a tool argument.
+- A status code changes for a request that was succeeding.
+- The minimum Node.js version rises.
+
+Not breaking: additions, new warnings, new optional fields, a fix that makes behavior match what
+the docs already said (say so in a changeset), and anything documented as **experimental**.
+Experimental surfaces can change in any release; that is what the label is for.
+
+### Landing a breaking change
+
+A breaking change is a PR into `main` with a `!` title and a changeset whose note is the migration
+step: what stops working, and what to do instead. The next release is a minor, with the break
+first in its notes. Split anything in the PR that is not breaking, such as a fix or an additive field,
+into its own PR, so it ships as a patch and is not read as part of the break.
+
+### Fixes for older versions
+
+**Within a line, the fix is to upgrade.** A user on 0.19.2 when 0.19.6 is current gets the fix by
+moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases on a schedule, so a fix
+always ships from `main`.
+
+**Only the current line is supported.** A breaking release can follow any day, so the fix for an
+older line is to upgrade, and there are no backports.
+
+## Release notes
+
+- **The GitHub Release is the changelog.** Each release's page has install lines for npm and Docker,
+  then its notes: each changeset as a heading with its note, breaking changes first, and every other
+  PR as a line under **Features**, **Fixes** or **Other changes**. Every entry links its PR and
+  credits its author. Notes too long for GitHub's 125,000-character limit are cut to an index of
+  their headings, and the full notes are attached to the release as `RELEASE-NOTES.md`.
+- **Each published package carries its release's notes** as `CHANGELOG.md` in its tarball, with a
+  link to every other release.
+- **Releases up to 0.18** are in `changelog/RELEASE_NOTES.md`, the file the repository kept before.
+- **The "Next release" issue** shows the notes of the release to come.
+
+## Permissions
+
+A push to `main` can publish, and a release tag decides what is published. Each therefore has a
+ruleset. Repository admins can bypass `main`'s; the tags' lets the release App create a tag and
+nobody move or delete one:
+
+| Ref | Who creates it | How it changes | Who deletes it |
+|---|---|---|---|
+| `main` | — | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody |
+| Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never | Never |
+
+- **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
+  reviewer is never the identity that opened the PR.
+- **Tags never move, and only the release App creates them.** A release tag is the release: it names
+  the commit that was published and is where the next release counts from. Each release's pinned
+  example URLs and its record point at it, so a tag that moved would make them wrong.
+- The `Release` check runs on `pull_request` and `merge_group` and uses no secrets, so a PR from a
+  fork gets the same check as one from a branch here.
+- Publishing runs only in `release.yml`, and only in the `release` environment, which only `main`
+  can deploy to. npm accepts publishes from that workflow through trusted
+  publishing, and lets it set dist-tags, which `set-latest` needs: each package's trusted publisher
+  names `release.yml` and the `release` environment, with "Allow npm dist-tag" on. Naming the
+  environment means a run from any other branch cannot publish, even from its own copy of
+  `release.yml`. There is no npm token in this repository.
+- **Two GitHub Apps do the bot work, each installed on this repository only.** The **release App**
+  creates the tags and the GitHub Releases, and writes the release-status comment on each PR; it can
+  write contents and pull requests. The **CI evidence App** posts the marks and can write commit
+  statuses and nothing else.
+  They are separate so the job that publishes cannot vouch for its own checks. The "Next release"
+  issue is written by the workflow's own token. npm publishing, image signing and provenance use
+  GitHub's OIDC tokens rather than either App.
+- The release App's key and the Docker Hub token are secrets of the `release` environment, and the
+  CI evidence App's key is the `ci-evidence` environment's. Both admit only `main`, so no other
+  branch's workflow can read them.
+- Images are signed keyless by the reusable `docker-image.yml` workflow, which is the identity the
+  certificate names. To verify an image:
+
+  ```bash
+  cosign verify ms2data/malloy-publisher:0.19.4 \
+    --certificate-identity-regexp '^https://github\.com/malloydata/publisher/\.github/workflows/docker-image\.yml@' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
+
+## FAQ
+
+**My PR merged. When can I use it?**
+If it changed shipped code, the next hourly canary contains it. The release bot keeps one comment
+on your PR up to date: queued at the merge, then the canary's exact version with the `npm i` line to
+install it, and the Docker image of the same version. Every PR merged in that hour shares it. If
+your PR changed nothing that ships, the comment says so instead. When the release that includes your PR ships, the same comment gains a `Released in
+vX.Y.Z` line.
+
+**My PR's canary failed.**
+The comment links the failed run, and the next hourly run tries again; re-running the failed run
+(by a maintainer or an agent) does the same sooner. Every canary built after your merge contains your
+change. `npm view @malloy-publisher/server@canary version` shows
+the newest one.
+
+**`canary` broke. Which change did it?**
+Its version ends in the hash of the commit it was built from, and the canary before it names the
+last good one: the change is among the PRs merged between the two, each of which has a comment
+naming that canary's version.
+
+**I need a release now.**
+Run the `Release` workflow by hand with the task `release`: it releases the newest commit that
+already passed the gates. If that commit is older than the change you need, wait for the gate run
+that is testing it, or run `Release gates` by hand on `main`, then release.
+
+**What would the next release contain?**
+The "Next release" issue lists its packages, versions and notes as of `main`'s head.
+
+**How do I hold a release?**
+Add the `hold-release` label to the "Next release" issue. No run releases anything while it is
+there; remove it to resume. A run that cannot read the label fails rather than releasing. Closing the
+issue drops the hold, since the release reads only the open issue.
+
+**The release gates failed.**
+The commit's statuses show which gate failed and link its run. Nothing waits on it: canaries keep
+publishing, and the release takes the newest commit that passed. A failure that is the code's fault
+is fixed on `main` like any other, and the gate run its push starts marks the fixed commit.
+
+**A release failed.**
+If it failed before its tag, nothing was claimed: the next run stages again, and nothing needs
+doing. If it failed after its tag, the commit's `publisher/release` mark says so and links the run.
+Re-run the failed jobs, or leave it to the next release run, which finishes it from its draft before
+anything new; steps that already succeeded skip themselves. Do not tag, merge or edit anything to
+work around it.
+
+**A tagged release keeps failing to finish.**
+After a tag, only the registries and GitHub can fail a release, since everything was built and
+checked before it. If one keeps refusing it anyway, and nothing of the release shipped, run the
+`Release` workflow with the task `abandon` and that tag. It deletes the release's draft and keeps
+the tag, so the version is never reused: the next release takes the version after it, and its notes
+list the abandoned version's changes. It refuses a release that finished, and one that shipped
+anything (a version on npm, or the image's version tag), naming what shipped: that one is finished,
+not abandoned.
+
+**A fix has to ship today.**
+Merge it; its push runs the release gates on it. Once they pass, run the `Release` workflow with the
+task `release`, which releases the newest passing commit now, as the schedule would. A dispatch
+before the gates pass releases the newest earlier commit that passed, without the fix. If the gates
+cannot pass for reasons that are not the code, an admin can skip them ("A gate keeps failing", below). If the workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
+a version published by hand carries no tag or record, and the next release would choose it again.
+
+**What about the nightly stress and upgrade tests?**
+They run on `main` every night and report a failure as any scheduled run does, but they gate no
+release: a release takes the newest commit that passed the release gates (macOS and Windows, and the
+main-thread check). Making the upgrade test a gate is planned
+([#2223](https://github.com/malloydata/publisher/issues/2223)); the stress test stays
+informational, since one flaky night should not hold a release. The main-thread check has no skip
+switch, on purpose: while it fails, the release takes the newest commit that passed it.
+
+**A release is bad.**
+Move `latest` back, then fix forward. Run the `Release` workflow with the task `set-latest` and the
+last good release's tag, such as `v0.19.3`. It points everything named latest at that release: npm's
+`latest` for the Publisher packages and for the scaffolder version that pins that server, the
+image's `latest` and `0.19` tags, and GitHub's latest release. Moving back also adds `hold-release`
+to the "Next release" issue, because the next release would ship the same change again; merge the
+fix, then remove the label. A bad skills release is moved back the same way, with
+`@malloy-publisher/skills@<version>`. `set-latest` refuses while a release is tagged but not
+finished, since finishing it would move the names forward again. The bad version stays on npm and
+Docker Hub under its own number, and the image's tag for a bad minor line (`0.20` after a bad
+`0.20.0`) keeps naming it. Do not delete the GitHub Release or the tag: the release stays the record
+of what shipped.
+
+**A gate keeps failing for reasons that are not the code.**
+Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
+releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
+`Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
+commit without its gate marks, and the release notes say so and name who started it. Everything
+else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` run fails,
+a re-run included: the check is of whoever started the attempt, not the original dispatcher.
+
+**I didn't write a changeset.**
+Nothing is lost: the change ships in the next release, listed by its PR title. If it deserves a
+narrative, add a changeset in a follow-up PR that ends with `Covers #<your PR>`.
+
+**My PR's title had the wrong type.**
+The type only decides where the entry is grouped in the notes, unless it is breaking: that needs a
+changeset. A follow-up changeset can give the entry a better title and note before the release.
+
+**A note that already shipped is wrong.**
+Edit the GitHub Release. If users need to know about the correction, add a changeset that says so.
+
+**How do I stay on one line?**
+Use `@malloy-publisher/server@^0.19.0` on npm, or the `ms2data/malloy-publisher:0.19` Docker tag.
+Both take every patch and never cross into 0.20.
+
+**I'm on an older line and need a fix.**
+Upgrade to the current line; fixes ship from `main` only. If the upgrade is blocked by a breaking
+change, open an issue that names it.
+
+**When is 1.0?**
+When the maintainers commit to Publisher's REST, MCP and configuration surfaces as stable. Note
+that `@malloy-publisher/sdk@1.0.0` and `1.0.1` were published by mistake long ago, and npm never
+reuses a version number, so the first 1.x release of the Publisher packages will be 1.1.0.
+
+**How does this compare with `malloydata/malloy`?**
+Both publish through npm trusted publishing and create a GitHub Release for every version they
+publish to `latest`. Malloy publishes its `0.0.N` line when a maintainer dispatches its release
+workflow.
+
+**Why tags, and not a release PR?**
+A release PR has to land on a branch that keeps moving, so what it was tested as and what lands can
+differ, and a merge queue that lands several PRs at once makes "the push that is the release" hard
+to pick out. A tag names one commit, tested and marked before it is tagged, and publishing reads
+everything it needs from that commit and its tags.

@@ -58,9 +58,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],
@@ -139,9 +143,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],
@@ -215,9 +223,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],
@@ -295,9 +307,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],

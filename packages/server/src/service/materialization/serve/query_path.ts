@@ -150,6 +150,8 @@ interface ModelRollup {
    rollupSourceName: string;
    baseSourceName: string;
    baseSourceID?: string;
+   /** The grain dimensions a query may name (none `private` or `internal`). */
+   grain?: readonly string[];
    /**
     * A `#(rollup)` rollup, which the router's rollup leg answers on
     * either tier (its `storage=` table too).
@@ -188,6 +190,10 @@ interface TableState {
    rollupName?: string;
    /** A `#(rollup)` rollup: the rollup leg decides it on either tier. */
    variant?: boolean;
+   /** The source it materializes; for a rollup, the source it rolls up. */
+   sourceName?: string;
+   /** For a rollup: its grain dimensions a query may name. */
+   grain?: readonly string[];
 }
 
 /** What happened to the query, as the model saw it. */
@@ -307,7 +313,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
    const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally(input.withdrawnUnread);
+   const tally = pathTally(input.withdrawnUnread, input.isVisibleSource);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -347,6 +353,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
                tableId: t.tableId,
                kind: t.kind,
                ...originField(t),
+               ...nameFields(t, input.isVisibleSource),
                outcome: "used",
             });
          }
@@ -424,6 +431,14 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
 
    for (const t of tables) if (t.unbuilt) skip(t, "NOT_BUILT");
 
+   const warnings = applyServeVerdicts(considered, tierOf, input);
+   // A gate's skip never names what the gate reads, and a grain dimension may
+   // be one: the grain is left off it, whichever decided the skip.
+   for (const c of considered) {
+      if (c.reason === "ROW_LEVEL_GATE" || c.code === "row_level_gate") {
+         delete c.grain;
+      }
+   }
    return {
       query: input.shape,
       servedBy:
@@ -436,7 +451,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
          onChain,
          new Set(tables.map((t) => t.tableId)),
       ),
-      warnings: applyServeVerdicts(considered, tierOf, input),
+      warnings,
    };
 }
 
@@ -484,11 +499,32 @@ function originField(t: Pick<TableState, "origin">): {
 }
 
 /**
+ * A table's name on the wire: the source it materializes (a rollup's base)
+ * and a rollup's grain, so a caller can tell two rollups of one source apart.
+ * Neither is given for a source the caller cannot list, as `notConsidered`
+ * never names one.
+ */
+function nameFields(
+   t: Pick<TableState, "sourceName" | "grain">,
+   isVisibleSource: QueryPathInput["isVisibleSource"],
+): { sourceName?: string; grain?: string[] } {
+   if (!t.sourceName) return {};
+   if (isVisibleSource && !isVisibleSource(t.sourceName)) return {};
+   return {
+      sourceName: t.sourceName,
+      ...(t.grain ? { grain: [...t.grain] } : {}),
+   };
+}
+
+/**
  * An empty tally: nothing considered, the query answered live. A table of
  * `withdrawnUnread` is out of the fresh sets, so read as `STALE`; it is
  * named for why it was withdrawn instead.
  */
-function pathTally(withdrawnUnread?: ReadonlySet<string>): PathTally {
+function pathTally(
+   withdrawnUnread?: ReadonlySet<string>,
+   isVisibleSource?: QueryPathInput["isVisibleSource"],
+): PathTally {
    const considered: ApiCandidate[] = [];
    // Each skipped candidate's tier, which the wire does not carry, so a serve
    // verdict is read for the table that was skipped, not its twin.
@@ -500,6 +536,7 @@ function pathTally(withdrawnUnread?: ReadonlySet<string>): PathTally {
             tableId: t.tableId,
             kind: t.kind,
             ...originField(t),
+            ...nameFields(t, isVisibleSource),
             outcome: "used",
          });
       }
@@ -528,6 +565,7 @@ function pathTally(withdrawnUnread?: ReadonlySet<string>): PathTally {
          tableId: t.tableId,
          kind: t.kind,
          ...originField(t),
+         ...nameFields(t, isVisibleSource),
          outcome: "skipped",
          reason,
          ...(code ? { code } : {}),
@@ -719,6 +757,7 @@ function storageTableDecisions(
                      tableId: t.tableId,
                      kind: t.kind,
                      ...originField(t),
+                     ...nameFields(t, input.isVisibleSource),
                      outcome: "used",
                   });
                }
@@ -1068,10 +1107,16 @@ function tablesFor(
       kind: TableState["kind"],
       rollupName?: string,
       variant?: boolean,
+      rollup?: ModelRollup,
    ) => {
+      const sourceName = rollup
+         ? rollup.baseSourceName
+         : (plan?.name ?? binding?.sourceName);
       const named = {
          ...(rollupName ? { rollupName } : {}),
          ...(variant ? { variant } : {}),
+         ...(sourceName ? { sourceName } : {}),
+         ...(rollup?.grain ? { grain: rollup.grain } : {}),
       };
       // A `#(rollup)` table is the rollup leg's on either tier. A stale
       // storage table gives way to a fresh database twin, which the leg reads.
@@ -1131,6 +1176,7 @@ function tablesFor(
          "rollup",
          rollup.rollupSourceName,
          rollup.variant,
+         rollup,
       );
    }
    // Storage first, then database; chain order within each.
@@ -1176,12 +1222,15 @@ function stateOfBinding(
       : binding.sourceIDs
            ?.map((id) => input.catalog?.planned.get(id))
            .find((p) => p !== undefined);
-   return storageState(
-      binding,
-      plan,
-      rollup ? "rollup" : "materialized",
-      fresh,
-   );
+   const named = rollup
+      ? input.rollups.find((r) => r.rollupSourceName === binding.sourceName)
+      : undefined;
+   const sourceName = rollup ? named?.baseSourceName : binding.sourceName;
+   return {
+      ...storageState(binding, plan, rollup ? "rollup" : "materialized", fresh),
+      ...(sourceName ? { sourceName } : {}),
+      ...(named?.grain ? { grain: named.grain } : {}),
+   };
 }
 
 function storageState(

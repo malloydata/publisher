@@ -11,6 +11,7 @@
  * based on the provided filter values and the declared filter definitions.
  */
 
+import { editDistance } from "./annotation_reader";
 import { escapeString, quotedIdentifier } from "./malloy_text";
 
 // ---------------------------------------------------------------------------
@@ -36,6 +37,44 @@ export interface FilterDefinition {
    implicit: boolean;
    /** Must be provided for every query (or error). */
    required: boolean;
+   /**
+    * Set on a `required` or `implicit` note that does not parse: why it does
+    * not. Such a filter cannot be applied, so the source answers no query
+    * until the note is fixed ({@link buildFilterClause} refuses), rather than
+    * serving the rows the filter was declared to restrict. An `implicit`
+    * filter is set by infrastructure (row-level security), whose value would
+    * otherwise match no filter and restrict nothing.
+    */
+   invalid?: string;
+}
+
+/** A `#(filter)` note that does not parse, dropped on its own. */
+export interface InvalidFilterNote {
+   /** The note as written. */
+   annotation: string;
+   /** Why it does not parse. */
+   message: string;
+   /** Whether the note means to be `required` ({@link meansFlag}). */
+   required: boolean;
+   /** Whether the note means to be `implicit` ({@link meansFlag}). */
+   implicit: boolean;
+   /** Its `name=`, else its `dimension=`, when the note gives one. */
+   name?: string;
+}
+
+/**
+ * Whether a malformed note makes its source refuse every query: a `required`
+ * note, or an `implicit` one (infrastructure sets its value, so dropping it
+ * would let a restricting value restrict nothing).
+ */
+export function refusesSource(note: InvalidFilterNote): boolean {
+   return note.required || note.implicit;
+}
+
+/** A source's `#(filter)` notes, the well-formed ones and the rest. */
+export interface ParsedFilterNotes {
+   filters: FilterDefinition[];
+   invalid: InvalidFilterNote[];
 }
 
 /** Filter values provided at query time, keyed by filter name. */
@@ -130,7 +169,7 @@ export interface FilterNoteSource {
 
 /**
  * A source's `blockNotes` texts across its `extend` chain, the inherited base's
- * first, so {@link parseFilters} lets an extending source override its base by
+ * first, so {@link parseFilterNotes} lets an extending source override its base by
  * name. The query path reads filters from here and nowhere else.
  */
 export function sourceFilterNotes(
@@ -144,18 +183,89 @@ export function sourceFilterNotes(
    return collected.reverse().flat();
 }
 
-/** Extract all `#(filter)` definitions from a source's `blockNotes`. */
-export function parseFilters(annotations: string[]): FilterDefinition[] {
-   // Keyed by name so an extending source's annotations, which come after
-   // the inherited base's, override them.
+/**
+ * Parse a source's `#(filter)` notes one at a time, so a malformed note is
+ * dropped alone and the well-formed notes beside it still apply. Keyed by
+ * name, so an extending source's notes, which come after the inherited
+ * base's, override them; a malformed override leaves the base's filter in
+ * place.
+ */
+export function parseFilterNotes(annotations: string[]): ParsedFilterNotes {
    const byName = new Map<string, FilterDefinition>();
+   const invalid: InvalidFilterNote[] = [];
    for (const annotation of annotations) {
-      const parsed = parseFilterAnnotation(annotation);
+      let parsed: FilterDefinition | null;
+      try {
+         parsed = parseFilterAnnotation(annotation);
+      } catch (error) {
+         invalid.push(invalidNote(annotation, error));
+         continue;
+      }
       if (parsed) {
          byName.set(parsed.name, parsed);
       }
    }
-   return [...byName.values()];
+   return { filters: [...byName.values()], invalid };
+}
+
+/**
+ * The filters a query must apply: the well-formed definitions, plus one
+ * `invalid` entry per malformed `required` or `implicit` note
+ * ({@link refusesSource}), which makes {@link buildFilterClause} refuse the
+ * source's queries. Any other malformed note is dropped (its warning says
+ * so).
+ */
+export function servedFilters(notes: ParsedFilterNotes): FilterDefinition[] {
+   return [
+      ...notes.filters,
+      ...notes.invalid.filter(refusesSource).map((note) => ({
+         name: note.name ?? FILTER_ANNOTATION_PREFIX,
+         dimension: "",
+         type: "equal" as const,
+         implicit: note.implicit,
+         required: true,
+         invalid: note.message,
+      })),
+   ];
+}
+
+const FALSE_VALUES = new Set(["false", "no", "off", "0"]);
+
+/**
+ * Whether a note that does not parse means to carry `flag`. The note is
+ * malformed, and what it got wrong may be the flag itself, so read it the
+ * way its author most likely meant: the bare flag; the flag given a value
+ * that is not false (`required=true`, which the parser refuses as an unknown
+ * parameter); or a bare word within two edits of it (`requried`, `implict`).
+ * A note that might mean a required or implicit filter refuses its source,
+ * rather than being dropped and answering without it.
+ */
+function meansFlag(tokens: string[], flag: string): boolean {
+   return tokens.some((token) => {
+      const lower = token.toLowerCase();
+      const eq = lower.indexOf("=");
+      if (eq === -1) return editDistance(lower, flag) <= 2;
+      if (lower.slice(0, eq) !== flag) return false;
+      const value = lower.slice(eq + 1).replace(/^["']|["']$/g, "");
+      return !FALSE_VALUES.has(value);
+   });
+}
+
+function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
+   const tokens = tokenize(
+      annotation.trim().slice(FILTER_ANNOTATION_PREFIX.length).trim(),
+   );
+   const valueOf = (key: string): string | undefined => {
+      const token = tokens.find((t) => t.toLowerCase().startsWith(`${key}=`));
+      return token === undefined ? undefined : token.slice(key.length + 1);
+   };
+   return {
+      annotation: annotation.trim(),
+      message: error instanceof Error ? error.message : String(error),
+      required: meansFlag(tokens, "required"),
+      implicit: meansFlag(tokens, "implicit"),
+      name: valueOf("name") ?? valueOf("dimension"),
+   };
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +343,7 @@ export function filterHasValue(
    filter: FilterDefinition,
    params: FilterParams,
 ): boolean {
+   if (filter.invalid !== undefined) return false;
    const value = params[filter.name];
    return (
       value !== undefined &&
@@ -250,6 +361,15 @@ export function buildFilterClause(
    params: FilterParams,
 ): string {
    const predicates: string[] = [];
+
+   // A required or implicit filter whose note does not parse cannot be
+   // applied: refuse rather than answer without it.
+   const unusable = filters.find((filter) => filter.invalid !== undefined);
+   if (unusable) {
+      throw new FilterValidationError(
+         `${unusable.implicit ? "Implicit" : "Required"} filter "${unusable.name}" cannot be applied: its #(filter) annotation is malformed (${unusable.invalid}). Fix the annotation to query this source.`,
+      );
+   }
 
    for (const filter of filters) {
       if (!filterHasValue(filter, params)) {

@@ -12,8 +12,11 @@ import {
    spyOn,
 } from "bun:test";
 import express from "express";
+import { readFileSync } from "fs";
 import { Server } from "http";
+import { join } from "path";
 import request from "supertest";
+import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
 
@@ -30,10 +33,13 @@ async function freshHealth(): Promise<Health> {
 }
 
 /** A bare app with the guard in front, the probes, and two ordinary routes. */
-function appFor(health: Health) {
+function appFor(
+   health: Health,
+   options?: Parameters<Health["registerHealthEndpoints"]>[1],
+) {
    const app = express();
    app.use(health.drainingGuard);
-   health.registerHealthEndpoints(app);
+   health.registerHealthEndpoints(app, options);
    app.get("/api/v0/status", (_req, res) => res.json({ ok: true }));
    app.get("/metrics", (_req, res) => res.send("metrics"));
    return app;
@@ -338,4 +344,132 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(calls.some((c) => c.startsWith("info:Waiting"))).toBe(false);
       expect(calls.slice(-2)).toEqual(["close", "exit:0"]);
    });
+});
+
+// The preload resets the store's fault after each test, so none leaks into the next.
+describe("liveness when a DuckDB instance cannot be recovered", () => {
+   /** The list `/status` reports under `unrecoverable`, injected as the server does. */
+   const listed = [
+      { environment: "sales", kind: "connection" as const, name: "lake" },
+   ];
+   const withList = (list: typeof listed) => ({ unrecoverable: () => list });
+
+   it("answers 200 UP while nothing is unrecoverable", async () => {
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness",
+      );
+      expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
+   });
+
+   it("stays 200 UP while the list is non-empty, and answers 503 under ?strict=true", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = appFor(health, withList(listed));
+      const plain = await request(app).get("/health/liveness");
+      expect([plain.status, plain.body]).toEqual([200, { status: "UP" }]);
+      const strict = await request(app).get("/health/liveness?strict=true");
+      expect([strict.status, strict.body]).toEqual([
+         503,
+         { status: "DOWN", reason: "CONNECTION_UNRECOVERABLE" },
+      ]);
+   });
+
+   it("answers 200 UP under ?strict=true once the list is empty", async () => {
+      const health = await freshHealth();
+      const entries = [...listed];
+      const app = appFor(health, { unrecoverable: () => entries });
+      expect(
+         (await request(app).get("/health/liveness?strict=true")).status,
+      ).toBe(503);
+      entries.length = 0;
+      expect(
+         (await request(app).get("/health/liveness?strict=true")).status,
+      ).toBe(200);
+   });
+
+   it("livenessFailure is the one rule the route applies", async () => {
+      const health = await freshHealth();
+      expect(health.livenessFailure(true, [])).toBeUndefined();
+      expect(health.livenessFailure(false, listed)).toBeUndefined();
+      expect(health.livenessFailure(true, listed)).toBe(
+         "CONNECTION_UNRECOVERABLE",
+      );
+      markStoreUnrecoverable();
+      expect(health.livenessFailure(false, [])).toBe("STORE_UNRECOVERABLE");
+      expect(health.livenessFailure(true, listed)).toBe("STORE_UNRECOVERABLE");
+   });
+
+   it("answers 503 STORE_UNRECOVERABLE on the store, with or without ?strict=true", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      markStoreUnrecoverable();
+      const app = appFor(health);
+      for (const path of [
+         "/health/liveness",
+         "/health/liveness?strict=true",
+         "/health/liveness?strict=false",
+      ]) {
+         const res = await request(app).get(path);
+         expect([res.status, res.body]).toEqual([
+            503,
+            { status: "DOWN", reason: "STORE_UNRECOVERABLE" },
+         ]);
+      }
+   });
+
+   it("names the store under ?strict=true when a connection is down too", async () => {
+      markStoreUnrecoverable();
+      const res = await request(
+         appFor(await freshHealth(), withList(listed)),
+      ).get("/health/liveness?strict=true");
+      expect(res.body).toEqual({
+         status: "DOWN",
+         reason: "STORE_UNRECOVERABLE",
+      });
+   });
+
+   it("refuses a strict value other than true or false with a 400", async () => {
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness?strict=1",
+      );
+      expect(res.status).toBe(400);
+   });
+
+   it("leaves readiness as it was and /health at 200, with livenessState following the plain probe", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = appFor(health, withList(listed));
+      expect((await request(app).get("/health")).body.components).toEqual({
+         livenessState: { status: "UP" },
+         readinessState: { status: "UP" },
+      });
+      markStoreUnrecoverable();
+      const probed = await request(app).get("/health");
+      expect(probed.status).toBe(200);
+      expect(probed.body.components).toEqual({
+         livenessState: { status: "DOWN" },
+         readinessState: { status: "UP" },
+      });
+      expect(probed.body.groups).toEqual(["livenessState", "readinessState"]);
+      const readiness = await request(app).get("/health/readiness");
+      expect([readiness.status, readiness.body]).toEqual([
+         200,
+         { status: "UP" },
+      ]);
+   });
+});
+
+describe("the shipped container healthchecks", () => {
+   // One container serves one deployment, so a connection it cannot recover is worth a restart.
+   it.each(["Dockerfile", "docker-compose.example.yml"])(
+      "%s probes the strict liveness form",
+      (file) => {
+         const text = readFileSync(
+            join(import.meta.dir, "../../..", file),
+            "utf8",
+         );
+         expect(text).toContain("/health/liveness?strict=true");
+         expect(text).not.toMatch(/\/health\/liveness(?!\?strict=true)/);
+      },
+   );
 });

@@ -59,9 +59,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -134,9 +139,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -211,10 +221,15 @@
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],
@@ -283,10 +298,15 @@
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `n`, which the rollup does not store",
+            "grain": [
+              "m",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "63ab64738419e7bc208520ea3386607248fa4a63e035a05092114b5fbc7085f7"
           }
         ],

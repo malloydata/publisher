@@ -159,6 +159,8 @@ describe("a rollup on a source an index.malloy re-exports", () => {
                tableId: rollupId,
                kind: "rollup",
                origin: "rollup",
+               sourceName: "orders",
+               grain: ["category"],
                outcome: "used",
             },
          ]);

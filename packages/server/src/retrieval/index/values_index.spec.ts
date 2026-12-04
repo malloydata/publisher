@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { beforeAll, describe, expect, it } from "bun:test";
-import { QueryTimeoutError, ServiceUnavailableError } from "../../errors";
+import {
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   QueryTimeoutError,
+   ServiceUnavailableError,
+} from "../../errors";
 import { createCatalogTables } from "../../storage/duckdb/schema";
 import {
    compileFcjFixture,
@@ -209,6 +214,36 @@ describe("value index build", () => {
          },
       ]);
       expect(index.size).toBe(0);
+   });
+});
+
+describe("value index build with a DuckDB instance being replaced", () => {
+   it("names a replaced refusal as failed, so it is read again, and an invalidated one as skipped", async () => {
+      const refusing: IndexValueFetcher = async () => {
+         throw new DuckDBInstanceReplacingError();
+      };
+      const transient = await buildValueIndex({
+         catalog: fixture.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(refusing),
+      });
+      expect(transient.report.skipped).toEqual([]);
+      expect(transient.report.failed.map((f) => f.dimension)).toEqual([
+         CITY,
+         ARRIVES,
+      ]);
+
+      const invalidated = await buildValueIndex({
+         catalog: fixture.catalog,
+         parts: noParts,
+         cap: 100,
+         read: read(async () => {
+            throw new DuckDBInstanceUnrecoverableError();
+         }),
+      });
+      expect(invalidated.report.failed).toEqual([]);
+      expect(invalidated.report.skipped).toHaveLength(2);
    });
 });
 

@@ -468,6 +468,30 @@ describe("what the Snowflake and DuckDB describes add", () => {
       );
    });
 
+   it("writes a column's code into a template as written, never as a replacement pattern", () => {
+      const d = judgeExtractColumns(
+         [
+            {
+               name: "g",
+               code: "a$&b$1",
+               type: {
+                  kind: "unmapped",
+                  origin: "GEOGRAPHY",
+                  fix: {
+                     cast: "st_aswkt",
+                     template: "st_aswkt!string({})",
+                     changesValues: true,
+                  },
+               },
+            },
+         ],
+         CTX,
+      );
+      expect(d.findings[0].fix[0].edits[0]).toMatchObject({
+         expression: "st_aswkt!string(a$&b$1)",
+      });
+   });
+
    it("writes a fixed-size array with its length", () => {
       expect(
          duckdbTypeOf({
