@@ -28,7 +28,10 @@ import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { buildSnowflakeConnection } from "../snowflake_connection";
 import { fakeSnowflake } from "../../test_helpers/fake_snowflake";
+import { extractDescribeRequestOf } from "./describe_request";
+import { matchingRequest, relayedDescription } from "./proxy_describe";
 import {
+   describerRelayTable,
    describeExtractColumns,
    type ExtractDescription,
    extractQueryOf,
@@ -77,7 +80,11 @@ const PROJECTION_ROW_TYPE: RowTypeColumn[] = [
  * answers each column's collation in `TABLE`. Each statement is recorded
  * with its session's number and its options.
  */
-function recordedSnowflake(rowType: RowTypeColumn[], describeFails?: Error) {
+function recordedSnowflake(
+   rowType: RowTypeColumn[],
+   describeFails?: Error,
+   collations?: Record<string, string | null>,
+) {
    const connection = fakeSnowflake(() => [], TABLE);
    const executor = (connection as unknown as { executor: object }).executor;
    const statements: {
@@ -125,7 +132,10 @@ function recordedSnowflake(rowType: RowTypeColumn[], describeFails?: Error) {
                   stmt,
                   TABLE.map((c) => ({
                      column: c.name,
-                     collation: /COLLATE '([^']+)'/.exec(c.type)?.[1] ?? null,
+                     collation:
+                        collations !== undefined && c.name in collations
+                           ? collations[c.name]
+                           : (/COLLATE '([^']+)'/.exec(c.type)?.[1] ?? null),
                      table_type: "BASE TABLE",
                   })),
                );
@@ -160,8 +170,9 @@ async function describeRecorded(
    rowType: RowTypeColumn[],
    exactCompare: string[] = [],
    describeFails?: Error,
+   collations?: Record<string, string | null>,
 ) {
-   const sf = recordedSnowflake(rowType, describeFails);
+   const sf = recordedSnowflake(rowType, describeFails, collations);
    const runtime = new SingleConnectionRuntime({
       connection: sf.connection,
    } as never);
@@ -178,7 +189,7 @@ async function describeRecorded(
          exactCompare,
       },
    );
-   return { ...sf, d, sql: prepared.getPreparedResult().sql };
+   return { ...sf, d, prepared, sql: prepared.getPreparedResult().sql };
 }
 
 function typesOf(d: ExtractDescription): Record<string, string | undefined> {
@@ -253,6 +264,51 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       ]);
       expect(d.findings).toEqual([]);
       expect(typesOf(d).EMAIL).toBe("VARCHAR");
+   });
+
+   it("relays every Snowflake finding through a publisher proxy: a template cast, a NUMBER cast, -pi and case-insensitive text", async () => {
+      const { d, prepared } = await describeRecorded(
+         "projection",
+         [
+            { name: "ID", type: "decfloat" },
+            { name: "AMOUNT", type: "fixed", precision: 12, scale: 2 },
+            { name: "NAME", type: "text", precision: 100 },
+            { name: "EMAIL", type: "text", precision: 320 },
+            { name: "CREATED_AT", type: "geography" },
+         ],
+         [],
+         undefined,
+         { NAME: "en-pi" },
+      );
+      expect(d.findings.map((f) => [f.code, f.location.column])).toEqual([
+         ["extract-type-unmapped", "ID"],
+         ["extract-collation-unsupported", "NAME"],
+         ["extract-collation-unacknowledged", "EMAIL"],
+         ["extract-type-unmapped", "CREATED_AT"],
+      ]);
+      // What the remote answers, as the proxy reads it back.
+      const table = describerRelayTable();
+      const answer = JSON.parse(JSON.stringify(d)) as unknown;
+      const request = extractDescribeRequestOf(
+         JSON.parse(JSON.stringify(extractQueryOf(prepared))),
+      );
+      const relayed = matchingRequest(
+         relayedDescription(answer, table.comparisons),
+         request,
+         table,
+      );
+      // The relay writes each cast's note by what the cast does (its
+      // family), never the remote's prose; everything else is the remote's.
+      const withoutNotes = (x: ExtractDescription) =>
+         JSON.parse(
+            JSON.stringify(x, (k, v: unknown) =>
+               k === "note" ? undefined : v,
+            ),
+         ) as unknown;
+      expect(withoutNotes(relayed)).toEqual(withoutNotes(d));
+      const notesOf = (x: ExtractDescription) =>
+         x.findings.map((f) => f.fix.map((fix) => fix.note !== undefined));
+      expect(notesOf(relayed)).toEqual(notesOf(d));
    });
 
    it("is extract-origin-unreachable when describe-only cannot describe the query, which is never run instead", async () => {

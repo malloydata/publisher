@@ -59,6 +59,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
@@ -515,6 +516,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
+         ),
+   ],
+   [
+      "ExtractDescribeOriginRefusedError",
+      () =>
+         new ExtractDescribeOriginRefusedError(
+            "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
          ),
    ],
    [

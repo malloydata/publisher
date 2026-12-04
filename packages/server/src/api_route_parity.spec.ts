@@ -59,8 +59,6 @@ describe("REST route parity with api-doc.yaml", () => {
     * lands.
     */
    const PENDING = [
-      // The proxy describe route, served by #2218 (docs/extracts.md).
-      "POST /environments/{}/connections/{}/extractDescribe",
       // The guarded v0 storage drop, served by phase 3 (docs/extracts.md).
       "DELETE /environments/{}/packages/{}/storageDestinations/{}/materializedTables/{}",
    ];

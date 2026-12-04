@@ -470,6 +470,20 @@ function registerConnectionRoutes(
          ),
       );
    };
+   // A proxy's extract describe (service/extracts/proxy_describe.ts): this
+   // server's connection describes an extract query whose origin it is.
+   // Environment-scoped only, as a proxy names an environment's connection.
+   app.post(
+      `${conn}/extractDescribe`,
+      querySlots.middleware,
+      apiRoute((req) =>
+         connectionController.describeExtract(
+            req.params.environmentName,
+            req.params.connectionName,
+            req.body,
+         ),
+      ),
+   );
    bothScopes("/sqlSource", (req, packageName, versionId) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
