@@ -1723,6 +1723,19 @@ function firstProblem(failure: CompanionCompileError): string {
 }
 
 /**
+ * The file the first located problem is in, as Malloy names it: a generated
+ * file (a companion, a level file or a build copy) or an author's. A problem
+ * in generated text is blamed on the plan its line names, which need not be
+ * the plan whose compile wrote that file, so the log says which file it was.
+ */
+function firstProblemFile(failure: CompanionCompileError): string | undefined {
+   const problems = ((failure.error as { problems?: unknown } | null)
+      ?.problems ?? []) as CompileProblem[];
+   const url = problems.find((p) => typeof p?.at?.url === "string")?.at?.url;
+   return typeof url === "string" ? url : undefined;
+}
+
+/**
  * How many rounds one chained source may leave declarations out of its build
  * copy before it builds over the raw chain instead. Each round leaves out
  * every declaration its copy's problems lie in, so more rounds are needed
@@ -1850,6 +1863,7 @@ function nextRound(
             sourceName: plan.sourceName,
             code: errorCodeOf(error),
             problem: firstProblem(error),
+            problemFile: firstProblemFile(error),
          },
       );
       ctx.refuse(
@@ -1870,6 +1884,7 @@ function nextRound(
             sourceName: plan.sourceName,
             code: errorCodeOf(error),
             problem: firstProblem(error),
+            problemFile: firstProblemFile(error),
          },
       );
       ctx.refuse({
@@ -1894,7 +1909,12 @@ function nextRound(
          "warn",
          "extensions_not_over_parents",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
-         { modelPath, code: errorCodeOf(error), problem: firstProblem(error) },
+         {
+            modelPath,
+            code: errorCodeOf(error),
+            problem: firstProblem(error),
+            problemFile: firstProblemFile(error),
+         },
       );
       for (const p of plans.filter((q) => q.buildsOver)) {
          ctx.refuse(
