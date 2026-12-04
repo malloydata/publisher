@@ -3184,6 +3184,35 @@ describe("Publisher.embed (host side)", () => {
       expect(m.ends[0]).not.toBe(m.ends[1]);
    });
 
+   it("logs a failed getToken and a reply it cannot send with console.error, naming the cause only on the host", async () => {
+      const page = bootHost();
+      const spy = spyOn(page.win.console, "error").mockImplementation(() => {});
+      const m = mount(page, {
+         getToken: () => {
+            throw new Error("token endpoint said 500 for secret-42");
+         },
+      });
+      m.handle.on("app.bad", () => () => {});
+      m.load();
+      m.proof();
+      await settle();
+      m.fromPage(undefined, envelope("auth.token.request", { id: "t1" }));
+      m.fromPage(undefined, envelope("app.bad", { id: "r1", payload: {} }));
+      await settle();
+      const sent = JSON.stringify(m.transcript);
+      expect(sent).toContain("getToken failed");
+      expect(sent).not.toContain("secret-42");
+      // happy-dom also logs that it does not load the iframe's page
+      const logged = spy.mock.calls.filter((c) =>
+         String(c[0]).startsWith("Publisher:"),
+      );
+      expect(logged.map((c) => String(c[0]))).toEqual([
+         "Publisher: getToken failed",
+         "Publisher: the reply to 'app.bad' failed",
+      ]);
+      expect((logged[0][1] as Error).message).toContain("secret-42");
+   });
+
    it("never sends the nonce, an auth.token push or a ready, and targets the page's exact origin for every window post", async () => {
       const page = bootHost();
       const m = mount(page, { getToken: () => "tok" });

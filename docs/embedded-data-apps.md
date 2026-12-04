@@ -90,7 +90,9 @@ origin, and a blank one is refused), `getToken` and `nonce` (a blank or non-stri
 that binds it and in the reply to the page's `auth.token.request`, in place of an `embed_token` in
 the URL; without it that request is answered `unhandled` and the page's 401 fails at once. A
 `getToken` that has not settled in 10 s is dropped: the bind goes without a token (the page's first
-query runs without one, and a 401 then asks for one), and a late result is ignored. **The
+query runs without one, and a 401 then asks for one), and a late result is ignored. A `getToken`
+that throws or rejects answers the page's token request with `handler_error` and the message
+`getToken failed`: the cause is logged on the host with `console.error` and never sent. **The
 host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
 time its token expires. Size token lifetimes for that.
 

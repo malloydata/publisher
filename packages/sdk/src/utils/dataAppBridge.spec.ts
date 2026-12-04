@@ -568,6 +568,37 @@ describe("a handler that throws", () => {
    });
 });
 
+describe("what the host tells the page and keeps for itself", () => {
+   it("logs a failed getToken and a reply it cannot send with console.error, naming the cause only on the host", async () => {
+      const spy = spyOn(console, "error").mockImplementation(() => {});
+      try {
+         const m = mount({
+            src: SRC,
+            getToken: () => {
+               throw new Error("token endpoint said 500 for secret-42");
+            },
+         });
+         m.bridge.on("app.bad", () => () => {});
+         m.load();
+         m.proof();
+         await settle();
+         m.fromPage("p1", envelope("auth.token.request", { id: "t1" }));
+         m.fromPage("p1", envelope("app.bad", { id: "r1", payload: {} }));
+         await settle();
+         const sent = JSON.stringify(m.transcript);
+         expect(sent).toContain("getToken failed");
+         expect(sent).not.toContain("secret-42");
+         expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([
+            "Publisher: getToken failed",
+            "Publisher: the reply to 'app.bad' failed",
+         ]);
+         expect((spy.mock.calls[0][1] as Error).message).toContain("secret-42");
+      } finally {
+         spy.mockRestore();
+      }
+   });
+});
+
 describe("send after destroy", () => {
    it("rejects with a PublisherBridgeError, and destroy is idempotent", async () => {
       const m = mount();

@@ -1516,12 +1516,19 @@
          return tokenFlight;
       }
 
-      // The reply to the page's auth.token.request; a getToken that fails answers with handler_error.
+      // The reply to the page's auth.token.request; a getToken that fails answers with handler_error, whose message is
+      // generic, since the page is not the host's to tell what the token service said.
       function answerTokenRequest() {
-         return fetchToken().then(function (token) {
-            if (!token) throw new Error("no token");
-            return { token: String(token) };
-         });
+         return fetchToken().then(
+            function (token) {
+               if (!token) throw new Error("no token");
+               return { token: String(token) };
+            },
+            function (err) {
+               console.error("Publisher: getToken failed", err);
+               throw new Error("getToken failed");
+            },
+         );
       }
 
       // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
@@ -1642,6 +1649,21 @@
                      m.type,
                      payload,
                      Object.assign({ id: m.id, reply: true }, extra),
+                     function (err) {
+                        // A reply the port cannot carry is answered as an error, not left for the page to wait out.
+                        console.error(
+                           "Publisher: the reply to '" + m.type + "' failed",
+                           err,
+                        );
+                        hostPost(port, m.type, undefined, {
+                           id: m.id,
+                           reply: true,
+                           error: {
+                              code: "handler_error",
+                              message: "The host's reply could not be sent",
+                           },
+                        });
+                     },
                   );
                }
             },

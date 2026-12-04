@@ -586,8 +586,12 @@ the runtime speaks for you. A page that nobody embeds never sends anything.
 An `id` makes it a request. The answer repeats the `type` and `id` and adds
 `"reply": true` with either a `payload` or `"error": { "code", "message" }`. A
 request nobody handles is answered with error code `unhandled` (a handler that
-throws gives `handler_error`); an event nobody handles is dropped, and a handler
-that throws on an event is logged with `console.error`, on a page and in a host.
+throws gives `handler_error`; so does a host's handler whose reply cannot be
+cloned, with the message `The host's reply could not be sent`, and a `getToken`
+that fails, with `getToken failed`, the cause of each logged on the host with
+`console.error` and never sent to the page); an event nobody handles is dropped,
+and a handler that throws on an event is logged with `console.error`, on a page
+and in a host.
 Readers are tolerant: an unknown event is ignored, an unknown request gets
 `unhandled`, unknown fields are ignored, and an error code a reader does not know
 counts as a generic failure. A reply to a proof of a kind the page does not know

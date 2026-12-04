@@ -333,6 +333,7 @@ const shape = (t: Json) => ({
    reply: !!t.reply,
    payload: t.payload,
    error: t.error?.code ?? t.error,
+   errorMessage: t.errorMessage ?? t.error?.message,
    ports: t.ports,
    targetOrigin: t.targetOrigin,
 });
@@ -415,7 +416,9 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
                ? undefined
                : () => {
                     tokenCalls++;
-                    if (c.getToken === "throws") throw new Error("no token");
+                    if (c.getToken === "throws") {
+                       throw new Error("token endpoint said 500 for secret-42");
+                    }
                     if (c.getToken === "deferred") {
                        return new Promise<string>((resolve, reject) =>
                           deferred.push({ resolve, reject }),
@@ -427,7 +430,12 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
          const seen: Record<string, unknown[]> = {};
          for (const type of c.on ?? []) {
             seen[type] = [];
-            m.on(type, (p: unknown) => seen[type].push(plain(p)));
+            m.on(type, (p: unknown) => {
+               const count = seen[type].push(plain(p));
+               return type in (c.returns ?? {})
+                  ? unclonable(c.returns[type])
+                  : count;
+            });
          }
          type Outcome = { value: unknown } | { error: Json };
          const sends: Record<string, { done: Outcome | null }> = {};

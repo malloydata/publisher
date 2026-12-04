@@ -469,12 +469,19 @@ export function createDataAppBridge(
       return tokenFlight;
    }
 
-   // The reply to the page's auth.token.request; a getToken that fails answers with handler_error.
+   // The reply to the page's auth.token.request; a getToken that fails answers with handler_error, whose message is
+   // generic, since the page is not the host's to tell what the token service said.
    function answerTokenRequest() {
-      return fetchToken().then((token) => {
-         if (!token) throw new Error("no token");
-         return { token: String(token) };
-      });
+      return fetchToken().then(
+         (token) => {
+            if (!token) throw new Error("no token");
+            return { token: String(token) };
+         },
+         (err) => {
+            console.error("Publisher: getToken failed", err);
+            throw new Error("getToken failed");
+         },
+      );
    }
 
    // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
@@ -640,11 +647,27 @@ export function createDataAppBridge(
       dispatchMessage(list, m, { type: m.type, id: m.id }, (payload, extra) => {
          // A newer proof may have closed this port while the handler ran.
          if (!gone && link && port === link.port) {
-            hostPost(port, m.type, payload, {
-               id: m.id,
-               reply: true,
-               ...extra,
-            });
+            hostPost(
+               port,
+               m.type,
+               payload,
+               { id: m.id, reply: true, ...extra },
+               (err) => {
+                  // A reply the port cannot carry is answered as an error, not left for the page to wait out.
+                  console.error(
+                     `Publisher: the reply to '${m.type}' failed`,
+                     err,
+                  );
+                  hostPost(port, m.type, undefined, {
+                     id: m.id,
+                     reply: true,
+                     error: {
+                        code: "handler_error",
+                        message: "The host's reply could not be sent",
+                     },
+                  });
+               },
+            );
          }
       });
    }
