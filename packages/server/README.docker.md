@@ -67,7 +67,9 @@ The signature covers the multi-platform manifest list, which references each pla
 |---|---|
 | `/publisher/` | `WORKDIR`. The server reads `<WORKDIR>/publisher.config.json` by default — that's the file you mount. |
 | `/publisher/packages/server/dist/` | The bundled server (built by `bun run build` in CI). |
-| `/publisher/packages/app/dist/` | The static SPA the server serves. |
+| `/publisher/packages/server/dist/app/` | The static SPA the server serves. |
+| `/publisher/packages/server/dist/bundled-packages.cdx.json` | The CycloneDX list of the packages compiled into `server.mjs` and the Console, which image scanners and the image's SBOM read. |
+| `/publisher/node_modules/` | The packages the bundled server loads at run time, and nothing else. |
 | `/publisher/publisher_data/` | Per-environment package clones, DuckDB extension cache, and per-package sandbox DBs. Created at runtime; **persist this as a named volume if you want first-run sample clones to survive a container restart.** |
 | `/home/bun/.duckdb/` | DuckDB CLI + extension install dir. Bundled into the image. |
 

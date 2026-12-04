@@ -15,6 +15,7 @@ import {
 import { EXTERNALS } from "../../../externals";
 import {
    dependencyClosure,
+   pruneNodeModules,
    type Platform,
 } from "../../../scripts/prune-node-modules";
 
@@ -603,5 +604,77 @@ describe("dependencyClosure", () => {
       expect(() =>
          dependencyClosure({ from: root, roots: ["a"], platform: linuxX64 }),
       ).toThrow(/b, needed by a, is not installed/);
+   });
+});
+
+describe("pruneNodeModules", () => {
+   const linuxX64: Platform = { platform: "linux", arch: "x64", libc: "glibc" };
+   const exists = (p: string): boolean => fs.existsSync(p);
+
+   it("prunes to the closure", () => {
+      const root = tmp();
+      pkg(root, "a", { version: "1.0.0", dependencies: { b: "*" } });
+      pkg(root, "b");
+      pkg(root, "express");
+      pkg(path.join(root, "node_modules/express"), "y");
+      pkg(path.join(root, "node_modules/a"), "nested");
+      pkg(path.join(root, "node_modules/b"), "gone");
+      pkg(root, "@s/unused");
+      const bin = path.join(root, "node_modules/.bin");
+      fs.mkdirSync(bin);
+      fs.symlinkSync("../express/index.js", path.join(bin, "express"));
+      fs.symlinkSync("../a/index.js", path.join(bin, "a"));
+      fs.mkdirSync(path.join(root, "node_modules/.cache"));
+
+      const result = pruneNodeModules({
+         from: root,
+         nodeModules: path.join(root, "node_modules"),
+         roots: ["a"],
+         platform: linuxX64,
+      });
+
+      expect(result.kept).toBe(2);
+      expect([...result.removed].sort()).toEqual([
+         ".bin/express",
+         "@s/unused",
+         "a/node_modules/nested",
+         "b/node_modules/gone",
+         "express",
+      ]);
+      const nm = path.join(root, "node_modules");
+      expect(exists(path.join(nm, "express"))).toBe(false);
+      expect(exists(path.join(nm, "@s"))).toBe(false);
+      expect(exists(path.join(bin, "express"))).toBe(false);
+      expect(fs.lstatSync(path.join(bin, "a")).isSymbolicLink()).toBe(true);
+      expect(exists(path.join(nm, ".cache"))).toBe(true);
+      expect(exists(path.join(nm, "a/index.js"))).toBe(true);
+      expect(exists(path.join(nm, "b/index.js"))).toBe(true);
+   });
+
+   it("a workspace symlink is unlinked, its target untouched", () => {
+      const root = tmp();
+      pkg(root, "a");
+      const target = path.join(root, "packages/server");
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, "package.json"), "{}");
+      fs.mkdirSync(path.join(root, "node_modules/@malloy-publisher"));
+      fs.symlinkSync(
+         target,
+         path.join(root, "node_modules/@malloy-publisher/server"),
+         "junction",
+      );
+
+      const result = pruneNodeModules({
+         from: root,
+         nodeModules: path.join(root, "node_modules"),
+         roots: ["a"],
+         platform: linuxX64,
+      });
+
+      expect(result.removed.map(norm)).toEqual(["@malloy-publisher/server"]);
+      expect(exists(path.join(root, "node_modules/@malloy-publisher"))).toBe(
+         false,
+      );
+      expect(exists(path.join(target, "package.json"))).toBe(true);
    });
 });

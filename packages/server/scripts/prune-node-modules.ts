@@ -4,6 +4,7 @@
 import fs from "fs";
 import { createRequire } from "module";
 import path from "path";
+import { EXTERNALS } from "../externals";
 
 export interface Platform {
    platform: string;
@@ -170,4 +171,94 @@ export function dependencyClosure(opts: {
    for (const root of opts.roots)
       visit(root, opts.from, opts.rootLabel ?? "the bundle", true);
    return closure;
+}
+
+/** Removes a package directory, or a link to one without following it. */
+function removeEntry(entry: string): void {
+   if (fs.lstatSync(entry).isSymbolicLink()) fs.unlinkSync(entry);
+   else fs.rmSync(entry, { recursive: true, force: true });
+}
+
+/**
+ * Deletes every package under `nodeModules` that is not in the dependency
+ * closure of `roots`, recursing into kept packages' own node_modules. A link
+ * is unlinked, so a workspace link's target is untouched. `removed` holds
+ * `/`-separated paths relative to `nodeModules`.
+ */
+export function pruneNodeModules(opts: {
+   from: string;
+   nodeModules: string;
+   roots: readonly string[];
+   platform?: Platform;
+}): { kept: number; removed: string[] } {
+   const closure = dependencyClosure(opts);
+   const removed: string[] = [];
+   const record = (entry: string): void => {
+      removed.push(
+         path.relative(opts.nodeModules, entry).split(path.sep).join("/"),
+      );
+   };
+
+   const pruneEntry = (entry: string): void => {
+      let real: string | undefined;
+      try {
+         real = fs.realpathSync(entry);
+      } catch {
+         // A dangling link has no package to keep.
+      }
+      if (real !== undefined && closure.has(real)) {
+         const nested = path.join(real, "node_modules");
+         if (fs.existsSync(nested)) pruneDir(nested);
+         return;
+      }
+      removeEntry(entry);
+      record(entry);
+   };
+
+   const pruneDir = (nodeModules: string): void => {
+      for (const dirent of fs.readdirSync(nodeModules, {
+         withFileTypes: true,
+      })) {
+         if (dirent.name.startsWith(".")) continue;
+         const entry = path.join(nodeModules, dirent.name);
+         if (!dirent.name.startsWith("@")) {
+            pruneEntry(entry);
+            continue;
+         }
+         for (const member of fs.readdirSync(entry)) {
+            pruneEntry(path.join(entry, member));
+         }
+         if (fs.readdirSync(entry).length === 0) fs.rmdirSync(entry);
+      }
+      pruneBin(path.join(nodeModules, ".bin"));
+   };
+
+   // A .bin link whose target was pruned would dangle.
+   const pruneBin = (bin: string): void => {
+      if (!fs.existsSync(bin)) return;
+      for (const name of fs.readdirSync(bin)) {
+         const entry = path.join(bin, name);
+         if (fs.lstatSync(entry).isSymbolicLink() && !fs.existsSync(entry)) {
+            fs.unlinkSync(entry);
+            record(entry);
+         }
+      }
+   };
+
+   pruneDir(opts.nodeModules);
+   return { kept: closure.size, removed: removed.sort() };
+}
+
+if (import.meta.main) {
+   const from = path.resolve(import.meta.dirname, "..");
+   const platform = defaultPlatform();
+   const { kept, removed } = pruneNodeModules({
+      from,
+      nodeModules: path.resolve(from, "../../node_modules"),
+      roots: EXTERNALS,
+      platform,
+   });
+   console.log(
+      `kept ${kept} packages, removed ${removed.length} (${platform.platform}/${platform.arch}/${platform.libc})`,
+   );
 }

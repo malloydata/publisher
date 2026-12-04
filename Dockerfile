@@ -122,8 +122,8 @@ RUN echo "${ADBC_HEADER_SHA256}  /src/adbc-shim/adbc.h" | sha256sum -c - && \
 # `workspace:*`). Its own stage so that prod-deps copies in only the pinned
 # files: a release changes these manifests' versions, and a COPY of them
 # straight into prod-deps would change its cache key there, before any step
-# could pin them. The workspaces listed here match the builder's and the final
-# stage's lists.
+# could pin them. The workspaces listed here match the builder's list, so the
+# two resolve the same dependency versions.
 FROM oven/bun:1.4.4-slim AS prod-manifests
 WORKDIR /publisher
 COPY packages/server/package.json ./packages/server/package.json
@@ -145,23 +145,32 @@ WORKDIR /publisher
 COPY package.json bun.lock ./
 COPY patches/ ./patches/
 COPY --from=prod-manifests /publisher/packages/ ./packages/
+COPY packages/server/externals.ts ./packages/server/
+COPY packages/server/scripts/prune-node-modules.ts ./packages/server/scripts/
 # The committed bun.lock covers every workspace under packages/, and the image
 # carries three, so it is re-resolved for those three first, as the builder's
-# `bun install` does. `--production` then installs from it frozen. The cache is
-# locked because the builder installs into the same cache, and the two stages
-# build in parallel.
+# `bun install` does, so the versions match the builder's. `--production
+# --filter` then installs only the server's dependencies from it: the Console's
+# and the SDK's are compiled into dist/app, and the server bundle inlines the
+# rest. The prune shares this RUN so the layer never holds the full tree: it
+# deletes every package outside the closure of the bundle's externals
+# (externals.ts), which is all the bundle loads at run time. The cache is locked
+# because the builder installs into the same cache, and the two stages build in
+# parallel.
 #
 # Only the root node_modules leaves this stage. A workspace-local one (bun makes
 # packages/<name>/node_modules when a dependency's version conflicts with the
 # root's) would be left behind and fail the server at startup, so the install
 # refuses to produce one.
 RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
-    bun install --lockfile-only && bun install --production && \
+    bun install --lockfile-only && bun install --production --filter @malloy-publisher/server && \
     if ls -d packages/*/node_modules >/dev/null 2>&1; then \
       echo "workspace-local node_modules the final stage would not copy:" packages/*/node_modules >&2; exit 1; \
-    fi
+    fi && \
+    bun packages/server/scripts/prune-node-modules.ts
 
-# DuckDB extensions, baked with the same @duckdb/node-api the server runs. Keyed
+# DuckDB extensions, baked with the same @duckdb/node-api the server runs: this
+# stage is built FROM prod-deps, so it loads node-api from the pruned tree. Keyed
 # on prod-deps' inputs and the bake script, so like prod-deps it ships as a layer
 # that keeps its digest until a production dependency changes; a bake in the
 # server build would rerun, with new file timestamps, on every release. The bake is strict
@@ -294,12 +303,8 @@ LABEL org.opencontainers.image.title="Malloy Publisher" \
 # Copy built artifacts from builder
 COPY --from=builder /publisher/package.json /publisher/bun.lock ./
 COPY --from=builder /publisher/patches/ /publisher/patches/
-COPY --from=builder /publisher/packages/app/dist/ /publisher/packages/app/dist/
-COPY --from=builder /publisher/packages/app/package.json /publisher/packages/app/package.json
 COPY --from=builder /publisher/packages/server/dist/ /publisher/packages/server/dist/
 COPY --from=builder /publisher/packages/server/package.json /publisher/packages/server/package.json
-COPY --from=builder /publisher/packages/sdk/dist/ /publisher/packages/sdk/dist/
-COPY --from=builder /publisher/packages/sdk/package.json /publisher/packages/sdk/package.json
 
 # Carry over the DuckDB extensions baked in the duckdb-extensions stage. They
 # live in ~/.duckdb/extensions/v<version>/, which the runtime engine reads at
