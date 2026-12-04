@@ -319,27 +319,29 @@ version's assets too, not `latest`'s. The rules:
 
 - **The short URL serves `latest` directly.** A GET to
   `/environments/<env>/packages/<pkg>/<file>` answers `200` from the package's
-  current version, never a redirect, so a bookmark keeps following `latest`. An
+  current version, so a bookmark keeps following `latest`. An
   `.html` or `.htm` file (or a directory's `index.html`) carries the
   [page context](#page-context) whose `versionId` names that version, which
   pins the page's queries. Its relative assets resolve at the short URL, so each
   comes from whatever `latest` names when it is fetched: a page left open across a
   publish can mix newer assets with queries pinned to the version it opened at.
-  A URL with an explicit version id (the listing's link, `packageFileUrl`) keeps them
+  A URL with the version in its path (the listing's link, `packageFileUrl`) keeps them
   together; `versions/latest/…` follows `latest` and can cross a publish too.
-- **`?versionId=` on the short URL redirects.** A page opened at
-  `…/index.html?versionId=1.2.0` answers `302` to version 1.2.0's URL
-  (`no-store`, the rest of the query kept) when the package has that version, so
-  its relative assets load from 1.2.0 too. A `versionId` that names no version of
-  the package serves `latest`, with no redirect. Assets at the short URL are
-  served directly, from `latest` or from the version `?versionId=` names.
+- **`?versionId=` on the short URL serves that version's file.** A page opened
+  at `…/index.html?versionId=1.2.0` answers `200` with version 1.2.0's page when
+  the package has that version, and its page context names 1.2.0, so its queries
+  pin to 1.2.0. Its relative assets still resolve at the short URL and load from
+  `latest`; to keep a page and its assets on one version, open the versioned
+  URL below. A `versionId` that names no version of the package serves `latest`.
+  Assets at the short URL are served from `latest` or from the version
+  `?versionId=` names.
 - **`latest` in the path** (`…/versions/latest/public/…`) serves the version
   `latest` names now, directly, whatever `?versionId=` says. A package with no
   version records, such as one watch mode mounts in place, has no versioned
   URLs: this one answers it with the static 404, and the short URL serves it.
 - **Every response revalidates.** Each data-app file response, a page or an
   asset, at the short URL or under a version, is `Cache-Control: private,
-  no-cache` with an `ETag` (the `302` above is `no-store`), and none is `immutable`: a deleted version's id can be
+  no-cache` with an `ETag`, and none is `immutable`: a deleted version's id can be
   published again with other content ([package-versions.md](package-versions.md)),
   so a copy cached under that id could be stale bytes.
 - **The path wins.** On a versioned URL `?versionId=` is ignored, because a
@@ -1005,8 +1007,8 @@ Endpoints used by an HTML data app:
 
 | Method and path | Purpose |
 |---|---|
-| `GET /environments/<env>/packages/<pkg>/<file>` | Serve a file from `public/`, from `latest`; `?versionId=<a version of the package>` on an HTML page redirects (`302`) to the next row |
-| `GET /environments/<env>/packages/<pkg>/versions/<version>/public/<file>` | Serve a file from one version's `public/` (`latest` serves the resolved version, with no redirect) |
+| `GET /environments/<env>/packages/<pkg>/<file>` | Serve a file from `public/`, from `latest`; `?versionId=<a version of the package>` serves that version's file instead |
+| `GET /environments/<env>/packages/<pkg>/versions/<version>/public/<file>` | Serve a file from one version's `public/` (`latest` serves the resolved version) |
 | `GET /sdk/publisher.js` | The page runtime |
 | `POST /api/v0/environments/<env>/packages/<pkg>/models/<model>/query` | Run a query (used by `Publisher.query`) |
 | `GET /api/v0/environments/<env>/packages/<pkg>/data-apps` | List the package's data apps |

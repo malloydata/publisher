@@ -53,18 +53,19 @@ export const DATA_APPS_ROUTE =
 // prefix and never falls through to the SPA, which would mask 404s.
 //
 // The short URL and `/versions/latest/public/<file>` serve the latest version
-// directly, never redirected, so a bookmark keeps following latest. A package
-// with no versions (a watch-mode mount) has no versioned URL, `latest` included:
-// that route answers it with the static 404, and only the short URL serves it. Every
-// response, versioned or not, is `Cache-Control: private, no-cache` with a
-// validator: a deleted version's id can be published again with other content,
-// so nothing may be reused without revalidating. HTML loaded as a document or
-// frame is served with a page context spliced in (see page_context.ts) whose
-// `versionId` names the version served, which pins the page's queries; every
-// other file, and HTML fetched by script, is sent as it is. Only an explicit
-// `?versionId=` on the short URL is redirected, to
-// `/environments/<env>/packages/<pkg>/versions/<id>/public/<file>`, so the
-// page's relative asset URLs resolve to that version too.
+// directly, so a bookmark keeps following latest. `?versionId=` on the short
+// URL serves that version's file instead, but the page's relative URLs still
+// resolve against the short URL and load from latest: only
+// `/environments/<env>/packages/<pkg>/versions/<id>/public/<file>` keeps a page
+// and its assets on one version. A package with no versions (a watch-mode
+// mount) has no versioned URL, `latest` included: that route answers it with
+// the static 404, and only the short URL serves it. Every response, versioned
+// or not, is `Cache-Control: private, no-cache` with a validator: a deleted
+// version's id can be published again with other content, so nothing may be
+// reused without revalidating. HTML loaded as a document or frame is served
+// with a page context spliced in (see page_context.ts) whose `versionId` names
+// the version served, which pins the page's queries; every other file, and
+// HTML fetched by script, is sent as it is.
 //
 // Only `public/` is web-served: models, data and publisher.json live outside
 // it, so nothing can be downloaded around #(authorize) and the query controls.
@@ -165,7 +166,7 @@ async function serveFromPackage(
    versionInPath?: string,
 ): Promise<void> {
    try {
-      // Before the redirect and before the disk: a path outside public/ is refused, never redirected.
+      // Before any version lookup or disk read: a path outside public/ is refused.
       const subPath = containedSubPath(
          (req.params as Record<string, string>)["0"] ?? "",
       );
@@ -254,23 +255,6 @@ async function serveFromPackage(
          // A dotfile is not served, as `sendFile` does for any other type.
          if (!stat?.isFile() || path.basename(realFullPath).startsWith(".")) {
             return sendNotFound(res);
-         }
-         if (versionInPath === undefined && staticVersionId !== undefined) {
-            res.setHeader("Cache-Control", "no-store");
-            res.redirect(
-               302,
-               withRequestQuery(
-                  req,
-                  versionedPublicUrl(
-                     req.params.environmentName,
-                     req.params.packageName,
-                     staticVersionId,
-                     subPath,
-                  ),
-                  "versionId",
-               ),
-            );
-            return;
          }
          res.vary(FETCH_DEST_HEADER);
          if (stat.size <= MAX_INJECTABLE_HTML_BYTES && isPageDestination(req)) {
@@ -374,40 +358,20 @@ async function sendHtmlWithContext(
 /**
  * Re-attach the request's query string (e.g. `?embed_token=...`) to a redirect
  * target. Spliced verbatim rather than rebuilt from the parsed query, which
- * would flatten `?filter[a]=1` to `filter=[object Object]`. `omit` drops the
- * parameters of that name, for a redirect whose target now says it in the path.
+ * would flatten `?filter[a]=1` to `filter=[object Object]`.
  *
  * Safe because callers build `target` from validated segments under
  * `/environments/`, so it cannot change origin, and `res.redirect`
  * percent-encodes CR, LF, space and quotes on the way into the header.
  */
-export function withRequestQuery(
-   req: express.Request,
-   target: string,
-   omit?: string,
-): string {
+export function withRequestQuery(req: express.Request, target: string): string {
    // Cut the fragment first, so a non-browser client's `#x?y=1` cannot promote
    // fragment text into the redirect's query.
    const hash = req.originalUrl.indexOf("#");
    const target_ =
       hash === -1 ? req.originalUrl : req.originalUrl.slice(0, hash);
    const marker = target_.indexOf("?");
-   if (marker === -1) return target;
-   if (omit === undefined) return target + target_.slice(marker);
-   const kept = target_
-      .slice(marker + 1)
-      .split("&")
-      .filter((pair) => queryKey(pair) !== omit);
-   return kept.length === 0 ? target : `${target}?${kept.join("&")}`;
-}
-
-function queryKey(pair: string): string {
-   const key = pair.split("=", 1)[0].replace(/\+/g, " ");
-   try {
-      return decodeURIComponent(key);
-   } catch {
-      return key;
-   }
+   return marker === -1 ? target : target + target_.slice(marker);
 }
 
 /**
