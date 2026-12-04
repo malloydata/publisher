@@ -87,11 +87,16 @@ export function assertBodyNamesPath(
    );
 }
 
+/** Whether `name` is a plausible single-segment package or environment name, as the routes accept one. */
+export function isSafePackageName(name: unknown): name is string {
+   return typeof name === "string" && SAFE_NAME_RE.test(name);
+}
+
 /** Reject anything that is not a plausible single-segment package name. */
 export function assertSafePackageName(
    packageName: unknown,
 ): asserts packageName is string {
-   if (typeof packageName !== "string" || !SAFE_NAME_RE.test(packageName)) {
+   if (!isSafePackageName(packageName)) {
       throw new BadRequestError(
          `Invalid package name: must be 1-255 characters of letters, digits, "-", "_", or "." and must not start with "."`,
       );

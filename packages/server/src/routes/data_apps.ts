@@ -53,7 +53,9 @@ export const DATA_APPS_ROUTE =
 // prefix and never falls through to the SPA, which would mask 404s.
 //
 // The short URL and `/versions/latest/public/<file>` serve the latest version
-// directly, never redirected, so a bookmark keeps following latest. Every
+// directly, never redirected, so a bookmark keeps following latest. A package
+// with no versions (a watch-mode mount) has no versioned URL, `latest` included:
+// that route answers it with the static 404, and only the short URL serves it. Every
 // response, versioned or not, is `Cache-Control: private, no-cache` with a
 // validator: a deleted version's id can be published again with other content,
 // so nothing may be reused without revalidating. HTML loaded as a document or

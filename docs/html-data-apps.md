@@ -325,7 +325,9 @@ version's assets too, not `latest`'s. The rules:
   the package serves `latest`, with no redirect. Assets at the short URL are
   served directly, from `latest` or from the version `?versionId=` names.
 - **`latest` in the path** (`…/versions/latest/public/…`) serves the version
-  `latest` names now, directly, whatever `?versionId=` says.
+  `latest` names now, directly, whatever `?versionId=` says. A package with no
+  version records, such as one watch mode mounts in place, has no versioned
+  URLs: this one answers it with the static 404, and the short URL serves it.
 - **Every response revalidates.** Each data-app file response, a page or an
   asset, at the short URL or under a version, is `Cache-Control: private,
   no-cache` with an `ETag` (the `302` above is `no-store`), and none is `immutable`: a deleted version's id can be
@@ -416,10 +418,12 @@ or `--trust-page-context-header`; default off), the request header
 and `apiBase`, overrides those fields in the injected block. It cannot override
 `hostOrigins`: those come from `frameAncestors` alone, so one setting decides
 both the CSP and who the bus talks to.
-Each value is validated: names are non-empty strings of at most 256 characters
-without control characters, and `apiBase` is a path starting with a single `/`
-(no scheme, `//`, backslash or control character). One bad field makes
-the whole header invalid: it is ignored and a warning is logged. Every HTML
+Each value is validated: a name must be one the page's own URL could carry (1 to
+255 letters, digits, `-`, `_` or `.`, and not starting with a `.`), and `apiBase`
+is a path starting with a single `/` (no scheme, `//`, backslash, `?`, `#`, `..`
+segment or control character). One bad field makes
+the whole header invalid: it is ignored, a warning is logged, and the page is
+served with its real context. Every HTML
 response served with the setting on carries `Vary: x-publisher-page-context`,
 so a cache keeps the variants apart.
 

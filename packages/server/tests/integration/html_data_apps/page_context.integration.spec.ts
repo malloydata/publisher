@@ -532,7 +532,7 @@ describe("data-app page context and versioned static URLs", () => {
       expect(text.length).toBeGreaterThan(2 * 1024 * 1024);
    });
 
-   it("puts the context at the start of a page with no doctype, and serves a hostile one promptly", async () => {
+   it("puts the context at the start of a page with no doctype, and serves a hostile one whole", async () => {
       const late = await fetch(versioned("1.0.0", "late-head.html"));
       const lateBody = await late.text();
       expect(lateBody).toStartWith(
@@ -540,13 +540,13 @@ describe("data-app page context and versioned static URLs", () => {
       );
       expect(lateBody).toEndWith(`${"x".repeat(70 * 1024)}<head></head>`);
 
-      const started = performance.now();
+      // The scan is capped at 64 KiB and its speed is held by html_inject.spec.ts; here a run that does not end fails on the suite's timeout.
       const hostile = await fetch(versioned("1.0.0", "hostile.html"));
       const body = await hostile.text();
       expect(hostile.status).toBe(200);
       expect(contextOf(body).package).toBe(VER);
       expect(body).toContain("</script><!--<head>--><!--<head>-->");
-      expect(performance.now() - started).toBeLessThan(1000);
+      expect(body).toEndWith("<!--<head>-->");
    });
 
    it("404s a version the package does not have, with the page that names both URL forms", async () => {
@@ -766,6 +766,25 @@ describe("data-app page context and versioned static URLs", () => {
       }
    });
 
+   it("refuses a path that climbs out of public/ and walks back in, rather than serving the file it names", async () => {
+      for (const url of [
+         short("..%2fpublic%2findex.html"),
+         short("sub%2f..%2f..%2fpublic%2findex.html"),
+         short("%2e%2e%2fpublic%2findex.html?versionId=1.0.0"),
+         versioned("1.0.0", "..%2fpublic%2findex.html"),
+         versioned("latest", "sub%2f..%2f..%2fpublic%2findex.html"),
+         short("..%2fpublic%2fapp.js"),
+      ]) {
+         const res = await noFollow(url);
+         expect([url, res.status, res.headers.get("location")]).toEqual([
+            url,
+            400,
+            null,
+         ]);
+         await res.text();
+      }
+   });
+
    it("builds the redirect from the normalized path under public/", async () => {
       expect(
          (
@@ -883,8 +902,11 @@ describe("data-app page context and versioned static URLs", () => {
                apiBase: "/api/v0",
             });
          }
-         expect(warn).toHaveBeenCalledTimes(4);
-         expect(String(warn.mock.calls[0][0])).toContain("page-context header");
+         // Only the header's own warnings: the logger is shared with whatever else the server logs meanwhile.
+         const ignored = warn.mock.calls.filter((call) =>
+            String(call[0]).includes("page-context header"),
+         );
+         expect(ignored).toHaveLength(4);
       } finally {
          warn.mockRestore();
       }

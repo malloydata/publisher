@@ -111,14 +111,33 @@ describe("parsePageContextHeader", () => {
       invalid({ environment: "ok", apiBase: "//evil.example" });
    });
 
-   it("refuses names that are not short plain strings", () => {
+   it("refuses names the route itself would refuse, the same rule as a URL's", () => {
       invalid({ environment: 5 });
       invalid({ package: "" });
-      invalid({ package: "x".repeat(257) });
+      invalid({ package: "x".repeat(256) });
       invalid({ environment: "a\nb" });
       invalid({ environment: "a\u007fb" });
-      expect(override({ package: "x".repeat(256) })).toEqual({
-         package: "x".repeat(256),
+      for (const name of [
+         ".",
+         "..",
+         ".hidden",
+         "a b",
+         "a/b",
+         "a\\b",
+         "a?b",
+         "a#b",
+         "a%20b",
+         "caf\u00e9",
+         "<b>",
+      ]) {
+         invalid({ environment: name });
+         invalid({ package: name });
+      }
+      expect(override({ package: "x".repeat(255) })).toEqual({
+         package: "x".repeat(255),
+      });
+      expect(override({ environment: "acme-prod_2.v1" })).toEqual({
+         environment: "acme-prod_2.v1",
       });
    });
 
@@ -132,10 +151,21 @@ describe("parsePageContextHeader", () => {
          "",
          5,
          "/" + "x".repeat(1024),
+         "/api?x=1",
+         "/api#frag",
+         "/..",
+         "/a/../b",
+         "/a/..",
+         "/a/%2e%2e/b",
+         "/a/.%2E/b",
+         "/a/%2E%2e",
       ]) {
          invalid({ apiBase: bad });
       }
       expect(override({ apiBase: "/" })).toEqual({ apiBase: "/" });
+      expect(override({ apiBase: "/a/..b/c./.d" })).toEqual({
+         apiBase: "/a/..b/c./.d",
+      });
    });
 
    it("refuses what is not a JSON object", () => {
