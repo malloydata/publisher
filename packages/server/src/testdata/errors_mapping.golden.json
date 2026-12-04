@@ -2679,6 +2679,44 @@
       ]
     }
   },
+  "UpstreamConnectionUnprovenError": {
+    "class": "UpstreamConnectionUnprovenError",
+    "http": {
+      "status": 500,
+      "json": {
+        "code": 500,
+        "message": "Internal server error."
+      },
+      "logged": true,
+      "logs": [
+        [
+          "error",
+          "Unhandled internal error"
+        ]
+      ]
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: Failed to materialize source 'daily': 'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it. A build never reads a stored upstream it cannot prove was built on its own connection; set connectionName on every manifest entry and build reference.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Failed to materialize source 'daily': 'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it. A build never reads a stored upstream it cannot prove was built on its own connection; set connectionName on every manifest entry and build reference.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "PublisherConfigError": {
     "class": "PublisherConfigError",
     "http": {
@@ -3733,6 +3771,44 @@
     },
     "mcpSetup": {
       "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (No build manifest at <storage path>), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ManifestBindFailedError (transient)": {
+    "class": "ManifestBindFailedError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "The build manifest s3://bucket/manifest.json could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
+        "reason": "MANIFEST_BIND_FAILED"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: The build manifest <storage path> could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "MANIFEST_BIND_FAILED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: The build manifest <storage path> could not be bound (sorry, too many clients already), so it was not applied: the package serves what it served before.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."

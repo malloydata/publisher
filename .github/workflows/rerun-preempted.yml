@@ -25,14 +25,12 @@ name: Rerun preempted jobs
 on:
   workflow_run:
     # Every workflow with a job on `credible-ubuntu-24.04`, by its `name:`, so a rename there must change
-    # here. In `skills`, a rerun of a lost tarball check also runs the publish job after it, which is the
-    # publish the release dispatch already asked for; that job checks the version is not yet on npm.
+    # here.
     workflows:
       - build
       - App Playwright E2E
       - Security Scan
       - Image Scan
-      - Release sync
       - skills
       - hammer-nightly
     types: [completed]

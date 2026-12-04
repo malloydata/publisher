@@ -1,687 +1,1259 @@
 # Copyright (c) Credible Data Inc.
 # SPDX-License-Identifier: MIT
 
-name: Release (NPM + Docker)
+# Releases. RELEASING.md describes the process; this file runs it.
+#
+# A release is a set of tags on a commit already on main; nothing is committed
+# to make one. A commit collects marks (commit statuses,
+# scripts/release/statuses.mjs) on its way:
+#
+#   push to main      a status comment on every PR the push carries (the next
+#                     canary has it), and the "Next release" issue rewritten.
+#                     The gates (macOS and Windows,
+#                     the main-thread check) run on main as it moves, from
+#                     release-gates.yml, and mark each commit they test
+#                     (publisher/cross-platform, publisher/main-thread)
+#   on its schedule   the release: the newest commit since the last release
+#                     whose gate marks pass is staged (built, packed, checked
+#                     and signed, in a draft GitHub Release), tagged, and
+#                     published from what was staged to npm (publisher/npm),
+#                     Docker (publisher/docker) and its GitHub Release
+#                     (publisher/release). The schedule below is the one
+#                     place the cadence is set; nothing else assumes it
+#   hourly            the canary, when main moved: main's head to npm under
+#                     `canary` and as the Docker image, under one version
+#                     (publisher/canary), and the comment on every PR in it
+#
+# Nothing on the merge path waits on a gate: a commit that fails one is passed
+# over, and the release takes the newest commit that passed. A release that
+# fails while staging claimed nothing, and the next run deletes its draft. One
+# that fails after its tag is finished by the next run, from its draft, before
+# anything new is released.
+#
+# Publishing to npm is trusted publishing (OIDC) from this file, so every
+# package's npm trusted publisher names release.yml and the `release`
+# environment, with dist-tags allowed for the set-latest task. The release
+# App's key and the Docker Hub token are secrets of the `release` environment. The CI evidence
+# App's key, the only identity whose marks count, is the `ci-evidence`
+# environment's, and the jobs that post marks hold nothing else. Both
+# environments admit only main. Every publish step skips what already exists,
+# so a failed run is recovered by re-running it, or by the next run.
+
+name: Release
 
 on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "7 * * * *"
+    - cron: "21 7 * * *"
   workflow_dispatch:
     inputs:
-      version:
-        description: "Version to release (optional — defaults to bumping npm's
-          current latest by the `bump` level below)"
-        required: false
-        type: string
-      # Which part of npm's current `latest` to increment when `version` is
-      # empty. `version` wins outright if given, so this only ever chooses
-      # between patch and minor on the derived path.
-      #
-      # There is deliberately no `major`. Publisher is pre-1.0 by policy
-      # (0.MINOR.PATCH, minor = breaking) and 1.0.0 and 1.0.1 are already
-      # published and immutable, so a 1.x line could not start below 1.0.2 —
-      # which makes a major a deliberate decision to be made with an explicit
-      # `version`, not a dropdown choice. `.github/workflows/CONTEXT.md` and the
-      # publisher-release skill both carry the policy.
-      bump:
-        description: "How to bump when no version is given: patch, or minor for a
-          breaking release"
-        required: false
-        default: patch
+      task:
+        description: "What to run now"
         type: choice
-        options:
-          - patch
-          - minor
-      # The escape hatch for the main-thread gate below, for a release that
-      # must ship while the check is known to be wrong. It still runs the job,
-      # which passes with a warning, so nothing downstream of it is skipped.
-      skip_main_thread_check:
-        description: "Skip the main-thread regression gate (only when the check
-          itself is known to be wrong; the run records that it was skipped)"
-        required: false
-        default: false
+        # release: release now, from the marks already there, as a scheduled
+        # run does. To gate a commit now, run release-gates.yml. abandon: give
+        # up on the tagged, unfinished release `tag` names. set-latest: point
+        # the latest names at the finished release `tag` names, after a bad
+        # release (set-latest.mjs).
+        options: [release, canary, abandon, set-latest]
+        default: release
+      skip_gates:
+        description: "release only, break-glass: release main's newest commit without its gate marks (repo admins only)"
         type: boolean
+        default: false
+      tag:
+        description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
+        type: string
+        required: false
 
 env:
+  BUN_VERSION: 1.4.4
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  DOCKER_IMAGE: ms2data/malloy-publisher
+  # The one account whose commit statuses count as marks (statuses.mjs).
+  EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+
+permissions: {}
+
+# One release at a time, from its plan to its last mark: a second run waits,
+# then finds what the first one left (a third replaces the waiting one, and
+# finds the same). The plan job relies on it: it alone reads
+# and changes the drafts and tags. Canaries and the scheduled image job are not
+# releases and stay out of it.
+concurrency:
+  group: >-
+    ${{ ((github.event_name == 'schedule' && github.event.schedule != '7 * * * *')
+      || (github.event_name == 'workflow_dispatch' && (inputs.task == 'release' || inputs.task == 'abandon' || inputs.task == 'set-latest')))
+      && 'release-chain' || format('run-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
-  # The main-thread regression gate: main against the anchor release
-  # (packages/server/tests/perf/main-thread/anchor.json), before anything is
-  # cut or published. It runs first so a failure leaves no release branch
-  # behind. See main-thread-regression.yml and CONTEXT.md.
-  main-thread-check:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/main-thread-regression.yml
-    with:
-      skip: ${{ inputs.skip_main_thread_check == true }}
-
-  # The whole test suite on macOS and Windows, against the commit being
-  # released, before anything is cut or published. Pull requests run the suite
-  # on Linux only (build.yml), so without this a release could ship a commit no
-  # macOS or Windows run has seen; the nightly cannot stand in for it, because
-  # main usually moves between the nightly and a dispatch. It runs alongside the
-  # main-thread gate, and `prepare` needs both, so a failure leaves no release
-  # branch behind. There is no skip input: a release that cannot pass it waits
-  # for the fix. Linux needs no repeat here, since every push to main ran it.
-  # No Actions cache is read (`restore_cache: false`): see CONTEXT.md.
-  cross-platform-tests:
-    name: Cross Platform Tests
-    permissions:
-      contents: read
-    uses: ./.github/workflows/cross-platform-tests.yml
-    with:
-      linux: false
-      macos_windows: true
-      restore_cache: false
-
-  prepare:
-    needs: [ main-thread-check, cross-platform-tests ]
+  route:
+    name: Route
+    # Only main releases. The environments admit only main as well; this stops
+    # a dispatch from another branch before any job starts.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
+      contents: read
     outputs:
-      new_version: ${{ steps.bump.outputs.new_version }}
-      branch_name: ${{ steps.bump.outputs.branch_name }}
+      task: ${{ steps.route.outputs.task }}
+      release: ${{ steps.route.outputs.release }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Configure git
-        run: |
-          git config --local user.email "${{ github.actor }}@users.noreply.github.com"
-          git config --local user.name "${{ github.actor }}"
-
-      - name: Bump version and create branch
-        id: bump
+          persist-credentials: false
+      - id: route
         env:
-          # Through env, not interpolated into the script body. `version` a few
-          # lines below still is, which is pre-existing and is why this one is
-          # not: an `inputs.*` expression is substituted before bash parses the
-          # line, so it belongs here.
-          #
-          # `|| 'patch'` because a `workflow_dispatch` fired through the API
-          # without this field sends no value at all, and the input default only
-          # fills the UI form. Without it BUMP would be empty and the case guard
-          # below would fail a release that asked for nothing unusual.
-          BUMP: ${{ inputs.bump || 'patch' }}
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          TASK: ${{ inputs.task }}
         run: |
           set -euo pipefail
+          task=""
+          case "$EVENT" in
+            push)
+              task=push
+              ;;
+            schedule)
+              case "$SCHEDULE" in
+                # The canary's cron; any other schedule is the release's,
+                # so its cron line above is the one place its time is set.
+                "7 * * * *") task=canary ;;
+                *) task=release ;;
+              esac
+              ;;
+            workflow_dispatch)
+              task="$TASK"
+              ;;
+          esac
+          # The gates run from release-gates.yml as main moves.
+          release=false
+          if [ "$task" = release ]; then release=true; fi
+          {
+            echo "task=$task"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice title=Release::$EVENT -> $task"
 
-          PKGS="packages/sdk/package.json packages/app/package.json packages/server/package.json packages/cli/package.json"
+  # A push: its PRs' comments say the next canary has them. The canary itself
+  # is hourly (below), so the npm canary and the image share one version.
+  push-comment:
+    name: Canary comment (queued)
+    needs: route
+    if: needs.route.outputs.task == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          eval "$(node scripts/release/canary.mjs push --before "$BEFORE")"
+          node scripts/release/status-comment.mjs queued --prs "$queued"
+          node scripts/release/status-comment.mjs not-shipped --prs "$not_shipped"
 
-          # Rewriting the top-level "version" field in each workspace
-          # package.json lives in scripts/set-version.mjs rather than a shell
-          # function here, so it can be tested. It kept this
-          # function's reasoning with it — the short version being that
-          # `npm version --workspaces` rejects this repo's `workspace:*`
-          # protocol with EUNSUPPORTEDPROTOCOL, so the replace is hand-rolled
-          # and format-preserving — and gained the two assertions this function
-          # was missing: it refuses a version that would corrupt the JSON, and
-          # it fails rather than rewriting a file whose "version" field it could
-          # not find. That second one mattered: this function wrote such a file
-          # back byte-identical and exited 0, so the release published the OLD
-          # version under the new tag. scripts/set-version.spec.ts covers it,
-          # and `build.yml`'s lint_format runs that on every PR.
+  # The canary, hourly when main has moved: the newest commit's packages to
+  # npm under `canary`, and its image, both under one version. Planned with no
+  # key, built with no key, published by a job that installs nothing, as a
+  # release is.
+  canary-plan:
+    name: Canary plan
+    needs: route
+    if: needs.route.outputs.task == 'canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      versions: ${{ steps.plan.outputs.versions }}
+      dirs: ${{ steps.plan.outputs.dirs }}
+      npm: ${{ steps.plan.outputs.npm }}
+      prs: ${{ steps.plan.outputs.prs }}
+      server_version: ${{ steps.image.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - id: plan
+        run: node scripts/release/canary.mjs plan
+      # The image is built when the server ships something new and its
+      # version is not on Docker Hub yet. A registry error is not "not there":
+      # it fails the run instead of building an image that may exist.
+      - id: image
+        env:
+          VERSION: ${{ steps.plan.outputs.server_version }}
+        run: |
+          set -euo pipefail
+          [ -n "$VERSION" ] || exit 0
+          status=0
+          scripts/release/image-exists.sh "${DOCKER_IMAGE}:${VERSION}" || status=$?
+          case "$status" in
+            0) echo "::notice title=Canary image::${VERSION} is already on Docker Hub" ;;
+            1) echo "version=$VERSION" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
 
-          # bump_version <patch|minor> <version>
-          #
-          # Refuses anything that is not a plain major.minor.patch, rather than
-          # bumping it into nonsense. Splitting "0.0.250-rc.1" on "." gives
-          # ["0","0","250-rc","1"], and Number("250-rc") is NaN, so the naive
-          # form of this returned `0.0.NaN` and the walk below would have gone on
-          # to publish it. No prerelease can reach here today — npm-sdk.yml
-          # routes a hyphenated version to the `next` dist-tag, so one never
-          # becomes `latest` — but the floor is now read from the registry rather
-          # than from a file in this repo, and the registry is not ours to
-          # constrain.
-          #
-          # One function taking the level, rather than a bump_patch beside a
-          # bump_minor: the guard above is the whole substance of it, and a second
-          # copy is a second thing to forget to fix.
-          #
-          # A minor resets the patch to 0 — that is what makes `^0.MINOR.0` a
-          # usable range for a consumer, which is the point of the policy in
-          # CONTEXT.md.
-          bump_version() {
-            node -e '
-              const [level, v] = process.argv.slice(1);
-              const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v);
-              if (!m) {
-                console.error(
-                  `cannot ${level}-bump "${v}": expected exactly major.minor.patch`,
-                );
-                process.exit(1);
-              }
-              const [major, minor, patch] = m.slice(1).map(Number);
-              if (level === "minor") {
-                console.log(`${major}.${minor + 1}.0`);
-              } else {
-                console.log(`${major}.${minor}.${patch + 1}`);
-              }
-            ' "$1" "$2"
-          }
+  canary-build:
+    name: Canary build
+    needs: canary-plan
+    if: needs.canary-plan.outputs.npm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Installs and builds, so it holds no key and cannot publish.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.canary-plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
+      # Every package gets a version, published or not: a published canary's
+      # dependency on a workspace package names that package's version.
+      - name: Set the versions
+        env:
+          VERSIONS: ${{ needs.canary-plan.outputs.versions }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key) \(.value)"' <<<"$VERSIONS" | while read -r name version; do
+            node scripts/set-version.mjs "$version" "packages/${name#@malloy-publisher/}/package.json" >/dev/null
+          done
+      - name: Build and pack
+        env:
+          DIRS: ${{ needs.canary-plan.outputs.dirs }}
+        run: |
+          set -euo pipefail
+          read -ra dirs <<<"$DIRS"
+          scripts/release/build-packages.sh "${dirs[@]}"
+          node scripts/release/pack-npm.mjs --out canary-npm "${dirs[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canary-npm
+          path: canary-npm/
+          if-no-files-found: error
 
-          # A version is taken once its release branch or release tag exists, so
-          # reruns don't collide with a previously prepared release.
-          #
-          # Release branches were named `release/sdk-<v>` through 0.9.6. A
-          # release that failed before its tag left only that branch, so an
-          # explicit `-f version=` naming such a number must still be refused.
-          version_taken() {
-            local v="$1"
-            local branch
-            for branch in "release/v${v}" "release/sdk-${v}"; do
-              if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-                return 0
-              fi
-            done
-            if git ls-remote --exit-code --tags origin "v${v}" >/dev/null 2>&1; then
-              return 0
-            fi
-            return 1
-          }
-
-          if [ -n "${{ inputs.version }}" ]; then
-            NEW_VERSION="${{ inputs.version }}"
-            NEW_VERSION="${NEW_VERSION#v}"
-            NEW_VERSION="$(echo "$NEW_VERSION" | tr -d '[:space:]')"
-            echo "::notice title=Version::Using provided version $NEW_VERSION"
-            if version_taken "$NEW_VERSION"; then
-              echo "::error title=Version::a release branch (release/v${NEW_VERSION} or release/sdk-${NEW_VERSION}) or tag v${NEW_VERSION} already exists"
-              exit 1
-            fi
-          else
-            # Read through env below, but validated here rather than trusted: a
-            # `type: choice` input is enforced by the dispatch UI and the API,
-            # and this is the one place that assumption would turn into an
-            # unintended release if it were ever wrong.
-            case "$BUMP" in
-              patch|minor) ;;
-              *)
-                echo "::error title=Version::bump input is '${BUMP}'; expected 'patch' or 'minor'. For anything else, pass an explicit version."
-                exit 1
-                ;;
-            esac
-            echo "::notice title=Version::No version provided — performing ${BUMP} bump"
-
-            # The floor is what npm holds, not only what main declares. Main's
-            # packages/sdk/package.json catches up only when a release's PR
-            # merges (and lagged npm by 41 patches before that PR existed), and
-            # walking up from a stale number stops at the first version whose
-            # branch and tag are FREE — which is not the same as one above
-            # `latest`. Skip a number (any explicit
-            # `-f version=` that jumps ahead does) and the walk later drops into
-            # the gap, publishes below `latest`, and moves the dist-tag
-            # BACKWARDS with nothing failing.
-            #
-            # `npm view <pkg> version` returns the version behind the `latest`
-            # dist-tag — deliberately, and NOT the highest version published.
-            # Those differ for this package, so the distinction is load-bearing
-            # rather than pedantic: `@malloy-publisher/sdk@1.0.1` really is on
-            # npm (an old off-line publish `latest` has long since moved off), so
-            # it is the maximum by version sort while `latest` sits on the 0.0.x
-            # line. "Correcting" this to the maximum (`npm view … versions` piped
-            # through a sort) would make the next release 1.0.2 and take the whole
-            # project's version line with it, permanently. `latest` is the tag
-            # `npm install` resolves and the one this release is about to move,
-            # so it is the right floor.
-            #
-            # Fail closed when the registry will not answer. The alternative is
-            # falling back to the stale file, which is the bug this exists to
-            # prevent, and the explicit-version path above is unaffected.
-            PUBLISHED="$(npm view @malloy-publisher/sdk version 2>/dev/null || true)"
-            if [ -z "$PUBLISHED" ]; then
-              echo "::error title=Version::could not read the published sdk version from npm, so the next version cannot be derived safely. Re-run with an explicit version input."
-              exit 1
-            fi
-            DECLARED="$(node -p "require('./packages/sdk/package.json').version")"
-            CURRENT="$(printf '%s\n%s\n' "$PUBLISHED" "$DECLARED" | sort -V | tail -1)"
-            # Annotate before bump_version refuses it. A failing command
-            # substitution under `set -e` kills the step where it stands, so the
-            # function's own guard would abort with a bare stack trace and no
-            # annotation to read. Only the floor needs this: every later
-            # bump_version input is a previous bump_version output.
-            if [[ ! "$CURRENT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error title=Version::the floor resolved to '${CURRENT}' (npm ${PUBLISHED}, main ${DECLARED}), which is not a plain major.minor.patch, so ${BUMP}-bumping it is meaningless. Re-run with an explicit version input."
-              exit 1
-            fi
-            echo "::notice title=Version::floor is ${CURRENT} (npm ${PUBLISHED}, main ${DECLARED})"
-            NEW_VERSION="$(bump_version "$BUMP" "$CURRENT")"
-            # The chosen level is applied ONCE, and the walk past taken versions
-            # is always by patch. The walk's job is to find a free number above
-            # the floor, not to keep asserting "breaking": with bump=minor and
-            # 0.3.0 already taken, 0.3.1 is free and above the floor, while
-            # bumping the minor again would abandon the whole 0.3.x line and
-            # burn a minor per collision.
-            while version_taken "$NEW_VERSION"; do
-              echo "::notice title=Version::${NEW_VERSION} already has a release branch or tag — bumping the patch again"
-              NEW_VERSION="$(bump_version patch "$NEW_VERSION")"
-            done
-          fi
-
-          # Unquoted $PKGS, as the `git add` below is: the word splitting is the
-          # point. The script exits non-zero on anything it could not set, and
-          # `set -euo pipefail` is in force, so a failure stops here rather than
-          # pushing a branch that still declares the old version.
-          # shellcheck disable=SC2086
-          node scripts/set-version.mjs "$NEW_VERSION" $PKGS >/dev/null
-
-          # A release whose version main already declares has nothing to bump.
-          # It is reachable when neither `release/v<v>` nor `v<v>` exists: a
-          # hand-edit of those four files, or a release branch AND its tag both
-          # deleted. `version_taken` above catches every other route here. It
-          # would fail closed regardless, so this buys a readable message.
-          # shellcheck disable=SC2086
-          if git diff --quiet -- $PKGS; then
-            echo "::error title=Version::main already declares ${NEW_VERSION}, so there is nothing to commit for this release. Either it has already shipped (check npm and the tags) or those four version files were edited by hand. Pick the next free version instead."
-            exit 1
-          fi
-
-          # Stamp this release's narrative in the same commit as the version.
-          # Merging this branch back into main is then the whole post-release
-          # step, and `gh-release` reads the narrative from exactly the tree
-          # that npm and Docker published. A section merged to main while this
-          # release runs is not on this branch, so it stays `[Unreleased]` and
-          # ships next time.
-          #
-          # A prerelease or `+build` version skips the stamp. It gets no GitHub
-          # release and no PR back to main, so its number must not label a
-          # section; `+` is included because `sort -V` ranks `0.4.0+ci` above
-          # `0.4.0`, and the floor above refuses anything that is not a plain
-          # major.minor.patch.
-          STAMPED=0
-          if [[ "$NEW_VERSION" != *[-+]* ]]; then
-            if ! STAMPED="$(node scripts/release-notes.mjs stamp "$NEW_VERSION")"; then
-              echo "::error title=Release notes::could not stamp RELEASE_NOTES.md with ${NEW_VERSION} (logged above). Nothing has been published."
-              exit 1
-            fi
-          fi
-
-          BRANCH_NAME="release/v${NEW_VERSION}"
-          git checkout -b "$BRANCH_NAME"
-
-          # The title is what main's history records: the repo squash-merges,
-          # and a one-commit PR's squash title is the commit's title.
-          # shellcheck disable=SC2086
-          git add $PKGS RELEASE_NOTES.md
-          git commit -s -m "chore(release): ${NEW_VERSION}" \
-            -m "Stamps ${STAMPED} release-note section(s) and sets sdk, app, server and cli to ${NEW_VERSION}."
-
-          git push origin "$BRANCH_NAME"
-
-          echo "new_version=${NEW_VERSION}" >> $GITHUB_OUTPUT
-          echo "branch_name=${BRANCH_NAME}" >> $GITHUB_OUTPUT
-
-          echo "::notice title=Prepared Release::Version ${NEW_VERSION} on branch ${BRANCH_NAME}, stamping ${STAMPED} release-note section(s)"
-
-  publish-npm:
-    needs: prepare
-    # What npm-sdk.yml's publish job declares; a caller cannot grant less.
+  canary-npm:
+    name: Canary to npm
+    needs: [canary-plan, canary-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    # Publishes the built tarballs and installs nothing, through npm's trusted
+    # publishing (OIDC). `canary` only moves forward (--forward-only).
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/npm-sdk.yml
-    secrets: inherit
-    with:
-      ref: ${{ needs.prepare.outputs.branch_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: canary-npm
+          path: canary-npm
+      - run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
 
-  publish-docker:
-    needs: prepare
-    # What docker-image.yml's merge job declares to sign the image; a caller
-    # cannot grant less.
+  canary-image:
+    name: Canary image
+    needs: canary-plan
+    if: needs.canary-plan.outputs.server_version != ''
+    # One at a time, in order; the `canary` tag moves in canary-image-tag.
+    concurrency:
+      group: release-docker-canary
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/docker-image.yml
+    secrets: inherit
+    # Staged under one rolling tag (canaries build one at a time); the exact
+    # version names it only once it is signed, so an unsigned canary leaves its
+    # version untagged, and the next hour builds it again.
+    with:
+      current_version: ${{ needs.canary-plan.outputs.server_version }}
+      ref: ${{ needs.canary-plan.outputs.sha }}
+      stage_tag: stage-canary
+      tags: ${{ needs.canary-plan.outputs.server_version }}
+
+  # The image's `canary` follows npm's: it moves to this version only when npm's
+  # `canary` names it, which only moves forward, so a late or re-run canary
+  # never takes the tag back.
+  canary-image-tag:
+    name: Canary image tag
+    needs: [canary-plan, canary-npm, canary-image]
+    if: >-
+      !cancelled() && needs.canary-image.result == 'success'
+      && (needs.canary-npm.result == 'success' || needs.canary-npm.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+      - env:
+          VERSION: ${{ needs.canary-plan.outputs.server_version }}
+          DIGEST: ${{ needs.canary-image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          npm_canary="$(npm view @malloy-publisher/server dist-tags.canary)"
+          if [ "$npm_canary" != "$VERSION" ]; then
+            echo "::notice title=Canary image::npm's canary is ${npm_canary}, not ${VERSION}; the image's canary tag stays"
+            exit 0
+          fi
+          scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
+          scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" canary
+
+  canary-comment:
+    name: Canary comment
+    needs: [canary-plan, canary-build, canary-npm]
+    # A build that failed skips canary-npm, and is reported as a failure too.
+    if: >-
+      ${{ !cancelled() && needs.canary-plan.outputs.prs != ''
+      && (needs.canary-npm.result != 'skipped' || needs.canary-build.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Comment on every PR in the canary
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PRS: ${{ needs.canary-plan.outputs.prs }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.canary-build.result == 'failure' && 'failure' || needs.canary-npm.result }}
+          VERSIONS: ${{ needs.canary-plan.outputs.versions }}
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" != "success" ]; then
+            node scripts/release/status-comment.mjs failed --prs "$PRS" --run-url "$RUN_URL"
+          else
+            node scripts/release/status-comment.mjs published --prs "$PRS" \
+              --package @malloy-publisher/server \
+              --version "$(jq -r '.["@malloy-publisher/server"]' <<<"$VERSIONS")"
+          fi
+
+  mark-canary:
+    name: Mark the canary
+    needs: [canary-plan, canary-build, canary-npm]
+    if: >-
+      ${{ !cancelled() && (needs.canary-npm.result != 'skipped' || needs.canary-build.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci-evidence
+    permissions:
+      contents: read
+    steps:
+      - name: CI evidence App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Mark the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ needs.canary-plan.outputs.sha }}
+          RESULT: ${{ needs.canary-build.result == 'failure' && 'failure' || needs.canary-npm.result }}
+          VERSIONS: ${{ needs.canary-plan.outputs.versions }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" != "success" ]; then
+            node scripts/release/statuses.mjs set --sha "$SHA" --context publisher/canary \
+              --state failure --description "the canary did not publish" --url "$RUN_URL"
+          else
+            version="$(jq -r '.["@malloy-publisher/server"]' <<<"$VERSIONS")"
+            node scripts/release/statuses.mjs set --sha "$SHA" --context publisher/canary \
+              --state success --description "@malloy-publisher/server@$version" \
+              --url "https://www.npmjs.com/package/@malloy-publisher/server/v/$version"
+          fi
+
+  preview:
+    name: Next release issue
+    needs: route
+    if: needs.route.outputs.task == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only main's newest state matters to the issue.
+    concurrency:
+      group: release-preview
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      # The preview names the newest commit that passed the gates.
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Rewrite the Next release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/release/next-release.mjs --out preview >/dev/null
+          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
+            --creator "$EVIDENCE_BOT"
+
+  # The release, in three phases (RELEASING.md, "How a release happens"):
+  # stage (build, pack, check, sign; nothing released, everything in a draft
+  # GitHub Release), commit (the tags), publish (only what was staged). A run
+  # that fails while staging claimed nothing; the next run deletes its draft. A
+  # run that fails after tagging is finished by the next run, from the draft.
+  plan:
+    name: Plan the release
+    needs: route
+    if: needs.route.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The release App's token, because only a token that can write contents
+    # sees draft releases: this job deletes a staging's leftover draft and reads
+    # an unfinished one. It runs the release scripts and installs nothing.
+    environment: release
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      skipped_gates: ${{ steps.plan.outputs.skipped_gates }}
+      sha: ${{ steps.plan.outputs.sha }}
+      primary: ${{ steps.plan.outputs.primary }}
+      publisher_version: ${{ steps.plan.outputs.publisher_version }}
+      dist_tag: ${{ steps.plan.outputs.dist_tag }}
+      latest: ${{ steps.plan.outputs.latest }}
+      tags: ${{ steps.plan.outputs.tags }}
+      digest: ${{ steps.plan.outputs.digest }}
+      draft_id: ${{ steps.plan.outputs.draft_id }}
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # bash, so pipefail holds: a `held` that errors fails the run rather
+      # than releasing past a hold it could not read.
+      - name: Held?
+        id: hold
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/preview.mjs held | tee -a "$GITHUB_OUTPUT"
+
+      # Reads commit statuses and PR authors with the workflow's own token, and
+      # releases with the App's (the only one that sees drafts).
+      - name: Reconcile, choose and plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          HELD: ${{ steps.hold.outputs.held }}
+          SKIP_GATES: ${{ inputs.skip_gates }}
+        run: |
+          set -euo pipefail
+          case "$HELD" in
+            true)
+              echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
+              echo "action=none" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            false) ;;
+            *)
+              echo "::error title=Release::could not tell whether releases are held (held='$HELD'); nothing is released"
+              exit 1
+              ;;
+          esac
+          set --
+          # The person who started this attempt, not the original dispatcher: a
+          # re-run is someone else's decision, on whatever main's head is then.
+          if [ "$SKIP_GATES" = "true" ]; then
+            who="$GITHUB_TRIGGERING_ACTOR"
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "::error title=Release::skip_gates is for repository admins; $who has $permission"
+              exit 1
+            fi
+            echo "::warning title=Release::skip_gates: releasing without the gate marks, started by $who"
+            set -- --skip-gates --actor "$who"
+          fi
+          node scripts/release/release-candidate.mjs \
+            --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.action == 'release' || steps.plan.outputs.action == 'resume'
+        with:
+          name: release-plan
+          path: release-plan/
+          if-no-files-found: error
+
+      # A resumed release publishes the tarballs its draft holds.
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.action == 'resume'
+        with:
+          name: staged-npm
+          path: staged-npm/
+          if-no-files-found: error
+
+  stage-npm:
+    name: Stage npm packages
+    needs: plan
+    if: needs.plan.outputs.action == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Installs and builds, so it holds no key at all: it only produces files.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: release-plan
+
+      - name: Set the versions and notes
+        run: |
+          set -euo pipefail
+          jq -r '.versions | to_entries[] | "\(.key) \(.value)"' release-plan/plan.json | while read -r name version; do
+            node scripts/set-version.mjs "$version" "packages/${name#@malloy-publisher/}/package.json" >/dev/null
+          done
+          node scripts/release/package-notes.mjs --plan release-plan/plan.json --notes release-plan/notes.md
+          jq -r '.dirs[]' release-plan/plan.json | paste -sd ' ' - > dirs.txt
+
+      - name: Build and check
+        env:
+          PIN_EXAMPLES_TAG: ${{ needs.plan.outputs.publisher_version != '' && format('v{0}', needs.plan.outputs.publisher_version) || '' }}
+        run: |
+          read -ra dirs < dirs.txt
+          scripts/release/build-packages.sh "${dirs[@]}"
+
+      - name: Pack
+        run: |
+          read -ra dirs < dirs.txt
+          node scripts/release/pack-npm.mjs --out staged-npm "${dirs[@]}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-npm
+          path: staged-npm/
+          if-no-files-found: error
+
+  stage-docker:
+    name: Stage the image
+    needs: plan
+    if: needs.plan.outputs.action == 'release' && needs.plan.outputs.publisher_version != ''
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/docker-image.yml
     secrets: inherit
     with:
-      current_version: ${{ needs.prepare.outputs.new_version }}
-      ref: ${{ needs.prepare.outputs.branch_name }}
+      current_version: ${{ needs.plan.outputs.publisher_version }}
+      ref: ${{ needs.plan.outputs.sha }}
+      stage_tag: stage-${{ needs.plan.outputs.publisher_version }}
 
-  # skills and create-malloy-package version on their own lines, so this job
-  # triggers them rather than versioning them. Both publish to npm through
-  # publish_indep_pkg, which decides their version at release time
-  # (scripts/independent-version.mjs) rather than reading one committed to
-  # their package.json, and shares publish_resolved for the tail: the
-  # watched-path guard, the "main moved" compare, the dispatch, and the poll
-  # loop.
-  #
-  # It triggers them but does NOT align their version numbers with sdk/app/
-  # server, and that is not an omission to be tidied up later. malloydata/malloy
-  # gets one shared number across its packages from Lerna fixed mode; these two
-  # were already published on their own lines before this job existed, and npm
-  # versions are immutable, so there is no path back to a shared number. skills
-  # is skipped when its published content is unchanged since npm latest's
-  # gitHead; create-malloy-package publishes on every non-prerelease release
-  # and is skipped only on a re-run (its publisherServer already matches). A
-  # computed version already on npm is an error for either, never a skip.
-  #
-  # They are DISPATCHED through the Actions API rather than called with
-  # workflow_call, deliberately. npm allows one trusted publisher per package
-  # and matches it against the TOP-LEVEL workflow filename, so a workflow_call
-  # would make npm see release.yml and every entry would have to be re-pointed
-  # here. Standalone dispatch of either child would then stop being able to
-  # publish, which is the capability skills-npm.yml exists to provide. A
-  # dispatched run is its own top-level run, so each child keeps its own npm
-  # entry, and no npm setting has to change for this job to work.
-  #
-  # Deliberately NOT in gh-release's needs. These packages are independent of
-  # the sdk/app/server/cli artifacts, and prepare walks the patch version forward on
-  # a re-run rather than resuming, so gating the tag on them would turn a failed
-  # package publish into a partial release that cannot be re-run at the same
-  # version. A failure here still reddens the run.
-  publish-packages:
-    name: Publish independently-versioned packages
-    # Ordering and abort-on-failure only: a failed version bump should not
-    # publish anything. This job reads prepare's version solely for the
-    # prerelease check below, and deliberately checks out main rather than the
-    # release branch (see the checkout below).
-    #
-    # `publish-npm` is in here for create-malloy-package's sake, and dropping it
-    # silently breaks that package's release. Its publish workflow DERIVES the
-    # SERVER_VERSION it pins from @malloy-publisher/server's npm `latest` at
-    # publish time — and on `needs: prepare` alone this job races publish-npm, so
-    # that `latest` would still be the previous release and every workspace the
-    # published scaffolder generates would pin the previous server. Nothing would
-    # go red; it is a silent wrong answer.
-    #
-    # It was worse before the pin was derived, and the history is why this
-    # `needs:` exists at all: the pin was hand-maintained and the publish job
-    # refused to ship unless it EQUALLED npm's `latest`, which under the race was
-    # unwinnable rather than unlucky — pin the outgoing version and the guard
-    # failed because npm was still a release behind; pin the previous one and it
-    # failed once npm caught up. In 0.0.250 the guard ran at 15:07:55 against a
-    # `latest` that did not become 0.0.250 until 15:09:13, so the scaffolder could
-    # never publish in a release that bumped the server.
-    #
-    # This `needs:` is necessary but NOT sufficient. npm can take minutes to
-    # show a version after `npm publish` returns: in 0.7.0, publish-npm finished
-    # at 19:09 and `latest` read 0.7.0 only at 19:16, so the scaffolder pinned
-    # 0.6.0. publish-packages.sh therefore also waits for `latest` to read this
-    # release's version before dispatching the scaffolder
-    # (wait_for_server_latest).
-    needs: [ prepare, publish-npm ]
+  stage-draft:
+    name: Stage the draft release
+    needs: [plan, stage-npm, stage-docker]
+    outputs:
+      draft_id: ${{ steps.draft.outputs.draft_id }}
+    if: >-
+      !cancelled() && needs.plan.outputs.action == 'release'
+      && needs.stage-npm.result == 'success'
+      && (needs.stage-docker.result == 'success' || needs.stage-docker.result == 'skipped')
     runs-on: ubuntu-latest
-    # TWO full poll budgets (25m each, below), plus the scaffolder's wait for
-    # the server's `latest` (SERVER_LATEST_BUDGET_SECONDS, 15m), plus checkout
-    # and setup, with margin. Keep this above the sum of those budgets, or the
-    # LAST package timing out is killed by the job cap before it can print which
-    # package failed — which is the one diagnostic that says whether a publish
-    # happened. A third package means raising this too.
-    timeout-minutes: 80
+    timeout-minutes: 15
+    environment: release
     permissions:
       contents: read
-      # For the workflow-dispatch API. Not id-token: this job never publishes,
-      # it only asks the registry and triggers the children.
-      #
-      # actions: write cannot be narrowed to "dispatch these two workflows"; it
-      # also covers cancelling runs and deleting run logs repo-wide. Keep this
-      # job dependency-free for that reason: checkout and setup-node only, no
-      # bun install and no third-party actions, so there is nothing here for a
-      # compromised dependency to execute with that scope.
-      actions: write
     steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - uses: actions/checkout@v4
         with:
-          # main, never needs.prepare.outputs.branch_name. prepare bumps only
-          # sdk/app/server/cli, so the release branch's copies of these two
-          # packages are identical to main, and both children guard on
-          # github.ref == 'refs/heads/main'. Dispatched on a release branch their
-          # publish jobs SKIP, and a skipped job reports success, so the release
-          # would go green having published nothing.
-          ref: main
-          # Nothing here authenticates to git: the only local git call is
-          # rev-parse, and the live sha comes over the API. Without this,
-          # checkout leaves a token carrying this job's actions: write scope in
-          # .git/config for the life of the job.
           persist-credentials: false
-          # Full history, not the default shallow clone: deciding skills'
-          # version needs to `git cat-file`/`git diff` against npm latest's
-          # gitHead, an arbitrary past commit a shallow checkout would not have.
-          fetch-depth: 0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - name: Publish skills and create-malloy-package
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Through env, not interpolated into the script body.
-          NEW_VERSION: ${{ needs.prepare.outputs.new_version }}
-        run: scripts/publish-packages.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: release-plan
 
-  gh-release:
-    needs: [ prepare, publish-npm, publish-docker ]
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-npm
+          path: staged-npm
+
+      # The draft holds everything the publish needs, so the run that publishes
+      # it, this one or a later one, builds nothing. Its plan and notes are
+      # removed before it is published; the tarballs stay as assets. A later
+      # run trusts none of it unchecked: the tag's record holds what was staged.
+      - name: Create the draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.plan.outputs.primary }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          eval "$(node scripts/release/release-body.mjs --plan release-plan/plan.json \
+            --notes release-plan/notes.md --out body.md)"
+          assets=(release-plan/plan.json release-plan/notes.md staged-npm/*.tgz)
+          if [ "$cut" = "true" ]; then
+            cp release-plan/notes.md RELEASE-NOTES.md
+            assets+=(RELEASE-NOTES.md)
+          fi
+          node scripts/release/draft.mjs create --tag "$TAG" --sha "$SHA" --body body.md "${assets[@]}"
+
+  tag:
+    name: Tag the release
+    needs: [plan, stage-docker, stage-draft]
+    if: >-
+      !cancelled() && (needs.plan.outputs.action == 'resume'
+      || (needs.plan.outputs.action == 'release' && needs.stage-draft.result == 'success'))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
     permissions:
-      # `contents: write` covers the tag and the release. No
-      # `pull-requests: write`: this job links the PR for release/v<v>
-      # into main and a person (or the agent driving the publisher-release
-      # skill, on their credentials) opens it. A PR opened with GITHUB_TOKEN
-      # triggers no workflows, so main's required checks would sit at
-      # `expected` and only an admin could merge it; opening one also needs
-      # the off-by-default "Allow GitHub Actions to create and approve pull
-      # requests" setting.
-      contents: write
+      contents: read
+      statuses: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # The plan chose this commit by its marks; the job that tags reads them
+      # again before tagging. A resumed release is already tagged: a gate re-run
+      # since then cannot take its versions back, so it is not asked again.
+      - name: The commit carries its gate marks
+        if: needs.plan.outputs.action == 'release' && needs.plan.outputs.skipped_gates != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: node scripts/release/statuses.mjs require --sha "$SHA" --creator "$EVIDENCE_BOT"
+
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.action == 'release'
+        with:
+          name: staged-npm
+          path: staged-npm
+
+      # The point of no return: everything is staged, and the tags claim their
+      # versions. Each is annotated with the release's record (record.mjs): the
+      # commit, each staged tarball's integrity and the signed image's digest,
+      # the account a resumed release is checked against. Before anything
+      # publishes, since the published server fetches its bundled examples at
+      # the release's tag.
+      - name: Tags
+        if: needs.plan.outputs.action == 'release'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAGS: ${{ needs.plan.outputs.tags }}
+          DIGEST: ${{ needs.stage-docker.outputs.digest }}
+        run: node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" staged-npm/*.tgz
+
+      # A resumed release's tags must already carry its record, on the commit
+      # the plan resumes, on main. Tags are created one at a time, so a run can
+      # stop partway: any tag the record lists that does not exist yet is
+      # created now, from the record alone.
+      - name: The resumed release's record
+        if: needs.plan.outputs.action == 'resume'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.plan.outputs.primary }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/release/record.mjs verify --tag "$TAG" --head origin/main
+          if [ "$(git rev-list -n 1 "refs/tags/$TAG")" != "$SHA" ]; then
+            echo "::error title=Release record::$TAG does not name $SHA"
+            exit 1
+          fi
+          node scripts/release/record.mjs tag --from-tag "$TAG"
+
+  publish-npm:
+    name: Publish to npm
+    needs: [plan, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    # Publishes the staged tarballs and installs nothing, through npm's trusted
+    # publishing (OIDC), which matches this file and the release environment.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.branch_name }}
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-npm
+          path: staged-npm
+
+      - name: Publish the staged tarballs
+        env:
+          DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
+        run: node scripts/release/publish-npm.mjs --tag "$DIST_TAG" --forward-only staged-npm/*.tgz
+
+  # After npm, so a release whose npm publish fails has moved no Docker tag,
+  # and nothing of it shipped: abandoning it leaves nothing behind.
+  publish-docker:
+    name: Tag the release image
+    needs: [plan, stage-docker, tag, publish-npm]
+    if: >-
+      !cancelled() && needs.publish-npm.result == 'success' && needs.plan.outputs.publisher_version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - name: Create GitHub Release
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+
+      # The staged digest was signed and verified when it was built; it is
+      # verified again before any tag names it. The floating tags only move
+      # forward (forward.mjs).
+      - name: Point the version and floating tags at the signed digest
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.prepare.outputs.new_version }}
-          BRANCH: ${{ needs.prepare.outputs.branch_name }}
-          COMPARE_BASE: ${{ github.server_url }}/${{ github.repository }}/compare
+          VERSION: ${{ needs.plan.outputs.publisher_version }}
+          DIGEST: ${{ needs.stage-docker.outputs.digest || needs.plan.outputs.digest }}
         run: |
-          TAG="v${VERSION}"
-
-          NOTES_FILE="$(mktemp)"
-          cat > "$NOTES_FILE" <<EOF
-          ## Release v${VERSION}
-
-          ### 📦 NPM packages
-          - [\`@malloy-publisher/sdk@${VERSION}\`](https://www.npmjs.com/package/@malloy-publisher/sdk/v/${VERSION})
-          - [\`@malloy-publisher/app@${VERSION}\`](https://www.npmjs.com/package/@malloy-publisher/app/v/${VERSION})
-          - [\`@malloy-publisher/server@${VERSION}\`](https://www.npmjs.com/package/@malloy-publisher/server/v/${VERSION})
-
-          ### 🐳 Docker image
-          \`\`\`
-          docker pull ms2data/malloy-publisher:${VERSION}
-          docker pull ms2data/malloy-publisher:latest
-          \`\`\`
-
-          ### ℹ️ Details
-          - Release branch: \`${BRANCH}\`
-          - Triggered by: @${{ github.actor }}
-          EOF
-
-          # Append the hand-written narrative, if this release has any.
-          #
-          # --generate-notes below lists the merged PRs, which is enough for a
-          # routine patch but says nothing about a breaking change, a deprecation
-          # or a metric whose meaning moved. Those live in RELEASE_NOTES.md's
-          # `## [Unreleased]` sections, and used to reach the release page only
-          # if a human remembered to paste them after the fact. Nobody did for
-          # 0.0.243 through 0.0.247.
-          #
-          # Read from this checkout, which is the release branch: `prepare`
-          # stamped those sections `[<version>]` on it, so the page carries
-          # exactly the sections this commit ships. Empty output is the normal
-          # case and adds nothing.
-          #
-          # Read through `if !`, not a bare assignment. This step has no `set -e`
-          # of its own, but the runner's default shell is `bash -e {0}`, so a
-          # non-zero exit from the substitution kills the step HERE — after npm
-          # and Docker have published and before `gh release create` runs, so the
-          # release would never be cut, over a docs-formatting problem. A missing
-          # narrative is not worth that: warn, and let the generated PR list stand
-          # alone. `publish-packages` uses the same form a few hundred lines up,
-          # for the same reason.
-          #
-          # stderr goes to a file rather than through `2>&1`: merging it would put
-          # anything the script ever writes there straight onto the public release
-          # page.
-          EXTRACT_LOG="$(mktemp)"
-          EXTRACT_OK=1
-          if ! NARRATIVE="$(node scripts/release-notes.mjs extract "$VERSION" 2>"$EXTRACT_LOG")"; then
-            # Prefixed, not inlined: this is untrusted-shaped output on the
-            # failure path, and a line of it starting with `::` would otherwise be
-            # read by the runner as a workflow command.
-            sed 's/^/[release-notes] /' "$EXTRACT_LOG"
-            echo "::warning title=Release notes::could not read RELEASE_NOTES.md (logged above); this release's page carries the generated PR list only. The sections are still stamped on ${BRANCH}; paste them onto the release page by hand."
-            echo "- release notes: narrative NOT attached — \`release-notes.mjs extract ${VERSION}\` failed; the sections are stamped on \`${BRANCH}\`" >> "$GITHUB_STEP_SUMMARY"
-            NARRATIVE=""
-            EXTRACT_OK=0
-          elif [ -s "$EXTRACT_LOG" ]; then
-            sed 's/^/[release-notes] /' "$EXTRACT_LOG"
+          set -euo pipefail
+          if [ -z "$DIGEST" ]; then
+            echo "::error title=No staged image::the plan names Publisher $VERSION, but no staged image digest reached this job"
+            exit 1
           fi
-          if [ -n "$NARRATIVE" ]; then
-            echo "::notice title=Release notes::attached $(grep -c '^## ' <<< "$NARRATIVE") narrative section(s) from RELEASE_NOTES.md"
-          elif [ "$EXTRACT_OK" = 1 ]; then
-            # Only when the file was actually read. Saying "no sections" after a
-            # failed read describes the wrong situation, and it is the one a
-            # reader is most likely to skim past.
-            echo "::notice title=Release notes::no sections stamped ${VERSION}; the generated PR list stands alone"
+          scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
+          eval "$(node scripts/release/forward.mjs --version "$VERSION")"
+          tags=("$VERSION")
+          [ "$line" = true ] && tags+=("${VERSION%.*}")
+          [ "$latest" = true ] && tags+=(latest)
+          scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" "${tags[@]}"
+
+  github-release:
+    name: GitHub Release
+    needs: [plan, stage-draft, publish-npm, publish-docker]
+    if: >-
+      !cancelled() && needs.publish-npm.result == 'success'
+      && (needs.publish-docker.result == 'success' || needs.publish-docker.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      # The preview names the newest commit that passed the gates.
+      statuses: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: release-plan
+
+      # The last step of a release: the draft becomes the release, marked
+      # GitHub's latest only when nothing newer is tagged (forward.mjs). The
+      # draft is addressed by its id, never by its tag's name.
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DRAFT_ID: ${{ needs.plan.outputs.draft_id || needs.stage-draft.outputs.draft_id }}
+          TAG: ${{ needs.plan.outputs.primary }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+          VERSION: ${{ needs.plan.outputs.publisher_version }}
+        run: |
+          set -euo pipefail
+          if [ "$LATEST" = true ]; then
+            eval "$(node scripts/release/forward.mjs --version "$VERSION")"
+            LATEST="$latest"
           fi
+          node scripts/release/draft.mjs publish --id "$DRAFT_ID" --tag "$TAG" --latest "$LATEST"
 
-          if [[ "$VERSION" == *-* ]]; then
-            echo "::notice title=GitHub Release::Skipping release creation for prerelease version ${VERSION}"
-            echo "## 🏷️ GitHub Release" >> $GITHUB_STEP_SUMMARY
-            echo "Skipped for prerelease version \`${VERSION}\`" >> $GITHUB_STEP_SUMMARY
-            exit 0
+      # Best-effort, as is the issue rewrite below: the release is published
+      # by now, and neither may keep it from being marked finished.
+      - name: Comment on every included PR
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.plan.outputs.primary }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.primary }}
+        run: |
+          set -euo pipefail
+          node scripts/release/status-comment.mjs released \
+            --prs "$(jq -r '.prs | join(",")' release-plan/plan.json)" \
+            --release "$TAG" --release-url "$RELEASE_URL"
+
+      - name: Rewrite the Next release issue
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force origin >/dev/null
+          git checkout -q origin/main
+          node scripts/release/next-release.mjs --out preview >/dev/null
+          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
+            --creator "$EVIDENCE_BOT"
+
+  mark-release:
+    name: Mark the release
+    needs: [plan, tag, publish-npm, publish-docker, github-release]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci-evidence
+    permissions:
+      contents: read
+    steps:
+      - name: CI evidence App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: release-plan
+      # Each finished step marks the commit. A release tagged but not finished
+      # marks `publisher/release` failed, with this run's link; the next release
+      # run finishes it from its draft.
+      - name: Mark the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+          TAG: ${{ needs.plan.outputs.primary }}
+          VERSION: ${{ needs.plan.outputs.publisher_version }}
+          NPM: ${{ needs.publish-npm.result }}
+          DOCKER: ${{ needs.publish-docker.result }}
+          GITHUB_RELEASE: ${{ needs.github-release.result }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.primary }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mark() { node scripts/release/statuses.mjs set --sha "$SHA" "$@"; }
+          if [ "$NPM" = success ]; then
+            mark --context publisher/npm --state success \
+              --description "$(jq -r '[.releases[].tag] | join(" ")' release-plan/plan.json)"
           fi
-
-          # Pin the changelog base to the immediately preceding release tag.
-          # Each release is cut from a fresh release/v* branch that returns
-          # to main only as a squash commit, so prior release tags are not
-          # ancestors of this release's commit. Left to --generate-notes alone,
-          # GitHub's ancestor walk skips every diverged sibling tag and lands on
-          # the last tag still
-          # in the mainline ancestry, producing a changelog spanning hundreds of
-          # PRs. Selecting the previous tag by version sort and passing it as the
-          # explicit start tag scopes the notes to just this release's changes.
-          # Prerelease tags (containing a hyphen) are excluded so the base is
-          # always the last stable release, consistent with the prerelease skip
-          # above.
-          git fetch --tags --force
-          PREV_TAG="$(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | grep -vx "$TAG" | tail -1)"
-
-          NOTES_START_ARGS=()
-          PREV_TAG_ARGS=()
-          if [ -n "$PREV_TAG" ]; then
-            echo "::notice title=Changelog::Generating notes from ${PREV_TAG} to ${TAG}"
-            NOTES_START_ARGS=(--notes-start-tag "$PREV_TAG")
-            PREV_TAG_ARGS=(-f "previous_tag_name=${PREV_TAG}")
+          if [ "$DOCKER" = success ]; then
+            mark --context publisher/docker --state success \
+              --description "${DOCKER_IMAGE}:${VERSION}" \
+              --url "https://hub.docker.com/r/${DOCKER_IMAGE}/tags?name=${VERSION}"
+          fi
+          if [ "$GITHUB_RELEASE" = success ]; then
+            mark --context publisher/release --state success --description "$TAG" --url "$RELEASE_URL"
           else
-            echo "::notice title=Changelog::No previous tag found; using default note generation"
+            mark --context publisher/release --state failure \
+              --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
           fi
 
-          # Fit the body to the page. GitHub refuses a release body over
-          # 125,000 characters with a 422, here, after npm and Docker have
-          # published: 0.13.0's 75 sections came to 136k and its page was made
-          # by hand. So the generated PR list is fetched first, the same list
-          # --generate-notes would append, and `release-notes.mjs fit` composes
-          # the whole body under a budget: the narrative in full when it fits,
-          # otherwise an index of its section titles linking RELEASE_NOTES.md at
-          # the tag, then the PR list truncated, then only its compare link.
-          # It always produces something that fits, so length cannot fail this
-          # step again.
-          #
-          # Either half failing falls back rather than failing the step. No
-          # generated list: `fit` puts the compare link in its place. `fit`
-          # itself failing: the header goes up alone with --generate-notes, the
-          # earlier behaviour minus the narrative, which a PR list alone has
-          # never come near the limit with.
-          GENERATED_FILE="$(mktemp)"
-          GENERATED_ARGS=()
-          if gh api "repos/${{ github.repository }}/releases/generate-notes" \
-              -f "tag_name=${TAG}" -f "target_commitish=${BRANCH}" \
-              "${PREV_TAG_ARGS[@]}" --jq .body > "$GENERATED_FILE"; then
-            GENERATED_ARGS=(--generated "$GENERATED_FILE")
-          else
-            echo "::warning title=Release notes::could not fetch the generated PR list; the page links the compare view instead"
-          fi
+  # The release's plan stays on its GitHub Release until the release is marked
+  # finished, since a run that resumes it reads it from there. Once it is,
+  # the plan goes. If this job fails, the plan stays on the page and nothing
+  # else is affected; re-run it.
+  clean-release:
+    name: Remove the release's plan
+    needs: [plan, github-release, mark-release]
+    if: >-
+      !cancelled() && needs.github-release.result == 'success' && needs.mark-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.plan.outputs.primary }}
+        run: node scripts/release/draft.mjs clean --tag "$TAG"
 
-          FIT_ARGS=()
-          if [ -n "$PREV_TAG" ]; then
-            FIT_ARGS=(--prev-tag "$PREV_TAG")
-          fi
-          if [ "$EXTRACT_OK" = 0 ]; then
-            FIT_ARGS+=(--no-narrative)
-          fi
-          BODY_FILE="$(mktemp)"
-          FIT_LOG="$(mktemp)"
-          GENERATE_ARGS=()
-          if FIT="$(node scripts/release-notes.mjs fit "$VERSION" \
-              --header "$NOTES_FILE" --out "$BODY_FILE" \
-              --repo-url "${{ github.server_url }}/${{ github.repository }}" \
-              "${GENERATED_ARGS[@]}" "${FIT_ARGS[@]}" 2>"$FIT_LOG")"; then
-            echo "[release-notes] fit: ${FIT}"
-            case "$FIT" in
-              *narrative=index*)
-                echo "::notice title=Release notes::the narrative is too long for a GitHub release page; the page lists its section titles and links RELEASE_NOTES.md at ${TAG} (${FIT})"
-                echo "- release notes: narrative too long for the page — listed as an index of section titles linking \`RELEASE_NOTES.md\` at \`${TAG}\` (${FIT})" >> "$GITHUB_STEP_SUMMARY"
-                ;;
-            esac
-            case "$FIT" in
-              *generated=truncated* | *generated=cut*)
-                echo "::notice title=Release notes::the generated PR list was truncated to fit the page; the compare link carries the rest (${FIT})"
-                ;;
-              *generated=link*)
-                if [ "${#GENERATED_ARGS[@]}" -gt 0 ]; then
-                  echo "::notice title=Release notes::the generated PR list did not fit the page; it links the compare view instead (${FIT})"
-                fi
-                ;;
-            esac
-          else
-            sed 's/^/[release-notes] /' "$FIT_LOG"
-            echo "::warning title=Release notes::could not fit the release body (logged above); the page carries the header and the generated PR list only. Paste the narrative onto the release page by hand."
-            echo "- release notes: narrative NOT attached — \`release-notes.mjs fit ${VERSION}\` failed" >> "$GITHUB_STEP_SUMMARY"
-            cp "$NOTES_FILE" "$BODY_FILE"
-            GENERATE_ARGS=(--generate-notes "${NOTES_START_ARGS[@]}")
-          fi
+  # Gives up on a release that was tagged but cannot be finished, and of which
+  # nothing shipped: its releases are deleted, so the next release moves past
+  # its version and lists its changes. Only for a release the next runs keep
+  # failing to finish (RELEASING.md).
+  abandon:
+    name: Abandon a release
+    needs: route
+    if: needs.route.outputs.task == 'abandon'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # Refused once the release finished, or once any of it shipped.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/release/draft.mjs abandon --tag "$TAG" --creator "$EVIDENCE_BOT"
 
-          gh release create "$TAG" \
-            --target "$BRANCH" \
-            --title "v${VERSION}" \
-            --notes-file "$BODY_FILE" \
-            "${GENERATE_ARGS[@]}"
+  # Points the latest names at a finished release, after a bad one
+  # (RELEASING.md, "A release is bad"). The plan refuses while a release is
+  # unfinished. Each destination is a job of its own, holding only its own
+  # credential, and none waits on another: a refused Docker tag still moves
+  # npm. Every step sets a name to what it should be, so a re-run is safe.
+  set-latest-plan:
+    name: Set latest (plan)
+    needs: route
+    if: needs.route.outputs.task == 'set-latest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      npm: ${{ steps.plan.outputs.npm }}
+      older: ${{ steps.plan.outputs.older }}
+      docker_version: ${{ steps.plan.outputs.docker_version }}
+      docker_tags: ${{ steps.plan.outputs.docker_tags }}
+      docker_digest: ${{ steps.plan.outputs.docker_digest }}
+      github: ${{ steps.plan.outputs.github }}
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/release/set-latest.mjs plan --tag "$TAG" --creator "$EVIDENCE_BOT"
 
-          echo "## 🏷️ GitHub Release" >> $GITHUB_STEP_SUMMARY
-          echo "Created release [\`${TAG}\`](https://github.com/${{ github.repository }}/releases/tag/${TAG})" >> $GITHUB_STEP_SUMMARY
+  set-latest-npm:
+    name: Set latest (npm)
+    needs: set-latest-plan
+    if: needs.set-latest-plan.outputs.npm != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    # `npm dist-tag` through trusted publishing (OIDC): each package's trusted
+    # publisher for this file allows dist-tags.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      # Trusted publishing authenticates `npm dist-tag` from npm 11.21.0.
+      - run: npm install -g npm@11.21.3
+      - env:
+          SPECS: ${{ needs.set-latest-plan.outputs.npm }}
+        run: |
+          set -euo pipefail
+          for spec in $SPECS; do
+            npm dist-tag add "$spec" latest
+            name="${spec%@*}"
+            got="$(npm view "$name" dist-tags.latest)"
+            if [ "$got" != "${spec##*@}" ]; then
+              echo "::error title=Set latest::$name's latest reads $got, not ${spec##*@}"
+              exit 1
+            fi
+            echo "$name latest -> $got"
+          done
 
-          # The one step the release leaves to a person: merging the release
-          # branch back. It carries the version bump and the stamped notes, so
-          # until it merges main still reads [Unreleased] for what just shipped,
-          # and release-sync.yml fails on main and on every PR. Not
-          # for a `+build` version: merging it would write
-          # `0.4.0+ci` into main's manifests, which the next `prepare` refuses as
-          # a floor, so that version never goes back to main.
-          if [[ "$VERSION" == *+* ]]; then
-            echo "Not merged back to main: \`${VERSION}\` is a build-metadata version." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+  set-latest-docker:
+    name: Set latest (Docker)
+    needs: set-latest-plan
+    if: needs.set-latest-plan.outputs.docker_version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+      # The release's record names its image; a release from before the record
+      # is named by its version tag. Either way the signature is verified
+      # before a floating tag names it.
+      - env:
+          VERSION: ${{ needs.set-latest-plan.outputs.docker_version }}
+          TAGS: ${{ needs.set-latest-plan.outputs.docker_tags }}
+          DIGEST: ${{ needs.set-latest-plan.outputs.docker_digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DIGEST" ]; then
+            DIGEST="$(docker buildx imagetools inspect "${DOCKER_IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)"
           fi
-          COMPARE_URL="${COMPARE_BASE}/main...${BRANCH}?expand=1"
-          echo "::notice title=Merge the release back::open a pull request from ${BRANCH} into main titled 'chore(release): ${VERSION}' and merge it before the next release: ${COMPARE_URL}"
-          {
-            echo
-            echo "## 🔀 Merge the release back into main"
-            echo
-            echo "👉 **[Open the pull request](${COMPARE_URL})** from \`${BRANCH}\` into \`main\`, titled \`chore(release): ${VERSION}\`, and merge it. It carries the version bump and this release's stamped \`RELEASE_NOTES.md\` headings. Until it merges, the \`Release sync\` check fails on every pull request."
-          } >> "$GITHUB_STEP_SUMMARY"
+          scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
+          read -ra tags <<<"$TAGS"
+          scripts/release/tag-image.sh "$DOCKER_IMAGE" "$DIGEST" "${tags[@]}"
+
+  set-latest-github:
+    name: Set latest (GitHub)
+    needs: set-latest-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Release App token
+        id: app
+        if: needs.set-latest-plan.outputs.github != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: GitHub's latest release
+        if: needs.set-latest-plan.outputs.github != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.set-latest-plan.outputs.github }}
+        run: node scripts/release/set-latest.mjs github --tag "$TAG"
+      # Moving back leaves the bad change on main, and the next release would
+      # ship it again, so releases hold until someone removes the label.
+      - name: Hold releases
+        if: needs.set-latest-plan.outputs.older == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          node scripts/release/preview.mjs hold \
+            --reason "Latest was set back to $TAG, so releases are held: the next one would ship the same change again. Merge the fix first."

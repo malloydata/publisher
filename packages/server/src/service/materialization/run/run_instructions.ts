@@ -50,6 +50,7 @@ import {
    MaterializationEligibilityError,
 } from "../../../errors";
 import { logger } from "../../../logger";
+import { errMessage } from "../../../utils";
 import { recordEligibilityRefused } from "./run_telemetry";
 import {
    packageTableSuffix,
@@ -176,12 +177,11 @@ function gateSources(
       foldDistinctTableNames(compiled, storedColumnNames);
    // Two definitions writing one table (sharedTables): neither is built,
    // whether or not the other is rebuilt this run or carried.
-   const shared = sharedTables({
-      ...compiled,
-      tableFolds,
-      addresses:
-         compiled.addresses ?? planAddresses({ ...compiled, tableFolds }),
-   });
+   // One set of addresses for every check below, so a key a plan with no
+   // recorded addresses shares across connections is withheld here too.
+   const addresses =
+      compiled.addresses ?? planAddresses({ ...compiled, tableFolds });
+   const shared = sharedTables({ ...compiled, tableFolds, addresses });
    for (const build of compiled.builds) {
       for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
          build,
@@ -226,7 +226,7 @@ function gateSources(
             }
             sourceEntityId = keyedAddressOf(persistSource, () =>
                plannedAddressOf(
-                  { ...compiled, tableFolds },
+                  { ...compiled, tableFolds, addresses },
                   sourceID,
                   persistSource,
                ),
@@ -276,8 +276,33 @@ function keyedAddressOf(source: PersistSource, address: () => string): string {
    try {
       return address();
    } catch (err) {
-      throw unkeyableRefusal(source, err) ?? err;
+      throw unkeyableRefusal(source, err) ?? unaddressedRefusal(err) ?? err;
    }
+}
+
+/** The codes of a source the plan gave no address ({@link unaddressedRefusal}). */
+const UNADDRESSED_CODES = new Set([
+   "address_shared_across_connections",
+   "upstream_address_shared_across_connections",
+   "connection_unresolved",
+]);
+
+/**
+ * A source the plan gave no address, because a source on another connection
+ * shares it or its connection did not resolve, refused alone: not built, it
+ * answers live, and the package's other sources are built.
+ */
+function unaddressedRefusal(
+   err: unknown,
+): MaterializationEligibilityError | undefined {
+   const code = (err as { code?: unknown } | undefined)?.code;
+   if (typeof code !== "string" || !UNADDRESSED_CODES.has(code)) {
+      return undefined;
+   }
+   return new MaterializationEligibilityError({
+      reason: "address_unresolved",
+      message: `${errMessage(err)}. The package's other sources are built.`,
+   });
 }
 
 /**
