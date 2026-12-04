@@ -1187,7 +1187,7 @@ describe("the extracts contract", () => {
          "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
       );
       expect(d).toContain(
-         "every build of an address, full or incremental, updating its row of `__publisher_extract_heads` inside its transaction, a write DuckLake conflicts on, so two builds of one generation number, on any tables, never both commit",
+         "every build of an address, full or incremental, updating the one row of its head table `<address>__head` inside its transaction (DuckLake conflicts per table)",
       );
       expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
@@ -1266,7 +1266,7 @@ describe("the extracts contract", () => {
          propertyOf(v1.SourceFailure, "reason")?.description,
       );
       expect(v1Reason).toContain(
-         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID` and `EXTRACT_GENERATION_UNCONFIRMED`.",
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
       );
       expect(v1Reason).toContain(
          "a client treats a reason it does not know as a generic build failure",
@@ -1512,7 +1512,7 @@ describe("the extracts contract", () => {
             "extract-generation-unconfirmed",
          );
          expect(flat(schemas.ExtractFindingCode.description)).toContain(
-            "`extract-merge-key-invalid` and `extract-generation-unconfirmed` are not `ExtractFindingCode`s: each fails one build",
+            "`extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build",
          );
          // 2: every generation is read at its snapshot.
          expect(
@@ -1536,7 +1536,7 @@ describe("the extracts contract", () => {
          const instruction = flat(schemas.ExtractInstruction.description);
          // 6: write-once across tables, checked inside the commit.
          expect(instruction).toContain(
-            "each build of an address, full or incremental, updates the address's row of `__publisher_extract_heads`",
+            "updates the one row of the address's head table, `<address>__head`",
          );
          // 5, 9: auto mode reseeds; orchestrated fails and the host reseeds.
          expect(instruction).toContain(
@@ -1602,7 +1602,7 @@ describe("the extracts contract", () => {
          // 5
          "In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing.",
          // 6
-         "each build of an address, full or incremental, updates the address's row of `__publisher_extract_heads`",
+         "updates the one row of the address's head table, `<address>__head`",
          // 7
          "**NULL watermarks.** A row whose watermark is NULL is in every delta.",
          "When the base's high-water mark is NULL (every row's watermark is NULL), the delta is the whole origin, a range replace deletes every row first, and the entry carries no `extract.watermark`.",
@@ -1610,7 +1610,7 @@ describe("the extracts contract", () => {
          "A `timestamptz` bound is always written as an explicit UTC instant literal in each dialect's syntax.",
          "its bound rendered from the exact text of the value, never through a JavaScript `Number`",
          "the build pins the origin session's time zone to UTC, and a naive `timestamp` watermark on a dialect whose session zone Publisher cannot pin refuses the extract at load",
-         'a string, only when the column is declared `#(column) compare="exact"`, so the origin and the copy order it alike',
+         'a string, only when the column is declared `#(column) compare="exact"` and the origin compares it bytewise, so the origin and the copy order it alike',
          // 9
          "every key is non-null and unique within the delta",
          // 10
@@ -1742,10 +1742,10 @@ describe("the extracts contract", () => {
          );
          // M6: the conflict object.
          expect(instruction).toContain(
-            "updates the address's row of `__publisher_extract_heads` (a table in the destination schema, one row per address: `address`, `generation`) to its new generation inside its transaction",
+            "updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction",
          );
          expect(instruction).toContain(
-            "Garbage collection never drops that table or its rows.",
+            "The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it.",
          );
          // M7: lookback by type, the zone rule, and the full type list.
          const watermark = flat(
@@ -1842,8 +1842,8 @@ describe("the extracts contract", () => {
       // The docs, item by item.
       for (const phrase of [
          "The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one",
-         "That table, in the destination schema, holds one row per address (`address`, `generation`), and DuckLake conflicts on the write",
-         "Garbage collection never drops the table or its rows.",
+         "DuckLake detects conflicts per table, not per row, so each address has its own table",
+         "The head table is created in its own commit; when two creates race, the loser carries on with the table the winner made. Garbage collection never drops it.",
          "In `auto` mode the run reports that failure and moves on: the next build is generation N+1, and it is a full generation.",
          "That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why",
          "it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop",
@@ -1903,8 +1903,8 @@ describe("the extracts contract", () => {
          // 3: every relayed fix needs confirmation.
          "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
          // 6: fixed messages, the mapping, detail logged only.
-         "followed by one of nine fixed messages: `the proxy names no remote connection`, `could not connect to the remote`, `the remote did not answer within the describe's timeout`, `the remote answered more than it may`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote refused its connection as an origin`, `the remote answered <status>` and `the remote answered something other than a description`.",
-         "a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, which maps instead to `extract-origin-unsupported`",
+         "followed by one of eight fixed messages: `the proxy names no remote connection`, `could not connect to the remote`, `the remote did not answer within the describe's timeout`, `the remote answered more than it may`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>` and `the remote answered something other than a description`, each `extract-origin-unreachable`.",
+         "a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees",
          "Every other failure maps to `extract-origin-unreachable`.",
          "The detail (the URL, with its userinfo and query dropped, a status, a body excerpt, a driver's text) is logged on the client's server only, never handed on.",
          "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
@@ -2106,7 +2106,7 @@ describe("the extracts contract", () => {
       }
    });
 
-   it("the last texts from #2218 at 319d8f9f8: URL identity, the nine proxy messages, the compare rule, BigQuery watermarks", () => {
+   it("the last texts from #2218 at 9e761c80a: URL identity, the proxy messages, the compare rule, BigQuery watermarks", () => {
       type Op = { operationId?: string; description?: string };
       const opsOf = (file: string) =>
          Object.values(
@@ -2144,7 +2144,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`)",
          "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
-         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never normalized, and otherwise its identity is `new URL(url).toString()`",
+         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
          "`<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`",
          "`<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`",
       ]) {
@@ -2153,11 +2153,11 @@ describe("the extracts contract", () => {
       // A2 and the compare rule, in the docs and both describe routes.
       for (const text of [d, ...describes]) {
          for (const rule of [
-            "A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of nine fixed messages",
+            "A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of eight fixed messages",
             "`the proxy names no remote connection`",
             "`the remote did not answer within the describe's timeout`",
-            "`the remote refused its connection as an origin`",
-            "Each is `extract-origin-unreachable` but the refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, which maps instead to `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract cannot read from`",
+            "the client logs `the remote refused its connection as an origin`",
+            "The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract cannot read from`",
             "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
             "`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy",
             "a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`",
@@ -2182,6 +2182,117 @@ describe("the extracts contract", () => {
       }
    });
 
+   it("P3's latest round and the final pass's Lows: head tables, build conflicts, bytewise string watermarks, /status, eight messages", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      const describes = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+      ];
+      const all = [
+         d,
+         ...describes,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      for (const text of all) {
+         for (const gone of [
+            "__publisher_extract_heads",
+            "one of nine fixed messages",
+            "never normalized",
+            "Each is `extract-origin-unreachable` but the refused origin",
+            "is <origin type> on <conn>, which an incremental",
+         ]) {
+            expect(text).not.toContain(gone);
+         }
+      }
+      // 1: one head table per address.
+      expect(d).toContain(
+         "updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table",
+      );
+      for (const schemas of [v0, v1]) {
+         const instruction = flat(schemas.ExtractInstruction.description);
+         expect(instruction).toContain(
+            "DuckLake detects conflicts per table, not per row, so each address has its own table",
+         );
+         expect(instruction).toContain(
+            "the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`)",
+         );
+      }
+      // 2: the build-conflict failure, retryable.
+      expect(row("| `extract-build-conflict`")).toContain(
+         "| build failure | `EXTRACT_BUILD_CONFLICT` | `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again` |",
+      );
+      expect(d).toContain(
+         "`extract-build-conflict` is retryable (v0 `retryable: true`)",
+      );
+      expect(propertyOf(v1.SourceFailure, "reason")?.enum).toContain(
+         "EXTRACT_BUILD_CONFLICT",
+      );
+      expect(
+         flat(propertyOf(v1.SourceFailure, "reason")?.description),
+      ).toContain(
+         "`EXTRACT_BUILD_CONFLICT` (in development: a concurrent build of the address committed first, so nothing was written; retryable",
+      );
+      expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
+         "`extract-build-conflict` (in development: a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`)",
+      );
+      // 3, 4: bytewise string watermarks; the message names the type.
+      expect(d).toContain(
+         "The bound is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is. On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.",
+      );
+      const wm = row("| `extract-watermark-unsupported`");
+      expect(wm).toContain(
+         '`<q>\'s watermark="<column>" is a string on <conn>, whose comparison Publisher cannot make bytewise, so its bound would not select the rows its bytewise copy replaces`',
+      );
+      expect(wm).toContain(
+         "`<type>` is the origin type when one is known, otherwise the Malloy type",
+      );
+      // 5: /status under different bound entries.
+      expect(row("| `not_built` |")).toContain(
+         "`the bound manifest names generation <n>, not yet verified on this replica`",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(schemas.ExtractStatus.properties?.state?.description),
+         ).toContain(
+            "or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`)",
+         );
+      }
+      // L2, L3.
+      for (const text of [d, ...describes]) {
+         expect(text).toContain("followed by one of eight fixed messages");
+         expect(text).toContain(
+            "is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`",
+         );
+      }
+      expect(d).toContain(
+         "never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+      );
+      // The bytewise string rule on the wire, in both specs.
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            "A string watermark is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load (`extract-watermark-unsupported`).",
+         );
+      }
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
@@ -2199,6 +2310,7 @@ describe("the extracts contract", () => {
          "extract-reader-stored",
          "extract-merge-key-invalid",
          "extract-generation-unconfirmed",
+         "extract-build-conflict",
       ];
       for (const code of codes) {
          expect(docs).toMatch(
