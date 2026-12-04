@@ -150,9 +150,9 @@ export async function taggedSnapshots(
  * one head, a full and an incremental build of one generation number),
  * DuckLake refuses the second commit. DuckLake conflicts per table, not per
  * row, so each address has its own table: builds of two addresses never
- * refuse each other. Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a
- * Postgres catalog: two appends alone both commit; two updates of one table
- * commit once; updates of two tables both commit. A lost race fails
+ * refuse each other (tests/integration/extracts pins this on the engine:
+ * two appends alone both commit; two updates of one table commit once;
+ * updates of two tables both commit). A lost race fails
  * `extract-build-conflict` ({@link isBuildConflict}). Its name and shape
  * are the contract's: it shows in the destination's table listing beside
  * the generation tables, and garbage collection never drops it. The head
