@@ -278,6 +278,7 @@ describe("HeldResults", () => {
    const result = (n: number): HeldResult => ({
       cards: [bigCard(`s${n}`, 1, 10)],
       retrieval: "lexical",
+      judge_model: "off",
       clusters: [],
       unresolved_targets: [],
       warnings: [],

@@ -179,6 +179,8 @@
     "total_available": 2,
     "returned": 2,
     "retrieval": "semantic",
+    "retrieval_model": "stub-model@64",
+    "judge_model": "off",
     "engine": "fcj",
     "clusters": [
       {
@@ -256,6 +258,12 @@
     "total_available": 0,
     "returned": 0,
     "retrieval": "indexing",
+    "retrieval_progress": {
+      "embedded": 0,
+      "total": 0
+    },
+    "retrieval_model": "stub-model",
+    "judge_model": "off",
     "warnings": [
       "This package's search index is still being built, so there are no results yet. Nothing is wrong: ask the same question again in a few seconds. A request with no search_text (a listing) works now."
     ]
@@ -371,6 +379,8 @@
     "total_available": 1,
     "returned": 1,
     "retrieval": "semantic",
+    "retrieval_model": "stub-model@64",
+    "judge_model": "off",
     "engine": "fcj",
     "clusters": [
       {

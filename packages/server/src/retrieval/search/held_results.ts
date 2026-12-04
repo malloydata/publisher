@@ -25,6 +25,16 @@ export interface HeldResult {
     * provider, or an index built without vectors).
     */
    retrieval: "semantic" | "lexical";
+   /**
+    * Why a `lexical` result had no embedding, as a server code:
+    * `credential-withheld`, `vectors-rebuilding` or `vectors-rebuild-failed`.
+    */
+   retrieval_reason?: string;
+   /**
+    * The judge that ranked this result, as `provider/model`, or `off` when
+    * none ran. Decided when the search ran, so every page of it says the same.
+    */
+   judge_model: string;
    clusters: unknown[];
    coverage?: unknown[];
    unresolved_targets: unknown[];
