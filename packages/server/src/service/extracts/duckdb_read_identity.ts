@@ -11,9 +11,13 @@
  *   with its size and SHA-256, so an edited file is another dataset. The
  *   digests are kept in a cache the caller holds per package version, so a
  *   version's files are hashed once.
- * - **A URL** (`https://`, `s3://`, `gs://`, …): the URL alone. What it
- *   served is the build's provenance (its ETag), not the address. (A URL is
- *   refused only through a `publisher` proxy, by the describe route.)
+ * - **A URL** (`https://`, `s3://`, `gs://`, …): the URL alone, any
+ *   userinfo (a credential, never part of the address) stripped. What it
+ *   served is the build's provenance (its ETag), not the address. A URL
+ *   with a query string is refused: a query can carry a credential (a
+ *   presigned signature) or name the content (a version), and the two
+ *   cannot be told apart, so neither is hashed nor dropped. (A URL is
+ *   refused through a `publisher` proxy, by the describe route.)
  * - **A table**: `database.schema.table`, every part named.
  *
  * Refused: an absolute local path, or a relative one that leaves the package
@@ -64,6 +68,7 @@ export interface DuckdbReadRefusal {
       | "absolute_path"
       | "outside_package"
       | "no_file"
+      | "url_query"
       | "unqualified_table";
    /** What the read leaves unnamed, for `extract-table-unqualified`. */
    readonly part: string;
@@ -172,9 +177,10 @@ export async function duckdbReadIdentity(
    cache?: FileDigestCache,
 ): Promise<DuckdbReadIdentity | DuckdbReadRefusal> {
    if (URL_SCHEME.test(tablePath)) {
-      return /^file:\/\//i.test(tablePath)
-         ? { refused: "absolute_path", part: "path inside the package" }
-         : { kind: "url", url: tablePath };
+      if (/^file:\/\//i.test(tablePath)) {
+         return { refused: "absolute_path", part: "path inside the package" };
+      }
+      return urlIdentity(tablePath);
    }
    if (!namesFile(tablePath)) {
       const parts = tableParts(tablePath);
@@ -228,6 +234,47 @@ export async function duckdbReadIdentity(
    return { kind: "file", path: normalized, files };
 }
 
+/**
+ * A URL's identity: the URL with any userinfo stripped, or a refusal when
+ * it carries a query string (or a fragment, which no reader sends).
+ */
+function urlIdentity(
+   tablePath: string,
+): DuckdbReadIdentity | DuckdbReadRefusal {
+   let u: URL;
+   try {
+      u = new URL(tablePath);
+   } catch {
+      return /[?#]/.test(tablePath)
+         ? { refused: "url_query", part: "URL without a query string" }
+         : { kind: "url", url: tablePath };
+   }
+   if (u.search !== "" || u.hash !== "" || /[?#]/.test(tablePath)) {
+      return { refused: "url_query", part: "URL without a query string" };
+   }
+   if (u.username === "" && u.password === "") {
+      return { kind: "url", url: tablePath };
+   }
+   u.username = "";
+   u.password = "";
+   return { kind: "url", url: u.toString() };
+}
+
+/** `tablePath` for a message: a URL without its userinfo, query or fragment. */
+function shownPath(tablePath: string): string {
+   if (!URL_SCHEME.test(tablePath)) return tablePath;
+   try {
+      const u = new URL(tablePath);
+      u.username = "";
+      u.password = "";
+      u.search = "";
+      u.hash = "";
+      return u.toString();
+   } catch {
+      return tablePath.replace(/[?#].*$/, "").replace(/\/\/[^/@]*@/, "//");
+   }
+}
+
 /** Where a refused read is declared, for its finding. */
 export interface DuckdbReadContext {
    readonly connectionName: string;
@@ -255,6 +302,15 @@ export function duckdbReadFinding(
       ...targetFields(ctx.target),
    };
    switch (refusal.refused) {
+      case "url_query":
+         return {
+            code: "extract-origin-unsupported",
+            severity: "error",
+            location,
+            message: `${q} reads the URL ${shownPath(tablePath)} on ${conn} with a query string: an extract reads a URL without one, and ${conn} carries the credentials`,
+            why: "an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped",
+            fix: [],
+         };
       case "absolute_path":
       case "outside_package":
          return {

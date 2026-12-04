@@ -10,6 +10,7 @@ import { testFileURL } from "../../test_helpers/test_file_url";
 import {
    duckdbReadFinding,
    duckdbReadIdentity,
+   type DuckdbReadRefusal,
    type FileDigestCache,
    globRegExp,
 } from "./duckdb_read_identity";
@@ -124,6 +125,29 @@ describe("duckdbReadIdentity", () => {
             kind: "url",
             url,
          });
+      }
+   });
+
+   it("strips a URL's userinfo, and refuses one with a query string without echoing it", async () => {
+      expect(
+         await duckdbReadIdentity("https://u:pw@example.com/d/x.parquet", root),
+      ).toEqual({ kind: "url", url: "https://example.com/d/x.parquet" });
+      for (const url of [
+         "https://example.com/x.parquet?X-Amz-Signature=s3cr3t",
+         "https://u:pw@example.com/x.parquet?version=2",
+         "s3://bucket/x.parquet#frag",
+      ]) {
+         const refusal = await duckdbReadIdentity(url, root);
+         expect(refusal, url).toEqual({
+            refused: "url_query",
+            part: "URL without a query string",
+         });
+         const f = duckdbReadFinding(url, refusal as DuckdbReadRefusal, {
+            connectionName: "duckdb",
+            target: { queryName: "q" },
+         });
+         expect(f.code).toBe("extract-origin-unsupported");
+         expect(f.message).not.toMatch(/s3cr3t|version=2|pw|frag/);
       }
    });
 
