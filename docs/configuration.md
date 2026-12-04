@@ -534,7 +534,10 @@ own next search or read, not all at once. The same happens for a package built w
 held no key, at the start of the build or at any index-time LLM call during it, whose index then
 lacks some questions, doc parts or summaries; the check reads the LLM file even when the package's
 judge is off. A key that arrives while a build is running is used too: that build lands without
-it, and the next search starts the build again. Either way the package keeps answering from the
+it, and the next search starts the build again. A key that leaves the file while a build runs,
+including while it embeds stored values, is recorded the same way, with no cool-down, so its
+return starts the build again. A status read starts a rebuild only for the package version being
+served, never for an older one read by `versionId`. Either way the package keeps answering from the
 index it has while the new one builds. If that build fails, the old index keeps answering and the
 build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
 hour.

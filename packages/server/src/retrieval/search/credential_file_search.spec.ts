@@ -36,6 +36,7 @@ import type { Package } from "../../service/package";
 import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
 import { embeddingCredential } from "../llm/embedding_provider";
 import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
+import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
 import {
    callPayload,
    embedText,
@@ -159,10 +160,15 @@ function untilBuilt(
    );
 }
 
-/** What GET …/embedding-index answers, starting a rebuild as the route does. */
-function indexStatus(pkg: Package, packageName: string) {
+/**
+ * What GET …/embedding-index answers, starting a rebuild as the route does.
+ * `served` is the package the environment serves under the name; `pkg` by
+ * default, another for a pinned version read.
+ */
+function indexStatus(pkg: Package, packageName: string, served: unknown = pkg) {
    const environment = {
       getPackage: async () => pkg,
+      peekPackage: () => served,
       getStaleCompileErrors: () => new Map(),
       listApiConnections: () => [],
    };
@@ -170,6 +176,7 @@ function indexStatus(pkg: Package, packageName: string) {
       harness.registry,
       {
          getEnvironment: async () => environment,
+         peekEnvironment: () => environment,
          listEnvironments: async () => [],
       } as never,
       "cred",
@@ -217,6 +224,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+   harness.registry.valueFetcherOverride = undefined;
    await harness.close();
    _clearEmbeddingProviderForTests();
    setRetrievalConfig(undefined);
@@ -415,6 +423,125 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(payload.retrieval_reason).toBe("credential-withheld");
       const state = harness.registry.engineStates.get(pkg);
       expect(state?.status === "ready" && state.lacked?.embedding).toBe(true);
+   });
+
+   it("a key withheld during a rebuild starts no cool-down, and its return starts the rebuild", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const llmFile = path.join(dir, "llm.json");
+      fs.writeFileSync(
+         llmFile,
+         JSON.stringify({ baseUrl: base, apiKey: "llm-key" }),
+      );
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 1_000,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      chatStatus = 400;
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      expect(
+         (await untilBuilt(handler, "rebuild-lost")).payload.retrieval,
+      ).toBe("lexical");
+      // The key arrives; the rebuild's first chat call, before its vectors
+      // step, finds the key withheld again.
+      onChat = () => {
+         onChat = undefined;
+         writeCredential({ apiKey: null, reason: "rotating" });
+      };
+      writeCredential(live("key-one"));
+      await callPayload(handler, params("rebuild-lost"));
+      expect(
+         await pollUntil(() => {
+            const state = harness.registry.engineStates.get(pkg);
+            return state?.status === "ready" && !state.rebuilding;
+         }, 10_000),
+      ).toBe(true);
+      const state = harness.registry.engineStates.get(pkg);
+      expect(state?.status === "ready" && state.rebuildError).toBeUndefined();
+      expect(state?.status === "ready" && state.rebuildAt).toBeUndefined();
+      expect(state?.status === "ready" && state.lacked?.embedding).toBe(true);
+      // The key is back: the next search starts the rebuild at once.
+      writeCredential(live("key-one"));
+      expect(
+         (await callPayload(handler, params("rebuild-lost"))).payload
+            .retrieval_reason,
+      ).toBe("vectors-rebuilding");
+      expect(await pollUntil(() => !!readyWithVectors(pkg), 10_000)).toBe(true);
+   });
+
+   it("a key lost while the stored values are embedded is recorded, so its return builds again", async () => {
+      writeCredential(live("key-one"));
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         dimensionValues: { enabled: true },
+      });
+      harness.registry.valueFetcherOverride = fcjValueFetcher;
+      // The entity vectors' request goes out with the key; the values'
+      // vectors, the next embedding call, find none.
+      onEmbed = () => {
+         onEmbed = undefined;
+         writeCredential({ apiKey: null, reason: "rotating" });
+      };
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      await untilBuilt(harness.handlerFor(pkg), "values-lost");
+      const state = harness.registry.engineStates.get(pkg);
+      expect(state?.status).toBe("ready");
+      if (state?.status !== "ready") return;
+      expect(state.index.vectors.size).toBeGreaterThan(0);
+      expect(state.index.report.valueVectors.failure).toContain("holds no key");
+      expect(state.lacked).toEqual({ embedding: true, llm: false });
+   });
+
+   it("the status reports a first build that is still running as indexing, while the key is withheld", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      // Hold the build queue so the first build stays queued.
+      let release: () => void = () => undefined;
+      void harness.registry.embeddingSyncQueue.enqueue(
+         () => new Promise<void>((resolve) => (release = resolve)),
+      );
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      const search = await callPayload(handler, params("queued"));
+      expect(search.payload.retrieval).toBe("indexing");
+      expect((await indexStatus(pkg, "queued")).status).toBe("indexing");
+      release();
+      expect((await untilBuilt(handler, "queued")).payload.retrieval).toBe(
+         "lexical",
+      );
+      expect((await indexStatus(pkg, "queued")).status).toBe("lexical");
+   });
+
+   it("a status read of a version nobody serves starts no rebuild and keeps its state", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      await untilBuilt(harness.handlerFor(pkg), "pinned");
+      const before = harness.registry.engineStates.get(pkg);
+      expect(before?.status === "ready" && before.lacked?.embedding).toBe(true);
+      writeCredential(live("key-one"));
+      // Another package is served under the name: this one is a pinned version.
+      await indexStatus(pkg, "pinned", { other: true });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(harness.registry.engineStates.get(pkg)).toBe(before);
    });
 
    it("a rotated key embeds nothing again: the rows and the build's calls are unchanged", async () => {

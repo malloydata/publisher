@@ -35,6 +35,7 @@ import { createChatModel } from "../llm/registry";
 import type {
    ChatModel,
    ChatRequest,
+   EmbeddingModel,
    JsonChatRequest,
    LlmSettings,
 } from "../llm/types";
@@ -207,7 +208,12 @@ export function kickFcjBuild(args: {
  * the real store always can, so an unloaded, deleted or replaced package
  * answers false.
  */
-function stillServed(args: Parameters<typeof kickFcjBuild>[0]): boolean {
+export function stillServed(args: {
+   environmentStore: PackageLookup & Partial<EnvironmentPeek>;
+   environmentName: string;
+   packageName: string;
+   pkg: Package;
+}): boolean {
    const store = args.environmentStore;
    if (typeof store.peekEnvironment !== "function") return true;
    const environment = store.peekEnvironment(args.environmentName);
@@ -352,6 +358,29 @@ function rebuildBehind(
             ),
          );
       } catch (error) {
+         const noKey = noCredentialIn(error);
+         if (noKey) {
+            // A key that left its file mid-rebuild is not a provider failure:
+            // no cool-down and no failure counted. The old index serves on,
+            // marked as lacking that key, so its return starts the rebuild.
+            logger.info(
+               "[get_context fcj] A credential file lost its key during a rebuild; the earlier index keeps serving until the key is back",
+               { environmentName, packageName },
+            );
+            const restored: Extract<FcjState, { status: "ready" }> = {
+               ...state,
+               lacked: {
+                  embedding:
+                     (state.lacked?.embedding ?? false) ||
+                     noKey.label === "embedding",
+                  llm: (state.lacked?.llm ?? false) || noKey.label === "llm",
+               },
+            };
+            delete restored.rebuilding;
+            delete restored.rebuildProgress;
+            states.set(pkg, restored);
+            return;
+         }
          const valueFailures = (state.valueFailures ?? 0) + 1;
          const retryAfterMs = valueRetryDelayMs(valueFailures);
          const message = error instanceof Error ? error.message : String(error);
@@ -378,7 +407,7 @@ function rebuildBehind(
 async function buildFor(
    args: {
       registry: RetrievalRegistry;
-      environmentStore: PackageLookup;
+      environmentStore: PackageLookup & Partial<EnvironmentPeek>;
       catalog: CatalogDatabase;
       environmentName: string;
       packageName: string;
@@ -403,10 +432,18 @@ async function buildFor(
    // A credential file with no key now: build without what it serves, and
    // build again when the key arrives (keyArrived).
    const lacked = credentialLack(registry);
-   const provider =
+   // A step that swallows its failures (the stored values' vectors) would
+   // hide a key that left the file mid-build; the call itself notices it.
+   let embeddingKeyLost = false;
+   const baseProvider =
       embeddingConfigured() && !lacked.embedding
          ? getEmbeddingProvider()
          : null;
+   const provider = baseProvider
+      ? noticingNoEmbeddingKey(baseProvider, () => {
+           embeddingKeyLost = true;
+        })
+      : null;
    const llmSettings = registry.chat.settings();
    // Index-time LLM steps swallow their failures (index_build.ts), so a key
    // that leaves the LLM file mid-build is noticed here, on the call itself.
@@ -505,7 +542,47 @@ async function buildFor(
    });
    return {
       index,
-      lacked: { ...lacked, llm: lacked.llm || llmKeyLost },
+      lacked: {
+         embedding: lacked.embedding || embeddingKeyLost,
+         llm: lacked.llm || llmKeyLost,
+      },
+   };
+}
+
+/**
+ * `provider`, calling `onNoKey` when a call finds no key in the embedding
+ * credential file. The error is thrown on as it was.
+ */
+function noticingNoEmbeddingKey(
+   provider: EmbeddingModel,
+   onNoKey: () => void,
+): EmbeddingModel {
+   const noticed = (error: unknown) => {
+      if (noCredentialIn(error)) onNoKey();
+      return error;
+   };
+   return {
+      provider: provider.provider,
+      model: provider.model,
+      dimensions: provider.dimensions,
+      maxBatch: provider.maxBatch,
+      minSimilarity: provider.minSimilarity,
+      queryPrefix: provider.queryPrefix,
+      documentPrefix: provider.documentPrefix,
+      async embed(texts, options) {
+         try {
+            return await provider.embed(texts, options);
+         } catch (error) {
+            throw noticed(error);
+         }
+      },
+      async embedBatch(texts, timeoutMs, retry) {
+         try {
+            return await provider.embedBatch(texts, timeoutMs, retry);
+         } catch (error) {
+            throw noticed(error);
+         }
+      },
    };
 }
 

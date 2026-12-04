@@ -20,6 +20,7 @@ import {
    fcjStatusOf,
    fcjVectorProgressOf,
    kickFcjBuild,
+   stillServed,
 } from "./engine_state";
 import type { EmbeddingIndexStatus } from "./embedding_index";
 import { getPackageIndex, packageIndexOf } from "../model/package_entities";
@@ -58,10 +59,39 @@ export async function getPackageEmbeddingStatus(
       embeddedEntities: 0,
    };
    if (!embeddingConfigured()) return { status: "lexical", ...empty };
-   const credential = embeddingCredential();
-   if (credential?.state === "withheld") {
-      return { status: "lexical", ...empty };
+   const pkgIndex = loaded
+      ? await packageIndexOf(registry.packageIndexes, loaded, packageName)
+      : await getPackageIndex(
+           registry.packageIndexes,
+           environmentStore,
+           environmentName,
+           packageName,
+        );
+   // Before the credential answers below, so a key that arrived starts its
+   // rebuild whatever the embedding file says. Only the served package's
+   // ready index is kicked: a pinned version nobody serves would have its
+   // state dropped by the build, and a package with no state has a build
+   // its load already queued.
+   if (
+      catalog &&
+      fcjStateOf(registry, pkgIndex.pkg)?.status === "ready" &&
+      stillServed({
+         environmentStore,
+         environmentName,
+         packageName,
+         pkg: pkgIndex.pkg,
+      })
+   ) {
+      kickFcjBuild({
+         registry,
+         environmentStore,
+         catalog,
+         environmentName,
+         packageName,
+         pkg: pkgIndex.pkg,
+      });
    }
+   const credential = embeddingCredential();
    if (credential?.state === "none") {
       return {
          status: "error",
@@ -70,6 +100,14 @@ export async function getPackageEmbeddingStatus(
          },
          ...empty,
       };
+   }
+   // A first build still running answers `indexing` to a search, withheld
+   // key or not, so it is reported as the build below.
+   if (
+      credential?.state === "withheld" &&
+      fcjStateOf(registry, pkgIndex.pkg)?.status !== "building"
+   ) {
+      return { status: "lexical", ...empty };
    }
    let provider: EmbeddingModel | null;
    try {
@@ -84,26 +122,6 @@ export async function getPackageEmbeddingStatus(
       };
    }
    if (!provider) return { status: "lexical", ...empty };
-   const pkgIndex = loaded
-      ? await packageIndexOf(registry.packageIndexes, loaded, packageName)
-      : await getPackageIndex(
-           registry.packageIndexes,
-           environmentStore,
-           environmentName,
-           packageName,
-        );
-   // Only a ready index is kicked: one with no state is a version nobody
-   // serves, or a package whose load already queued its build.
-   if (catalog && fcjStateOf(registry, pkgIndex.pkg)?.status === "ready") {
-      kickFcjBuild({
-         registry,
-         environmentStore,
-         catalog,
-         environmentName,
-         packageName,
-         pkg: pkgIndex.pkg,
-      });
-   }
    const fcj = fcjStatusOf(registry, pkgIndex.pkg);
    const lastSyncedAt = fcjLastSyncedAtOf(registry, pkgIndex.pkg);
    const state = fcjStateOf(registry, pkgIndex.pkg);

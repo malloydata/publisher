@@ -444,11 +444,10 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    const { request, registry, environmentStore, catalog, pkgIndex, traceMode } =
       args;
    const pkg = pkgIndex.pkg;
-   let credential = credentialAnswer(embeddingCredential());
-   if (credential?.retrieval === "error") return noCredentialFailure();
    // Starts a build when there is none; on a ready index, rebuilds one whose
    // cool-down is over or that was built without a key the file holds now.
-   // Otherwise a no-op.
+   // Otherwise a no-op. Before the credential answer, so an LLM key that
+   // arrived starts its rebuild even while the embedding file has no key.
    kickFcjBuild({
       registry,
       environmentStore,
@@ -457,6 +456,8 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       packageName: request.packageName,
       pkg,
    });
+   let credential = credentialAnswer(embeddingCredential());
+   if (credential?.retrieval === "error") return noCredentialFailure();
    // Read after the kick, so the search that starts a build or rebuild says so.
    const state = fcjStateOf(registry, pkg);
    if (state?.status !== "ready") return unreadyAnswer(args, state);
