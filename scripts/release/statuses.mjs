@@ -7,8 +7,9 @@
 //   statuses.mjs set     --sha <sha> --context <c> --state <s> [--description <d>] [--url <u>]
 //   statuses.mjs require --sha <sha> --creator <login> [--contexts <c,c,...>]
 //
-// The gates (macOS and Windows, the main-thread check) mark the commit they
-// tested; the release picks the newest commit marked green on both, and every
+// The gates (the build checks on Linux, macOS and Windows, the main-thread
+// check) mark the commit they tested; the release picks the newest commit
+// marked green on all of them, and every
 // later step marks that same commit: its canary, its npm and Docker publishes,
 // its GitHub Release. Nothing on the merge path requires a mark, so a gate
 // never holds up a merge.
@@ -22,7 +23,11 @@ import { fileURLToPath } from "node:url";
 import { repo, request } from "./github.mjs";
 
 /** The marks a commit needs before it is released. */
-export const GATES = ["publisher/cross-platform", "publisher/main-thread"];
+export const GATES = [
+  "publisher/build",
+  "publisher/cross-platform",
+  "publisher/main-thread",
+];
 
 /** The marks the release flow adds to a commit. */
 export const MARKS = {
