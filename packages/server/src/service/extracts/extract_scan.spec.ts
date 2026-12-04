@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { scanExtracts } from "./extract_scan";
+import { persistNoteSpans, scanExtracts } from "./extract_scan";
 
 const dirs: string[] = [];
 
@@ -799,6 +799,21 @@ source: up_chain is pg.table('public.t') -> { select: id, org } extend {
 }
 #(extract) into="credible.down_chain"
 query: down_chain is credible.table('up_chain') -> { select: id }
+source: owned_sql_src is pg.table('public.orgs') extend { where: owner = $ORG }
+#(extract) into="credible.up_sqlembed"
+source: up_sqlembed is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is pg.sql("""select * from %{ owned_sql_src -> { select: org } }""") on org = o.org
+  where: o.org is not null
+}
+#(extract) into="credible.down_sqlembed"
+query: down_sqlembed is credible.table('up_sqlembed') -> { select: id }
+source: mid_field is pg.table('public.mid') extend { dimension: owned is 1 }
+#(extract) into="credible.up_field"
+source: up_field is pg.table('public.t') -> { select: id, org } extend {
+  join_one: m is mid_field on org = m.org
+}
+#(extract) into="credible.down_field"
+query: down_field is credible.table('up_field') -> { select: id }
 `,
             "j.malloy": `##! experimental.givens
 given:
@@ -865,6 +880,15 @@ source: owned_far is pg.table('public.orgs') extend { where: owner = $ORG }
             "up_chain",
             joinedGiven("owned", "up_chain"),
          ),
+         // A .sql() embed's source is read; a field named like a source is not.
+         up_sqlembed: undefined,
+         up_field: undefined,
+         down_sqlembed: refused(
+            "down_sqlembed",
+            "up_sqlembed",
+            joinedGiven("owned_sql_src", "up_sqlembed"),
+         ),
+         down_field: undefined,
       });
    });
 
@@ -977,6 +1001,21 @@ source: joined_many is credible.table('customers') extend {
             message("joined_many", "st_reader"),
          ],
       ]);
+   });
+
+   it("spans a source-level #@ note after a .sql() embed, and never a note inside a block", () => {
+      const text = `source: e is pg.sql("""select %{ x -> { select: a } } as b""")
+#@ persist storage="credible"
+source: k is pg.table('t') extend {
+  #@ persist storage="credible"
+  view: v is { group_by: a }
+}
+`;
+      const spans = persistNoteSpans(text) ?? [];
+      expect(spans.map(([from, to]) => text.slice(from, to))).toEqual([
+         '#@ persist storage="credible"',
+      ]);
+      expect(text.slice(0, spans[0][0]).split("\n").length).toBe(2);
    });
 
    it("decides a gate as Malloy routes it: every spelling Publisher enforces, on the source or the model", async () => {

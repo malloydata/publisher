@@ -322,8 +322,9 @@ export function persistNoteSpans(
    let depth = 0;
    for (const token of file.tokens) {
       const symbol = file.symbol(token);
-      if ((token.channel ?? 0) === 0) {
-         if (symbol === "OCURLY") depth++;
+      if ((token.channel ?? 0) === 0 && symbol !== "ANNOTATION") {
+         // `{`, and a `.sql()` embed's `%{`, open a block; `}` closes either.
+         if (symbol === "OCURLY" || symbol === "OPEN_CODE") depth++;
          else if (symbol === "CCURLY") depth--;
       }
       // Source-level notes only, the ones a variant blanks: outside every
@@ -1123,8 +1124,8 @@ function* parseNodesOf(node: ParseNode | undefined): Generator<ParseNode> {
  * The names `def` reads as sources: the head of its expression, of each
  * join's source expression (`join_*: a is <expr>`, a parenthesized or
  * extended one included, or `join_*: <here> on …` naming the source
- * itself), and of each argument of a `compose(…)`, read from the parse
- * tree. A dimension, a measure or a join's alias is none of these.
+ * itself), of each argument of a `compose(…)`, and of each `.sql()`
+ * string's `%{ … }` embed, read from the parse tree. A dimension, a measure or a join's alias is none of these.
  */
 function sourceRefNamesOf(
    file: ParsedFile,
@@ -1146,6 +1147,11 @@ function sourceRefNamesOf(
    };
    for (const node of parseNodesOf(def.node)) {
       if (within(node)) continue;
+      // A `.sql()` string's `%{ <source> -> … }` embed reads its source.
+      if (call(node, "OPEN_CODE")) {
+         headsOf(call<ParseNode>(node, "sqExpr"));
+         continue;
+      }
       if (call(node, "COMPOSE")) {
          for (const argument of callList(node, "sqExpr")) headsOf(argument);
          continue;
@@ -1622,7 +1628,14 @@ function declarationsOf(
          if (refs.givens.size > 0) {
             return `the given $${[...refs.givens].sort()[0]}, which ${found.def.name} reads, read in ${target}'s extension (any given a source its extension reads reads counts)`;
          }
-         const deeper = joinedGivenOf(refs.names, found.file, seen, target);
+         // Its own source references (its head, joins, compose arguments,
+         // .sql() embeds), never a field that shares a source's name.
+         const deeper = joinedGivenOf(
+            sourceRefNamesOf(found.file.file, found.def),
+            found.file,
+            seen,
+            target,
+         );
          if (deeper) return deeper;
       }
       return undefined;
