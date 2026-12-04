@@ -919,7 +919,14 @@ export async function scanExtracts(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
       await packageWindowOf(root),
    );
-   return { ...scan, findings: [...notebooks, ...scan.findings] };
+   // In a stable order, whichever file a load finished reading first: by
+   // file, then line, in the order each file's findings were found.
+   const findings = [...notebooks, ...scan.findings].sort(
+      (x, y) =>
+         compareCodepoints(x.modelPath, y.modelPath) ||
+         (x.line ?? -1) - (y.line ?? -1),
+   );
+   return { ...scan, findings };
 }
 
 /**
@@ -2219,6 +2226,11 @@ function readDeclaration(
 /** The load error's first line, above each declaration finding's. */
 export const EXTRACT_DECLARATIONS_HEADER =
    "The package's #(extract) declarations cannot be bound:";
+
+/** `a` against `b` by UTF-16 code unit, never the locale's collation. */
+function compareCodepoints(a: string, b: string): number {
+   return a < b ? -1 : a > b ? 1 : 0;
+}
 
 /** Every finding, one per line, for a load error. */
 export function formatExtractFindings(
