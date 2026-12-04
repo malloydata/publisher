@@ -18,25 +18,31 @@
  * `warn` package warning.
  */
 
-/** Every code of a finding the describe reports. */
-export type ExtractFindingCode =
-   /** No DuckDB type holds every value of the column exactly. */
-   | "extract-type-unmapped"
-   /** A Postgres `numeric` with no fixed scale (a bare column, `avg`, arithmetic). */
-   | "extract-numeric-unconstrained"
-   /** Text that compares differently for equality, or compares unknown, on a column not declared `#(column) compare="exact"`. */
-   | "extract-collation-unacknowledged"
-   /** The origin could not describe the query. */
-   | "extract-origin-unreachable"
-   /** The origin's dialect has no describe. */
-   | "extract-origin-unsupported"
-   /** Text compared punctuation-insensitively (Snowflake's `-pi`), which no `compare=` value declares. */
-   | "extract-collation-unsupported"
-   /**
-    * A build met a timestamp with a digit past the microsecond. A build
-    * failure, never a load finding: reported as the build's `SourceFailure`.
-    */
-   | "extract-precision-lost";
+/** Every code of a finding about an extract's origin. */
+export const EXTRACT_FINDING_CODES = [
+   // No DuckDB type holds every value of the column exactly.
+   "extract-type-unmapped",
+   // A numeric with no fixed scale (a bare Postgres numeric, `avg`, arithmetic).
+   "extract-numeric-unconstrained",
+   // Text whose equality changes, or is unknown, on a column not declared
+   // `#(column) compare="exact"`.
+   "extract-collation-unacknowledged",
+   // Text compared in a way no `compare=` value declares (Snowflake's `-pi`).
+   "extract-collation-unsupported",
+   // The origin could not describe the query.
+   "extract-origin-unreachable",
+   // The origin's dialect has no describe.
+   "extract-origin-unsupported",
+   // A table read that does not name every part of its name.
+   "extract-table-unqualified",
+   // A file read by a path outside the package.
+   "extract-file-outside-package",
+   // A build met a timestamp with a digit past the microsecond: a build's
+   // failure, never a load finding.
+   "extract-precision-lost",
+] as const;
+
+export type ExtractFindingCode = (typeof EXTRACT_FINDING_CODES)[number];
 
 /**
  * An extract's target, in the form the plan names it: a named query, a view
@@ -96,7 +102,7 @@ export interface ExtractFix {
 }
 
 /** Where a finding is: model names only. */
-export interface ExtractFindingLocation {
+interface ExtractFindingLocation {
    readonly file?: string;
    /** 0-based line of the extract query's declaration, when known (the describe does not know it). */
    readonly line?: number;
@@ -137,6 +143,10 @@ export interface ExtractNotice {
    readonly path: string;
 }
 
+/** The note a `compare="exact"` fix carries unless it says more. */
+export const COMPARE_EXACT_NOTE =
+   "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently";
+
 /**
  * The fix that declares output `column` `#(column) compare="exact"`: always
  * the author's call. It covers every text value in the column, a record's
@@ -145,10 +155,11 @@ export interface ExtractNotice {
 export function compareExactFix(
    target: ExtractTarget | undefined,
    column: string,
+   note?: string,
 ): ExtractFix {
    return {
       requiresConfirmation: true,
-      note: "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+      note: note ?? COMPARE_EXACT_NOTE,
       edits: [
          {
             kind: "set_column_compare",
@@ -157,6 +168,28 @@ export function compareExactFix(
             value: "exact",
          },
       ],
+   };
+}
+
+/**
+ * The fix that casts output `column` and declares it
+ * `#(column) compare="exact"`, in one: for text whose type compares
+ * differently (`character(n)`), where the cast alone leaves a computed
+ * column of unknown collation and `exact` alone stops padded values
+ * matching. Always the author's call.
+ */
+export function castAndCompareFix(
+   target: ExtractTarget | undefined,
+   column: string,
+   expression: string,
+   note: string | undefined,
+): ExtractFix {
+   const cast = castFix(target, column, expression, true, note);
+   const exact = compareExactFix(target, column);
+   return {
+      requiresConfirmation: true,
+      ...(note !== undefined ? { note } : {}),
+      edits: [...cast.edits, ...exact.edits],
    };
 }
 

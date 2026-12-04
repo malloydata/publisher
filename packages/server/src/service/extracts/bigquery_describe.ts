@@ -29,7 +29,7 @@ import type {
    BigQueryTableField,
    BigQueryTableResource,
 } from "../bigquery_table_get";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import {
    bqPathSegments,
    canaryPassed,
@@ -42,7 +42,16 @@ import {
    type DescribeDeadline,
    DescribeTimeoutError,
 } from "./describe_timeout";
-import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
+import {
+   type CastFamily,
+   decimalType,
+   notOneSelect,
+   type OriginColumn,
+   originColumn,
+   type OriginType,
+   type TextComparison,
+   textCastFix,
+} from "./extract_types";
 
 /** A field of a BigQuery result or table schema, as the API spells it. */
 type SchemaField = BigQueryTableField;
@@ -67,12 +76,21 @@ const EXACT: Readonly<Record<string, string>> = {
    DATETIME: "TIMESTAMP",
 };
 
-/** The cast each unmapped type takes, and what it changes. */
+/** The cast each unmapped type takes, when one other than text fits. */
 const CASTS: Readonly<Record<string, { cast: string; note: string }>> = {
    BIGNUMERIC: {
       cast: '::"NUMERIC"',
       note: "rounds to 9 decimal places at the origin",
    },
+};
+
+/**
+ * The type of every cast this describe writes in a fix (`::"<type>"`), by
+ * what it does to the value.
+ */
+export const BIGQUERY_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
+   STRING: "text",
+   NUMERIC: "numeric",
 };
 
 /** A type's standard name. */
@@ -129,13 +147,14 @@ function elementType(
       };
    }
    if (type === "NUMERIC") {
-      const p = Number(field.precision);
-      const s = field.scale === undefined ? 0 : Number(field.scale);
       const duckdb =
-         field.precision !== undefined && p <= 38 && s >= 0 && s <= p
-            ? `DECIMAL(${p},${s})`
-            : "DECIMAL(38,9)";
-      return { kind: "scalar", origin, duckdb };
+         field.precision !== undefined
+            ? decimalType(
+                 Number(field.precision),
+                 field.scale === undefined ? 0 : Number(field.scale),
+              )
+            : undefined;
+      return { kind: "scalar", origin, duckdb: duckdb ?? "DECIMAL(38,9)" };
    }
    const exact = EXACT[type];
    if (exact !== undefined) {
@@ -150,13 +169,7 @@ function elementType(
    return {
       kind: "unmapped",
       origin,
-      fix: {
-         cast: cast?.cast ?? '::"STRING"',
-         changesValues: true,
-         note:
-            cast?.note ??
-            "the extract holds the cast's values, not the original type",
-      },
+      fix: cast ? { ...cast, changesValues: true } : textCastFix("STRING"),
    };
 }
 
@@ -223,7 +236,7 @@ function fieldAt(
 export async function describeBigQueryColumns(
    connection: Connection,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const io = catalogIO(connection);
@@ -240,14 +253,15 @@ export async function describeBigQueryColumns(
    const dryRun = (q: string) => deadline.bound("the dry run", ioDryRun(q));
    const tableGet = (parts: readonly string[]) =>
       deadline.bound(`tables.get of ${parts.join(".")}`, ioTableGet(parts));
-   /** A failed read is the caller's to judge; running out of time is not. */
-   const unlessTimeout =
-      <T>(fallback: T) =>
-      (err: unknown): T => {
-         if (err instanceof DescribeTimeoutError) throw err;
-         return fallback;
-      };
+   // A dry run reads no row and runs nothing; it is also BigQuery's own
+   // parse, so anything it reads as other than one SELECT (a script, a DML
+   // or DDL statement) is refused before any further step.
    const statistics = await dryRun(sql);
+   if (statistics?.statementType !== "SELECT") {
+      throw notOneSelect(
+         `BigQuery reads it as ${String(statistics?.statementType ?? "nothing it can describe")}`,
+      );
+   }
    const fields = (statistics?.schema as { fields?: unknown } | undefined)
       ?.fields;
    if (!Array.isArray(fields)) {
@@ -256,11 +270,13 @@ export async function describeBigQueryColumns(
 
    const canary = await dryRun(DRY_RUN_CANARY_SQL).then(
       canaryPassed,
-      unlessTimeout(false),
+      deadline.orElse(false),
    );
+   // The tables the dry run (BigQuery's own parse) lists the query reading.
+   const referenced = dryRunResult(statistics);
    let gap: string | undefined = canary ? undefined : "canary";
    if (gap === undefined) {
-      const result = dryRunResult(statistics);
+      const result = referenced;
       if (typeof result === "string") {
          gap = result;
       } else {
@@ -288,12 +304,40 @@ export async function describeBigQueryColumns(
       }
    }
 
+   // A projection's table is read only when the dry run lists it: a
+   // caller's shape never names a table to read that the query does not. A
+   // two-part path names a table of the connection's own project, and only
+   // one resolved (no `{{projectId}}` placeholder) can match.
+   const ownProject = (connection as unknown as { projectId?: unknown })
+      .projectId;
+   const project =
+      typeof ownProject === "string" &&
+      ownProject !== "" &&
+      !ownProject.includes("{{")
+         ? ownProject
+         : undefined;
+   const readByQuery = (segments: readonly string[]) =>
+      typeof referenced !== "string" &&
+      referenced.tables.some((t) =>
+         segments.length === 3
+            ? segments[0] === t.project &&
+              segments[1] === t.dataset &&
+              segments[2] === t.table
+            : segments.length === 2 &&
+              project !== undefined &&
+              t.project === project &&
+              segments[0] === t.dataset &&
+              segments[1] === t.table,
+      );
    const tables = new Map<string, Promise<BigQueryTableResource | undefined>>();
    const projectionTable = (tablePath: string) => {
+      if (!readByQuery(bqPathSegments(tablePath))) {
+         return Promise.resolve(undefined);
+      }
       let t = tables.get(tablePath);
       if (!t) {
          t = tableGet(bqPathSegments(tablePath)).catch(
-            unlessTimeout<BigQueryTableResource | undefined>(undefined),
+            deadline.orElse<BigQueryTableResource | undefined>(undefined),
          );
          tables.set(tablePath, t);
       }
@@ -336,11 +380,7 @@ export async function describeBigQueryColumns(
          }
          return { kind: "unknown", reason: GAP_WORDS[gap] ?? gap };
       };
-      out.push({
-         name,
-         type: originType(raw, [name], strings),
-         ...(shape?.code !== undefined ? { code: shape.code } : {}),
-      });
+      out.push(originColumn(name, originType(raw, [name], strings), shape));
    }
    return out;
 }

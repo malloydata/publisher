@@ -3,18 +3,23 @@
 
 /**
  * An extract query's result columns as Postgres types them, read at load
- * with no row read and no object created, so it works for a role without
- * `TEMP` and on a hot standby:
+ * with the query never executed, no row read and no object created, so it
+ * works for a role without `TEMP` and on a hot standby. The caller's SQL is
+ * only ever sent inside one extended-protocol Parse ({@link
+ * describeOneSelect}), in a `READ ONLY` transaction that is rolled back, so
+ * no text in it can add a statement, end the transaction, or run:
  *
- *  - types: a named prepared statement over `SELECT * FROM (<sql>) LIMIT 0`,
- *    whose row description carries each column's type and typmod (Malloy's
+ *  - types: the extended protocol's Parse and Describe of
+ *    `SELECT * FROM (<sql>)`, never Bind or Execute ({@link parseDescribe}):
+ *    the row description carries each column's type and typmod (Malloy's
  *    own types drop the typmod) and, for a plain projection of a table
  *    column, that column's table and number;
  *  - a plain projection is then read from the table's catalog row: its
  *    declared type (a domain, which the wire reports as its base type) and
  *    its collation;
- *  - any other text column's collation is `pg_collation_for` of a scalar
- *    subquery over the column, which has a collation with no row;
+ *  - any other text column's collation is unknown: reading it would mean
+ *    running the query, so the author declares `#(column) compare="exact"`
+ *    on it;
  *  - each type is resolved through domains (`typbasetype`, recursively),
  *    arrays (`typelem`) and composite types (`typrelid`) to its base types.
  *
@@ -23,16 +28,33 @@
  * aggregate reads, which the query's IR names, is described as well.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import {
    PG_COLLATION_COLUMNS,
    postgresJudged,
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
+import {
+   foldedTablePathParts,
+   quoteIdentifier,
+   quotePathParts,
+} from "../quoting";
 import type {
-   ExtractColumnOrigin,
-   ExtractColumnShape,
+   ExtractColumnRef,
+   ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
-import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
+import type { DescribeDeadline } from "./describe_timeout";
+import {
+   type CastFamily,
+   decimalType,
+   DUCKDB_MAX_PRECISION,
+   notOneSelect,
+   type OriginColumn,
+   originColumn,
+   type OriginType,
+   type TextComparison,
+   textCastFix,
+} from "./extract_types";
 
 /** The part of a `pg` client the describe uses. */
 export interface PgDescribeSession {
@@ -59,13 +81,76 @@ export interface PgDescribeSession {
    }>;
 }
 
-/** A Postgres double-quoted identifier. */
-function pgIdent(name: string): string {
-   return `"${name.replace(/"/g, '""')}"`;
+/** A column a row description describes. */
+type DescribedField = Awaited<
+   ReturnType<PgDescribeSession["query"]>
+>["fields"][number];
+
+/**
+ * The extended protocol's Parse and Describe of `text`, then Sync: the row
+ * description of the statement, which is never bound or executed. Sent as a
+ * custom query (as `pg-cursor` is), so the client routes the backend's
+ * answers to it. Parse refuses text that holds more than one statement.
+ */
+class ParseDescribe {
+   private fields: DescribedField[] = [];
+   readonly done: Promise<DescribedField[]>;
+   private settle!: (fields: DescribedField[]) => void;
+   private fail!: (err: unknown) => void;
+
+   constructor(readonly text: string) {
+      this.done = new Promise((resolve, reject) => {
+         this.settle = resolve;
+         this.fail = reject;
+      });
+   }
+
+   submit(connection: {
+      parse(m: { text: string; name: string; types: unknown[] }): void;
+      describe(m: { type: "S"; name: string }): void;
+      sync(): void;
+   }): void {
+      connection.parse({ text: this.text, name: "", types: [] });
+      connection.describe({ type: "S", name: "" });
+      connection.sync();
+   }
+
+   handleRowDescription(msg: { fields: DescribedField[] }): void {
+      this.fields = msg.fields;
+   }
+
+   // The client drops this query when an error arrives, so the Sync's
+   // ReadyForQuery never reaches it: the error settles it.
+   handleError(err: unknown): void {
+      this.fail(err);
+   }
+
+   handleReadyForQuery(): void {
+      this.settle(this.fields);
+   }
+
+   // Nothing else arrives for a Parse and Describe; these are the client's
+   // contract with a custom query.
+   handleDataRow(): void {}
+   handleCommandComplete(): void {}
+   handleEmptyQuery(): void {}
+   handlePortalSuspended(): void {}
+   handleCopyInResponse(): void {}
+   handleCopyData(): void {}
+}
+
+/** The columns `text` would return, described and never executed. */
+async function parseDescribe(
+   session: PgDescribeSession,
+   text: string,
+): Promise<DescribedField[]> {
+   const q = new ParseDescribe(text);
+   (session as unknown as { query(q: ParseDescribe): unknown }).query(q);
+   return q.done;
 }
 
 /** `numeric`'s precision and scale from its typmod, as Postgres 15+ packs a negative scale. */
-export function numericTypmod(
+function numericTypmod(
    typmod: number,
 ): { precision: number; scale: number } | undefined {
    if (typmod < 4) return undefined;
@@ -76,29 +161,18 @@ export function numericTypmod(
    };
 }
 
-/** Widest DECIMAL DuckDB holds. */
-const DUCKDB_MAX_PRECISION = 38;
-
 /** A `numeric(p,s)` as DuckDB holds it, or why it does not. */
 function numericType(origin: string, typmod: number, bare: string): OriginType {
    const n = numericTypmod(typmod);
    if (n === undefined) return { kind: "unconstrained", origin, reason: bare };
-   if (
-      n.precision > DUCKDB_MAX_PRECISION ||
-      n.scale < 0 ||
-      n.scale > n.precision
-   ) {
-      return {
-         kind: "unconstrained",
-         origin,
-         reason: `${origin}, past what DuckDB's DECIMAL(38) holds`,
-      };
-   }
-   return {
-      kind: "scalar",
-      origin,
-      duckdb: `DECIMAL(${n.precision},${n.scale})`,
-   };
+   const duckdb = decimalType(n.precision, n.scale);
+   return duckdb === undefined
+      ? {
+           kind: "unconstrained",
+           origin,
+           reason: `${origin}, past what DuckDB's DECIMAL(38) holds`,
+        }
+      : { kind: "scalar", origin, duckdb };
 }
 
 /** The `pg_catalog` base types an extract holds exactly, as DuckDB types them. */
@@ -142,11 +216,17 @@ const PG_CASTS: Readonly<Record<string, { cast: string; note: string }>> = {
 const SUM_MAX_PRECISION = 28;
 
 /** The fix that casts a value to text. */
-const TEXT_CAST = {
-   cast: '::"text"',
-   changesValues: true,
-   note: "the extract holds the cast's values, not the original type",
-} as const;
+const TEXT_CAST = textCastFix("text");
+
+/**
+ * The type of every cast this describe writes in a fix (`::"<type>"`), by
+ * what it does to the value; `p` and `s` stand for a precision and scale.
+ */
+export const POSTGRES_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
+   text: "text",
+   float8: "float",
+   "numeric(p,s)": "numeric",
+};
 
 interface TypeRow {
    typname: string;
@@ -222,40 +302,6 @@ class PgCatalog {
          `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = $1::oid AND d.datname = current_database()`,
          [oid],
       );
-      return judgedCollation(r.rows[0]);
-   }
-
-   /**
-    * How output `column` of `body` compares (`pg_collation_for` of a scalar
-    * subquery, which reads no row), or unknown when the read fails; under a
-    * savepoint, so a failure leaves the describe's transaction usable.
-    */
-   async resultCollation(
-      body: string,
-      column: string,
-   ): Promise<TextComparison> {
-      await this.session.query("SAVEPOINT extract_collation");
-      let r: Awaited<ReturnType<PgDescribeSession["query"]>>;
-      try {
-         // The extended protocol runs one statement, whatever `body` holds.
-         r = await this.session.query({
-            text: `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.${pgIdent(column)} FROM (${body}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
-            queryMode: "extended",
-         });
-         await this.session.query("RELEASE SAVEPOINT extract_collation");
-      } catch (err) {
-         await this.session.query("ROLLBACK TO SAVEPOINT extract_collation");
-         return {
-            kind: "unknown",
-            reason: `the collation read failed: ${err instanceof Error ? err.message : String(err)}`,
-         };
-      }
-      if (r.rows.length === 0) {
-         return {
-            kind: "unknown",
-            reason: "the column's collation is indeterminate",
-         };
-      }
       return judgedCollation(r.rows[0]);
    }
 
@@ -423,8 +469,28 @@ async function withText(
       };
    }
    if (row.typname === "bpchar" && row.nspname === "pg_catalog") {
-      // As text the padding is gone, so values compare as Postgres
-      // compared them: the preferred fix.
+      const under = await collation();
+      if (under.kind === "equality" || under.kind === "unknown") {
+         // Padding aside, the collation changes equality too (or cannot be
+         // read): no cast makes the copy compare as the origin does, so the
+         // one fix is to acknowledge it, saying what is lost.
+         return {
+            ...t,
+            text: {
+               kind: "equality",
+               reason:
+                  under.kind === "equality"
+                     ? `is ${t.origin}, which ignores trailing spaces, and ${under.reason}`
+                     : `is ${t.origin}, which ignores trailing spaces, and its collation could not be read (${under.reason})`,
+            },
+            exactNote:
+               "the stored copy compares the column exactly: the matches the origin made by ignoring trailing spaces, case or accents are lost, so a filter, a grouping, a join or an access gate over it answers differently, and a deny-list gate fails open",
+         };
+      }
+      // As text the padding is gone, so two stored values compare as
+      // Postgres compared them: the one fix, with compare="exact".
+      const orderedBy =
+         under.kind === "order" ? under.collation : "bytes, as the copy does";
       return {
          ...t,
          text: {
@@ -434,7 +500,7 @@ async function withText(
          textCast: {
             cast: '::"text"',
             changesValues: true,
-            note: "drops the trailing spaces, so the extract compares the values as Postgres compares them",
+            note: `casts to text, which drops the trailing spaces, and declares the column compare="exact": equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ') that matched at the origin no longer matches in the copy; the copy orders by bytes where the origin orders by ${orderedBy} (Malloy cannot write a COLLATE in the cast)`,
          },
       };
    }
@@ -448,21 +514,28 @@ async function withText(
 async function describeOperand(
    session: PgDescribeSession,
    catalog: PgCatalog,
-   origin: ExtractColumnOrigin,
+   origin: ExtractColumnRef,
 ): Promise<Resolved | undefined> {
-   const from =
-      origin.kind === "table"
-         ? origin.tablePath
-         : `(${origin.sql}) AS extract_operand`;
+   // A table by its parts as Postgres folds them, each quoted: never the
+   // path's own text, and never a path that is not SQL names.
+   let from: string;
+   if (origin.kind === "table") {
+      const parts = foldedTablePathParts(origin.tablePath, "postgres", {
+         strict: true,
+      });
+      if (parts === undefined) return undefined;
+      from = quotePathParts(parts, "postgres");
+   } else {
+      from = `(${origin.sql}) AS extract_operand`;
+   }
    await session.query("SAVEPOINT extract_operand");
    try {
       // The extended protocol runs one statement, whatever `from` holds.
-      const described = await session.query({
-         text: `SELECT ${pgIdent(origin.column)} FROM ${from} LIMIT 0`,
-         queryMode: "extended",
-      });
+      const [f] = await parseDescribe(
+         session,
+         `SELECT ${quoteIdentifier(origin.column, "postgres")} FROM ${from}`,
+      );
       await session.query("RELEASE SAVEPOINT extract_operand");
-      const f = described.fields[0];
       if (!f) return undefined;
       const declared =
          f.tableID !== 0
@@ -492,7 +565,7 @@ async function aggregateNumeric(
    session: PgDescribeSession,
    catalog: PgCatalog,
    type: OriginType,
-   shape: ExtractColumnShape | undefined,
+   shape: ExtractDescribeColumn | undefined,
    projected: boolean,
 ): Promise<OriginType> {
    if (type.kind !== "unconstrained") return type;
@@ -520,7 +593,11 @@ async function aggregateNumeric(
    }
    const o = operand.type;
    if (operand.base && PG_INTEGERS.has(operand.base)) {
-      return { kind: "scalar", origin: type.origin, duckdb: "DECIMAL(38,0)" };
+      return {
+         kind: "scalar",
+         origin: type.origin,
+         duckdb: `DECIMAL(${DUCKDB_MAX_PRECISION},0)`,
+      };
    }
    if (operand.base !== "numeric") {
       return { ...type, reason: `${name} of a ${o.origin} column` };
@@ -556,32 +633,113 @@ async function aggregateNumeric(
 }
 
 /**
- * Each output column of `sql` (Malloy's compiled SQL for a Postgres origin)
- * as Postgres types it, through `session`, in a read-only transaction the
- * describe rolls back. `shapes` are the query's IR, by output name.
+ * The columns `body` returns, from the extended protocol's Parse and
+ * Describe of `SELECT * FROM (<body>)`: the only statement that carries the
+ * caller's text. Parse refuses more than one statement, whatever the text's
+ * parentheses, comments, dollar quotes or `E''` strings try, and a subquery
+ * cannot hold a data-modifying `WITH`. Nothing is planned or executed, so
+ * no function in the text runs, not even an `IMMUTABLE` one a planner would
+ * fold. A syntax error, or a statement a subquery cannot hold, is reported
+ * as not one SELECT.
  */
-export async function describePostgresColumns(
+async function describeOneSelect(
+   session: PgDescribeSession,
+   body: string,
+): Promise<Awaited<ReturnType<typeof parseDescribe>>> {
+   try {
+      return await parseDescribe(
+         session,
+         `SELECT * FROM (${body}) AS extract_describe`,
+      );
+   } catch (err) {
+      const code = (err as { code?: unknown }).code;
+      if (code === "42601" || code === "0A000") {
+         throw notOneSelect(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+   }
+}
+
+/**
+ * A Postgres session of `connection`'s own, from its pool where it has one,
+ * every step within `deadline`. A session whose connect outlasts it is
+ * ended once the connect settles; one whose describe does is ended at once,
+ * which ends what it was running.
+ */
+async function withPostgresSession<T>(
+   connection: Connection,
+   deadline: DescribeDeadline,
+   run: (session: PgDescribeSession) => Promise<T>,
+): Promise<T> {
+   const c = connection as unknown as {
+      getClient?: () => Promise<
+         PgDescribeSession & { connect(): Promise<void>; end(): Promise<void> }
+      >;
+      connectionSetup?: (client: unknown) => Promise<void>;
+   };
+   if (typeof c.getClient !== "function") {
+      throw new Error("the connection holds no Postgres client");
+   }
+   const getClient = c.getClient.bind(connection);
+   const client = await deadline.bound("the connection", getClient());
+   const connecting = client.connect();
+   try {
+      await deadline.bound("the connection", connecting);
+   } catch (err) {
+      connecting.then(
+         () => client.end().catch(() => undefined),
+         () => undefined,
+      );
+      throw err;
+   }
+   try {
+      if (typeof c.connectionSetup === "function") {
+         await deadline.bound(
+            "the connection's setup",
+            c.connectionSetup.call(connection, client),
+         );
+      }
+      return await deadline.bound("the describe", run(client));
+   } finally {
+      await client.end().catch(() => undefined);
+   }
+}
+
+/**
+ * Each output column of `sql` (Malloy's compiled SQL for a Postgres origin)
+ * as Postgres types it, on a session of `connection`'s own, in a read-only
+ * transaction the describe rolls back. `shapes` are the query's IR, by
+ * output name.
+ */
+export function describePostgresColumns(
+   connection: Connection,
+   sql: string,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+   deadline: DescribeDeadline,
+): Promise<OriginColumn[]> {
+   return withPostgresSession(connection, deadline, (session) =>
+      describeOnSession(session, sql, shapes, deadline),
+   );
+}
+
+async function describeOnSession(
    session: PgDescribeSession,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
-   statement: string,
-   timeoutMs: number,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+   deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const body = unfinalizedPostgresSQL(sql);
    await session.query("BEGIN READ ONLY");
    try {
       // A lock the describe waits on (an ACCESS EXCLUSIVE `ALTER`, say), or
-      // a statement that runs long, ends within the describe's own budget.
-      const ms = Math.max(1, Math.floor(timeoutMs));
+      // a statement that runs long, ends within what is left of the budget.
+      const ms = Math.ceil(deadline.left("the describe"));
       await session.query(`SET LOCAL statement_timeout = ${ms}`);
       await session.query(`SET LOCAL lock_timeout = ${ms}`);
       const catalog = new PgCatalog(session);
-      const described = await session.query({
-         name: statement,
-         text: `SELECT * FROM (${body}) AS extract_describe LIMIT 0`,
-      });
+      const fields = await describeOneSelect(session, body);
       const out: OriginColumn[] = [];
-      for (const f of described.fields) {
+      for (const f of fields) {
          const shape = shapes.get(f.name);
          const declared =
             f.tableID !== 0
@@ -601,14 +759,14 @@ export async function describePostgresColumns(
             const collation = (): Promise<TextComparison> =>
                declared && declared.attcollation !== 0
                   ? catalog.collation(declared.attcollation)
-                  : catalog.resultCollation(body, f.name);
+                  : Promise.resolve<TextComparison>({
+                       kind: "unknown",
+                       reason:
+                          "it is computed, not a plain projection of a table column, and its collation cannot be read without running the query",
+                    });
             type = await withText(catalog, type, collation, oid, typmod);
          }
-         out.push({
-            name: f.name,
-            type,
-            ...(shape?.code !== undefined ? { code: shape.code } : {}),
-         });
+         out.push(originColumn(f.name, type, shape));
       }
       return out;
    } finally {

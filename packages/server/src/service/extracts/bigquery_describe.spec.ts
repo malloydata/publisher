@@ -24,6 +24,8 @@ interface StandIn {
    tables?: Record<string, unknown>;
    canary?: boolean;
    fail?: boolean;
+   /** The statement type the dry run reports (a script, say). */
+   statementType?: string;
    /** The query's dry run never answers. */
    hang?: boolean;
    /** `tables.get` never answers. */
@@ -46,7 +48,7 @@ function standIn(s: StandIn): Connection {
             metadata: {
                statistics: {
                   query: {
-                     statementType: "SELECT",
+                     statementType: s.statementType ?? "SELECT",
                      referencedTables: (s.referenced ?? []).map((t) => ({
                         projectId: "p",
                         datasetId: "d",
@@ -284,6 +286,103 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
       });
    });
 
+   it("never reads a projection's table the dry run does not list", async () => {
+      let read = false;
+      const connection = standIn({
+         fields: [STRING],
+         referenced: [{ table: "t", type: "TABLE", collated: true }],
+      });
+      const bq = (connection as unknown as { bigQuery: { dataset: unknown } })
+         .bigQuery;
+      bq.dataset = () => ({
+         table: (name: string) => ({
+            async getMetadata() {
+               if (name === "secret") read = true;
+               throw new Error("Not found");
+            },
+         }),
+      });
+      const d = await describeExtractColumns(
+         connection,
+         {
+            sql: "SELECT s FROM d.t",
+            columns: [
+               {
+                  name: "s",
+                  projection: {
+                     kind: "table",
+                     tablePath: "p.d.secret",
+                     column: "s",
+                  },
+               },
+            ],
+         },
+         { target: { queryName: "q" } },
+      );
+      expect(read).toBe(false);
+      expect(d.columns[0].strings[0].comparison.kind).toBe("unknown");
+   });
+
+   it("matches a two-part projection path only in the connection's own project", async () => {
+      for (const [projectId, expected] of [
+         ["p", true],
+         ["other", false],
+         ["{{projectId}}", false],
+      ] as const) {
+         let read = false;
+         const connection = standIn({
+            fields: [STRING],
+            // No canary: the listed tables are not read for the gap, only the projection.
+            canary: false,
+            referenced: [{ table: "t", type: "TABLE", collated: true }],
+         });
+         const c = connection as unknown as {
+            projectId: string;
+            bigQuery: { dataset: unknown };
+         };
+         c.projectId = projectId;
+         c.bigQuery.dataset = () => ({
+            table: () => ({
+               async getMetadata() {
+                  read = true;
+                  throw new Error("Not found");
+               },
+            }),
+         });
+         await describeExtractColumns(
+            connection,
+            {
+               sql: "SELECT s FROM d.t",
+               columns: [
+                  {
+                     name: "s",
+                     projection: {
+                        kind: "table",
+                        tablePath: "d.t",
+                        column: "s",
+                     },
+                  },
+               ],
+            },
+            { target: { queryName: "q" } },
+         );
+         expect(read, projectId).toBe(expected);
+      }
+   });
+
+   it("refuses SQL the dry run reads as anything but one SELECT", async () => {
+      for (const statementType of ["SCRIPT", "DELETE", "CREATE_TABLE"]) {
+         const { d } = await kindOf({ fields: [STRING], statementType });
+         expect(d.columns).toEqual([]);
+         expect(d.findings).toEqual([
+            expect.objectContaining({
+               code: "extract-origin-unreachable",
+               message: expect.stringContaining("is not one SELECT"),
+            }),
+         ]);
+      }
+   });
+
    it("reports a dry run that fails as an unreachable origin", async () => {
       const { d } = await kindOf({ fields: [STRING], fail: true });
       expect(d.columns).toEqual([]);
@@ -297,7 +396,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
 
    it("refuses a dialect with no describe", async () => {
       const d = await describeExtractColumns(
-         { name: "duck", dialectName: "duckdb" } as unknown as Connection,
+         { name: "tr", dialectName: "trino" } as unknown as Connection,
          { sql: "SELECT 1", columns: [] },
          { target: { queryName: "q" } },
       );

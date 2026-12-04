@@ -44,16 +44,18 @@
  * Every statement is bounded by the describe's deadline.
  */
 
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { Connection } from "@malloydata/malloy";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import type { DescribeDeadline } from "./describe_timeout";
 import { DescribeTimeoutError } from "./describe_timeout";
 import type {
+   CastFamily,
    OriginColumn,
    OriginCast,
    OriginType,
-   TextAxis,
    TextComparison,
 } from "./extract_types";
+import { withSnowflakeSession } from "./snowflake_session";
 import { snowflakeTablePath } from "./snowflake_table_path";
 
 /**
@@ -140,6 +142,9 @@ export function parseSnowflakeType(
    }
    return rest === "" ? { base, args } : undefined;
 }
+
+/** One rule of a collation's equality that a byte-wise copy does not keep. */
+type TextAxis = "case" | "accent" | "trailing spaces" | "leading spaces";
 
 /** Snowflake's collation specifiers, each with the equality rule it changes. */
 const SPECIFIERS: Readonly<Record<string, TextAxis[] | "order" | "neutral">> = {
@@ -236,7 +241,6 @@ export function snowflakeCollationComparison(
       return {
          kind: "equality",
          reason: `compares under the collation '${raw}' (${ordered.map((a) => AXIS_WORDS[a]).join(", ")})`,
-         axes: ordered,
       };
    }
    if (locale !== undefined) {
@@ -314,6 +318,20 @@ const UNMAPPED: Readonly<Record<string, OriginCast | null>> = {
    // known to apply to it.
    VECTOR: null,
 };
+
+/** The type of every cast a Snowflake fix writes (`::"<type>"`), by what it does to the value. */
+export const SNOWFLAKE_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
+   VARCHAR: "text",
+   "NUMBER(p,s)": "numeric",
+};
+
+/** Every expression a Snowflake fix writes in place of a cast, by what it does to the value. */
+export const SNOWFLAKE_TEMPLATES: Readonly<Record<string, CastFamily>> =
+   Object.fromEntries(
+      Object.values(UNMAPPED).flatMap((fix) =>
+         fix?.template !== undefined ? [[fix.template, "text"]] : [],
+      ),
+   );
 
 /** The timestamp types, each with the DuckDB type it is held as at microsecond precision. */
 const TIMESTAMPS: Readonly<Record<string, string>> = {
@@ -631,7 +649,7 @@ export const SNOWFLAKE_COMPUTED_TEXT_UNKNOWN =
 export async function describeSnowflakeColumns(
    session: SnowflakeDescribeSession,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const described = await run(
@@ -688,4 +706,19 @@ export async function describeSnowflakeColumns(
       });
    }
    return out;
+}
+
+/**
+ * Each output column of `sql` as Snowflake types it, on one pooled session
+ * of `connection`'s own ({@link withSnowflakeSession}).
+ */
+export function describeSnowflake(
+   connection: Connection,
+   sql: string,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+   deadline: DescribeDeadline,
+): Promise<OriginColumn[]> {
+   return withSnowflakeSession(connection, deadline, (session) =>
+      describeSnowflakeColumns(session, sql, shapes, deadline),
+   );
 }

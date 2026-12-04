@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { DescribeDeadline } from "./describe_timeout";
 import {
    describeSnowflakeColumns,
@@ -52,7 +52,7 @@ const projectionOf = (
    name: string,
    tablePath: string,
    column: string,
-): [string, ExtractColumnShape] => [
+): [string, ExtractDescribeColumn] => [
    name,
    { name, projection: { kind: "table", tablePath, column } },
 ];

@@ -15,9 +15,9 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { DescribeDeadline, DescribeTimeoutError } from "./describe_timeout";
-import { columnsToInferExact, judgeExtractColumns } from "./extract_types";
+import { judgeExtractColumns } from "./extract_types";
 import {
    describeSnowflakeColumns,
    parseSnowflakeType,
@@ -130,7 +130,7 @@ function recorded(opts: {
 const SQL = `SELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base;`;
 const CALLER = `SELECT base."name" as "name" FROM ANALYTICS.PUBLIC.CUSTOMERS as base`;
 const deadline = () => new DescribeDeadline(5_000);
-const noShapes = new Map<string, ExtractColumnShape>();
+const noShapes = new Map<string, ExtractDescribeColumn>();
 
 /** A plain projection of `column` of `ANALYTICS.PUBLIC.CUSTOMERS`. */
 function projection(name: string, column = name.toUpperCase()) {
@@ -143,7 +143,7 @@ function projection(name: string, column = name.toUpperCase()) {
             tablePath: "ANALYTICS.PUBLIC.CUSTOMERS",
             column,
          },
-      } as ExtractColumnShape,
+      } as ExtractDescribeColumn,
    ] as const;
 }
 
@@ -203,34 +203,24 @@ describe("snowflakeCollationComparison", () => {
    });
 
    it("names each axis that changes equality: case, accent, spaces", () => {
-      expect(snowflakeCollationComparison("en-ci")).toEqual({
-         kind: "equality",
-         reason: "compares under the collation 'en-ci' (case-insensitive)",
-         axes: ["case"],
-      });
-      expect(snowflakeCollationComparison("upper")).toMatchObject({
-         kind: "equality",
-         axes: ["case"],
-      });
-      expect(snowflakeCollationComparison("utf8-lower")).toMatchObject({
-         kind: "equality",
-         axes: ["case"],
-      });
-      expect(snowflakeCollationComparison("fr-ci-ai")).toEqual({
-         kind: "equality",
-         reason:
-            "compares under the collation 'fr-ci-ai' (case-insensitive, accent-insensitive)",
-         axes: ["case", "accent"],
-      });
-      expect(snowflakeCollationComparison("en-rtrim")).toMatchObject({
-         axes: ["trailing spaces"],
-      });
-      expect(snowflakeCollationComparison("ltrim")).toMatchObject({
-         axes: ["leading spaces"],
-      });
-      expect(snowflakeCollationComparison("en-ci-trim")).toMatchObject({
-         axes: ["case", "leading spaces", "trailing spaces"],
-      });
+      const reasons: [string, string][] = [
+         ["en-ci", "case-insensitive"],
+         ["upper", "case-insensitive"],
+         ["utf8-lower", "case-insensitive"],
+         ["fr-ci-ai", "case-insensitive, accent-insensitive"],
+         ["en-rtrim", "ignoring trailing spaces"],
+         ["ltrim", "ignoring leading spaces"],
+         [
+            "en-ci-trim",
+            "case-insensitive, ignoring leading spaces, ignoring trailing spaces",
+         ],
+      ];
+      for (const [spec, words] of reasons) {
+         expect(snowflakeCollationComparison(spec)).toEqual({
+            kind: "equality",
+            reason: `compares under the collation '${spec}' (${words})`,
+         });
+      }
    });
 
    it("refuses punctuation-insensitivity, which no compare= value acknowledges (design §7, Q-O)", () => {
@@ -290,7 +280,6 @@ describe("snowflakeOriginType", () => {
          text: {
             kind: "equality",
             reason: "compares under the collation 'en-ci' (case-insensitive)",
-            axes: ["case"],
          },
       });
    });
@@ -473,7 +462,6 @@ describe("describeSnowflakeColumns", () => {
       expect(label?.message).toBe(
          `could not determine how q.label compares on sf (${SNOWFLAKE_COMPUTED_TEXT_UNKNOWN}); declare #(column) compare="exact" on label if it may compare exactly`,
       );
-      expect(columnsToInferExact(cols)).toEqual(["email", "label"]);
    });
 
    it("refuses a punctuation-insensitive column even when declared exact, with no fix, and never infers exact for it", async () => {
@@ -504,7 +492,6 @@ describe("describeSnowflakeColumns", () => {
          },
       ]);
       expect(judged.columns[0].duckdbType).toBeUndefined();
-      expect(columnsToInferExact(cols)).toEqual([]);
    });
 
    it("notes a locale's ordering, never refusing it", async () => {
@@ -551,7 +538,7 @@ describe("describeSnowflakeColumns", () => {
                   tablePath: 'analytics.public."Customers"',
                   column: n,
                },
-            } as ExtractColumnShape,
+            } as ExtractDescribeColumn,
          ] as const;
       await describeSnowflakeColumns(
          session,
@@ -569,7 +556,7 @@ describe("describeSnowflakeColumns", () => {
 
    it("leaves a view's column, a table not named in full, and a failed catalog read unknown", async () => {
       const cases: [
-         ExtractColumnShape,
+         ExtractDescribeColumn,
          ReturnType<typeof baseTable> | (() => Error),
          string,
       ][] = [
@@ -671,9 +658,9 @@ describe("a locale that is also a specifier's name (review M1)", () => {
          kind: "order",
          collation: "the collation 'en-cs-as-ps'",
       });
-      expect(snowflakeCollationComparison("cs-ai")).toMatchObject({
+      expect(snowflakeCollationComparison("cs-ai")).toEqual({
          kind: "equality",
-         axes: ["accent"],
+         reason: "compares under the collation 'cs-ai' (accent-insensitive)",
       });
    });
 });
@@ -711,7 +698,6 @@ describe("a column whose catalog names no collation is judged by its table's DEF
       expect(name).toEqual({
          kind: "equality",
          reason: "compares under the collation 'en-ci' (case-insensitive)",
-         axes: ["case"],
       });
    });
 
@@ -748,7 +734,7 @@ describe("a column whose catalog names no collation is judged by its table's DEF
                      tablePath: 'analytics.public."My ""T"""',
                      column: "name",
                   },
-               } as ExtractColumnShape,
+               } as ExtractDescribeColumn,
             ],
          ]),
          deadline(),

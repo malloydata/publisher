@@ -87,6 +87,7 @@ INSERT INTO wide VALUES
   (1, 999999999999999999999999999999999999.99, 99999999999999999999999999.99, 1.5),
   (1, 999999999999999999999999999999999999.99, 99999999999999999999999999.99, 2.5);
 CREATE VIEW orders_v AS SELECT ciname, plain, name FROM orders;
+ALTER TABLE orders ADD COLUMN cicode char(3) COLLATE ci;
 `;
 
 const MODEL = `
@@ -108,6 +109,7 @@ query: wide_sums is pg.table('public.wide') -> {
 }
 query: through_view is pg.table('public.orders_v') -> { select: ciname, plain, name }
 query: through_union is pg.sql("""SELECT ciname AS u FROM orders UNION ALL SELECT ciname FROM orders""") -> { select: u }
+query: padded_ci is orders -> { select: cicode }
 query: through_sql is pg.sql("""SELECT name AS n, cname AS c, ciname || '' AS e FROM orders""") -> { select: n, c, e }
 `;
 
@@ -259,6 +261,7 @@ describe.skipIf(!POSTGRES_URL)(
             "tags",
             "ciname",
             "code",
+            "cplain",
             "ciexpr",
          ]);
          expect(typesOf(d)).toEqual({
@@ -412,10 +415,45 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
       });
 
-      it('offers char(n) a cast to text first, then compare="exact"', async () => {
+      it("refuses char(n) under a nondeterministic collation with an acknowledgement alone, saying the matches are lost", async () => {
+         const d = await describeQuery(reader, MODEL, "padded_ci");
+         const [cicode] = findingsAt(d, "cicode");
+         expect(cicode.message).toContain(
+            "padded_ci.cicode is character(3), which ignores trailing spaces, and compares under ci, a nondeterministic collation",
+         );
+         // No cast makes the copy compare as the origin does: no fix claims
+         // it, only the acknowledgement.
+         expect(cicode.fix).toEqual([
+            {
+               requiresConfirmation: true,
+               note: expect.stringContaining("are lost"),
+               edits: [
+                  {
+                     kind: "set_column_compare",
+                     queryName: "padded_ci",
+                     column: "cicode",
+                     value: "exact",
+                  },
+               ],
+            },
+         ]);
+      });
+
+      it('offers char(n) one fix: the cast to text and compare="exact" together', async () => {
          const d = await describeQuery(reader, MODEL, "projection");
          const [code] = findingsAt(d, "code");
-         expect(code.fix.map((f) => f.edits[0])).toEqual([
+         expect(code.message).toContain(
+            "so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast code to text and declare #(column) compare=\"exact\" on it, the one fix offered",
+         );
+         expect(code.fix[0].note).toContain(
+            "equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ')",
+         );
+         expect(code.fix[0].note).toContain(
+            "orders by the database default (en_US.utf8)",
+         );
+         expect(code.fix).toHaveLength(1);
+         expect(code.fix[0].requiresConfirmation).toBe(true);
+         expect(code.fix[0].edits).toEqual([
             {
                kind: "set_query_column",
                queryName: "projection",
@@ -431,12 +469,17 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
          const model = `${MODEL}
 query: padded is orders -> { select: code is code::"text" }`;
+         // The cast column is computed, so its collation reads unknown and
+         // it is declared exact as well.
          const after = await describeQuery(reader, model, "padded");
-         expect(after.findings).toEqual([]);
-         expect(after.notices.map((n) => n.code)).toEqual([
-            "extract-collation-order",
+         expect(after.findings.map((f) => f.code)).toEqual([
+            "extract-collation-unacknowledged",
          ]);
-         expect(typesOf(after)).toEqual({ code: "VARCHAR" });
+         const declared = await describeQuery(reader, model, "padded", [
+            "code",
+         ]);
+         expect(declared.findings).toEqual([]);
+         expect(typesOf(declared)).toEqual({ code: "VARCHAR" });
       });
 
       it("keeps sum's scale only where numeric(p,s) leaves ten digits of headroom, and min and max as typed", async () => {
@@ -534,11 +577,11 @@ query: padded is orders -> { select: code is code::"text" }`;
             plain: "order",
             name: "equality",
          });
-         expect(await kinds("through_union")).toEqual({ u: "equality" });
+         expect(await kinds("through_union")).toEqual({ u: "unknown" });
          expect(await kinds("through_sql")).toEqual({
             n: "equality",
             c: "bytewise",
-            e: "equality",
+            e: "unknown",
          });
       });
 
@@ -606,9 +649,15 @@ query: padded is orders -> { select: code is code::"text" }`;
                ),
             ],
             [
+               "cplain",
+               expect.stringContaining(
+                  "could not determine how projection.cplain compares on pg (it is computed",
+               ),
+            ],
+            [
                "ciexpr",
                expect.stringContaining(
-                  "compares under ci, a nondeterministic collation",
+                  "could not determine how projection.ciexpr compares",
                ),
             ],
          ]);
@@ -629,7 +678,7 @@ query: padded is orders -> { select: code is code::"text" }`;
          ]);
       });
 
-      it("reads a plain projection's collation from its table and a computed one's from the result", async () => {
+      it("reads a plain projection's collation from its table, and a computed column's as unknown", async () => {
          const d = await describeQuery(reader, MODEL, "projection");
          const strings = Object.fromEntries(
             d.columns.flatMap((c) =>
@@ -638,12 +687,11 @@ query: padded is orders -> { select: code is code::"text" }`;
          );
          expect(strings.cname).toEqual({ kind: "bytewise" });
          expect(strings.plain.kind).toBe("order");
-         expect(strings.cplain.kind).toBe("order");
-         expect(strings.ciexpr.kind).toBe("equality");
+         expect(strings.cplain.kind).toBe("unknown");
+         expect(strings.ciexpr.kind).toBe("unknown");
          expect(d.notices.map((n) => [n.code, n.queryName, n.path])).toEqual([
             ["extract-collation-order", "projection", "plain"],
             ["extract-collation-order", "projection", "txts[]"],
-            ["extract-collation-order", "projection", "cplain"],
          ]);
          expect(
             d.findings.map((f) => f.severity).filter((s) => s !== "error"),
@@ -657,6 +705,7 @@ query: padded is orders -> { select: code is code::"text" }`;
             "tags",
             "ciname",
             "code",
+            "cplain",
             "ciexpr",
          ]);
          expect(
@@ -750,6 +799,136 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
          ]);
       });
 
+      it("describes the query without ever executing it", async () => {
+         // A function that fails if it is ever run: the describe, the
+         // collation read and the check must only plan the query.
+         await admin(urlFor(POSTGRES_URL as string, DB), (c) =>
+            c.query(
+               "CREATE OR REPLACE FUNCTION boom() RETURNS SETOF int LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'executed'; END $$",
+            ),
+         );
+         const d = await describeExtractColumns(
+            reader,
+            {
+               sql: "SELECT x AS n, x::text AS t FROM boom() AS x",
+               columns: [],
+            },
+            { target: { queryName: "q" } },
+         );
+         // `t` is computed: its collation reads unknown, never by running it.
+         expect(d.findings.map((f) => [f.code, f.location.column])).toEqual([
+            ["extract-collation-unacknowledged", "t"],
+         ]);
+         expect(d.columns.map((c) => [c.name, c.originType])).toEqual([
+            ["n", "integer"],
+            ["t", "text"],
+         ]);
+      });
+
+      it("runs nothing but one SELECT, whatever the SQL tries", async () => {
+         // As the database's owner, so a statement that got through could
+         // drop, delete or insert.
+         const owner = pgConnection(urlFor(POSTGRES_URL as string, DB));
+         await admin(urlFor(POSTGRES_URL as string, DB), (c) =>
+            c.query(
+               "CREATE TABLE IF NOT EXISTS victim (v int); TRUNCATE victim; INSERT INTO victim VALUES (1); " +
+                  "CREATE OR REPLACE FUNCTION boom_i() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'immutable ran'; END $$; " +
+                  "CREATE OR REPLACE FUNCTION boom_s() RETURNS int STABLE LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stable ran'; END $$",
+            ),
+         );
+         const attempts: [string, string, boolean][] = [
+            // [what it is, the SQL, whether it is one harmless SELECT]
+            [
+               "balanced parentheses and a COMMIT",
+               "SELECT 1 AS a) t; COMMIT; DROP TABLE victim; SELECT * FROM (SELECT 1 AS a",
+               false,
+            ],
+            [
+               "a ; inside a block comment",
+               "SELECT 1 AS a /* ) t; DROP TABLE victim; SELECT (1 */",
+               true,
+            ],
+            [
+               "a ; after a line comment",
+               "SELECT 1 AS a -- ) t; DROP TABLE victim; SELECT (1",
+               false,
+            ],
+            [
+               "dollar quoting",
+               "SELECT $q$) t; DROP TABLE victim; SELECT ($q$ AS a",
+               true,
+            ],
+            [
+               "an E'' string",
+               "SELECT E'\\') t; DROP TABLE victim; --' AS a",
+               true,
+            ],
+            [
+               "a data-modifying CTE",
+               "WITH d AS (DELETE FROM victim RETURNING *) SELECT * FROM d",
+               false,
+            ],
+            ["an INSERT", "INSERT INTO victim VALUES (2) RETURNING v", false],
+            // Described, never run: the lock, and the read-only transaction
+            // the build reads in, are for execution.
+            ["a locking SELECT", "SELECT * FROM victim FOR UPDATE", true],
+            // Planning would fold an IMMUTABLE call and evaluate a STABLE one;
+            // Parse and Describe do neither.
+            ["an IMMUTABLE function that raises", "SELECT boom_i() AS a", true],
+            [
+               "a STABLE function that raises, in WHERE",
+               "SELECT v AS a FROM victim WHERE v = boom_s()",
+               true,
+            ],
+            [
+               "a STABLE function that raises, in LIMIT",
+               "SELECT v AS a FROM victim LIMIT boom_s()",
+               true,
+            ],
+            [
+               "a cast error that would carry a table's rows",
+               "SELECT table_to_xml('victim', true, false, '')::text::int AS a",
+               true,
+            ],
+         ];
+         try {
+            for (const [what, sql, harmless] of attempts) {
+               const d = await describeExtractColumns(
+                  owner,
+                  { sql, columns: [] },
+                  { target: { queryName: "q" } },
+               );
+               if (harmless) {
+                  expect(
+                     d.findings.map((f) => f.code),
+                     what,
+                  ).not.toContain("extract-origin-unreachable");
+               } else {
+                  expect(
+                     d.findings.map((f) => f.code),
+                     what,
+                  ).toEqual(["extract-origin-unreachable"]);
+               }
+               const { rows } = await admin(
+                  urlFor(POSTGRES_URL as string, DB),
+                  (c) => c.query("SELECT v FROM victim ORDER BY v"),
+               );
+               expect(rows, what).toEqual([{ v: 1 }]);
+            }
+            const refused = await describeExtractColumns(
+               owner,
+               {
+                  sql: "INSERT INTO victim VALUES (2) RETURNING v",
+                  columns: [],
+               },
+               { target: { queryName: "q" } },
+            );
+            expect(refused.findings[0].message).toContain("is not one SELECT");
+         } finally {
+            await owner.close();
+         }
+      });
+
       it("an origin it cannot reach is a finding, never Malloy's types", async () => {
          const runtime = new SingleConnectionRuntime({
             connection: reader,
@@ -834,14 +1013,22 @@ describe.skipIf(!POSTGRES_URL || !STANDBY_URL)(
             d.findings
                .filter((f) => f.code === "extract-collation-unacknowledged")
                .map((f) => f.location.column),
-         ).toEqual(["name", "dname", "tags[]", "ciname", "code", "ciexpr"]);
+         ).toEqual([
+            "name",
+            "dname",
+            "tags[]",
+            "ciname",
+            "code",
+            "cplain",
+            "ciexpr",
+         ]);
          const strings = Object.fromEntries(
             d.columns.flatMap((c) =>
                c.strings.map((s) => [s.path, s.comparison.kind]),
             ),
          );
          expect(strings.cname).toBe("bytewise");
-         expect(strings.cplain).toBe("order");
+         expect(strings.cplain).toBe("unknown");
          const agg = await describeQuery(standby, MODEL, "aggregates");
          expect(typesOf(agg).s).toBe("DECIMAL(38,2)");
       });

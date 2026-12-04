@@ -18,7 +18,9 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
+import { quoteIdentifier } from "../quoting";
 import {
+   castAndCompareFix,
    castFix,
    compareExactFix,
    type ExtractFinding,
@@ -35,27 +37,16 @@ export type TextComparison =
    | { readonly kind: "bytewise" }
    /** Equality unchanged, sort order differs: `collation` orders it at the origin. */
    | { readonly kind: "order"; readonly collation: string }
-   /**
-    * Equality changes: `reason` says how (a collation, a type), and `axes`,
-    * when the describe can name them, which of the origin's rules a byte-wise
-    * copy does not keep, for a warning that names what `exact` changes.
-    */
-   | {
-        readonly kind: "equality";
-        readonly reason: string;
-        readonly axes?: readonly TextAxis[];
-     }
+   /** Equality changes: `reason` says how (a collation, a type). */
+   | { readonly kind: "equality"; readonly reason: string }
    /** Not determined: `reason` says why. */
    | { readonly kind: "unknown"; readonly reason: string }
    /**
-    * Compares punctuation-insensitively (Snowflake's `-pi`, under
-    * `collation`), which no `compare=` value declares: refused even when the
+    * Compares in a way no `compare=` value declares (Snowflake's `-pi`,
+    * punctuation-insensitive, under `collation`): refused even when the
     * column is declared exact (`extract-collation-unsupported`).
     */
    | { readonly kind: "unsupported"; readonly collation: string };
-
-/** One rule of an origin's text equality that a byte-wise copy does not keep. */
-export type TextAxis = "case" | "accent" | "trailing spaces" | "leading spaces";
 
 /** A cast that maps an unmapped column, as Malloy text after the expression. */
 export interface OriginCast {
@@ -90,6 +81,12 @@ export type OriginType =
          * as text): offered before `#(column) compare="exact"`.
          */
         readonly textCast?: OriginCast;
+        /**
+         * For text that compares differently and that no cast can make
+         * compare as the origin does, what acknowledging it as exact loses:
+         * the note of its `compare="exact"` fix.
+         */
+        readonly exactNote?: string;
      }
    | {
         /** A type no DuckDB type holds exactly. */
@@ -105,7 +102,7 @@ export type OriginType =
         readonly reason: string;
         /**
          * The cast that fixes it when one fits better than
-         * {@link UNCONSTRAINED_NUMERIC_CAST} (a wide sum keeps its scale).
+         * `numeric(38,9)` (a wide sum keeps its scale).
          */
         readonly fix?: OriginCast;
      }
@@ -113,6 +110,8 @@ export type OriginType =
         readonly kind: "list";
         readonly origin: string;
         readonly element: OriginType;
+        /** A fixed-size array's length (DuckDB `INTEGER[3]`). */
+        readonly size?: number;
      }
    | {
         readonly kind: "struct";
@@ -133,7 +132,7 @@ export interface ExtractStringPath {
 }
 
 /** One output column of an extract, described. */
-export interface DescribedExtractColumn {
+export interface ExtractDescribedColumn {
    readonly name: string;
    /** The origin's type, as the origin names it. */
    readonly originType: string;
@@ -148,7 +147,7 @@ export interface DescribedExtractColumn {
 
 /** What the describe says of an extract query: its columns, and its findings. */
 export interface ExtractDescription {
-   readonly columns: readonly DescribedExtractColumn[];
+   readonly columns: readonly ExtractDescribedColumn[];
    readonly findings: readonly ExtractFinding[];
    /** What refuses nothing: each a `warn` package warning at load, never a finding. */
    readonly notices: readonly ExtractNotice[];
@@ -173,11 +172,50 @@ export interface OriginColumn {
    readonly code?: string;
 }
 
-/** A DuckDB identifier, quoted unless it is a plain lower-case name. */
-function duckdbName(name: string): string {
-   return /^[a-z_][a-z0-9_]*$/.test(name)
-      ? name
-      : `"${name.replace(/"/g, '""')}"`;
+/** Output column `name` of type `type`, with the Malloy text its shape records. */
+export function originColumn(
+   name: string,
+   type: OriginType,
+   shape: { readonly code?: string } | undefined,
+): OriginColumn {
+   return {
+      name,
+      type,
+      ...(shape?.code !== undefined ? { code: shape.code } : {}),
+   };
+}
+
+/** What a cast does to a value: keeps it as text, as a decimal, or as a double. */
+export type CastFamily = "text" | "numeric" | "float";
+
+/** Widest DECIMAL DuckDB holds. */
+export const DUCKDB_MAX_PRECISION = 38;
+
+/** DuckDB's `DECIMAL(p,s)`, or undefined when DuckDB cannot hold it. */
+export function decimalType(p: number, s: number): string | undefined {
+   return Number.isInteger(p) &&
+      Number.isInteger(s) &&
+      p >= 1 &&
+      p <= DUCKDB_MAX_PRECISION &&
+      s >= 0 &&
+      s <= p
+      ? `DECIMAL(${p},${s})`
+      : undefined;
+}
+
+/** The fix that casts a value to the origin's text type `type`. */
+export function textCastFix(type: string, note?: string): OriginCast {
+   return {
+      cast: `::"${type}"`,
+      changesValues: true,
+      note:
+         note ?? "the extract holds the cast's values, not the original type",
+   };
+}
+
+/** The error a describe throws for SQL its origin reads as more, or other, than one SELECT. */
+export function notOneSelect(detail: string): Error {
+   return new Error(`the extract query is not one SELECT: ${detail}`);
 }
 
 /** The DuckDB type of `t`, or undefined when any part of it is unmapped. */
@@ -187,14 +225,16 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
          return t.duckdb;
       case "list": {
          const element = duckdbTypeOf(t.element);
-         return element === undefined ? undefined : `${element}[]`;
+         if (element === undefined) return undefined;
+         return `${element}[${t.size ?? ""}]`;
       }
       case "struct": {
          const members: string[] = [];
          for (const f of t.fields) {
             const m = duckdbTypeOf(f.type);
             if (m === undefined) return undefined;
-            members.push(`${duckdbName(f.name)} ${m}`);
+            // Always quoted: a bare `order` or `select` does not parse.
+            members.push(`${quoteIdentifier(f.name, "duckdb")} ${m}`);
          }
          return `STRUCT(${members.join(", ")})`;
       }
@@ -203,20 +243,26 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
    }
 }
 
-/** The Malloy text of `column` with `cast` applied. */
-function castExpression(column: OriginColumn, cast: OriginCast): string {
-   return castText(column.code ?? column.name, cast);
+/**
+ * The head a suffix cast of Malloy `code` is written on: `code` when it is a
+ * name or a call, `(code)` otherwise.
+ */
+export function castHead(code: string): string {
+   return /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code) ? code : `(${code})`;
 }
 
 /** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
-function castText(code: string, cast: OriginCast): string {
+export function castText(code: string, cast: OriginCast): string {
    if (cast.template !== undefined) return cast.template.replace("{}", code);
-   const simple = /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code);
-   return `${simple ? code : `(${code})`}${cast.cast}`;
+   return `${castHead(code)}${cast.cast}`;
 }
 
-/** The fixed scale a numeric fix casts to when nothing fixes one. */
-export const UNCONSTRAINED_NUMERIC_CAST = '::"numeric(38,9)"';
+/** The fix a numeric with no fixed scale takes when nothing fixes one. */
+const UNCONSTRAINED_NUMERIC_FIX: OriginCast = {
+   cast: '::"numeric(38,9)"',
+   changesValues: true,
+   note: "rounds to 9 decimal places at the origin; pick the scale the values need",
+};
 
 interface Leaf {
    readonly path: string;
@@ -274,7 +320,7 @@ export function judgeExtractColumns(
    const exact = new Set(ctx.exactCompare);
    const findings: ExtractFinding[] = [];
    const notices: ExtractNotice[] = [];
-   const out: DescribedExtractColumn[] = [];
+   const out: ExtractDescribedColumn[] = [];
    const at = (column: string) => ({
       ...(ctx.file !== undefined ? { file: ctx.file } : {}),
       ...targetFields(ctx.target),
@@ -300,7 +346,7 @@ export function judgeExtractColumns(
                       castFix(
                          ctx.target,
                          column.name,
-                         castExpression(column, t.fix),
+                         castText(column.code ?? column.name, t.fix),
                          t.fix.changesValues,
                          t.fix.note,
                       ),
@@ -322,6 +368,7 @@ export function judgeExtractColumns(
             });
          } else if (t.kind === "unconstrained") {
             refused = true;
+            const numericFix = t.fix ?? UNCONSTRAINED_NUMERIC_FIX;
             findings.push({
                code: "extract-numeric-unconstrained",
                severity: "error",
@@ -333,16 +380,9 @@ export function judgeExtractColumns(
                        castFix(
                           ctx.target,
                           column.name,
-                          castExpression(
-                             column,
-                             t.fix ?? {
-                                cast: UNCONSTRAINED_NUMERIC_CAST,
-                                changesValues: true,
-                             },
-                          ),
+                          castText(column.code ?? column.name, numericFix),
                           true,
-                          t.fix?.note ??
-                             "rounds to 9 decimal places at the origin; pick the scale the values need",
+                          numericFix.note,
                        ),
                     ]
                   : [],
@@ -356,8 +396,7 @@ export function judgeExtractColumns(
             });
             const c = t.text;
             if (c.kind === "unsupported") {
-               // No declaration acknowledges it, so there is no edit to
-               // offer: the fix is empty.
+               // No declaration acknowledges it, so no edit fixes it.
                refused = true;
                findings.push({
                   code: "extract-collation-unsupported",
@@ -377,27 +416,36 @@ export function judgeExtractColumns(
                   severity: "error",
                   location: at(leaf.path),
                   message:
-                     c.kind === "equality"
-                        ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on ${column.name} to accept that`
-                        : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); declare #(column) compare="exact" on ${column.name} if it may compare exactly`,
+                     t.textCast && !top
+                        ? `${where}${leaf.path} ${c.kind === "equality" ? c.reason : "compares differently"} on ${ctx.connectionName}, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. No edit can cast a member inside a list or record: cast its values to text in the origin's SQL, or leave ${column.name} out of the query`
+                        : t.textCast
+                          ? `${where}${leaf.path} ${c.kind === "equality" ? c.reason : "compares differently"} on ${ctx.connectionName}, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast ${column.name} to text and declare #(column) compare="exact" on it, the one fix offered, to accept that`
+                          : c.kind === "equality"
+                            ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on ${column.name} to accept that`
+                            : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); declare #(column) compare="exact" on ${column.name} if it may compare exactly`,
                   why:
                      c.kind === "equality"
                         ? "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open"
                         : "if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted",
-                  fix: [
-                     ...(top && t.textCast
+                  // A type that compares differently (`character(n)`) takes
+                  // its cast and `compare="exact"` together, as one fix:
+                  // `exact` alone would stop padded values matching. Under a
+                  // list or record no edit can cast it, so it takes none.
+                  fix: t.textCast
+                     ? top
                         ? [
-                             castFix(
+                             castAndCompareFix(
                                 ctx.target,
                                 column.name,
-                                castExpression(column, t.textCast),
-                                t.textCast.changesValues,
+                                castText(
+                                   column.code ?? column.name,
+                                   t.textCast,
+                                ),
                                 t.textCast.note,
                              ),
                           ]
-                        : []),
-                     compareExactFix(ctx.target, column.name),
-                  ],
+                        : []
+                     : [compareExactFix(ctx.target, column.name, t.exactNote)],
                });
             } else if (c.kind === "order" && !listed) {
                notices.push({
@@ -419,26 +467,4 @@ export function judgeExtractColumns(
       });
    }
    return { columns: out, findings, notices };
-}
-
-/**
- * The output columns of `columns` that a rewritten `storage=` declaration
- * gives `#(column) compare="exact"` (settled 3 and Q-O): each with a text
- * leaf whose equality changes once extracted, on any axis, or whose
- * comparison could not be read. A leaf no declaration acknowledges
- * (`unsupported`, Snowflake's `-pi`) adds nothing, so it still refuses. A
- * hand-written extract infers none of these.
- */
-export function columnsToInferExact(
-   columns: readonly OriginColumn[],
-): string[] {
-   const out: string[] = [];
-   for (const column of columns) {
-      const inferred = leavesOf(column.type, column.name).some((leaf) => {
-         const c = leaf.type.kind === "scalar" ? leaf.type.text : undefined;
-         return c?.kind === "equality" || c?.kind === "unknown";
-      });
-      if (inferred) out.push(column.name);
-   }
-   return out;
 }

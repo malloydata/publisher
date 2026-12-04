@@ -44,13 +44,24 @@ export class DescribeDeadline {
    }
 
    /**
+    * A rejection handler that answers `fallback` for a failed read, which
+    * the caller judges, and rethrows running out of time, which it does not.
+    */
+   orElse<T>(fallback: T): (err: unknown) => T {
+      return (err) => {
+         if (err instanceof DescribeTimeoutError) throw err;
+         return fallback;
+      };
+   }
+
+   /**
     * `work`, or a {@link DescribeTimeoutError} naming `what` once the
     * deadline passes. The work is not cancelled; its late outcome is
     * ignored.
     */
    bound<T>(what: string, work: Promise<T>): Promise<T> {
       work.catch(() => undefined);
-      const left = Math.max(0, this.at - Date.now());
+      const left = this.remaining();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
          timer = setTimeout(
