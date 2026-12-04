@@ -6,6 +6,10 @@ Read `concepts.md` first.
 query (p50), the slowest 5% (p95) and the share over 1 second, each query
 counted as often as it runs, with each query's noise band.
 
+**This workflow measures and proposes nothing.** It changes no model and
+names no table to build. To propose a change, run `improve-latency.md`,
+which starts from a measurement like this one.
+
 ## The workload
 
 A workload is the list of queries to time, each with a count. Choose it

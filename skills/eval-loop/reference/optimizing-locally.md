@@ -54,8 +54,9 @@ Then start Claude Code in the clone and say, for example:
 > `<set>`. `R <verb>` is `python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out <work>/opt`
 > (the verb first, then the flags).
 
-Use `improve-quality.md` to improve the model, `measure-latency.md` and
-`improve-latency.md` for speed, `review-set.md` to accept or reject keys.
+Use `improve-quality.md` to improve the model; `measure-latency.md` to time
+the queries, which proposes nothing, and `improve-latency.md` to propose a
+change that makes them faster; `review-set.md` to accept or reject keys.
 `sample-logs.md` and `optimize-quality.md` need a host's question logs: run
 them on a host.
 
