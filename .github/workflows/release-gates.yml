@@ -1,0 +1,124 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The release gates: the whole suite on macOS and Windows, and the main-thread
+# check. Each run marks the commit it tested (publisher/cross-platform,
+# publisher/main-thread), and the release takes the newest commit whose marks
+# pass (release.yml, RELEASING.md).
+#
+# - push to main: gates main as it moves. A run takes about an hour, so the
+#   concurrency group debounces: one run at a time, and while one runs, only
+#   the newest push waits. A push that arrives while another waits replaces
+#   it, so after a run ends the next one tests the newest commit, which holds
+#   every change since. A push that ships nothing (paths-ignore, mirroring
+#   scripts/release/paths.mjs) does not start a run.
+# - workflow_dispatch: gate main's head now.
+#
+# Nothing on the merge path waits on a gate.
+
+name: Release gates
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.spec.*"
+      - "**/*.test.*"
+      - "**/tests/**"
+      - "e2e/**"
+      - "hammer/**"
+      - ".github/**"
+      - ".claude/**"
+      - ".changeset/**"
+      - "docs/**"
+      - "changelog/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions: {}
+
+# One run per branch at a time; GitHub keeps at most one pending run in a
+# group and replaces it with a newer one, which is the debounce.
+concurrency:
+  group: release-gates-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  cross-platform:
+    name: Gate (macOS, Windows)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cross-platform-tests.yml
+    with:
+      linux: false
+      macos_windows: true
+      restore_cache: false
+
+  main-thread:
+    name: Gate (main thread)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/main-thread-regression.yml
+
+  mark:
+    name: Mark the gates
+    needs: [cross-platform, main-thread]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ci-evidence
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: CI evidence App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
+          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      # The gates tested github.sha, the commit this run started on. A gate is a
+      # success only when its own jobs ran and passed: a called workflow whose
+      # legs were skipped also reports success. A gate that was cancelled says
+      # nothing about the commit, so it leaves no mark.
+      - name: Mark the commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_TOKEN: ${{ github.token }}
+          CROSS_PLATFORM: ${{ needs.cross-platform.result }}
+          MAIN_THREAD: ${{ needs.main-thread.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          passed="$(GH_TOKEN="$RUN_TOKEN" gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "success") | .name')"
+          verdict() {  # the gate's result, then the jobs that must each have passed
+            local result="$1"; shift
+            case "$result" in
+              success) ;;
+              failure) echo failure; return ;;
+              *) echo none; return ;;
+            esac
+            for name in "$@"; do
+              grep -qxF "$name" <<<"$passed" || { echo failure; return; }
+            done
+            echo success
+          }
+          mark() {  # context, state
+            if [ "$2" = none ]; then echo "$1: no mark"; return; fi
+            node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context "$1" \
+              --state "$2" --description "$2" --url "$RUN_URL"
+          }
+          mark publisher/cross-platform "$(verdict "$CROSS_PLATFORM" \
+            "Gate (macOS, Windows) / Platform: (macos-latest)" \
+            "Gate (macOS, Windows) / Platform: (windows-latest)")"
+          mark publisher/main-thread "$(verdict "$MAIN_THREAD" \
+            "Gate (main thread) / main-thread regression")"

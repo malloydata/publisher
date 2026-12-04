@@ -645,6 +645,7 @@ describe("the routing and bind label vocabularies", () => {
          "refused",
          "missing_table",
          "unquotable_name",
+         "connection_mismatch",
          "compile_failed",
          "cross_connection_unbuilt",
          "column_types",

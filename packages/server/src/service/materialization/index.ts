@@ -17,6 +17,8 @@
 export { PackageMaterialization } from "./package_materialization";
 export { BUILD_PLAN_REFRESH_WAIT_MS } from "./plan_lifecycle";
 export { withNameProblems } from "./plan/load_gate_text";
+export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
+export { connectionMismatch, connectionsByAddress } from "./serve/bind";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,
@@ -40,7 +42,11 @@ export { chainBuildStringReads } from "./reads/chain_string_reads";
 export { planChainBuildText } from "./serve/served_copy_serve";
 export { destinationOfAlias } from "./serve/served_copy_config";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
-export { SimulationCache, simulateBuild } from "./simulated_build";
+export {
+   type DestinationAbsence,
+   SimulationCache,
+   simulateBuild,
+} from "./simulated_build";
 export { simulationNoteMessage } from "./simulation_facts";
 export {
    readColumnCollations,

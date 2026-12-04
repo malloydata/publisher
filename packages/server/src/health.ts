@@ -10,6 +10,8 @@ import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
+import type { ErrorReason } from "./errors";
+import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
 export type OperationalState =
@@ -230,6 +232,27 @@ export type LoadProblem = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
 
+/** A `/status` `unrecoverable` entry, as strict liveness reads it. */
+export type UnrecoverableProblem = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
+>[number];
+
+/**
+ * Why `/health/liveness` fails, or undefined while it answers 200: the lost
+ * store always, and under `strict` any entry of the `unrecoverable` list
+ * `/status` reports. The probe and the list read one list, so they cannot
+ * disagree.
+ */
+export function livenessFailure(
+   strict: boolean,
+   unrecoverable: readonly UnrecoverableProblem[],
+): ErrorReason | undefined {
+   if (isStoreUnrecoverable()) return "STORE_UNRECOVERABLE";
+   return strict && unrecoverable.length > 0
+      ? "CONNECTION_UNRECOVERABLE"
+      : undefined;
+}
+
 export interface HealthEndpointOptions {
    /**
     * The environments and packages that did not load, and the packages
@@ -238,24 +261,57 @@ export interface HealthEndpointOptions {
     * passes none, so strict readiness there is plain readiness.
     */
    loadProblems?: () => readonly LoadProblem[];
+   /**
+    * The connections held down until a restart, the list `/status` reports:
+    * what `GET /health/liveness?strict=true` fails on. A listener that
+    * serves no connections passes none.
+    */
+   unrecoverable?: () => readonly UnrecoverableProblem[];
 }
 
 export function registerHealthEndpoints(
    app: Express,
    options: HealthEndpointOptions = {},
 ): void {
+   // Always 200, even with a liveness fault: an orchestrator's startup probe reads this.
    app.get("/health", (_req: Request, res: Response) => {
       res.status(200).json({
          status: "UP",
          components: {
-            livenessState: { status: "UP" },
+            livenessState: {
+               status: isStoreUnrecoverable() ? "DOWN" : "UP",
+            },
             readinessState: { status: ready ? "UP" : "DOWN" },
          },
          groups: ["livenessState", "readinessState"],
       });
    });
 
-   app.get("/health/liveness", (_req: Request, res: Response) => {
+   // 503 when the process cannot recover; `?strict=true` also fails while a
+   // connection cannot, which only a restart reopens. A reason code and
+   // nothing more, as readiness argues below: probes are often reachable where
+   // the API is not.
+   app.get("/health/liveness", (req: Request, res: Response) => {
+      const strict = parseBooleanParam(req.query.strict);
+      if (!strict.ok) {
+         res.status(400).json({
+            message: invalidBooleanMessage(
+               "strict",
+               req.query.strict,
+               "GET",
+               "/health/liveness",
+            ),
+         });
+         return;
+      }
+      const reason = livenessFailure(
+         strict.value,
+         strict.value ? (options.unrecoverable?.() ?? []) : [],
+      );
+      if (reason) {
+         res.status(503).json({ status: "DOWN", reason });
+         return;
+      }
       res.status(200).json({ status: "UP" });
    });
 

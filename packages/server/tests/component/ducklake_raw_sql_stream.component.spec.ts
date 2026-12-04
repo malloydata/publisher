@@ -100,7 +100,7 @@ describe("raw SQL on a DuckLake destination", () => {
       const reopened: string[] = [];
       env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
-         onDuckLakeReopened: (name) => reopened.push(name),
+         onDuckDBReopened: (name) => reopened.push(name),
       });
       const controller = controllerOver(env);
       const sql = "SELECT x FROM credible.main.t UNION ALL SELECT 7 AS x";

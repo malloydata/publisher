@@ -58,6 +58,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "daily_nf",
             "tableId": "e3515d44e6a5a2414323ff7eac03f531a4226ef892dce76fea0ee087c30a2a88"
           }
         ],

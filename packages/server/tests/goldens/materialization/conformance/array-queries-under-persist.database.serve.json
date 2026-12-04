@@ -63,6 +63,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "cart_totals",
             "tableId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271"
           }
         ],
@@ -151,6 +152,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "cart_rows",
             "tableId": "e12bf1e1b807417625a7648c73111597f4d49379378e6807b8a8bb105f5ae6a4"
           }
         ],

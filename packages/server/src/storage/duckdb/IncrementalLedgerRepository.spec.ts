@@ -6,6 +6,7 @@ import type { IncrementalLedgerEntry } from "../DatabaseInterface";
 import { DuckDBConnection } from "./DuckDBConnection";
 import { IncrementalLedgerRepository } from "./IncrementalLedgerRepository";
 import { initializeSchema } from "./schema";
+import { forgetMigrationLedger } from "../../test_helpers/pre_ledger_store";
 
 /**
  * Against a real in-memory DuckDB rather than a stubbed connection: the parts of
@@ -326,6 +327,7 @@ describe("IncrementalLedgerRepository", () => {
       it("replaces a package-keyed ledger, and the new key then holds", async () => {
          const { repo, db } = await freshRepo();
          await db.run("DROP TABLE incremental_ledger");
+         await forgetMigrationLedger(db);
          await db.run(LEGACY_DDL);
          // Two rows for ONE table, which is exactly what the old key permitted
          // and what made a shared table re-seed after every publish.
@@ -390,6 +392,7 @@ describe("IncrementalLedgerRepository", () => {
       it("replaces a store-blind ledger, and two stores then coexist", async () => {
          const { repo, db } = await freshRepo();
          await db.run("DROP TABLE incremental_ledger");
+         await forgetMigrationLedger(db);
          await db.run(STORE_BLIND_DDL);
          const now = new Date().toISOString();
          await db.run(

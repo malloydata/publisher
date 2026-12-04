@@ -1,0 +1,258 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The shape of a publisher.db (its tables, columns and the constraints on
+// them) as DuckDB's catalog reports it, and the comparison of two shapes.
+// Used by the boot-time check that the migrated store matches what this
+// build's migrations declare, and by --initialize-storage to find a kept
+// retrieval cache table whose shape differs.
+
+import { DuckDBConnection } from "./DuckDBConnection";
+
+/** What a shape is read through: a connection, or a transaction on one. */
+export interface ShapeReader {
+   all<T>(query: string, params?: unknown[]): Promise<T[]>;
+}
+
+export interface ColumnShape {
+   table_name: string;
+   column_name: string;
+   data_type: string;
+   is_nullable: boolean;
+   /** SQL expression, as the catalog renders it (e.g. `CAST('t' AS BOOLEAN)`). */
+   column_default: string | null;
+}
+
+export interface ConstraintRow {
+   table_name: string;
+   constraint_type: string;
+   constraint_column_names: string[];
+}
+
+// `database_name = current_database()` is load-bearing: the schema filter alone
+// also matches DuckDB's `system.main` and `temp.main` catalogs, and since keys
+// are `table.column`, a same-named table in another attached database would
+// collide last-wins.
+export const COLUMN_SHAPE_QUERY = `
+   SELECT table_name, column_name, data_type, is_nullable, column_default
+   FROM duckdb_columns()
+   WHERE schema_name = 'main' AND database_name = current_database()
+`;
+
+export const CONSTRAINT_QUERY = `
+   SELECT table_name, constraint_type, constraint_column_names
+   FROM duckdb_constraints()
+   WHERE schema_name = 'main' AND database_name = current_database()
+`;
+
+function columnKey(column: ColumnShape): string {
+   return `${column.table_name}.${column.column_name}`;
+}
+
+/**
+ * The constraint kinds worth comparing between two stores, sorted so the
+ * comparison is order-insensitive. NOT NULL is dropped because `is_nullable`
+ * already carries it, and reporting both would name one difference twice.
+ */
+function enforcedKinds(kinds: string[] | undefined): string[] {
+   return (kinds ?? []).filter((kind) => kind !== "NOT NULL").sort();
+}
+
+/** Every column named by any constraint, mapped to the constraint kinds naming it. */
+export function constrainedColumnsOf(
+   constraints: ConstraintRow[],
+): Map<string, string[]> {
+   const byColumn = new Map<string, string[]>();
+   for (const constraint of constraints) {
+      for (const column of constraint.constraint_column_names ?? []) {
+         const key = `${constraint.table_name}.${column}`;
+         const kinds = byColumn.get(key) ?? [];
+         if (!kinds.includes(constraint.constraint_type)) {
+            kinds.push(constraint.constraint_type);
+         }
+         byColumn.set(key, kinds);
+      }
+   }
+   return byColumn;
+}
+
+/**
+ * Decide what to do about each difference between the declared shape and the
+ * store, without touching either.
+ *
+ * `adds` are the declared columns the store lacks that carry no constraint
+ * (what `ALTER TABLE ... ADD COLUMN` could add); `needsMigration` everything else that
+ * differs; `undeclared` what the store holds beyond the declaration. Pure, so
+ * tests reach the defaulted and UNIQUE branches with synthetic shapes.
+ */
+export function planColumnReconcile(
+   declared: ColumnShape[],
+   onDisk: ColumnShape[],
+   constrainedColumns: Map<string, string[]>,
+   diskConstrainedColumns: Map<string, string[]>,
+): {
+   adds: Array<{ description: string }>;
+   needsMigration: string[];
+   undeclared: string[];
+} {
+   const declaredTables = new Set(declared.map((c) => c.table_name));
+   const declaredColumns = new Set(declared.map(columnKey));
+   const diskTables = new Set(onDisk.map((c) => c.table_name));
+   const diskColumns = new Map(onDisk.map((c) => [columnKey(c), c]));
+
+   const adds: Array<{ description: string }> = [];
+   const needsMigration: string[] = [];
+
+   for (const column of declared) {
+      // A table absent from disk was just created by the pass above, at the
+      // declared shape; only tables that predate this build can drift.
+      if (!diskTables.has(column.table_name)) {
+         continue;
+      }
+      const key = columnKey(column);
+      const existing = diskColumns.get(key);
+
+      if (!existing) {
+         const kinds = constrainedColumns.get(key);
+         if (kinds && kinds.length > 0) {
+            needsMigration.push(
+               `${key} (declared ${kinds.join(" + ")}; DuckDB cannot add a constrained column)`,
+            );
+            continue;
+         }
+         const withDefault = column.column_default
+            ? ` DEFAULT ${column.column_default}`
+            : "";
+         adds.push({ description: `${key} ${column.data_type}${withDefault}` });
+         continue;
+      }
+
+      // Reported per difference, because which one moved decides what the
+      // hand-written migration has to do.
+      const differences: string[] = [];
+      if (existing.data_type !== column.data_type) {
+         differences.push(
+            `type on disk ${existing.data_type}, declared ${column.data_type}`,
+         );
+      }
+      if (existing.is_nullable !== column.is_nullable) {
+         differences.push(
+            `nullability on disk ${existing.is_nullable ? "NULL" : "NOT NULL"}, declared ${column.is_nullable ? "NULL" : "NOT NULL"}`,
+         );
+      }
+      if (
+         (existing.column_default ?? null) !== (column.column_default ?? null)
+      ) {
+         differences.push(
+            `default on disk ${existing.column_default ?? "none"}, declared ${column.column_default ?? "none"}`,
+         );
+      }
+      // A constraint change is as invisible to CREATE TABLE IF NOT EXISTS as a
+      // new column, and worse: the old store keeps accepting rows a fresh one
+      // rejects, silently. NOT NULL is excluded because `is_nullable` covers it.
+      const declaredKinds = enforcedKinds(constrainedColumns.get(key));
+      const diskKinds = enforcedKinds(diskConstrainedColumns.get(key));
+      if (declaredKinds.join(",") !== diskKinds.join(",")) {
+         differences.push(
+            `constraints on disk ${diskKinds.join(" + ") || "none"}, declared ${declaredKinds.join(" + ") || "none"}`,
+         );
+      }
+      if (differences.length > 0) {
+         needsMigration.push(`${key} (${differences.join("; ")})`);
+      }
+   }
+
+   const undeclared = [
+      ...onDisk
+         .filter(
+            (c) =>
+               declaredTables.has(c.table_name) &&
+               !declaredColumns.has(columnKey(c)),
+         )
+         .map(columnKey),
+      ...[...diskTables]
+         .filter((t) => !declaredTables.has(t))
+         .map((t) => `${t} (whole table)`),
+   ];
+
+   return { adds, needsMigration, undeclared };
+}
+
+/** A store's columns and the constraint kinds on each. */
+export interface StoreShape {
+   columns: ColumnShape[];
+   constrained: Map<string, string[]>;
+}
+
+export async function readShape(db: ShapeReader): Promise<StoreShape> {
+   return {
+      columns: await db.all<ColumnShape>(COLUMN_SHAPE_QUERY),
+      constrained: constrainedColumnsOf(
+         await db.all<ConstraintRow>(CONSTRAINT_QUERY),
+      ),
+   };
+}
+
+/**
+ * The shape `create` gives an empty database: a throwaway in-memory one,
+ * closed before this returns.
+ */
+export async function shapeOfFreshStore(
+   create: (db: DuckDBConnection) => Promise<void>,
+): Promise<StoreShape> {
+   const scratch = new DuckDBConnection(":memory:");
+   await scratch.initialize();
+   try {
+      await create(scratch);
+      return await readShape(scratch);
+   } finally {
+      try {
+         await scratch.close();
+      } catch {
+         // Not worth failing a boot over a scratch database.
+      }
+   }
+}
+
+/**
+ * Every way `onDisk` falls short of `declared`, one line each: a declared
+ * table or column it lacks, and a column whose type, nullability, default or
+ * constraints differ. Empty when the store holds everything declared at the
+ * declared shape. What the store holds beyond that (a table or column a newer
+ * release added, a relic no release reads) is not a difference: an older
+ * release ignores what it does not know.
+ */
+export function shapeDifferences(
+   declared: StoreShape,
+   onDisk: StoreShape,
+): string[] {
+   const diskTables = new Set(onDisk.columns.map((c) => c.table_name));
+   const missingTables = [
+      ...new Set(
+         declared.columns
+            .map((c) => c.table_name)
+            .filter((table) => !diskTables.has(table)),
+      ),
+   ].map((table) => `${table} (table missing)`);
+   const plan = planColumnReconcile(
+      declared.columns,
+      onDisk.columns,
+      declared.constrained,
+      onDisk.constrained,
+   );
+   return [
+      ...missingTables,
+      ...plan.adds.map((add) => `${add.description} (column missing)`),
+      ...plan.needsMigration,
+   ];
+}
+
+/** `shape` limited to one table's columns and constraints. */
+export function tableShape(shape: StoreShape, table: string): StoreShape {
+   return {
+      columns: shape.columns.filter((c) => c.table_name === table),
+      constrained: new Map(
+         [...shape.constrained].filter(([key]) => key.startsWith(`${table}.`)),
+      ),
+   };
+}

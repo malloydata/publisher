@@ -310,6 +310,7 @@ for (const [kind, model, materialize] of [
             tableId: fixture.tableIds.flights,
             kind: "materialized",
             origin: "persist",
+            sourceName: "flights",
             outcome: "used",
          });
       });

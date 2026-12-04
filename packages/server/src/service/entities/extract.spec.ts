@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import fs from "fs";
 import { Malloy, Model } from "@malloydata/malloy";
 import { readFile } from "node:fs/promises";
@@ -16,6 +16,9 @@ import {
    type Workspace,
    writeWorkspace,
 } from "./test_support";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 const ORDERS_CSV =
    "order_id,channel_name,region,rep_id,tenant_id\n1,web,us,1,t1\n2,store,eu,2,t2\n";
@@ -301,19 +304,15 @@ source: served is base extend {
 }
 `,
       });
-      const read = spyOn(fs, "readFileSync");
-      try {
-         await packageCompilationService.compilePackageModelFiles(
-            { modelFiles: files },
-            lookup,
-         );
-         const modelReads = read.mock.calls
-            .map(([file]) => String(file))
-            .filter((file) => file.endsWith(".malloy"));
-         expect(modelReads).toEqual([]);
-      } finally {
-         read.mockRestore();
-      }
+      const read = spied(fs, "readFileSync");
+      await packageCompilationService.compilePackageModelFiles(
+         { modelFiles: files },
+         lookup,
+      );
+      const modelReads = read.mock.calls
+         .map(([file]) => String(file))
+         .filter((file) => file.endsWith(".malloy"));
+      expect(modelReads).toEqual([]);
    }, 60_000);
 
    test("an #(index) fingerprint is the SHA-256 of the compiled scan query", async () => {

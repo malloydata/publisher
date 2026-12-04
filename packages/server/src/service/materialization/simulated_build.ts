@@ -201,6 +201,61 @@ export class SimulationCache {
    }
 }
 
+/**
+ * Why a storage destination cannot hold its tables locally
+ * ({@link SimulateBuildRequest.destinationAbsence}); undefined when it can:
+ * no destination of that name is declared (`not_declared`), it is declared
+ * as a `publisher` proxy to another server's destination, which nothing
+ * here builds into (`proxy`), or its catalog does not exist yet
+ * (`catalog_missing`).
+ */
+export type DestinationAbsence = (
+   destinationName: string,
+) => Promise<"not_declared" | "proxy" | "catalog_missing" | undefined>;
+
+/**
+ * The fact a table whose destination cannot hold it locally carries. A
+ * source on a proxy the plan plans as the host names a destination the host
+ * declares, so whether it serves there is not knowable here. A source on a
+ * connection of this server names a destination this server should declare:
+ * an undeclared one is a configuration error knowable here, which the
+ * fact says how to fix.
+ */
+export function destinationFact(
+   destinationName: string,
+   absence: "not_declared" | "proxy" | "catalog_missing",
+   sourceProxied: boolean,
+): MaterializationFact {
+   const answeredLive =
+      "so the served copy cannot re-root onto this table and its queries are reported answered live";
+   if (absence === "catalog_missing") {
+      return {
+         fact: "destination",
+         value: `no catalog of storage destination "${destinationName}" exists locally, ${answeredLive}; against a destination whose catalog exists, it may serve`,
+         basis: "not_knowable_locally",
+      };
+   }
+   const where =
+      absence === "proxy"
+         ? `storage destination "${destinationName}" is a proxy to another server's destination, which nothing on this server builds into`
+         : `storage destination "${destinationName}" is not declared on this server`;
+   if (sourceProxied) {
+      return {
+         fact: "destination",
+         value: `${where}, ${answeredLive}; it is the host's, and against the host's destination it may serve`,
+         basis: "not_knowable_locally",
+      };
+   }
+   return {
+      fact: "destination",
+      value:
+         absence === "proxy"
+            ? `${where}, ${answeredLive}. The source's connection is this server's, so no host builds it either: name a storage destination this server declares.`
+            : `${where}, ${answeredLive}. Configure a storage destination named "${destinationName}" on the environment, or fix the name.`,
+      basis: "exact",
+   };
+}
+
 /** What {@link simulateBuild} reads. */
 interface SimulateBuildRequest {
    /** The package as loaded: its plan is compiled from it, as a run compiles it. */
@@ -210,11 +265,12 @@ interface SimulateBuildRequest {
    packagePath: string;
    cache: SimulationCache;
    /**
-    * Whether a storage destination's catalog does not exist locally (no
-    * build created it), so its tables cannot be re-rooted onto and are
-    * answered live: such a table says so in a fact.
+    * Why a storage destination cannot hold its tables locally, if it
+    * cannot ({@link DestinationAbsence}). Its tables cannot be re-rooted onto
+    * and are answered live: such a table says so in a fact
+    * ({@link destinationFact}).
     */
-   destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+   destinationAbsence?: DestinationAbsence;
    /** The simulated build's time; now when absent. */
    now?: Date;
 }
@@ -518,7 +574,7 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
-      destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+      destinationAbsence?: DestinationAbsence;
       /** The contracts of the tables its build stacks on ({@link stackedOnContracts}). */
       stackedOn?: readonly (ColumnContract | undefined)[];
    },
@@ -600,15 +656,18 @@ async function simulateTable(
    };
    const keys = await predictKeys(base, runPlan, context);
    const facts = await simulationFacts(base, source, keys, context);
-   if (
-      planned.destinationName &&
-      (await context.destinationCatalogMissing?.(planned.destinationName))
-   ) {
-      facts.push({
-         fact: "destination",
-         value: `no catalog of storage destination "${planned.destinationName}" exists locally, so the served copy cannot re-root onto this table and its queries are reported answered live; against a destination whose catalog exists (the host's), it may serve`,
-         basis: "not_knowable_locally",
-      });
+   const absence = planned.destinationName
+      ? await context.destinationAbsence?.(planned.destinationName)
+      : undefined;
+   if (absence && planned.destinationName) {
+      facts.push(
+         destinationFact(
+            planned.destinationName,
+            absence,
+            runPlan.proxiedConnections?.includes(source.connectionName) ===
+               true,
+         ),
+      );
    }
    const contract = simulatedContract({
       tier: planned.tier,
@@ -1080,8 +1139,8 @@ async function simulateBuildUnmetered(
          packagePath: request.packagePath,
          note,
          budget,
-         ...(request.destinationCatalogMissing
-            ? { destinationCatalogMissing: request.destinationCatalogMissing }
+         ...(request.destinationAbsence
+            ? { destinationAbsence: request.destinationAbsence }
             : {}),
          ...(stackedOn ? { stackedOn } : {}),
       });

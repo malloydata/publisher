@@ -27,6 +27,9 @@ const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * compile, or compiles as the keyword: `date` is a type, `count` an aggregate,
  * `source` a declaration. A spec pins this list against Malloy's own lexer, so
  * a keyword Malloy adds fails the build here rather than a generated model.
+ * The lexer reads a timeframe with or without a plural `s` (`minute`,
+ * `minutes`), which its keyword table does not spell, so the plurals are here
+ * too; a second spec compiles every word bare to pin them.
  */
 export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "all",
@@ -42,6 +45,7 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "count",
    "date",
    "day",
+   "days",
    "desc",
    "distinct",
    "else",
@@ -56,6 +60,7 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "full",
    "has",
    "hour",
+   "hours",
    "import",
    "in",
    "include",
@@ -68,7 +73,9 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "max",
    "min",
    "minute",
+   "minutes",
    "month",
+   "months",
    "not",
    "now",
    "null",
@@ -79,8 +86,10 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "private",
    "public",
    "quarter",
+   "quarters",
    "right",
    "second",
+   "seconds",
    "source",
    "sql",
    "string",
@@ -94,9 +103,11 @@ export const MALLOY_BARE_KEYWORDS: ReadonlySet<string> = new Set([
    "true",
    "virtual",
    "week",
+   "weeks",
    "when",
    "with",
    "year",
+   "years",
 ]);
 
 /**

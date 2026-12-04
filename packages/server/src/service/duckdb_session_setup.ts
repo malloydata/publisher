@@ -19,6 +19,7 @@ import {
    getExtensionFetchPolicy,
 } from "../config";
 import { logger } from "../logger";
+import { duckDBErrorLogFields } from "./duckdb_fatal";
 import {
    clearAmbientS3Settings,
    isConfigurationFrozen,
@@ -152,11 +153,13 @@ export async function applyExtensionSessionSettings(
             `Failed to disable DuckDB implicit extension auto-install under ` +
                `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only; refusing to open a session that ` +
                `could still fetch from the network. Underlying error: ${detail}`,
+            { cause: error },
          );
       }
-      logger.warn("Failed to pin DuckDB extension session settings", {
-         error: detail,
-      });
+      logger.warn(
+         "Failed to pin DuckDB extension session settings",
+         duckDBErrorLogFields(error),
+      );
    }
 }
 
@@ -182,7 +185,7 @@ export async function installAndLoadExtension(
       } catch (error) {
          logger.info(
             `${extensionName} extension already installed or install skipped`,
-            { error },
+            duckDBErrorLogFields(error),
          );
       }
    }
@@ -201,7 +204,7 @@ export async function installAndLoadExtension(
          logger.warn("DuckDB extension unavailable under local-only policy", {
             extension: extensionName,
             policy,
-            error: detail,
+            ...duckDBErrorLogFields(error),
          });
          throw new Error(
             `DuckDB extension '${extensionName}' is not available locally and ` +
@@ -210,6 +213,7 @@ export async function installAndLoadExtension(
                `~/.duckdb/extensions directory), or set ` +
                `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=on-demand to allow fetching missing ` +
                `extensions on first use. Underlying LOAD error: ${detail}`,
+            { cause: error },
          );
       }
       throw error;

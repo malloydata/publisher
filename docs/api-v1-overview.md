@@ -153,7 +153,7 @@ These are the rules the spec's `info` states, in the same words where they can b
   body when nothing changed. `Cache-Control` is `no-store` on `/status` and, on every other read, `private, no-cache`, because a compiled model under a concrete version can still change with `:reload`, and a
   read through `latest` or `live` can resolve differently next time.
 - **Back-pressure.** Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in
-  seconds. `/status` is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports
+  seconds, except a 503 `CONNECTION_UNRECOVERABLE`, which has none. `/status` is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports
   `initializing` and `draining` in its body.
 - **Request ids.** The server takes the caller's `X-Request-Id`, else the trace id of a W3C `traceparent`, else makes
   one; every response carries it as `X-Request-Id`, and every error body repeats it as `requestId`.

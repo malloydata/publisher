@@ -53,7 +53,7 @@ caller-asserted conventions rather than boundaries — that shapes what counts a
   [§ Known limitations](docs/authorize.md#known-limitations), and in
   [docs/row-level-access.md](docs/row-level-access.md).
 - A gate skipped for a request carrying `x-publisher-bypass-authorize` with the configured
-  `PUBLISHER_AUTHORIZE_BYPASS_SECRET` — the documented
+  `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, or during a rotation `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS` — the documented
   data-management bypass ([docs/authorize.md § Authorize
   bypass](docs/authorize.md#authorize-bypass-for-trusted-data-management-callers)). Publisher
   bounds nobody who may send it; stripping it at the edge is the deployment's job

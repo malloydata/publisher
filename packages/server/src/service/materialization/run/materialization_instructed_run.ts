@@ -24,6 +24,7 @@ import {
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
    UpstreamContractUnreadError,
+   UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -760,7 +761,8 @@ export function recordInstructedBuildFailure(
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
       buildErr instanceof UpstreamContractInsufficientError ||
-      buildErr instanceof UpstreamContractUnreadError
+      buildErr instanceof UpstreamContractUnreadError ||
+      buildErr instanceof UpstreamConnectionUnprovenError
          ? { code: buildErr.code }
          : {}),
       ...(buildErr instanceof UpstreamContractInsufficientError ||

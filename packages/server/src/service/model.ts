@@ -98,7 +98,12 @@ import {
    readNotebookCells,
    type NotebookReaderError,
 } from "./notebook";
-import { FILTER_ANNOTATION_PREFIX, type FilterDefinition } from "./filter";
+import {
+   FILTER_ANNOTATION_PREFIX,
+   type FilterDefinition,
+   type InvalidFilterNote,
+   parseFilterNotes,
+} from "./filter";
 import { assertFilterGivensParse, gateGivenSource } from "./given";
 import {
    deprecatedPersistAnnotations,
@@ -340,6 +345,11 @@ export interface ModelState {
     */
    modelFile?: string;
 }
+
+/** A `#(filter)` note a file declares that the query path cannot apply as written. */
+export type FilterNoteFinding =
+   | { source: string; kind: "invalid"; note: InvalidFilterNote }
+   | { source: string; kind: "not-read"; annotation: string };
 
 export class Model {
    private packageName: string;
@@ -699,6 +709,43 @@ export class Model {
          if (declares) names.push(entry.as || entry.name);
       }
       return names.sort();
+   }
+
+   /**
+    * The `#(filter)` problems THIS file declares, each once, on the source it
+    * is written on: a note that does not parse (dropped alone, or refusing the
+    * source's queries when it is `required`), and a note Malloy files under
+    * the source's `notes`, which the filter walk never reads.
+    */
+   public declaredFilterNoteFindings(): FilterNoteFinding[] {
+      if (!this.modelDef) return [];
+      const findings: FilterNoteFinding[] = [];
+      const ownFilterNotes = (
+         notes: { text: string; at?: { url: string } }[],
+      ) =>
+         notes.filter(
+            (note) =>
+               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               note.at !== undefined &&
+               this.declaredHere(note.at.url),
+         );
+      for (const entry of Object.values(this.modelDef.contents)) {
+         if (!isSourceDef(entry)) continue;
+         const source = entry.as || entry.name;
+         const blockNotes = ownFilterNotes(entry.annotations?.blockNotes ?? []);
+         for (const note of parseFilterNotes(blockNotes.map((n) => n.text))
+            .invalid) {
+            findings.push({ source, kind: "invalid", note });
+         }
+         for (const note of ownFilterNotes(entry.annotations?.notes ?? [])) {
+            findings.push({
+               source,
+               kind: "not-read",
+               annotation: note.text.trim(),
+            });
+         }
+      }
+      return findings;
    }
 
    /**

@@ -137,7 +137,7 @@ describe("service/package", () => {
                );
                expect(result.rows).toEqual([{ v: false }]);
             } finally {
-               await pkg.getMalloyConfig().releaseConnections();
+               await pkg.releaseConnections();
             }
          },
          { timeout: 30000 },
@@ -252,7 +252,7 @@ describe("service/package", () => {
                      (rootResults.compactResult as { c: number }[])[0]?.c,
                   ).toBe(2);
                } finally {
-                  await packageInstance.getMalloyConfig().releaseConnections();
+                  await packageInstance.releaseConnections();
                }
             },
             { timeout: 20000 },
@@ -662,7 +662,12 @@ describe("service/package", () => {
             sources: Object.fromEntries(
                planned.map((name) => [
                   id(name),
-                  { name, sourceEntityId: `eid-${name}`, sourceID: id(name) },
+                  {
+                     name,
+                     sourceEntityId: `eid-${name}`,
+                     sourceID: id(name),
+                     connectionName: "duckdb",
+                  },
                ]),
             ),
          };
@@ -723,11 +728,13 @@ describe("service/package", () => {
                   name: "orders",
                   sourceEntityId: "eid-orders",
                   sourceID: open,
+                  connectionName: "duckdb",
                },
                [gated]: {
                   name: "orders",
                   sourceEntityId: "eid-orders",
                   sourceID: gated,
+                  connectionName: "duckdb",
                },
             },
          };
@@ -795,7 +802,12 @@ describe("service/package", () => {
                sources: Object.fromEntries(
                   Object.entries(sources).map(([name, sourceEntityId]) => [
                      `${name}@m.malloy`,
-                     { name, sourceEntityId, sourceID: `${name}@m.malloy` },
+                     {
+                        name,
+                        sourceEntityId,
+                        sourceID: `${name}@m.malloy`,
+                        connectionName: "duckdb",
+                     },
                   ]),
                ),
             };
@@ -888,7 +900,11 @@ describe("service/package", () => {
             sources: Object.fromEntries(
                ["eid-eligible", "eid-refused", "eid-known"].map((id) => [
                   `${id}@m.malloy`,
-                  { sourceEntityId: id, dialect: "duckdb" },
+                  {
+                     sourceEntityId: id,
+                     dialect: "duckdb",
+                     connectionName: "duckdb",
+                  },
                ]),
             ),
          };
@@ -962,6 +978,7 @@ describe("service/package", () => {
             getDeclaredQueryMetadata: () => [],
             getDeclaredSourceQueryMetadata: () => [],
             declaredFilterSourceNames: () => [],
+            declaredFilterNoteFindings: () => [],
             declaredDeprecatedPersistAnnotations: () => [],
             persistedViewBuilds: () => [],
             servedCopyProblems: () => [],

@@ -76,7 +76,17 @@ source: orders is duckdb.table('orders_raw') extend {
   measure: top_fleet is carriers.fleet.max()
   #(rollup) grain=["carrier", "category"]${placement}
   measure: low_fleet is carriers.fleet.min()
+  // No #(rollup) line of their own: each reads only stored measures, or not.
+  measure: avg_order is total / nullif(order_count, 0)
+  # percent
+  measure: avg_order_pct is avg_order * 100
+  measure: line_twice is line_total * 2
+  measure: per_row is total / count()
+  measure: total_share is total / all(total)
+  measure: east_only is total { where: region = 'east' }
+  measure: raw_cnt is total * 0 + sql_number("count(1)")
   view: by_category is { group_by: category; aggregate: total }
+  view: avg_by_category is { group_by: category; aggregate: avg_order }
   # bar_chart
   view: by_day is {
     group_by: order_day
@@ -108,6 +118,7 @@ source: orders_ext is orders extend {
     cat_tag is concat(cat_lower, '!')
     region_lower is lower(region)
   measure: double_total is total * 2
+  measure: ext_count is count()
   view: by_lower is { group_by: cat_lower; aggregate: total }
 }
 source: orders_alias is orders
@@ -232,6 +243,26 @@ const SERVED = [
       "a join-level max grouped by its key alone (row 23)",
       "run: orders -> { group_by: carrier; aggregate: top_fleet }",
    ],
+   [
+      "a declared ratio of stored measures with no line of its own",
+      "run: orders -> { group_by: category; aggregate: avg_order }",
+   ],
+   [
+      "a declared measure over a declared ratio, with notes",
+      "run: orders -> { group_by: category; aggregate: avg_order_pct, total }",
+   ],
+   [
+      "a having: on a declared ratio",
+      "run: orders -> { group_by: category; aggregate: total; having: avg_order > 10 }",
+   ],
+   [
+      "a named view that aggregates a declared ratio",
+      "run: orders -> avg_by_category",
+   ],
+   [
+      "a declared measure over a fan-out measure with its dimension grouped (A6)",
+      "run: orders -> { group_by: category, line_kind; aggregate: line_twice }",
+   ],
    ["a named view (row 11)", "run: orders -> by_category"],
    [
       "a named view with its own ordering and notes (row 11)",
@@ -294,6 +325,10 @@ const SERVED = [
       "run: orders_ext -> { group_by: category; aggregate: total }",
    ],
    ["an extension's own view (rows 11 and 22)", "run: orders_ext -> by_lower"],
+   [
+      "an extension's own measure over a stored measure (row 22)",
+      "run: orders_ext -> { aggregate: double_total }",
+   ],
    [
       "the base's view through an extension (rows 11 and 22)",
       "run: orders_ext -> by_category",
@@ -391,9 +426,34 @@ const LIVE = [
       "GRAIN_TOO_COARSE",
    ],
    [
-      "an extension's own measure (row 22)",
-      "run: orders_ext -> { aggregate: double_total }",
+      "a declared measure that counts rows itself",
+      "run: orders -> { group_by: category; aggregate: per_row }",
       "MISSING_FIELD",
+   ],
+   [
+      "a declared measure ungrouped with all()",
+      "run: orders -> { group_by: category; aggregate: total_share }",
+      "MISSING_FIELD",
+   ],
+   [
+      "a declared measure that filters a stored one",
+      "run: orders -> { group_by: category; aggregate: east_only }",
+      "MISSING_FIELD",
+   ],
+   [
+      "a declared measure over a stored one and raw SQL",
+      "run: orders -> { group_by: category; aggregate: raw_cnt }",
+      "MISSING_FIELD",
+   ],
+   [
+      "an extension's own measure that counts rows itself (row 22)",
+      "run: orders_ext -> { aggregate: ext_count }",
+      "MISSING_FIELD",
+   ],
+   [
+      "a declared measure over a fan-out measure with its dimension dropped (A6)",
+      "run: orders -> { group_by: category; aggregate: line_twice }",
+      "GRAIN_TOO_COARSE",
    ],
    [
       "an extension that filters its rows (row 22)",

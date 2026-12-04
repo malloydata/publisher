@@ -24,6 +24,8 @@ import {
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { DuckDBInstanceReplacingError } from "../errors";
+import { INTERNAL_ERROR } from "../test_helpers/duckdb_fatal_fake";
 import { withNativeSchema } from "../test_helpers/host_manifest";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
@@ -32,6 +34,7 @@ import { packageLoadProblems } from "./environment_store";
 import { parsePackageName } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
+import { markDuckDBKiller } from "./duckdb_fatal";
 import { setTransientRetryPolicyForTesting } from "./transient_retry";
 
 const MODEL = `##! experimental.persistence
@@ -78,6 +81,8 @@ describe("a manifest bind a transient error stopped", () => {
    let reload: Mock<Package["reloadAllModels"]>;
    /** The bind's recompile throws a transient error this many times first. */
    let failures = 0;
+   /** What the recompile throws while it fails. */
+   let failWith: () => Error;
 
    const bind = () =>
       (
@@ -135,11 +140,12 @@ describe("a manifest bind a transient error stopped", () => {
          }),
       );
       const real = pkg.reloadAllModels.bind(pkg);
+      failWith = tooManyClients;
       reload = spyOn(pkg, "reloadAllModels").mockImplementation(
          async (...args) => {
             if (failures > 0) {
                failures--;
-               throw tooManyClients();
+               throw failWith();
             }
             return real(...args);
          },
@@ -204,6 +210,36 @@ describe("a manifest bind a transient error stopped", () => {
    it("is not retried for a failure that is not transient", async () => {
       reload.mockImplementation(async () => {
          throw new Error('relation "summary_a" does not exist');
+      });
+      await bind();
+      expect(status()).toBe("bind_failed");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(problems()).toEqual([]);
+   });
+
+   it("is bound again for a DuckDB instance being replaced, as a transient failure", async () => {
+      failWith = () => new DuckDBInstanceReplacingError();
+      failures = Number.POSITIVE_INFINITY;
+      await bind();
+      expect(status()).toBe("bind_failed");
+      await eventually("a retry ran", async () => reload.mock.calls.length > 1);
+      failures = 0;
+      await eventually(
+         "the retried bind serves the table",
+         async () => (await total(pkg)) === 42,
+      );
+      expect(status()).toBe("bound");
+   });
+
+   it("is not retried for a fatal error, which is no transient failure", async () => {
+      reload.mockImplementation(async () => {
+         // A code that would read as transient on its own.
+         const killer = Object.assign(new Error(INTERNAL_ERROR), {
+            code: "ECONNRESET",
+         });
+         markDuckDBKiller(killer);
+         throw killer;
       });
       await bind();
       expect(status()).toBe("bind_failed");

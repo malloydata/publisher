@@ -983,6 +983,20 @@ Freshness windows still apply at serve time. The cost is that a column change ma
 upstream could not be read is served across until a read sees it. A busy reload that keeps its
 models does the same.
 
+A manifest bind reads the columns of every table it binds. When that read fails on a transient
+database error for a table at an address the package serves from a stored table now, the bind
+stops before it applies anything: the tables bound before keep serving, `manifestBindingStatus`
+reads `bind_failed`, and `boundManifestUri` and `boundManifestDigest` still name the manifest bound
+before, so a host that checks the digest sees the new build has not landed. The bind is tried again
+in the background with the same backoff and window as other transient work (a new bind of a
+different manifest, not a retry, starts a window of its own), and once the window passes `/status` reports it with `stale: true`,
+`transient: true`, `attempts` and `lastError`; the previous binding serves until a bind succeeds. A
+refusable bind (a version's `PUT …/manifest`, or a `PATCH` naming a `manifestLocation`) answers 503
+`MANIFEST_BIND_FAILED` with `Retry-After`, and applies nothing. The manifest bound now, named again,
+stays `bound`, serving its tables as last read. A table at an address served live now (nothing bound
+yet, a new source, a table unread before), and a read that fails for any other reason, bind as
+before: that table answers live and is read again.
+
 A stored table is still withdrawn on an unread upstream when the read fails for a permanent reason
 (a refused login, a revoked grant), and when a rebind kept a file whose recompile failed (most often
 a table it reads was dropped) and cannot read that file's upstream.
@@ -1853,12 +1867,14 @@ In both lists `reason` is a code, never the failure's message (which could quote
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `unkeyable`                        | Malloy could not key the source's build (an unbound parameter, a given with no value) and no eligibility gate refused it first.                                                                        |
 | `eligibility_check_failed`         | An eligibility gate failed with an error rather than a refusal.                                                                                                                                        |
-| `projection_failed`                | The source's plan entry could not otherwise be computed.                                                                                                                                               |
+| `projection_failed`                | The source's plan entry could not otherwise be computed (also: its connection did not resolve).                                                                                                        |
 | `rollup_companion_failed`          | The rollup companion (`<model>.preaggregate.malloy`, which holds every `#(rollup)`) did not plan or compile.                                                                                           |
 | `rollup_companion_blanking_failed` | That companion was not built because a `#@` line of the author's files could not be set aside.                                                                                                         |
 | `materialize_companion_failed`     | The generated `#(materialize)` companion did not plan or compile.                                                                                                                                      |
 | `persisted_view_companion_failed`  | The persisted-view companion did not plan or compile.                                                                                                                                                  |
 | `persist_companion_failed`         | Planning a model file's `#@ persist` sources failed, so none of the ones it declares were planned. The model's other legs (`#(materialize)`, views, rollups) and the package's other files still plan. |
+
+Two more codes say why a source has no content address, and tell a host to stop serving and binding whatever it holds at that address. `address_shared_across_connections`: a source on another connection compiles to the same address (or the same compiler key), which happens when connections share a digest, such as one `fingerprint`; no table at it is told apart by connection, so neither source is built or served. `upstream_address_shared_across_connections`: the source reads such a source, or shares a table with one, so it is neither built nor served either. Give each connection a fingerprint of its own and both are planned again.
 
 So: retire an anchor whose source is absent from `sources` and `refusedSources` only when no `omittedSources` entry names the source and no `omittedFiles` entry names the file it is declared in. A plan from a Publisher that predates the fields carries neither; read their absence as "completeness unknown", not as empty. Both fields are on every surface that returns a build plan, `[]` when nothing was lost: `GET …/packages/{pkg}/build-plan`, the dry run (`POST …/packages?dryRun=true`) and the deprecated `Package.buildPlan`. A plan that could not be derived at all (a model that does not compile, an import cycle) still answers 409 `BUILD_PLAN_UNAVAILABLE` rather than a partial plan. A failure while planning one model file is contained to the leg that failed (the `#(materialize)` companion, persisted views and queries, rollups, or the `#@ persist` sources): that leg's sources in that file are reported here, and every other leg and file still plans. When the `#(materialize)` leg fails, the file's views and rollups are reported too, since they read its stored tables. A source in another file built over one the failed leg would have stored (a `#(materialize)` extension, a chained `#@ persist`) is refused `upstream_table_unusable`, never built over a table no build writes, and a `#@ persist` source whose declaring file's leg failed stays omitted even where another file imports it. An invalid annotation the failed leg read still fails the load.
 
@@ -2192,9 +2208,11 @@ each query would be answered from one, and what only the host can say. The desig
 Start the server with `PUBLISHER_MATERIALIZE_SIMULATE=true` (or `--materialize-simulate`) and
 `--watch-env <environment>`. A workspace `create-malloy-package` scaffolds does both: its `npm start`
 and `reset` scripts carry `--materialize-simulate` beside `--watch-env`, and
-`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). This release simulates **direct connections** (DuckDB, Postgres,
-BigQuery and the rest, read with your own credentials). Predicting a host's plan through a
-`publisher` proxy, and its DuckLake lake, comes later: those facts are `not_knowable_locally`.
+`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). A source on a **direct connection** (DuckDB, Postgres,
+BigQuery and the rest) is read with your own credentials. A source on a `publisher` proxy is planned
+as the type of the host connection the proxy stands for (see **A proxy's remote type**
+below), and its stats come from the host. Reading the host's DuckLake lake, and the facts only the
+host's configuration decides, come later: those facts are `not_knowable_locally`.
 
 **What a simulated build makes.** On each load, reload and save that compiles, the package's plan is
 compiled as a run compiles it and the run's instructions derived as an auto-run derives them, so each
@@ -2388,7 +2406,15 @@ simulation it is rejected, as before.
 **A proxy's remote type.** Every `publisher` proxy under `connections` is now recorded with the type
 of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from its remote's
 `getConnection` answer. Planning against a host needs the type: the proxy's dialect is the remote's,
-and a dialect does not tell DuckDB from DuckLake. A `publisher` destination entry's type is not
+and a dialect does not tell DuckDB from DuckLake. Under simulation, an unversioned package plans a
+`storage=` source on a proxy as that type: a Postgres, BigQuery or Snowflake source is admitted, a
+DuckLake source is refused for author SQL as on the host, and any other type is refused with a message
+that says the host would refuse it too. A proxy whose host named no type is refused as a proxy. Its
+simulated stats are the host's (`method: "host"`), except for a table named without a schema on a
+host other than DuckLake: the host would read a bare name in a schema this server does not know, so
+that table's catalog is read through the proxy instead. When the destination `storage=` names is not
+declared on this server, the table is still simulated, its queries are answered live, and a
+`destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
 type itself.
 

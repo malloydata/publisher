@@ -240,6 +240,8 @@ export interface Introspector {
       connection: ApiConnection,
       schemaName: string,
       tablePath: string,
+      /** Aborts the forward, besides its own introspection timeout. */
+      signal?: AbortSignal,
    ): Promise<ApiTableStats>;
    /**
     * A table's columns with their native types and collations, answered by
