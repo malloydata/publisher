@@ -288,7 +288,12 @@ function builtAfter() {
   const run = document.documentElement.dataset.run
   if (!run) return null
   const el = h('p', { class: 'built' })
-  const write = () => names.run.has(run) && el.replaceChildren('This version of the app was built after the run ', link('run', run, runName(run)), '. Open it for what that run did.')
+  // replaceChildren returns nothing: say whether the name was in, or the line stays hidden.
+  const write = () => {
+    if (!names.run.has(run)) return false
+    el.replaceChildren('This version of the app was built after the run ', link('run', run, runName(run)), '. Open it for what that run did.')
+    return true
+  }
   el.hidden = !write()
   if (!named) whenNamed().then(() => { el.hidden = !write() })
   return el

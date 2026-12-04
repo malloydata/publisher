@@ -535,8 +535,8 @@
                "size": 10607
             },
             "templates/history-package/public/app.js": {
-               "digest": "sha256:11920c55dc09f5b6b7beaa2559f8475f0959caa04a4ce6dbac8dad7f45994a65",
-               "size": 138226
+               "digest": "sha256:09bd5c9f8feb624fde1ecbf95edbe9aa3fe18ed475ad157a326b34c8877b12dd",
+               "size": 138365
             },
             "templates/history-package/public/index.html": {
                "digest": "sha256:f756ac724011f296be2c284fdae60f7fc9c7bddfb59154ce8329d6bb6f371eda",
