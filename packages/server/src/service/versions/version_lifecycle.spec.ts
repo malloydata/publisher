@@ -20,6 +20,9 @@ import {
    openTempStorage,
    disposeTempStorage,
 } from "../../test_helpers/temp_storage";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 // The lifecycle rules: list, get, archive/unarchive, manifest binding and the
 // `latest` pointer, against a real registry and real version folders. The host
@@ -240,7 +243,7 @@ describe("listing and getting versions", () => {
       const between = new Promise<void>((resolve) => (reached = resolve));
       let armed = true;
       const readFile = fs.promises.readFile.bind(fs.promises);
-      const spy = spyOn(fs.promises, "readFile").mockImplementation((async (
+      spied(fs.promises, "readFile").mockImplementation((async (
          ...args: Parameters<typeof fs.promises.readFile>
       ) => {
          const text = await readFile(...args);
@@ -263,7 +266,6 @@ describe("listing and getting versions", () => {
          );
       } finally {
          release();
-         spy.mockRestore();
       }
    });
 
@@ -271,24 +273,18 @@ describe("listing and getting versions", () => {
       const svc = service();
       const first = await publishDescribed(svc, "1.0.0", "first");
       await publish(svc, "2.0.0");
-      const spy = spyOn(fs.promises, "readFile");
+      const spy = spied(fs.promises, "readFile");
       const reads = () =>
          spy.mock.calls.filter((call) =>
             String(call[0]).includes(path.join(PKG, "1.0.0", "publisher.json")),
          ).length;
-      try {
-         await svc.publishedManifestOf(first);
-         await svc.publishedManifestOf(first);
-         expect(reads()).toBe(1);
-         await svc.setArchiveStatus(PKG, "1.0.0", "archive");
-         await svc.setArchiveStatus(PKG, "1.0.0", "unarchive");
-         expect((await svc.publishedManifestOf(first))?.description).toBe(
-            "first",
-         );
-         expect(reads()).toBe(2);
-      } finally {
-         spy.mockRestore();
-      }
+      await svc.publishedManifestOf(first);
+      await svc.publishedManifestOf(first);
+      expect(reads()).toBe(1);
+      await svc.setArchiveStatus(PKG, "1.0.0", "archive");
+      await svc.setArchiveStatus(PKG, "1.0.0", "unarchive");
+      expect((await svc.publishedManifestOf(first))?.description).toBe("first");
+      expect(reads()).toBe(2);
    });
 
    it("does not keep a publisher.json read that failed, so the next one tries again", async () => {

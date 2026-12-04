@@ -55,6 +55,30 @@ interface TestServer {
 const apiUrl = (baseUrl: string, sub: string) =>
    `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/${PKG_NAME}${sub}`;
 
+/** How long a write may go unserved before {@link writeUntilServed} writes it again. */
+const RESAVE_MS = 3_000;
+
+/**
+ * Runs `write` until `served()` holds, or false once `timeoutMs` passes. On
+ * macOS the watcher can drop a write outright: under load a file's first
+ * write raises no event at all, and only a later one is reported. Writing the
+ * same bytes again only asks for one more recompile of the same text, so a
+ * spec that waited on the one write would wait out its timeout for nothing.
+ */
+async function writeUntilServed(
+   write: () => void,
+   served: () => Promise<boolean>,
+   timeoutMs = 25_000,
+): Promise<boolean> {
+   const deadline = Date.now() + timeoutMs;
+   do {
+      write();
+      const wait = Math.max(0, Math.min(RESAVE_MS, deadline - Date.now()));
+      if (await pollUntil(served, wait)) return true;
+   } while (Date.now() < deadline);
+   return false;
+}
+
 const modelsText = async (baseUrl: string): Promise<string> => {
    const res = await fetch(apiUrl(baseUrl, "/models"));
    return res.ok ? await res.text() : "";
@@ -202,14 +226,13 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       expect(before).toContain("first.malloy");
       expect(before).not.toContain("second.malloy");
 
-      fs.writeFileSync(
-         path.join(server!.srcDir, "second.malloy"),
-         'source: second_source is duckdb.sql("SELECT 2 as n")\n',
-      );
-
-      const appeared = await pollUntil(
+      const appeared = await writeUntilServed(
+         () =>
+            fs.writeFileSync(
+               path.join(server!.srcDir, "second.malloy"),
+               'source: second_source is duckdb.sql("SELECT 2 as n")\n',
+            ),
          async () => (await modelsText(baseUrl)).includes("second.malloy"),
-         25_000,
       );
       expect(appeared).toBe(true);
    });
@@ -220,24 +243,28 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       fs.mkdirSync(path.join(server!.srcDir, "lib", "sub"), {
          recursive: true,
       });
-      fs.writeFileSync(
-         path.join(server!.srcDir, "lib", "base.malloy"),
-         'source: lib_base is duckdb.sql("SELECT 3 as n")\n',
+      const compiled = await writeUntilServed(
+         () => {
+            fs.writeFileSync(
+               path.join(server!.srcDir, "lib", "base.malloy"),
+               'source: lib_base is duckdb.sql("SELECT 3 as n")\n',
+            );
+            fs.writeFileSync(
+               path.join(server!.srcDir, "lib", "sub", "importer.malloy"),
+               'import "../base.malloy"\nsource: climbed is lib_base\n',
+            );
+         },
+         async () => {
+            const res = await fetch(
+               apiUrl(baseUrl, "/models/lib/sub/importer.malloy"),
+            );
+            if (!res.ok) return false;
+            const model = (await res.json()) as {
+               sources?: Array<{ name?: string }>;
+            };
+            return (model.sources ?? []).some((s) => s.name === "climbed");
+         },
       );
-      fs.writeFileSync(
-         path.join(server!.srcDir, "lib", "sub", "importer.malloy"),
-         'import "../base.malloy"\nsource: climbed is lib_base\n',
-      );
-      const compiled = await pollUntil(async () => {
-         const res = await fetch(
-            apiUrl(baseUrl, "/models/lib/sub/importer.malloy"),
-         );
-         if (!res.ok) return false;
-         const model = (await res.json()) as {
-            sources?: Array<{ name?: string }>;
-         };
-         return (model.sources ?? []).some((s) => s.name === "climbed");
-      }, 25_000);
       expect(compiled).toBe(true);
    });
 
@@ -245,22 +272,26 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       // Rename the source inside first.malloy; the compiled model detail must
       // pick up the new name, proving the package recompiled (not just a
       // directory re-scan).
-      fs.writeFileSync(
-         path.join(server!.srcDir, "first.malloy"),
-         'source: renamed_source is duckdb.sql("SELECT 1 as n")\n',
+      const recompiled = await writeUntilServed(
+         () =>
+            fs.writeFileSync(
+               path.join(server!.srcDir, "first.malloy"),
+               'source: renamed_source is duckdb.sql("SELECT 1 as n")\n',
+            ),
+         async () => {
+            const res = await fetch(apiUrl(baseUrl, "/models/first.malloy"));
+            if (!res.ok) return false;
+            // `sources` is the parsed source list ({ name, views }); `sourceInfos`
+            // is a sibling array of JSON-encoded strings, the wrong shape to read
+            // `.name` off of.
+            const model = (await res.json()) as {
+               sources?: Array<{ name?: string }>;
+            };
+            return (model.sources ?? []).some(
+               (s) => s.name === "renamed_source",
+            );
+         },
       );
-
-      const recompiled = await pollUntil(async () => {
-         const res = await fetch(apiUrl(baseUrl, "/models/first.malloy"));
-         if (!res.ok) return false;
-         // `sources` is the parsed source list ({ name, views }); `sourceInfos`
-         // is a sibling array of JSON-encoded strings, the wrong shape to read
-         // `.name` off of.
-         const model = (await res.json()) as {
-            sources?: Array<{ name?: string }>;
-         };
-         return (model.sources ?? []).some((s) => s.name === "renamed_source");
-      }, 25_000);
       expect(recompiled).toBe(true);
    });
 
@@ -273,12 +304,15 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
             }
          ).sourceContentSha;
       const before = await shaOf();
-      fs.writeFileSync(
-         path.join(server!.srcDir, LONE_SCRIPT),
-         'print("edited")\n',
-      );
       expect(
-         await pollUntil(async () => (await shaOf()) !== before, 25_000),
+         await writeUntilServed(
+            () =>
+               fs.writeFileSync(
+                  path.join(server!.srcDir, LONE_SCRIPT),
+                  'print("edited")\n',
+               ),
+            async () => (await shaOf()) !== before,
+         ),
       ).toBe(true);
    });
 
@@ -289,7 +323,9 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       // until a restart. Write an invalid model, confirm the mount survives,
       // then fix it and confirm the package recompiles and serves the new source.
       const badPath = path.join(server!.srcDir, "broken.malloy");
-      fs.writeFileSync(badPath, "source: broken is duckdb.sql(\n"); // parse error
+      const writeBroken = () =>
+         fs.writeFileSync(badPath, "source: broken is duckdb.sql(\n"); // parse error
+      writeBroken();
 
       // Over a window long enough for the watcher to fire and fail the reload,
       // the mounted package path must never disappear.
@@ -303,7 +339,8 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
       // /status reports the package as a loadErrors entry with stale: true
       // (still serving the last good compile) while the file is broken, and
       // the package stays listed under environments because it IS serving.
-      const staleStatus = await pollUntil(async () => {
+      // The broken bytes are written again should the watcher have dropped the first save.
+      const staleStatus = await writeUntilServed(writeBroken, async () => {
          const res = await fetch(`${baseUrl}/api/v0/status`);
          if (!res.ok) return false;
          const status = (await res.json()) as {
@@ -324,25 +361,28 @@ describe("Watch-mode source-edit live reload via --watch-env (E2E)", () => {
             Boolean(entry.message) &&
             status.environments.some((e) => e.name === ENV_NAME)
          );
-      }, 25_000);
+      });
       expect(staleStatus).toBe(true);
 
       // Fix the model; the package must recompile (proving the mount, hence the
       // live source, is still reachable) and serve the recovered source.
-      fs.writeFileSync(
-         badPath,
-         'source: recovered_source is duckdb.sql("SELECT 1 as n")\n',
+      const recovered = await writeUntilServed(
+         () =>
+            fs.writeFileSync(
+               badPath,
+               'source: recovered_source is duckdb.sql("SELECT 1 as n")\n',
+            ),
+         async () => {
+            const res = await fetch(apiUrl(baseUrl, "/models/broken.malloy"));
+            if (!res.ok) return false;
+            const model = (await res.json()) as {
+               sources?: Array<{ name?: string }>;
+            };
+            return (model.sources ?? []).some(
+               (s) => s.name === "recovered_source",
+            );
+         },
       );
-      const recovered = await pollUntil(async () => {
-         const res = await fetch(apiUrl(baseUrl, "/models/broken.malloy"));
-         if (!res.ok) return false;
-         const model = (await res.json()) as {
-            sources?: Array<{ name?: string }>;
-         };
-         return (model.sources ?? []).some(
-            (s) => s.name === "recovered_source",
-         );
-      }, 25_000);
       expect(recovered).toBe(true);
 
       // Recovery clears the stale entry: a healthy status omits loadErrors

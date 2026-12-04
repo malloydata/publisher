@@ -71,6 +71,9 @@ import {
    workflowFileServed,
    workflowsToWire,
 } from "./skills/package_workflows";
+import { restoredSpies } from "../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 const MAIN = "workflows/analyst/skill_sets/main";
 const SECOND = "workflows/analyst/skill_sets/second";
@@ -1363,7 +1366,7 @@ describe("package workflows", () => {
          const held = new Promise<void>((resolve) => (release = resolve));
          let reach!: () => void;
          const reached = new Promise<void>((resolve) => (reach = resolve));
-         const spy = spyOn(fsSync.promises, "open").mockImplementation(((
+         spied(fsSync.promises, "open").mockImplementation(((
             file: Parameters<typeof real>[0],
             ...rest: unknown[]
          ) => {
@@ -1376,7 +1379,7 @@ describe("package workflows", () => {
             reach();
             return held.then(open);
          }) as never);
-         return { reached, release, restore: () => spy.mockRestore() };
+         return { reached, release };
       };
 
       it("answers a read with the identity it began under when a reload lands while it is pending", async () => {
@@ -1400,7 +1403,6 @@ describe("package workflows", () => {
             });
          } finally {
             hold.release();
-            hold.restore();
          }
       });
 
@@ -1411,7 +1413,7 @@ describe("package workflows", () => {
             const pkg = await load();
             const real = fsSync.promises.open;
             const flags: number[] = [];
-            const spy = spyOn(fsSync.promises, "open").mockImplementation(((
+            spied(fsSync.promises, "open").mockImplementation(((
                file: Parameters<typeof real>[0],
                flag: number,
                ...rest: unknown[]
@@ -1423,11 +1425,7 @@ describe("package workflows", () => {
                   ...rest,
                );
             }) as never);
-            try {
-               await fileOf(pkg, HOUSE, `${LISTED}/index.html`);
-            } finally {
-               spy.mockRestore();
-            }
+            await fileOf(pkg, HOUSE, `${LISTED}/index.html`);
             expect(flags).toHaveLength(1);
             for (const flag of [
                fsSync.constants.O_NOFOLLOW,

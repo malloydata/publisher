@@ -21,6 +21,7 @@ import {
    watchedPackageOf,
 } from "./watch-mode.controller";
 import { fakeOf } from "../test_helpers/store_fakes";
+import { restoredSpies } from "../test_helpers/restored_spies";
 import type { PackageLookup } from "../service/environment_ports";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "watch-mode-spec-"));
@@ -153,15 +154,12 @@ describe("live reload of what a package's workflows serve", () => {
    /** Writes repeated because the watcher dropped the first (see {@link writeUntil}); each may be announced too. */
    let resaves = 0;
    /**
-    * Spies a spec installs, restored here rather than in the spec's own
-    * `finally`: a spec that times out never reaches that, and a spy left on
-    * the shared `fs` module is the one a later file's `spyOn` gets back, its
-    * calls counted from this spec on.
+    * Spies restored after each spec rather than in the spec's own `finally`,
+    * which a spec that times out never reaches (see restoredSpies).
     */
-   const spies: { mockRestore(): void }[] = [];
+   const spied = restoredSpies();
 
    afterEach(async () => {
-      for (const spy of spies.splice(0)) spy.mockRestore();
       await controller?.unwatch();
       controller = undefined;
       fs.rmSync(envDir, { recursive: true, force: true });
@@ -416,8 +414,12 @@ describe("live reload of what a package's workflows serve", () => {
       const skillignore = path.join(skill, ".skillignore");
       await save(skillignore, "*.log\n");
 
-      const syncReads = [spyOn(fs, "readFileSync"), spyOn(fs, "lstatSync")];
-      spies.push(...syncReads);
+      // Every synchronous way to reach the file by its path: the sync reader opens it (`openSync`, after an `lstatSync` where links must be checked) and then reads the descriptor.
+      const syncReads = [
+         spied(fs, "readFileSync"),
+         spied(fs, "lstatSync"),
+         spied(fs, "openSync"),
+      ];
       fs.writeFileSync(path.join(skill, "debug.log"), "x");
       const sentinel = await sentinelSaved(save);
       const kept = path.join(skill, "kept.txt");

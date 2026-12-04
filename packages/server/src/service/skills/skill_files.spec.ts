@@ -16,6 +16,9 @@ import {
    skillFiles,
    type SkillFilesResult,
 } from "./skill_files";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 /** Runs `body` as on a platform that defines no `O_NOFOLLOW` (Windows), the only way Linux covers that branch. */
 async function withoutNofollow<T>(body: () => T | Promise<T>): Promise<T> {
@@ -1287,23 +1290,19 @@ describe("mayChangeSkill", () => {
    it("reads the .skillignore through one descriptor, with no check of the path before it", async () => {
       fs.writeFileSync(path.join(dir, ".skillignore"), "*.log\n");
       const spies = [
-         spyOn(fs.promises, "lstat"),
-         spyOn(fs.promises, "readFile"),
-         spyOn(fs.promises, "open"),
+         spied(fs.promises, "lstat"),
+         spied(fs.promises, "readFile"),
+         spied(fs.promises, "open"),
       ];
-      try {
-         expect(await mayChangeSkillExactly(dir, "data/raw.log")).toBe(false);
-         const named = (spy: (typeof spies)[number]) =>
-            spy.mock.calls.filter(([file]) =>
-               String(file).endsWith(".skillignore"),
-            );
-         if (fs.constants.O_NOFOLLOW !== undefined) {
-            expect(named(spies[0]!)).toEqual([]);
-         }
-         expect(named(spies[1]!)).toEqual([]);
-         expect(named(spies[2]!)).toHaveLength(1);
-      } finally {
-         for (const spy of spies) spy.mockRestore();
+      expect(await mayChangeSkillExactly(dir, "data/raw.log")).toBe(false);
+      const named = (spy: (typeof spies)[number]) =>
+         spy.mock.calls.filter(([file]) =>
+            String(file).endsWith(".skillignore"),
+         );
+      if (fs.constants.O_NOFOLLOW !== undefined) {
+         expect(named(spies[0]!)).toEqual([]);
       }
+      expect(named(spies[1]!)).toEqual([]);
+      expect(named(spies[2]!)).toHaveLength(1);
    });
 });

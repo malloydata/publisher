@@ -48,6 +48,9 @@ import {
    type PackageWorkflows,
 } from "./package_workflows";
 import { REFERENCE_MAX_EXAMINED, skillFiles } from "./skill_files";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 const EXPECTED = path.join(
    import.meta.dir,
@@ -887,7 +890,7 @@ describe("a skill set's own skills", () => {
    ) => {
       const real = fs.promises.open.bind(fs.promises);
       const opened: Array<{ requested: number[]; wholeReads: number }> = [];
-      const open = spyOn(fs.promises, "open").mockImplementation(((
+      const open = spied(fs.promises, "open").mockImplementation(((
          ...args: Parameters<typeof fs.promises.open>
       ) =>
          real(...args).then((handle) => {

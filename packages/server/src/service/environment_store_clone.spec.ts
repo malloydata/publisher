@@ -22,6 +22,9 @@ import { EnvironmentStore } from "./environment_store";
 import { GIT_CLONE_OPTIONS } from "./package_sources";
 import type { simpleGit } from "simple-git";
 import { startedStore } from "../test_helpers/started_store";
+import { restoredSpies } from "../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 /**
  * Wiring coverage for the package git clone: the shallow-clone options must
@@ -396,7 +399,7 @@ describe("git clone wiring", () => {
       // The first boot never removes its mount, as a server killed mid-clone
       // would not.
       const realRm = fsPromises.rm;
-      const rmSpy = spyOn(fsPromises, "rm").mockImplementation(
+      const rmSpy = spied(fsPromises, "rm").mockImplementation(
          async (target, options) => {
             const holdsClone = recordedClones.some((clone) =>
                clone.dir.startsWith(String(target) + path.sep),

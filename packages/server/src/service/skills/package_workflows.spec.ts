@@ -42,6 +42,9 @@ import {
    WORKFLOW_NOT_SERVED,
    type PackageWorkflows,
 } from "./package_workflows";
+import { restoredSpies } from "../../test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 const isWindows = process.platform === "win32";
 const isRoot = process.getuid?.() === 0;
@@ -4130,20 +4133,15 @@ describe("readPackageWorkflows", () => {
                "lstatSync",
                "realpathSync",
             ] as const
-         ).map((fn) => spyOn(fs, fn));
-         const open = spyOn(fs.promises, "open");
-         try {
-            expect(await skill.served.read("assets/logo.bin")).toEqual({
-               binary: true,
-            });
-            expect(reads.map((spy) => spy.mock.calls.length)).toEqual([
-               0, 0, 0, 0, 0,
-            ]);
-            expect(open).not.toHaveBeenCalled();
-         } finally {
-            for (const spy of reads) spy.mockRestore();
-            open.mockRestore();
-         }
+         ).map((fn) => spied(fs, fn));
+         const open = spied(fs.promises, "open");
+         expect(await skill.served.read("assets/logo.bin")).toEqual({
+            binary: true,
+         });
+         expect(reads.map((spy) => spy.mock.calls.length)).toEqual([
+            0, 0, 0, 0, 0,
+         ]);
+         expect(open).not.toHaveBeenCalled();
       });
 
       it("carries a walk that could not finish, with the names the manifest declares", () => {
