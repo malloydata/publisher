@@ -187,10 +187,10 @@ interface ServedGeneration {
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
    /**
-    * An incremental generation's DuckLake snapshot: it is read as its
-    * base's table at that version, `AT (VERSION => <snapshot>)`.
+    * The DuckLake snapshot it is read at, `AT (VERSION => <snapshot>)`:
+    * the commit its build tagged with its address and generation.
     */
-   snapshot?: number;
+   snapshot: number;
 }
 
 /**
@@ -502,32 +502,32 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   // An incremental generation is its base's table at a snapshot.
+   // Every generation is read at its snapshot, the commit its build tagged:
+   // a full one at the snapshot that created its table, an incremental one
+   // (with a base) as its base's table at the snapshot holding its delta.
    const snapshot = entry.extract?.snapshot;
    const base = entry.extract?.base?.generation;
-   if ((snapshot === undefined) !== (entry.extract?.base === undefined)) {
+   if (
+      typeof snapshot !== "number" ||
+      !Number.isSafeInteger(snapshot) ||
+      snapshot < 0
+   ) {
       return {
-         problem:
-            snapshot === undefined
-               ? "its entry has a base but no snapshot"
-               : "its entry has a snapshot but no base",
+         problem: `its entry's snapshot ${String(snapshot)} is not a whole number`,
       };
    }
    if (
-      snapshot !== undefined &&
-      (typeof snapshot !== "number" ||
-         !Number.isSafeInteger(snapshot) ||
-         snapshot < 0 ||
-         typeof base !== "number" ||
+      entry.extract?.base !== undefined &&
+      (typeof base !== "number" ||
          !Number.isSafeInteger(base) ||
          base < 1 ||
          base >= generation)
    ) {
       return {
-         problem: `its entry's snapshot ${String(snapshot)} or base generation ${String(base)} is not a whole number, or its base is not an earlier generation`,
+         problem: `its entry's base generation ${String(base)} is not an earlier generation`,
       };
    }
-   const table = `${target.address}__g${snapshot === undefined ? generation : base}`;
+   const table = `${target.address}__g${base === undefined ? generation : base}`;
    if (entry.physicalTableName !== table) {
       return {
          problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
@@ -556,12 +556,7 @@ export function generationOf(
          problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
       };
    }
-   return {
-      generation,
-      table,
-      dataAsOf: entry.dataAsOf,
-      ...(snapshot !== undefined ? { snapshot } : {}),
-   };
+   return { generation, table, dataAsOf: entry.dataAsOf, snapshot };
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -1157,9 +1152,7 @@ export class ExtractBoundConnection implements Connection {
          }
          renames.set(target.address, {
             table: state.served.table,
-            ...(state.served.snapshot !== undefined
-               ? { snapshot: state.served.snapshot }
-               : {}),
+            snapshot: state.served.snapshot,
          });
       }
       const renamed = renameIdentifiers(
@@ -1269,10 +1262,23 @@ export class ExtractBoundConnection implements Connection {
          ]),
          destination,
       );
-      const holds = (g: ServedGeneration | undefined) =>
-         g !== undefined && facts.get(g.table)?.baseTable === true;
+      const tags = await this.snapshotTags(
+         wanted.flatMap((w) => [
+            w.named!.snapshot,
+            ...(w.last ? [w.last.snapshot] : []),
+         ]),
+         destination,
+      );
+      // Its table is one base table, and its snapshot exists, tagged with
+      // its address and generation (docs/extracts.md, "Binding checks the
+      // echoed snapshot").
+      const holds = (g: ServedGeneration | undefined, address?: string) =>
+         g !== undefined &&
+         facts.get(g.table)?.baseTable === true &&
+         tags.get(g.snapshot)?.address === address &&
+         tags.get(g.snapshot)?.generation === g.generation;
       for (const { target, named, last, outlasted } of wanted) {
-         if (outlasted && !holds(named)) {
+         if (outlasted && !holds(named, target.address)) {
             // Only the generation the manifest binds outlasts the finding.
             states.set(target.address, {
                state: "refused",
@@ -1281,10 +1287,10 @@ export class ExtractBoundConnection implements Connection {
             continue;
          }
          this.args.outlasted(target.declaration, outlasted);
-         if (holds(named)) {
+         if (holds(named, target.address)) {
             this.lastServed.set(target.address, named!);
             states.set(target.address, { state: "bound", served: named! });
-         } else if (holds(last)) {
+         } else if (holds(last, target.address)) {
             this.logProblem(
                target,
                `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
@@ -1461,6 +1467,54 @@ export class ExtractBoundConnection implements Connection {
          if (table.startsWith(`${t.address}__g`)) return t;
       }
       return undefined;
+   }
+
+   /**
+    * The address and generation each of `snapshots` is tagged with: its
+    * commit's `commit_extra_info`, `{"publisherExtract":{"address",
+    * "generation"}}`, as an extract's build writes it. A snapshot that does
+    * not exist, or carries no such tag, is absent.
+    */
+   private async snapshotTags(
+      snapshots: readonly number[],
+      destination: Connection,
+   ): Promise<Map<number, { address: string; generation: number }>> {
+      const d = this.args.destination!;
+      const ids = [...new Set(snapshots)].filter((s) =>
+         Number.isSafeInteger(s),
+      );
+      const tags = new Map<number, { address: string; generation: number }>();
+      if (ids.length === 0) return tags;
+      const rows = (
+         await this.internalSQL(
+            destination,
+            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")})`,
+         )
+      ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
+      for (const row of rows) {
+         try {
+            const tag = (
+               JSON.parse(String(row.commit_extra_info)) as {
+                  publisherExtract?: {
+                     address?: unknown;
+                     generation?: unknown;
+                  };
+               }
+            ).publisherExtract;
+            if (
+               typeof tag?.address === "string" &&
+               typeof tag.generation === "number"
+            ) {
+               tags.set(Number(row.snapshot_id), {
+                  address: tag.address,
+                  generation: tag.generation,
+               });
+            }
+         } catch {
+            // Untagged: no generation of this address.
+         }
+      }
+      return tags;
    }
 
    /** Whether each extract table exists, and is one base table, now. */

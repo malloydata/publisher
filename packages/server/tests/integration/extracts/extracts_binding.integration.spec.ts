@@ -202,8 +202,36 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    }
 
    /** Build an extract's table by hand, as its build will, with `name` on every row. */
+   /** Each generation built by hand: its tagged snapshot, by its qualified table. */
+   const snapshots = new Map<string, number>();
+
+   /**
+    * Write generation table `table` (`credible.extracts.<address>__g<n>`) as
+    * its build does: in one transaction tagged with its address and
+    * generation. Records the snapshot it committed.
+    */
+   async function asBuild(
+      table: string,
+      statements: readonly string[],
+   ): Promise<void> {
+      const [, address, generation] =
+         /([a-z0-9_]+__x[0-9a-f]{16})__g(\d+)$/.exec(table)!;
+      const tag = JSON.stringify({
+         publisherExtract: { address, generation: Number(generation) },
+      });
+      const rows = await asHost([
+         "BEGIN TRANSACTION",
+         `CALL credible.set_commit_message('malloy-publisher', 'extract', extra_info => '${tag}')`,
+         ...statements,
+         "COMMIT",
+         "SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('credible')",
+      ]);
+      snapshots.set(table, Number(rows[0].s));
+   }
+
+   /** Build an extract's generation by hand, as its build will, with `name` on every row. */
    const build = (table: string, name = "Acme") =>
-      asHost([
+      asBuild(table, [
          `CREATE TABLE ${table} (id BIGINT, account_id BIGINT, name VARCHAR, amount DECIMAL(12,2))`,
          `INSERT INTO ${table} VALUES (9007199254740993, 1, '${name}', 100.25), (2, 1, '${name}', 50.10), (3, 2, 'Globex', 10.00)`,
       ]);
@@ -287,7 +315,13 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          physicalTableName: `${address}__g${generation}`,
          storageDestinationName: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
-         extract: { target, address, generation },
+         extract: {
+            target,
+            address,
+            generation,
+            snapshot:
+               snapshots.get(generationTable(pkg, target, generation)) ?? 0,
+         },
       };
       const file = path.join(dirs[pkg], `manifest-${Date.now()}.json`);
       fs.writeFileSync(
@@ -559,7 +593,9 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
       it("fails EXTRACT_EXPIRED past freshness.max, and EXTRACT_REFUSED for an extract refused at load while the file's other sources serve", async () => {
          const fresh = generationTable("edges", "credible.fresh", 1);
-         await asHost([`CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`]);
+         await asBuild(fresh, [
+            `CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`,
+         ]);
          await bindGeneration("edges", "credible.fresh", 1);
          const now = await run(
             "edges",
@@ -607,7 +643,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
       it("binds nothing from an entry with no dataAsOf: not built, never expired, never aged from the table itself", async () => {
          const undated = generationTable("edges", "credible.undated", 1);
-         await asHost([
+         await asBuild(undated, [
             `CREATE TABLE ${undated} AS SELECT 1::BIGINT AS id`,
             `COMMENT ON TABLE ${undated} IS '{"publisherExtract":{"builtAt":"${new Date().toISOString()}"}}'`,
          ]);
@@ -739,11 +775,23 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          );
          expect([live.status, rows(live)]).toEqual([200, [{ c: 3 }]]);
 
-         await asHost([
-            `CREATE TABLE ${generationTable("shapes", "credible.q_names", 1)} AS SELECT * FROM (VALUES (1::BIGINT, 'COPY')) t(id, name)`,
-            `CREATE TABLE ${generationTable("shapes", "credible.by_acct", 1)} AS SELECT * FROM (VALUES (7::BIGINT, 40::BIGINT)) t(account_id, n)`,
-            `CREATE TABLE ${generationTable("shapes", "credible.big", 1)} AS SELECT * FROM (VALUES (1::BIGINT, 1000.00::DECIMAL(12,2))) t(id, amount)`,
-         ]);
+         for (const [target, select] of [
+            [
+               "credible.q_names",
+               "SELECT * FROM (VALUES (1::BIGINT, 'COPY')) t(id, name)",
+            ],
+            [
+               "credible.by_acct",
+               "SELECT * FROM (VALUES (7::BIGINT, 40::BIGINT)) t(account_id, n)",
+            ],
+            [
+               "credible.big",
+               "SELECT * FROM (VALUES (1::BIGINT, 1000.00::DECIMAL(12,2))) t(id, amount)",
+            ],
+         ]) {
+            const table = generationTable("shapes", target, 1);
+            await asBuild(table, [`CREATE TABLE ${table} AS ${select}`]);
+         }
          await bindGeneration("shapes", "credible.q_names", 1);
          await bindGeneration("shapes", "credible.by_acct", 1);
          await bindGeneration("shapes", "credible.big", 1);
