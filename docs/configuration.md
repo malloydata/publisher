@@ -527,14 +527,17 @@ A key the provider refuses (401 or 403) is a provider error, not a missing key: 
 the search answers `error`, as with a bad key in a variable. To take a key away, write
 `"apiKey": null` to the file before the key stops working, not after.
 
-A package whose index was built while the embedding file held no key has no vectors. When the file
-gains a key, the next read of the file starts the build again for every such package: a
-`get_context` search, a read of `GET …/packages/{pkg}/embedding-index`, or any embedding call. The
-same happens for a package built while the LLM file held no key, at the start of the build or at
-any index-time LLM call during it, whose index then lacks some questions, doc parts or summaries.
-Either way the package keeps answering from the index it has while the new one builds. If that
-build fails, the old index keeps answering and the build is tried again after a cool-down: a
-minute, doubling with each failure in a row, up to an hour.
+A package whose index was built while the embedding file held no key has no vectors. Once the file
+holds a key, the package's next `get_context` search, or the next read of its
+`GET …/packages/{pkg}/embedding-index`, starts the build again. Each package is built again at its
+own next search or read, not all at once. The same happens for a package built while the LLM file
+held no key, at the start of the build or at any index-time LLM call during it, whose index then
+lacks some questions, doc parts or summaries; the check reads the LLM file even when the package's
+judge is off. A key that arrives while a build is running is used too: that build lands without
+it, and the next search starts the build again. Either way the package keeps answering from the
+index it has while the new one builds. If that build fails, the old index keeps answering and the
+build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
+hour.
 
 What `get_context` answers with an embedding credential file configured:
 
@@ -542,18 +545,19 @@ What `get_context` answers with an embedding credential file configured:
 | ----------------------------------------------------- | ---------------------------------------------------------- | --------------------- |
 | holds a key                                           | `semantic`, or `indexing` with `retrieval_progress`         | none                  |
 | gained a key, and the vectors are building            | `lexical`, with `retrieval_progress` once embedding starts | `vectors-rebuilding`  |
-| gained a key, and building the vectors failed         | `lexical`, until the build is tried again                  | `provider-error`      |
+| gained a key, and building the vectors failed         | `lexical`, until the build is tried again                  | `vectors-rebuild-failed` |
 | says `"apiKey": null`                                 | `lexical`, with the file's `reason` in `warnings`          | `credential-withheld` |
 | is missing, unreadable, or holds no key and no reason | `error`                                                    | `no-credential`       |
 | holds a key, and the provider call fails (401 and 403 included) | `error`                                          | `provider-error`      |
 
 `retrieval_reason` is always one of these server codes. `GET …/packages/{pkg}/embedding-index`
-agrees: `lexical` while the file withholds the key, `error` while it is missing or a failed build
-waits to be tried again (`lastError.retryAt` says when), and `indexing`, with the counts rising,
-while the vectors are built.
+agrees: `lexical` while the file withholds the key, `error` while it is missing, `indexing`, with
+the counts rising, while the vectors are built, and `lexical` with `reason: "cooldown"` while a
+failed build waits to be tried again (`lastError.retryAt` says when).
 
-With the LLM file holding no key, `get_context` answers without the judge, as with no LLM. A key
-the LLM provider refuses fails the judge, as any judge error does.
+With the LLM file holding no key, `get_context` answers without the judge, as with no LLM. The same
+holds when the key leaves the file during the search: the answer is unjudged, with a warning that
+says so. A key the LLM provider refuses fails the judge, as any judge error does.
 
 Every ranked answer also carries `retrieval_model`, the embedding model and its width
 (`text-embedding-3-small@512`), and `judge_model`: the judge's `provider/model` when a judge is on

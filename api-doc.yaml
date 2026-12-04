@@ -8109,10 +8109,12 @@ components:
             embedding fails returns an error naming the provider failure.) It
             is decided by the same completed sync the search path gates on, not
             by whether cached rows happen to cover the current entity names.
-            `error` = the index cannot serve now, or, for an index built
-            before the credential file held a key, building its vectors failed
-            and waits until `lastError.retryAt`; `reason` and `lastError` say
-            why. A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
+            `error` = the index cannot serve now; `reason` and `lastError` say
+            why. For an index built before the credential file held a key whose
+            vectors then failed to build, the status is `lexical` with
+            `reason: cooldown` until `lastError.retryAt`, since `get_context`
+            answers lexically from it meanwhile
+            (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
             `ready` package back to `indexing`.
             `cooldown` and `too-many-entities` are deprecated. Earlier versions
             reported them as the `status` itself; they are now the `reason` of
@@ -8125,7 +8127,9 @@ components:
             - too-many-entities
           description: >-
             Present when `status` is `error` for one of two reasons that earlier
-            versions reported as the `status` itself. `cooldown` = the provider
+            versions reported as the `status` itself, and as `cooldown` with
+            `status: lexical` for an index built before its credential file held
+            a key, while a failed build of its vectors waits to be tried again. `cooldown` = the provider
             failed (after retries) and the package is waiting out a window
             before the next try; `lastError.retryAt` says when. `too-many-entities`
             = the package has more entities than the embedding cap, which no

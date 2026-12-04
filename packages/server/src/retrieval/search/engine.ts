@@ -444,13 +444,11 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    const { request, registry, environmentStore, catalog, pkgIndex, traceMode } =
       args;
    const pkg = pkgIndex.pkg;
-   // Reading the file also starts the builds waiting on a key that arrived
-   // since the last read (engine_state.ts), before the state is read below.
    let credential = credentialAnswer(embeddingCredential());
    if (credential?.retrieval === "error") return noCredentialFailure();
-   const state = fcjStateOf(registry, pkg);
-   // Starts a build when there is none, and on a ready index rebuilds one
-   // whose value reads failed once its cool-down is over; otherwise a no-op.
+   // Starts a build when there is none; on a ready index, rebuilds one whose
+   // cool-down is over or that was built without a key the file holds now.
+   // Otherwise a no-op.
    kickFcjBuild({
       registry,
       environmentStore,
@@ -459,11 +457,14 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       packageName: request.packageName,
       pkg,
    });
+   // Read after the kick, so the search that starts a build or rebuild says so.
+   const state = fcjStateOf(registry, pkg);
    if (state?.status !== "ready") return unreadyAnswer(args, state);
    const index = state.index;
    // An index built before the key arrived, while the file holds one now. It
    // answers lexically until the vectors land: `vectors-rebuilding` while
-   // they are built, `provider-error` while a failed rebuild waits to retry.
+   // they are built, `vectors-rebuild-failed` while a failed rebuild waits to
+   // retry.
    if (
       !credential &&
       index.provider === null &&
@@ -473,7 +474,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
          ? { retrieval: "lexical", reason: "vectors-rebuilding" }
          : {
               retrieval: "lexical",
-              reason: "provider-error",
+              reason: "vectors-rebuild-failed",
               warning: `The search index was built before the embedding key arrived, and building it again with the key failed${state.rebuildError ? `: ${state.rebuildError}` : ""}. This search matched by keyword and stored value only; the build is tried again after a cool-down.`,
            };
    }
@@ -700,6 +701,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       unresolved_targets: answer.unresolved_targets,
       warnings: [
          ...(credential?.warning ? [credential.warning] : []),
+         ...(judged.warning ? [judged.warning] : []),
          ...(gatedWarning ? [gatedWarning] : []),
          ...answer.warnings,
          ...(answer.unresolved_targets.length > 0
@@ -805,6 +807,8 @@ async function judgeStage(stage: {
         chat: ChatModel | null;
         /** The judge in force, `provider/model`, or `off` with none. */
         judgeModel: string;
+        /** Why the judge did not run, when the caller should be told. */
+        warning?: string;
      }
    | { failure: SearchResult }
 > {
@@ -860,6 +864,14 @@ async function judgeStage(stage: {
             ...(args.signal ? { signal: args.signal } : {}),
          });
       } catch (error) {
+         if (noCredentialIn(error)) {
+            // The LLM file lost its key mid-judge: answer as a search that
+            // started without one does, unjudged.
+            return unjudgedStage(connectedAll, searched, stages, {
+               warning:
+                  "The LLM credential file lost its key during this search, so it was answered without the judge.",
+            });
+         }
          logger.warn("[get_context fcj] The judge failed", {
             error: error instanceof Error ? error.message : String(error),
          });
@@ -897,22 +909,38 @@ async function judgeStage(stage: {
          },
       });
    } else {
-      verdicts = unjudged(connectedAll, searched);
-      stages.push({
-         name: "judge",
-         status: "skipped",
-         ms: 0,
-         in: connectedAll.clusters.length,
-         out: verdicts.reduce((n, v) => n + v.picks.length, 0),
-         llm_calls: 0,
-         tokens: { input: 0, output: 0 },
-      });
+      return unjudgedStage(connectedAll, searched, stages);
    }
 
    return {
       verdicts,
       chat,
       judgeModel: chat ? `${chat.provider}/${chat.model}` : "off",
+   };
+}
+
+/** The judge stage when no judge runs: every cluster unjudged, a skipped row. */
+function unjudgedStage(
+   connectedAll: ConnectResult,
+   searched: FindTarget[],
+   stages: StageRow[],
+   extra: { warning?: string } = {},
+) {
+   const verdicts = unjudged(connectedAll, searched);
+   stages.push({
+      name: "judge",
+      status: "skipped",
+      ms: 0,
+      in: connectedAll.clusters.length,
+      out: verdicts.reduce((n, v) => n + v.picks.length, 0),
+      llm_calls: 0,
+      tokens: { input: 0, output: 0 },
+   });
+   return {
+      verdicts,
+      chat: null,
+      judgeModel: "off",
+      ...extra,
    };
 }
 

@@ -6,11 +6,11 @@
  * (`retrieval.embedding.credentialFile`), end to end: the real settings
  * resolution, the real provider client and a real HTTP embedding endpoint on
  * loopback, the background index build, and the tool's payload. Pins what the
- * answer says for each state of the file, that a key appearing starts the
- * build for every package waiting on it while each keeps answering, that a
- * key the provider refuses is a provider error, that a rebuild that fails
- * after a key arrives is tried again, and that a rotated key embeds nothing
- * again.
+ * answer says for each state of the file, that a key appearing builds each
+ * package again at its next search or status read while it keeps answering
+ * (also when the key arrives while a build runs), that a key the provider
+ * refuses is a provider error, that a rebuild that fails after a key arrives
+ * is tried again, and that a rotated key embeds nothing again.
  */
 
 import {
@@ -33,6 +33,8 @@ import { _clearCredentialFileCacheForTests } from "../llm/credential_file";
 import { _clearEmbeddingProviderForTests } from "../llm/embedding_provider";
 import { createEmbeddingModel } from "../llm/registry";
 import type { Package } from "../../service/package";
+import { DEFAULT_FCJ_SETTINGS } from "../../service/package_retrieval_settings";
+import { embeddingCredential } from "../llm/embedding_provider";
 import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
 import {
    callPayload,
@@ -60,26 +62,38 @@ const failing = new Set<string>();
 /** Chat requests seen, and what to do at each (a spec's hook). */
 let chatCalls = 0;
 let onChat: (() => void) | undefined;
+/** What a chat request answers: 500 is retried, 400 is not. */
+let chatStatus = 500;
+/** Called at each embedding request, before it is answered (a spec's hook). */
+let onEmbed: (() => void) | undefined;
 
 beforeAll(async () => {
    server = http.createServer((req, res) => {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
       req.on("end", () => {
+         const key = (req.headers.authorization ?? "").replace("Bearer ", "");
          if (req.url?.endsWith("/chat/completions")) {
             chatCalls++;
             onChat?.();
-            res.writeHead(500, { "content-type": "application/json" });
-            res.end(JSON.stringify({ error: { message: "unavailable" } }));
+            const status = refused.has(key) ? 401 : chatStatus;
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(
+               JSON.stringify({
+                  error: {
+                     message: status === 401 ? "invalid token" : "unavailable",
+                  },
+               }),
+            );
             return;
          }
+         onEmbed?.();
          const { input } = JSON.parse(body) as { input: string[] };
          seen.push({
             authorization: req.headers.authorization,
             tags: req.headers["x-example-header"] as string | undefined,
             inputs: input,
          });
-         const key = (req.headers.authorization ?? "").replace("Bearer ", "");
          if (refused.has(key)) {
             res.writeHead(401, { "content-type": "application/json" });
             res.end(JSON.stringify({ error: { message: "invalid token" } }));
@@ -125,6 +139,9 @@ const live = (apiKey: string) => ({
    headers: { "x-example-header": "example-value" },
 });
 
+/** A package that searches without the judge, so a failing chat stub does not fail its search. */
+const noJudge = { prompts: {}, fcj: { ...DEFAULT_FCJ_SETTINGS, judge: false } };
+
 const params = (pkg: string) => ({
    search_targets: [{ target_type: "measure", search_text: QUESTION }],
    scopes: [{ environment: "cred", package: pkg }],
@@ -142,6 +159,34 @@ function untilBuilt(
    );
 }
 
+/** What GET …/embedding-index answers, starting a rebuild as the route does. */
+function indexStatus(pkg: Package, packageName: string) {
+   const environment = {
+      getPackage: async () => pkg,
+      getStaleCompileErrors: () => new Map(),
+      listApiConnections: () => [],
+   };
+   return getPackageEmbeddingStatus(
+      harness.registry,
+      {
+         getEnvironment: async () => environment,
+         listEnvironments: async () => [],
+      } as never,
+      "cred",
+      packageName,
+      pkg,
+      { getDuckDbConnection: () => harness.db } as never,
+   );
+}
+
+/** The package's state once it is ready with vectors, else undefined. */
+function readyWithVectors(pkg: Package) {
+   const state = harness.registry.engineStates.get(pkg);
+   return state?.status === "ready" && state.index.vectors.size > 0
+      ? state
+      : undefined;
+}
+
 async function vectorRows(): Promise<number> {
    const rows = await harness.db.all<{ n: number | bigint }>(
       "SELECT count(*) AS n FROM catalog_embeddings WHERE environment_name = 'cred'",
@@ -157,6 +202,8 @@ beforeEach(async () => {
    failing.clear();
    chatCalls = 0;
    onChat = undefined;
+   onEmbed = undefined;
+   chatStatus = 500;
    _clearCredentialFileCacheForTests();
    _clearEmbeddingProviderForTests();
    setRetrievalConfig({
@@ -220,7 +267,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(seen).toHaveLength(0);
    });
 
-   it("a key appearing starts the build for every loaded package waiting on one", async () => {
+   it("a key appearing builds each package again at its next search or status read, while it keeps answering", async () => {
       writeCredential({ apiKey: null, reason: "rotating" });
       const a = (await compileFcjFixture()).pkg as Package;
       const b = (await compileFcjFixture()).pkg as Package;
@@ -232,24 +279,31 @@ describe("get_context with the embedding key in a credential file", () => {
       expect((await untilBuilt(handlerB, "pkg-b")).payload.retrieval).toBe(
          "lexical",
       );
-      expect(harness.registry.awaitingCredential.size).toBe(2);
+      for (const pkg of [a, b]) {
+         const state = harness.registry.engineStates.get(pkg);
+         expect(state?.status === "ready" && state.lacked).toEqual({
+            embedding: true,
+            llm: false,
+         });
+      }
 
       writeCredential(live("key-one"));
-      // One search, on package A only. It answers from the index it has
-      // while the vectors are built.
+      // A search on package A answers from the index it has while the
+      // vectors are built.
       const first = await callPayload(handlerA, params("pkg-a"));
       expect(first.isError).toBe(false);
       expect(first.payload.retrieval).toBe("lexical");
       expect(first.payload.retrieval_reason).toBe("vectors-rebuilding");
       expect(first.payload.sources.length).toBeGreaterThan(0);
-      // Package B was rebuilt with the key without being asked.
+      // A status read on package B starts its rebuild, as a search would.
+      expect((await indexStatus(b, "pkg-b")).status).toBe("indexing");
       expect(
-         await pollUntil(() => {
-            const state = harness.registry.engineStates.get(b);
-            return state?.status === "ready" && state.index.vectors.size > 0;
-         }, 10_000),
+         await pollUntil(
+            () => !!readyWithVectors(a) && !!readyWithVectors(b),
+            10_000,
+         ),
       ).toBe(true);
-      expect(harness.registry.awaitingCredential.size).toBe(0);
+      expect(readyWithVectors(a)?.lacked).toBeUndefined();
       const answerA = await untilBuilt(handlerA, "pkg-a");
       expect(answerA.payload.retrieval).toBe("semantic");
       expect(answerA.payload.retrieval_reason).toBeUndefined();
@@ -265,6 +319,102 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(new Set(seen.map((s) => s.tags))).toEqual(
          new Set(["example-value"]),
       );
+   });
+
+   it("a key that arrives and is read while the build runs is used once the build lands", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const llmFile = path.join(dir, "llm.json");
+      fs.writeFileSync(
+         llmFile,
+         JSON.stringify({ baseUrl: base, apiKey: "llm-key" }),
+      );
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 1_000,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      // Index-time chat calls fail at once, unretried.
+      chatStatus = 400;
+      // The first index-time chat call, before the vectors step: the key
+      // arrives and is read, while the build still runs without it.
+      onChat = () => {
+         onChat = undefined;
+         writeCredential(live("key-one"));
+         expect(embeddingCredential()?.state).toBe("live");
+      };
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      await untilBuilt(handler, "mid-build");
+      expect(chatCalls).toBeGreaterThan(0);
+      // The build lands without vectors; the next search sees the key.
+      expect(
+         await pollUntil(async () => {
+            await callPayload(handler, params("mid-build"));
+            return !!readyWithVectors(pkg);
+         }, 10_000),
+      ).toBe(true);
+      expect(
+         (await callPayload(handler, params("mid-build"))).payload.retrieval,
+      ).toBe("semantic");
+   });
+
+   it("an embedding key withheld partway through a first build answers lexical, credential-withheld, not an error", async () => {
+      writeCredential(live("key-one"));
+      const llmFile = path.join(dir, "llm.json");
+      fs.writeFileSync(
+         llmFile,
+         JSON.stringify({ baseUrl: base, apiKey: "llm-key" }),
+      );
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 1_000,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      chatStatus = 400;
+      // Before the vectors step, which then finds no key.
+      onChat = () => {
+         onChat = undefined;
+         writeCredential({ apiKey: null, reason: "rotating" });
+      };
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const { isError, payload } = await untilBuilt(
+         harness.handlerFor(pkg),
+         "lost-first",
+      );
+      expect(chatCalls).toBeGreaterThan(0);
+      expect(isError).toBe(false);
+      expect(payload.retrieval).toBe("lexical");
+      expect(payload.retrieval_reason).toBe("credential-withheld");
+      const state = harness.registry.engineStates.get(pkg);
+      expect(state?.status === "ready" && state.lacked?.embedding).toBe(true);
    });
 
    it("a rotated key embeds nothing again: the rows and the build's calls are unchanged", async () => {
@@ -310,7 +460,6 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(built.isError).toBe(true);
       expect(built.payload.retrieval).toBe("error");
       expect(built.payload.retrieval_reason).toBe("unavailable");
-      expect(harness.registry.awaitingCredential.size).toBe(0);
    });
 
    it("a key the provider refuses after the build answers error, provider-error", async () => {
@@ -330,7 +479,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(payload.retrieval_reason).toBe("provider-error");
    });
 
-   it("a rebuild that fails after a key arrives keeps the index, answers provider-error, and is tried again", async () => {
+   it("a rebuild that fails after a key arrives keeps the index, answers vectors-rebuild-failed, and is tried again", async () => {
       writeCredential({ apiKey: null, reason: "rotating" });
       const pkg = (await compileFcjFixture()).pkg as Package;
       const handler = harness.handlerFor(pkg);
@@ -349,16 +498,12 @@ describe("get_context with the embedding key in a credential file", () => {
       const waiting = await callPayload(handler, params("retry"));
       expect(waiting.isError).toBe(false);
       expect(waiting.payload.retrieval).toBe("lexical");
-      expect(waiting.payload.retrieval_reason).toBe("provider-error");
+      expect(waiting.payload.retrieval_reason).toBe("vectors-rebuild-failed");
       expect(waiting.payload.sources.length).toBeGreaterThan(0);
-      const status = await getPackageEmbeddingStatus(
-         harness.registry,
-         {} as never,
-         "cred",
-         "retry",
-         pkg,
-      );
-      expect(status.status).toBe("error");
+      // The status says what the search does: lexical, until the retry.
+      const status = await indexStatus(pkg, "retry");
+      expect(status.status).toBe("lexical");
+      expect(status.reason).toBe("cooldown");
       expect(status.lastError?.retryAt).toBeDefined();
 
       // The provider recovers; once the cool-down is over the next search
@@ -366,7 +511,10 @@ describe("get_context with the embedding key in a credential file", () => {
       failing.clear();
       const state = harness.registry.engineStates.get(pkg);
       if (state?.status === "ready") state.rebuildAt = 0;
-      await callPayload(handler, params("retry"));
+      // The search that starts the retry says so.
+      expect(
+         (await callPayload(handler, params("retry"))).payload.retrieval_reason,
+      ).toBe("vectors-rebuilding");
       expect(
          await pollUntil(() => {
             const now = harness.registry.engineStates.get(pkg);
@@ -380,14 +528,7 @@ describe("get_context with the embedding key in a credential file", () => {
 
    it("the embedding-index status says what a search would do", async () => {
       const pkg = (await compileFcjFixture()).pkg as Package;
-      const status = () =>
-         getPackageEmbeddingStatus(
-            harness.registry,
-            {} as never,
-            "cred",
-            "status",
-            pkg,
-         );
+      const status = () => indexStatus(pkg, "status");
       // Missing file: an error, as a search answers.
       const missing = await status();
       expect(missing.status).toBe("error");
@@ -396,9 +537,9 @@ describe("get_context with the embedding key in a credential file", () => {
       writeCredential({ apiKey: null, reason: "rotating" });
       await untilBuilt(harness.handlerFor(pkg), "status");
       expect((await status()).status).toBe("lexical");
-      // A key: the index is built again, then ready.
+      // A key: the read starts the rebuild, then the index is ready.
       writeCredential(live("key-one"));
-      expect(["indexing", "ready"]).toContain((await status()).status);
+      expect((await status()).status).toBe("indexing");
       expect(
          await pollUntil(
             async () => (await status()).status === "ready",
@@ -459,18 +600,85 @@ describe("get_context with the embedding key in a credential file", () => {
       );
       expect(isError).toBe(true);
       expect(payload.retrieval_stage).toBe("judge");
+      expect(payload.retrieval_reason).toBe("llm-stage-failed");
       expect(payload.judge_model).toBe("failed");
+      // The endpoint did refuse the key: a 401, not some other failure.
+      expect(chatCalls).toBeGreaterThan(0);
+      expect(JSON.stringify(payload)).toContain("401");
    });
 
-   it("an LLM key that leaves the file mid-build is recorded, and its return builds again", async () => {
+   for (const judge of ["auto", false] as const) {
+      it(`an LLM key that leaves the file mid-build is recorded, and its return builds again (judge: ${judge})`, async () => {
+         const llmFile = path.join(dir, "llm.json");
+         const writeLlm = (content: unknown) => {
+            fs.writeFileSync(`${llmFile}.tmp`, JSON.stringify(content));
+            fs.renameSync(`${llmFile}.tmp`, llmFile);
+         };
+         writeLlm({ baseUrl: base, apiKey: "llm-key" });
+         // The first index-time chat call finds the key gone for the rest.
+         onChat = () => writeLlm({ apiKey: null, reason: "rotating" });
+         setRetrievalConfig({
+            embedding: {
+               credentialFile: file,
+               queryPrefix: "",
+               documentPrefix: "",
+            },
+            llm: {
+               provider: "openai-compatible",
+               model: "index-model",
+               baseUrl: base,
+               credentialFile: llmFile,
+               timeoutMs: 5_000,
+               concurrency: 1,
+               maxCallsPerSync: 1_000,
+               maxCallsPerRequest: 10,
+            },
+            dimensionValues: { enabled: false },
+         });
+         writeCredential(live("key-one"));
+         const pkg = (
+            await compileFcjFixture(undefined, undefined, {
+               prompts: {},
+               fcj: { ...DEFAULT_FCJ_SETTINGS, judge },
+            })
+         ).pkg as Package;
+         const handler = harness.handlerFor(pkg);
+         await untilBuilt(handler, "llm-lost");
+         expect(chatCalls).toBeGreaterThan(0);
+         const lost = harness.registry.engineStates.get(pkg);
+         expect(lost?.status === "ready" && lost.lacked).toEqual({
+            embedding: false,
+            llm: true,
+         });
+
+         // The key comes back: the next search, which with the judge off
+         // reads the LLM file only to check this, builds again.
+         onChat = undefined;
+         // The rebuild's chat calls fail at once, unretried; failing is not
+         // lacking, so it lands with nothing recorded.
+         chatStatus = 400;
+         writeLlm({ baseUrl: base, apiKey: "llm-key" });
+         await callPayload(handler, params("llm-lost"));
+         expect(
+            await pollUntil(() => {
+               const state = harness.registry.engineStates.get(pkg);
+               return (
+                  state?.status === "ready" &&
+                  !state.rebuilding &&
+                  state.lacked === undefined
+               );
+            }, 10_000),
+         ).toBe(true);
+      });
+   }
+
+   it("an LLM key that leaves the file mid-judge answers unjudged, not an error", async () => {
       const llmFile = path.join(dir, "llm.json");
       const writeLlm = (content: unknown) => {
          fs.writeFileSync(`${llmFile}.tmp`, JSON.stringify(content));
          fs.renameSync(`${llmFile}.tmp`, llmFile);
       };
       writeLlm({ baseUrl: base, apiKey: "llm-key" });
-      // The first index-time chat call finds the key gone for the rest.
-      onChat = () => writeLlm({ apiKey: null, reason: "rotating" });
       setRetrievalConfig({
          embedding: {
             credentialFile: file,
@@ -479,29 +687,36 @@ describe("get_context with the embedding key in a credential file", () => {
          },
          llm: {
             provider: "openai-compatible",
-            model: "index-model",
+            model: "judge-model",
             baseUrl: base,
             credentialFile: llmFile,
             timeoutMs: 5_000,
             concurrency: 1,
-            maxCallsPerSync: 1_000,
+            maxCallsPerSync: 0,
             maxCallsPerRequest: 10,
          },
          dimensionValues: { enabled: false },
       });
       writeCredential(live("key-one"));
       const pkg = (await compileFcjFixture()).pkg as Package;
-      await untilBuilt(harness.handlerFor(pkg), "llm-lost");
-      expect(chatCalls).toBeGreaterThan(0);
-      const entry =
-         harness.registry.awaitingCredential.get("cred\u0000llm-lost");
-      expect(entry?.lacked).toEqual({ embedding: false, llm: true });
-
-      // The key comes back: the next read of the file starts the build.
-      onChat = undefined;
-      writeLlm({ baseUrl: base, apiKey: "llm-key" });
-      await callPayload(harness.handlerFor(pkg), params("llm-lost"));
-      expect(harness.registry.awaitingCredential.size).toBe(0);
+      const handler = harness.handlerFor(pkg);
+      expect((await untilBuilt(handler, "judge-lost")).isError).toBe(true);
+      // The judge's first call fails (a 500) and takes the key with it, so
+      // its retry finds no key in the file.
+      onChat = () => {
+         onChat = undefined;
+         writeLlm({ apiKey: null, reason: "rotating" });
+      };
+      const { isError, payload } = await callPayload(
+         handler,
+         params("judge-lost"),
+      );
+      expect(isError).toBe(false);
+      expect(payload.retrieval).toBe("semantic");
+      expect(payload.judge_model).toBe("off");
+      expect(payload.warnings).toContain(
+         "The LLM credential file lost its key during this search, so it was answered without the judge.",
+      );
    });
 
    it("a key withdrawn after the build answers lexical with the reason, from the same index", async () => {

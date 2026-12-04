@@ -56,9 +56,9 @@ eval.py check --set <set>
 #    and fails only after two minutes with no progress. It stops at once on
 #    `retrieval_reason: "no-credential"` (the Publisher has no key) and on a
 #    `lexical` answer with a reason: `credential-withheld` (its credential
-#    file has no key for now) or `provider-error` (building the vectors with
-#    a new key failed). A `lexical` answer with `vectors-rebuilding` is
-#    waited on, as `indexing` is.
+#    file has no key for now) or `vectors-rebuild-failed` (building the
+#    vectors with a new key failed). A `lexical` answer with
+#    `vectors-rebuilding` is waited on, as `indexing` is.
 #    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment
 #    (the Publisher does not read OPENAI_API_KEY). The script warns when it is
 #    unset; without it the status is `lexical` and every ranking is lexical.

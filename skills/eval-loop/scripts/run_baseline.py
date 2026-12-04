@@ -901,13 +901,14 @@ def withheld_key_message(reason: str | None) -> str:
     """The stop message for a lexical result that says why it is lexical.
 
     `credential-withheld`: the credential file says there is no key for now.
-    `provider-error`: a key arrived, building the vectors with it failed, and
-    the build waits to be tried again. Either way every search would be
+    `vectors-rebuild-failed`: a key arrived, building the vectors with it
+    failed, and the build waits to be tried again. Either way every search would be
     lexical until the operator acts, so the gate stops rather than waits.
     """
-    if reason == "provider-error":
+    if reason == "vectors-rebuild-failed":
         return ("the Publisher's index has no vectors: building them with its "
-                "new embedding key failed (retrieval_reason 'provider-error'). "
+                "new embedding key failed (retrieval_reason "
+                "'vectors-rebuild-failed'). "
                 "Read the Publisher log, fix the provider, and re-run")
     return (f"the Publisher has no embedding key for now (retrieval_reason "
             f"{reason!r}), so every search would be lexical. Re-run once its "

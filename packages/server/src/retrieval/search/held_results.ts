@@ -27,7 +27,7 @@ export interface HeldResult {
    retrieval: "semantic" | "lexical";
    /**
     * Why a `lexical` result had no embedding, as a server code:
-    * `credential-withheld`, `vectors-rebuilding` or `provider-error`.
+    * `credential-withheld`, `vectors-rebuilding` or `vectors-rebuild-failed`.
     */
    retrieval_reason?: string;
    /**

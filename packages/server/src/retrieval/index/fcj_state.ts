@@ -7,12 +7,6 @@
  * importing the module that reads the registry.
  */
 
-import type {
-   CatalogDatabase,
-   EnvironmentPeek,
-   PackageLookup,
-} from "../../service/environment_ports";
-import type { Package } from "../../service/package";
 import type { FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 
@@ -20,20 +14,6 @@ import type { VectorProgress } from "./vectors";
 export interface CredentialLack {
    embedding: boolean;
    llm: boolean;
-}
-
-/**
- * A package whose index was built while a credential file held no key: its
- * build starts again when that key arrives (engine_state.ts). Holds the
- * package weakly, so a package dropped meanwhile is not kept alive.
- */
-export interface AwaitingCredential {
-   environmentName: string;
-   packageName: string;
-   pkg: WeakRef<Package>;
-   environmentStore: PackageLookup & Partial<EnvironmentPeek>;
-   catalog: CatalogDatabase;
-   lacked: CredentialLack;
 }
 
 export type FcjState =
@@ -69,5 +49,11 @@ export type FcjState =
         rebuildProgress?: VectorProgress;
         /** The last rebuild's failure, while the next waits for `rebuildAt`. */
         rebuildError?: string;
+        /**
+         * Set when the index was built while a credential file held no key:
+         * which. A request or status read that finds that key in the file
+         * now builds again (engine_state.ts keyArrived).
+         */
+        lacked?: CredentialLack;
      }
    | { status: "error"; message: string; failedAt: number };

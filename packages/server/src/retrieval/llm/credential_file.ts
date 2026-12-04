@@ -80,46 +80,6 @@ interface Cached {
 
 const cache = new Map<string, Cached>();
 
-/** Called after a file's content changes, once per change. */
-type ChangeListener = (file: string) => void;
-const listeners = new Set<ChangeListener>();
-
-/**
- * Call `listener` whenever a read finds that a credential file says something
- * new: it gained or lost a key, or became unusable. A read happens at each
- * provider call and each status check, so this is where a key that arrives
- * is first noticed. Adding one twice adds it once.
- */
-export function onCredentialFileChange(listener: ChangeListener): void {
-   listeners.add(listener);
-}
-
-export function offCredentialFileChange(listener: ChangeListener): void {
-   listeners.delete(listener);
-}
-
-/** Listeners already running, so a listener that reads a file again does not re-enter. */
-let notifying = false;
-
-function notifyChange(file: string): void {
-   if (notifying) return;
-   notifying = true;
-   try {
-      for (const listener of listeners) {
-         try {
-            listener(file);
-         } catch (error) {
-            logger.warn("[retrieval] A credential file listener failed", {
-               credentialFile: file,
-               error: error instanceof Error ? error.message : String(error),
-            });
-         }
-      }
-   } finally {
-      notifying = false;
-   }
-}
-
 function signatureOf(stat: fs.Stats): string {
    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
 }
@@ -212,13 +172,17 @@ export function readCredentialFile(
 ): CredentialFileRead {
    let signature: string;
    let stat: fs.Stats | undefined;
+   const cached = cache.get(file);
    try {
-      stat = fs.statSync(file);
+      stat = statOnce(file);
       signature = signatureOf(stat);
-   } catch {
+   } catch (error) {
+      // A stat that fails for any reason but "not there" (EACCES, EIO) says
+      // nothing about the content, so the last read stands.
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (cached && code !== "ENOENT" && code !== "ENOTDIR") return cached.read;
       signature = "missing";
    }
-   const cached = cache.get(file);
    if (cached && cached.signature === signature) return cached.read;
    let read: CredentialFileRead;
    if (!stat) {
@@ -241,12 +205,21 @@ export function readCredentialFile(
    }
    const summary = summaryOf(read);
    cache.set(file, { signature, read, logged: summary });
-   if (summary !== cached?.logged) {
-      logChange(file, label, read);
-      // After the cache is set, so a listener that reads the file gets this.
-      notifyChange(file);
-   }
+   if (summary !== cached?.logged) logChange(file, label, read);
    return read;
+}
+
+/**
+ * Stat `file`, once more after a "not there": a mounted secret is swapped by
+ * repointing a symlink, and a stat can land in the instant it dangles.
+ */
+function statOnce(file: string): fs.Stats {
+   try {
+      return fs.statSync(file);
+   } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      return fs.statSync(file);
+   }
 }
 
 /** What a log line says about a read: never the key, a header value or the base URL. */
@@ -344,5 +317,4 @@ export function noCredentialIn(error: unknown): NoCredentialError | undefined {
 /** Test seam: forget every file read, so the next read parses again. */
 export function _clearCredentialFileCacheForTests(): void {
    cache.clear();
-   listeners.clear();
 }

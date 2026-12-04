@@ -368,10 +368,10 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("'credential-withheld'", said)
 
     def test_a_failed_rebuild_stops_at_once(self):
-        # `lexical`, `provider-error`: a key arrived and building the vectors
-        # failed. The server tries again after a cool-down; the gate does not
-        # wait on a provider that is failing.
-        ready, said = self.gate([("lexical", "provider-error")])
+        # `lexical`, `vectors-rebuild-failed`: a key arrived and building the
+        # vectors failed. The server tries again after a cool-down; the gate
+        # does not wait on a provider that is failing.
+        ready, said = self.gate([("lexical", "vectors-rebuild-failed")])
         self.assertFalse(ready)
         self.assertIn("building them with its new embedding key failed", said)
 

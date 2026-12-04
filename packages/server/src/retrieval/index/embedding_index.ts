@@ -84,6 +84,12 @@ export interface EmbeddingIndexStatus {
     * - `error`: the index cannot serve now; `lastError` says why.
     */
    status: "lexical" | "indexing" | "ready" | "error";
+   /**
+    * `cooldown`: a provider failure is waited out until `lastError.retryAt`.
+    * With `lexical`, an index built before its key arrived answers lexically
+    * meanwhile.
+    */
+   reason?: "cooldown";
    lastError?: { message: string; retryAt?: string };
    totalRows: number;
    embeddedRows: number;

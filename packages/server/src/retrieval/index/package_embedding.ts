@@ -34,17 +34,22 @@ import type { RetrievalRegistry } from "../registry";
  * It says what a `get_context` search would do now:
  * - `lexical` with no embedding provider, or while the embedding credential
  *   file says there is no key for now;
- * - `error` while that file is missing, unreadable or holds no key, and while
- *   an index built without a key waits to retry a rebuild that failed;
+ * - `error` while that file is missing, unreadable or holds no key;
  * - `indexing`, with the rebuild's progress, while an index built without a
- *   key is built again with one (it answers lexically meanwhile).
+ *   key is built again with one (it answers lexically meanwhile);
+ * - `lexical` with `reason: "cooldown"` and `lastError.retryAt` while such an
+ *   index waits to retry a rebuild that failed (it answers lexically then too).
+ *
+ * With `catalog`, a read also starts the rebuild of an index built without a
+ * key that the file holds now, as a search would ({@link kickFcjBuild}).
  */
 export async function getPackageEmbeddingStatus(
    registry: RetrievalRegistry,
-   environmentStore: PackageLookup,
+   environmentStore: PackageLookup & Partial<EnvironmentPeek>,
    environmentName: string,
    packageName: string,
    loaded?: Package,
+   catalog?: CatalogDatabase,
 ): Promise<EmbeddingIndexStatus> {
    const empty = {
       embeddedRows: 0,
@@ -53,7 +58,6 @@ export async function getPackageEmbeddingStatus(
       embeddedEntities: 0,
    };
    if (!embeddingConfigured()) return { status: "lexical", ...empty };
-   // Reading the file also starts the builds waiting on a key that arrived.
    const credential = embeddingCredential();
    if (credential?.state === "withheld") {
       return { status: "lexical", ...empty };
@@ -88,6 +92,18 @@ export async function getPackageEmbeddingStatus(
            environmentName,
            packageName,
         );
+   // Only a ready index is kicked: one with no state is a version nobody
+   // serves, or a package whose load already queued its build.
+   if (catalog && fcjStateOf(registry, pkgIndex.pkg)?.status === "ready") {
+      kickFcjBuild({
+         registry,
+         environmentStore,
+         catalog,
+         environmentName,
+         packageName,
+         pkg: pkgIndex.pkg,
+      });
+   }
    const fcj = fcjStatusOf(registry, pkgIndex.pkg);
    const lastSyncedAt = fcjLastSyncedAtOf(registry, pkgIndex.pkg);
    const state = fcjStateOf(registry, pkgIndex.pkg);
@@ -105,19 +121,24 @@ export async function getPackageEmbeddingStatus(
             fcj,
          };
       }
-      return {
-         status: "error",
-         lastError: {
-            message:
-               state.rebuildError ??
-               "The index was built without an embedding key and has not been built again yet.",
-            ...(state.rebuildAt !== undefined
-               ? { retryAt: new Date(state.rebuildAt).toISOString() }
-               : {}),
-         },
-         ...empty,
-         fcj,
-      };
+      // A failed rebuild waits out its cool-down while the old index
+      // answers lexically, as a search says.
+      if (state.rebuildError !== undefined) {
+         return {
+            status: "lexical",
+            reason: "cooldown",
+            lastError: {
+               message: state.rebuildError,
+               ...(state.rebuildAt !== undefined
+                  ? { retryAt: new Date(state.rebuildAt).toISOString() }
+                  : {}),
+            },
+            ...empty,
+            fcj,
+         };
+      }
+      // Not started yet: a read without `catalog` does not start it.
+      return { status: "indexing", ...empty, fcj };
    }
    return {
       status: fcj.status as EmbeddingIndexStatus["status"],

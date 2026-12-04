@@ -19,7 +19,7 @@
 import { QuerySlots } from "../query_concurrency";
 import type { Package } from "../service/package";
 import { SerialQueue } from "./index/embedding_sync_queue";
-import type { AwaitingCredential, FcjState } from "./index/fcj_state";
+import type { FcjState } from "./index/fcj_state";
 import type { FcjIndex } from "./index/index_build";
 import { SchemaIndexCaches } from "./index/schema_index";
 import type { SummaryHashesCache } from "./index/source_summaries";
@@ -47,11 +47,6 @@ export interface RetrievalRegistryOptions {
 export class RetrievalRegistry implements ValueQueryDeps {
    /** Each package's search index build: building, ready or failed (engine_state.ts). */
    readonly engineStates = new WeakMap<Package, FcjState>();
-   /**
-    * Packages whose index was built while a credential file held no key, by
-    * environment and package name; rebuilt when the key arrives (engine_state.ts).
-    */
-   readonly awaitingCredential = new Map<string, AwaitingCredential>();
    /** Test seam: stands in for the warehouse when the value index reads data. */
    valueFetcherOverride: IndexValueFetcher | undefined;
    /** The judge's chat model, cached on its settings so its cooldown survives (engine_state.ts). */
