@@ -238,11 +238,13 @@ release tags by `generate_schema_history.ts` there.
 
 ## Writing a migration
 
-1. Add `NNNN_name.ts` with the next id, exporting a `Migration`:
+1. Add `NNNN_name.ts` with the next id: the last migration on your branch (the last entry of `MIGRATIONS`) plus one. No
+   number is reserved for future work; if another PR merges first with the same id, renumber yours (it has not
+   shipped, so that is safe). Export a `Migration`:
 
    ```ts
    export const versionColumns: Migration = {
-      id: 21, // the next id after the last in MIGRATIONS
+      id: 21, // the last in MIGRATIONS plus one
       name: "version_columns",
       compatibleWithPrior: true,
       statements: [
