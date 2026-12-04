@@ -774,6 +774,54 @@ describe("scenario grammar: package versions", () => {
       ).toThrow(/unknown attribute "version"/);
    });
 
+   it("reads the store steps: Stop, Store, Ledger, Move store, Restart (refused)", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Stop\n\n## Store rename\n\n` +
+            "```sql\nUPDATE schema_migrations SET name = 'x' WHERE version = 5\n```\n\n" +
+            "## Ledger\n\ncount: 19\n\nExpect:\n\n| version | name | checksum |\n| ------- | ---- | -------- |\n| 5 | x | this release |\n\n" +
+            "## Move store\n\n## Restart (refused)\n\ncites: PUBLISHER_STORE_MIGRATION_CHANGED\n",
+         "t",
+      );
+      expect(parsed.steps.map((s) => s.kind)).toEqual([
+         "stop",
+         "store",
+         "ledger",
+         "move",
+         "restart",
+      ]);
+      const ledger = parsed.steps[2] as { count?: number; expect?: unknown };
+      expect(ledger.count).toBe(19);
+      expect(ledger.expect).toBeDefined();
+      expect(parsed.steps[4]).toMatchObject({
+         refused: true,
+         cites: "PUBLISHER_STORE_MIGRATION_CHANGED",
+      });
+   });
+
+   it("rejects a malformed store step", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Restart (refused)\n`, "t"),
+      ).toThrow(/\(refused\) and `cites:` go together/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Restart\n\ncites: X\n`, "t"),
+      ).toThrow(/\(refused\) and `cites:` go together/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Store edit\n`, "t"),
+      ).toThrow(/needs a ```sql block/);
+      expect(() => parseMarkdownForTest(`${FRONT}\n## Ledger\n`, "t")).toThrow(
+         /needs `count: <n>`, an Expect: table, or both/,
+      );
+      expect(() =>
+         parseMarkdownForTest(
+            `${FRONT}\n## Ledger\n\nExpect:\n\n| name |\n| ---- |\n| x |\n`,
+            "t",
+         ),
+      ).toThrow(/needs a "version" column/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Move root\n`, "t"),
+      ).toThrow(/the step is `## Move store`/);
+   });
+
    it("requires a version column in ## Versions, and rejects one it cannot compare", () => {
       expect(() =>
          parseMarkdownForTest(

@@ -20,6 +20,7 @@ import { createHash } from "crypto";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
+import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { errMessage } from "../../../utils";
 import type { ObservedColumns } from "../domain/types";
 import {
@@ -246,10 +247,16 @@ async function readStoredTables(
       try {
          finished = await beforeDeadline(work, deadline);
       } catch (err) {
+         // A session the destination's catalog had no room for is transient,
+         // as a column read's own failure is (readTableColumns).
+         const transient = isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
          for (const t of own) {
             out.set(t.key, {
                unread: "connection_failed",
                detail: errMessage(err),
+               ...transient,
             });
          }
          continue;

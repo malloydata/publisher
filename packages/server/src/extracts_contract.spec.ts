@@ -917,7 +917,9 @@ describe("the extracts contract", () => {
       expect(d).toContain(
          "reading `#(column) compare=` on the extract query's output fields in place of `bytewise=`",
       );
-      expect(d).toContain("`extract-caller-dependent` for an extract query");
+      expect(d).toContain(
+         "`extract-caller-dependent` for an extract whose copied query part",
+      );
       expect(d).toContain(
          'the `set_column_compare` edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan\'s `exactCompare` for `bytewise`',
       );
@@ -960,7 +962,7 @@ describe("the extracts contract", () => {
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)`'s refusals still refuse that extract alone",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base fails the load (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
@@ -1899,7 +1901,8 @@ describe("the extracts contract", () => {
          // 2: the closed cast set.
          'A `set_query_column` edit\'s `expression` must be exactly `<head>::"<type>"`.',
          "The head is the requested column's `code`, or its name when it has no code, written as it is when it is a name or a call (`^[A-Za-z_][\\w.]*(\\([^()]*\\))?$`) and as `(<code>)` otherwise; never the output name.",
-         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p.",
+         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers).",
+         "The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).",
          // 3: every relayed fix needs confirmation.
          "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
          // 6: fixed messages, the mapping, detail logged only.
@@ -1958,7 +1961,7 @@ describe("the extracts contract", () => {
       ];
       for (const text of texts) {
          for (const rule of [
-            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p) or float (`float8` only).",
+            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float (`float8` only).",
             "`extract-type-unmapped` a text or numeric cast, and `float8` only when the relayed column's `originType` is `real` or `float4`; `extract-numeric-unconstrained` a numeric cast only; `extract-collation-unacknowledged` a text cast only; any other code no `set_query_column` at all.",
             "A cast that does not fit fails the whole describe as `extract-origin-unreachable`.",
             "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
@@ -1993,6 +1996,10 @@ describe("the extracts contract", () => {
       ).toContain(
          "`<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`",
       );
+      // DECIMAL(p,s) is no cast a describer writes, so the relay rule never names it.
+      for (const text of texts) {
+         expect(text).not.toContain("`DECIMAL(p,s)`");
+      }
    });
 
    it("P3 settlements: snapshot expiry split by who can see what, and number and BigQuery naive watermarks", () => {
@@ -2342,6 +2349,229 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("the reader programming model: a query-shaped source with an extension leads; .table() supported, not primary", () => {
+      const d = flat(docs);
+      const opening = docs.slice(
+         0,
+         docs.indexOf("### Joining extracts from two connections"),
+      );
+      const first = opening.slice(opening.indexOf("```malloy"));
+      // The opening leads with the source-extension form, not the named query.
+      expect(
+         first.indexOf("source: orders is pg.table('public.orders') -> {"),
+      ).toBeGreaterThan(-1);
+      expect(
+         first.indexOf("source: orders is pg.table('public.orders') -> {"),
+      ).toBeLessThan(first.indexOf("query: orders_extract"));
+      expect(opening).toContain(
+         "} extend {\n  measure: revenue is amount.sum()\n}",
+      );
+      expect(opening).not.toContain(
+         "source: orders is credible.table('orders') extend",
+      );
+      for (const phrase of [
+         "The usual form is a query-shaped source with a source extension:",
+         "The query part is what is copied. The extension (its measures, joins and views) runs over the copy, and running `orders`, or any of its views, reads the copy, never the origin.",
+         "A reader can also build on a named-query target:",
+         "source: orders is orders_extract extend { measure: revenue is amount.sum() }",
+         "The target answers from its copy, so anything built on it reads the copy, and is never live.",
+         "a rename or a typo in `orders_extract` fails to compile, and the reader's field types come from the query.",
+         "The copy can also be read by its table name, `<connection>.table('<name>')` (`credible.table('orders')` above), the form raw SQL and outside tools use. It is supported, with the rules below, but it is not the primary model",
+         "## Readers are bound at load `credible.table('orders')` in a package that declares the extract compiles to that package's own table",
+         "- **Potential future work, not in this release.** - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's managed connection.",
+         "A load warning, with a new code that needs sign-off, when a package that declares extracts reads `<connection>.table('<name>')` and `<name>` matches no declared `into=`, catching a typo in the string form.",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+   });
+
+   it("a cross-connection join over two extracts, in the source-extension form", () => {
+      const d = flat(docs);
+      const section = docs.slice(
+         docs.indexOf("### Joining extracts from two connections"),
+         docs.indexOf("## Readers are bound at load"),
+      );
+      for (const block of [
+         `#(extract) into="credible.accounts" freshness.window="1d"
+source: accounts is sf.table('CRM.PUBLIC.ACCOUNTS') -> {
+  select:
+    account_id is ACCOUNT_ID
+    #(column) compare="exact"
+    region is REGION
+} extend {
+  primary_key: account_id
+}`,
+         `#(extract) into="credible.orders" freshness.window="1h"
+source: orders is pg.table('public.orders') -> {
+  select: id, account_id, amount, created_at
+} extend {
+  join_one: accounts with account_id
+  measure: revenue is amount.sum()
+}`,
+      ]) {
+         expect(section).toContain(block);
+      }
+      expect(section.indexOf("source: accounts is")).toBeLessThan(
+         section.indexOf("source: orders is"),
+      );
+      expect(section).not.toContain("query: orders_x");
+      for (const phrase of [
+         "This compiles because both extracts re-root onto one connection, `credible`",
+         "is refused by Malloy's cross-connection rule.",
+         "If either copy is missing or expired, the query answers 409 for the whole query, never half-live: neither side falls back to its origin.",
+         "Each extract builds on its own schedule, so the two sides can come from different moments, and nothing pins them to one point in time.",
+         "Text join keys compare exactly in the copy",
+         "A join in the extension is not part of what is copied, so it does not make either extract read the other's origin.",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+   });
+
+   it("gates: only the copied query part refuses; gates on the target source apply per caller over the copy", () => {
+      const d = flat(docs);
+      const all = [
+         d,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      for (const text of all) {
+         expect(text).not.toContain(
+            "If it, or anything upstream of it, reads a given",
+         );
+         expect(text).not.toContain(
+            "read it where the extract is read, on a source over its target's .table(), not in the extract query",
+         );
+         expect(text).not.toContain(
+            "one that reads a given, or passes through a gated source at any depth",
+         );
+      }
+      for (const phrase of [
+         "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the extract is refused (`extract-caller-dependent`)",
+         "A gate or a given on the target source itself, or in its extension (written outside the copied `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the copy.",
+         "so an `#(authorize)` or an `#(access_filter)` evaluated over it is as strict as it is live.",
+         "The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no caller and is not refused. They apply per caller over the copy",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      const section = docs.slice(
+         docs.indexOf("### Gates on an extract's source"),
+         docs.indexOf("### Joining extracts from two connections"),
+      );
+      for (const line of [
+         '#(extract) into="credible.orders" freshness.max="1d"',
+         "#(authorize) 'analyst' = $ROLE",
+         "#(access_filter) tenant in $TENANTS",
+         "source: orders is pg.table('public.orders') -> {",
+         "} extend {",
+      ]) {
+         expect(section).toContain(line);
+      }
+      const row = flat(
+         docs
+            .split("\n")
+            .find((l) => l.startsWith("| `extract-caller-dependent`")),
+      );
+      expect(row).toContain(
+         "put the gate or the given on <q>'s source, in its extension, or on a source built on <q>, outside the copied query part",
+      );
+      expect(row).toContain(
+         "a gate or given on the target source itself or in its extension is enforced per caller over the copy and refuses nothing",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(flat(schemas.ExtractPlan.description)).toContain(
+            "A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.",
+         );
+      }
+   });
+
+   it("extract-reader-stored refuses only the stored source, never the load", () => {
+      const d = flat(docs);
+      const row = flat(
+         docs
+            .split("\n")
+            .find((l) => l.startsWith("| `extract-reader-stored`")),
+      );
+      expect(row).toMatch(
+         /^\| `extract-reader-stored` \| stored-source refusal \|/,
+      );
+      expect(row).toContain(
+         "`extract_reader_stored` / `EXTRACT_READER_STORED`",
+      );
+      for (const phrase of [
+         "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`",
+         "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
+         "a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`",
+         "decided from the text, before any catalog read",
+      ]) {
+         expect(row).toContain(phrase);
+      }
+      for (const phrase of [
+         "**Refused stored sources.** One code refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
+         "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
+         "`<file>:<line>: [extract-reader-stored] <message>` (severity `warn`, 1-based line)",
+         "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",
+         "over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
+         "A stored table that is not an extract over a rewritten source is refused alone (`extract-reader-stored`); the package keeps loading.",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      // No longer a load-failing declaration finding.
+      const declarations = docs.slice(
+         docs.indexOf("**Declaration findings fail the load**"),
+         docs.indexOf("**Refusals refuse that extract alone.**"),
+      );
+      expect(declarations).not.toContain("extract-reader-stored");
+      expect(d).not.toContain("| `extract-reader-stored` | declaration |");
+      expect(d).not.toContain(
+         "a stored table that is not an extract over it, a rollup over it",
+      );
+      expect(d).not.toContain(
+         "over a rewritten base fails the load (`extract-reader-stored`",
+      );
+      expect(d).not.toContain(
+         "over a rewritten source fails the load (`extract-reader-stored`)",
+      );
+      // Both enums carry the reason.
+      expect(v0.RefusedSource.properties?.reason?.enum).toContain(
+         "extract_reader_stored",
+      );
+      expect(v1.RefusalReason.enum).toContain("EXTRACT_READER_STORED");
+      expect(flat(v0.RefusedSource.properties?.reason?.description)).toContain(
+         "Only that source is refused, never the package's load",
+      );
+      expect(flat(v1.RefusalReason.description)).toContain(
+         "only that source is refused, never the version's load",
+      );
+      expect(v0.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
+      expect(v1.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
+      // Owed by phase 1, never phase 4.
+      const owed = docs.slice(
+         docs.indexOf("### What the implementations still owe"),
+      );
+      const phase4 = flat(owed.slice(owed.indexOf("- **phase 4")));
+      expect(phase4.slice(0, phase4.indexOf("- **runs"))).not.toContain(
+         "extract-reader-stored",
+      );
+      expect(flat(owed)).toContain(
+         "`extract-reader-stored` as worded above, for stored tables that are not extracts, refusing only that stored source (a `refusedSources` entry with `reason` `extract_reader_stored` / `EXTRACT_READER_STORED`, and a `warn` load warning line) where `bed4690b7` fails the load",
+      );
+   });
+
+   it("a .table() path names an extract target in main, however it is spelled", () => {
+      const bound = flat(
+         docs.slice(
+            docs.indexOf("## Readers are bound at load"),
+            docs.indexOf("## Targets, and running them"),
+         ),
+      );
+      expect(bound).toContain(
+         "In a package that declares extracts, a `.table()` path names an extract target `<t>` as the managed connection resolves it in `main`: `<connection>.table('<t>')`, `('main.<t>')`, `('<connection>.<t>')` and `('<connection>.main.<t>')` all name it, case-insensitively, even when the managed connection has a readable schema named `<connection>`",
+      );
+      expect(bound).toContain(
+         "a path that names no target and is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is refused.",
+      );
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
@@ -2364,7 +2594,7 @@ describe("the extracts contract", () => {
       for (const code of codes) {
          expect(docs).toMatch(
             new RegExp(
-               `^\\| \`${code}\`[^|]*\\| (declaration|refusal|notice|build failure)`,
+               `^\\| \`${code}\`[^|]*\\| (declaration|refusal|notice|build failure|stored-source refusal)`,
                "m",
             ),
          );

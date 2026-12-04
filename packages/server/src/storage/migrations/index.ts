@@ -1,0 +1,52 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { dropProjectsSchema } from "./0001_drop_projects_schema";
+import { environmentsPackagesConnections } from "./0002_environments_packages_connections";
+import { materializations } from "./0003_materializations";
+import { materializationsManifest } from "./0004_materializations_manifest";
+import { themes } from "./0005_themes";
+import { entityEmbeddings } from "./0006_entity_embeddings";
+import { storageDestinations } from "./0007_storage_destinations";
+import { incrementalLedger } from "./0008_incremental_ledger";
+import { incrementalLedgerByTable } from "./0009_incremental_ledger_by_table";
+import { incrementalLedgerByDestination } from "./0010_incremental_ledger_by_destination";
+import { entityEmbeddingsFacet } from "./0011_entity_embeddings_facet";
+import { keyphrasesAndSummaries } from "./0012_keyphrases_and_summaries";
+import { packageVersions } from "./0013_package_versions";
+import { retrievalCatalog } from "./0014_retrieval_catalog";
+import { workloadLog } from "./0015_workload_log";
+import { versionsHostOwned } from "./0016_versions_host_owned";
+import { dimensionValueReads } from "./0017_dimension_value_reads";
+import { dropWorkloadLog } from "./0018_drop_workload_log";
+import { versionsRestoreStatus } from "./0019_versions_restore_status";
+import type { Migration } from "./migration";
+
+/**
+ * Every migration this build knows, in id order. A new one is appended here
+ * with the next id; one that has shipped in a release is never edited or
+ * removed (docs/migrations.md). 0001 to 0019 are the schema's history up to
+ * 0.18.10, one migration per change, each idempotent because a store from
+ * before the ledger may already hold any prefix of it.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+   dropProjectsSchema,
+   environmentsPackagesConnections,
+   materializations,
+   materializationsManifest,
+   themes,
+   entityEmbeddings,
+   storageDestinations,
+   incrementalLedger,
+   incrementalLedgerByTable,
+   incrementalLedgerByDestination,
+   entityEmbeddingsFacet,
+   keyphrasesAndSummaries,
+   packageVersions,
+   retrievalCatalog,
+   workloadLog,
+   versionsHostOwned,
+   dimensionValueReads,
+   dropWorkloadLog,
+   versionsRestoreStatus,
+];

@@ -74,4 +74,10 @@ export interface ConfiguredPublishRetry {
    lastError?: unknown;
    /** The fingerprint the last failed retry ran against. */
    lastFingerprint?: string;
+   /**
+    * A remote location's: remove the copy boot fetched, which `publish`
+    * reads. Present while the copy is kept; called once, when nothing will
+    * publish from it again.
+    */
+   releaseMount?: () => Promise<void>;
 }

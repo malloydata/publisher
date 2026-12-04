@@ -1032,11 +1032,10 @@ paths:
         `<head>::"<type>"`. The head is the requested column's `code`, or its name when it
         has no code, written as it is when it is a name or a call
         (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as `(<code>)` otherwise; never the output
-        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`,
-        `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p.
+        name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
 
         Cast families. Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
-        numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p)
+        numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers)
         or float (`float8` only). A finding may relay a cast only of a family its code
         admits, as the client's own describe would offer one: `extract-type-unmapped` a text
         or numeric cast, and `float8` only when the relayed column's `originType` is `real`
@@ -2087,7 +2086,9 @@ paths:
 
         A `manifestLocation` URI that cannot be fetched or bound is refused as on the version
         route: 400 `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is
-        there is not a build manifest, and otherwise 500 `MANIFEST_BIND_FAILED`. That holds on a
+        there is not a build manifest, 503 `MANIFEST_BIND_FAILED` when it failed on a transient
+        database error (the database had no session to read the tables it binds, say; send it
+        again shortly), and otherwise 500 `MANIFEST_BIND_FAILED`. That holds on a
         versioned package, and on an unversioned one with nothing of the PATCH applied: its metadata and publisher.json stay as
         they were, and it serves what it served before, the manifest it had bound or, with none,
         live (or this server's own store, where the server restores unversioned packages from it).
@@ -2460,10 +2461,12 @@ paths:
         400 with `reason` `MANIFEST_NOT_FOUND` when nothing is at the location (no such file, or
         an object store's no such object or bucket); 422 with `reason` `MANIFEST_INVALID` when
         what is there does not parse, is not a JSON object, or has an `entries` that is not an
-        object; and 500 with `reason` `MANIFEST_BIND_FAILED` otherwise (the fetch timed out, the
-        network failed, the store refused the server's credentials, or the bind threw). The
-        first two are the caller's input and fail the same way until it changes; the last is the
-        server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
+        object; 503 with `reason` `MANIFEST_BIND_FAILED` when it failed on a transient database
+        error (the database had no session to read the tables it binds, say), which the same
+        request may clear in a moment; and 500 with `reason` `MANIFEST_BIND_FAILED` otherwise (the
+        fetch timed out, the network failed, the store refused the server's credentials, or the
+        bind threw). The first two are the caller's input and fail the same way until it changes;
+        the last two are the server's. Whichever it is, nothing of it is applied: the version's `manifestLocation` stays what it was, the version
         is not marked host-owned, and it serves what it served before the request, the manifest
         it had bound or, with none, live (or this server's own runs' tables, for a version no
         host has bound). Its status says the same: `manifestBindingStatus`, `boundManifestUri` and
@@ -7574,6 +7577,15 @@ components:
             `deprecated-filter-annotation`: a source declaring
             deprecated `#(filter)` annotations (one per declaring source,
             `model` naming its file and `subject` the source).
+            `filter-annotation-invalid`: a `#(filter)` annotation that does
+            not parse; it is ignored and the source's other filters still
+            apply (`warn`), or, when it is `required` or `implicit`, the
+            source answers no query until it is fixed (`error`); one per annotation, `model`
+            naming its file and `subject` the source.
+            `filter-annotation-not-read`: a `#(filter)` annotation written
+            where filters are not read (on the source's name rather than
+            above its statement), so it does not apply (`warn`); one per
+            annotation, `model` naming its file and `subject` the source.
             `deprecated-preaggregate-annotation`: a measure declaring
             `#@ preaggregate` or the deprecated alias `#(preaggregate)`,
             whose v2 spelling is `#(rollup)`; the message names the
@@ -12181,7 +12193,8 @@ components:
             package's versions share (name tables of its own in
             `buildInstructions`). The message says which.
 
-            MANIFEST_BIND_FAILED, on a 500 from
+            MANIFEST_BIND_FAILED, on a 500 (503 when it failed on a transient
+            database error, which a retry may clear) from
             `set-package-version-manifest` or the deprecated `update-package`
             PATCH that names a `manifestLocation` (on a versioned or an
             unversioned package), means the manifest could not be fetched or
@@ -13176,7 +13189,16 @@ components:
             the source's build: an unbound parameter or a given with no
             value); `eligibility_check_failed` (an eligibility gate failed
             with an error rather than a refusal); `projection_failed` (the
-            plan entry could not otherwise be computed);
+            plan entry could not otherwise be computed, among others because
+            the source's connection did not resolve);
+            `address_shared_across_connections` (a source on another
+            connection compiles to the same content address, or to the key
+            the compiler files its table under, so no stored table at it is
+            told apart by connection: the source is neither built nor served,
+            and a host should not serve or bind what it holds at that
+            address); `upstream_address_shared_across_connections` (the
+            source reads such a source, or shares a table with one: likewise
+            neither built nor served);
             `rollup_companion_failed` (the generated `#(rollup)` rollup
             companion, which also plans v1 `#@ preaggregate` rollups, did not
             plan or compile); `rollup_companion_blanking_failed` (that companion was
@@ -13342,6 +13364,7 @@ components:
               bound_invocation_unkeyable,
               address_unresolved,
               extract_finding,
+              extract_reader_stored,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
@@ -13349,8 +13372,17 @@ components:
 
             `extract_finding` (in development; not yet emitted by any
             release): an extract (`#(extract) into=`) refused by a load
-            finding, which `extractFinding` carries; its readers fail
-            `EXTRACT_REFUSED`, never live.
+            finding, which `extractFinding` carries; its readers fail `EXTRACT_REFUSED`, never live.
+
+
+            `extract_reader_stored` (in development; not yet emitted by any
+            release): a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`,
+            `#@ preaggregate`) that builds on, derives from or joins a definition
+            reading an extract's target, whose table an extract's refresh would
+            not rebuild. Only that source is refused, never the package's load;
+            the package also gets a `warn` load warning
+            `[extract-reader-stored]` with the same message, and a query on the
+            source runs over the extract's copy, never the origin.
 
 
             On every mechanism: `free_parameter` (the source declares a
@@ -14909,6 +14941,20 @@ components:
             plan refused since the caller read it is a refusal carrying the
             plan's reason, and any other unmatched instruction fails with
             `instruction_unresolved`; none is dropped.
+            `upstream_connection_unproven` (the build
+            reads a stored upstream whose entry, carried or in
+            `referenceManifest`, does not prove it was built on this source's
+            connection: it names no `connectionName` while another configured
+            connection may share that connection's digest, or it names another
+            connection). Never a refusal: `refused` and `refusalReason` are
+            absent. Deterministic, `retryable: false`: the same references
+            fail the same way until the host sets `connectionName` on every
+            entry and reference (or gives the connections distinct
+            fingerprints). Except when the only cause is a connection digest
+            that could not be read (a proxy tunnel that did not open in time):
+            then `retryable: true`, and its `reason` says the digest could
+            not be read.
+            The source's table is not written.
             `extract-precision-lost` (in development: an extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `reason` is the
             finding's message and `extractFinding` carries it with its fix;
             previous generations keep serving, and with none bound the extract
@@ -15405,10 +15451,7 @@ components:
         stored copy, never live. A `storage=` declaration (`#(materialize)
         storage=`, `#@ persist storage=`) is retired: at load it is rewritten
         into a generated extract, which carries `generatedFrom`, and its
-        target is re-rooted on the copy. The query is built for no caller,
-        which is stricter than a stored table's build: one that reads a
-        given, or passes through a gated source at any depth, a joined
-        source's gate included, is refused (`extract-caller-dependent`).
+        target is re-rooted on the copy. The query is built for no caller, which is stricter than a stored table's build: one whose copied query part reads a given, or passes through a gated source, through its own sources and their extend/derive chains at any depth, a joined source's gate included, is refused (`extract-caller-dependent`). A gate or a given on the target source itself, or in its extension (outside the copied `-> { … }` part), refuses nothing: it is enforced per caller over the copy, which holds the same rows, so it is as strict as it is live.
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, then the model

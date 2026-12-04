@@ -20,8 +20,11 @@ source, and the cap drops the fields your question is about. Write it as a short
 description of the concept, not the user's word back at us: "region" becomes
 "the geographic region the customer lives in".
 
-One target per distinct concept. Do not stack three dimension targets at the
-same field.
+One target per distinct concept, in both directions. Do not stack three
+dimension targets at the same field, and never list several concepts in one
+`search_text`: each target's text is matched as one phrase and returns only its
+few best fields. "Sales by region and category" is two dimension targets, not
+one for "region and category".
 
 Pick the target type by what the thing is:
 
