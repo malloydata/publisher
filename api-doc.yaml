@@ -11520,8 +11520,10 @@ components:
             field the listing above leaves out is listed too: a name that is
             not a plain identifier, so a dot in a path does not always
             separate two names, or a field nested deeper than the listing
-            goes. Such a field has no `type`, and follows its record and the
-            members listed under it. When the fields could not be read, a
+            goes. Such a field is typed as Malloy's schema read would type it
+            (`sql native` for a type Malloy does not know), follows its
+            record and the members listed under it, and may not be queryable
+            by its dotted path: it is listed for its collation. When the fields could not be read, a
             table that has a `STRUCT` column answers `collationUnsupported`
             rather than reporting it without them.
           type: array

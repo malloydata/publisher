@@ -6,7 +6,12 @@ import {
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
 } from "../telemetry";
-import { Connection, RunSQLOptions, TableSourceDef } from "@malloydata/malloy";
+import {
+   Connection,
+   getDialect,
+   RunSQLOptions,
+   TableSourceDef,
+} from "@malloydata/malloy";
 import { PersistSQLResults } from "@malloydata/malloy/connection";
 import { components } from "../api";
 import {
@@ -538,8 +543,9 @@ function columnNamed<C extends { name: string }>(
  * column the read does not name gains neither. A column the read names that
  * matches no listed column (a BigQuery field the listing left out: a name
  * that is not a plain identifier, or one nested deeper than the listing
- * goes) is added with no `type`, so the answer holds every collation the
- * read found and a proxy's simulated build can judge every string field.
+ * goes) is added with the `type` Malloy's schema read would give it
+ * ({@link listedTypeOf}), so the answer holds every collation the read found
+ * and a proxy's simulated build can judge every string field.
  * It goes after its record and that record's members ({@link
  * withUnlistedMember}), so members still follow their record. Matched
  * exactly or case-blind, as {@link columnNamed} matches, so no column is
@@ -550,6 +556,7 @@ function columnNamed<C extends { name: string }>(
 function mergedCollations(
    table: ApiTable,
    read: ColumnCollations | ForwardedCollations,
+   dialectName: string,
 ): ApiTable {
    const readColumns = read.columns ?? [];
    const listed = table.columns ?? [];
@@ -576,6 +583,7 @@ function mergedCollations(
       (out, r) =>
          withUnlistedMember(out, {
             name: r.name,
+            type: listedTypeOf(r.nativeType, dialectName),
             nativeType: r.nativeType,
             ...(r.collation !== undefined ? { collation: r.collation } : {}),
             ...(r.storedAsDouble ? { storedAsDouble: true } : {}),
@@ -597,6 +605,26 @@ function mergedCollations(
          ? { collationUnsupported: read.collationUnsupported }
          : { defaultCollation: read.defaultCollation ?? null }),
    };
+}
+
+/**
+ * A column's `type` from its native type, by the rules Malloy's schema read
+ * types a listed column with: `record` for a struct, `array` for an array
+ * (of records or of values), the dialect's type for a scalar, and
+ * `sql native` for a type the dialect does not know. Never `string` for an
+ * unknown type: that would let a query treat a GEOGRAPHY or BYTES value as
+ * text.
+ */
+function listedTypeOf(nativeType: string, dialectName: string): string {
+   if (/^\s*STRUCT\b/i.test(nativeType)) return "record";
+   if (/^\s*ARRAY\b/i.test(nativeType) || /\[\]\s*$/.test(nativeType)) {
+      return "array";
+   }
+   try {
+      return getDialect(dialectName).sqlTypeToMalloyType(nativeType).type;
+   } catch {
+      return "sql native";
+   }
 }
 
 /**
@@ -1441,7 +1469,7 @@ export class ConnectionController {
                : "The catalog's collation read failed",
          };
       }
-      return mergedCollations(table, read);
+      return mergedCollations(table, read, malloyConnection.dialectName);
    }
 
    /**

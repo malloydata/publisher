@@ -457,7 +457,7 @@ describe("ConnectionController metadata operations", () => {
       ]);
    });
 
-   it("places a field its listing leaves out after its record, with no type", async () => {
+   it("places a field its listing leaves out after its record, typed as Malloy reads it", async () => {
       globalThis.fetch = (async (_url: unknown) =>
          new Response(
             JSON.stringify({
@@ -489,6 +489,22 @@ describe("ConnectionController metadata operations", () => {
                   {
                      name: "req.two words",
                      nativeType: "STRUCT<x STRING>",
+                     collation: null,
+                  },
+                  // A type Malloy does not know stays native, never string.
+                  {
+                     name: "req.shape",
+                     nativeType: "GEOGRAPHY",
+                     collation: null,
+                  },
+                  {
+                     name: "req.tags",
+                     nativeType: "ARRAY<STRING>",
+                     collation: "binary",
+                  },
+                  {
+                     name: "req.price",
+                     nativeType: "NUMERIC(10, 2)",
                      collation: null,
                   },
                ],
@@ -539,9 +555,12 @@ describe("ConnectionController metadata operations", () => {
       );
       expect(table.columns?.map((c) => [c.name, c.type, c.collation])).toEqual([
          ["req", "record", null],
-         ["req.url", undefined, "bigquery:und:ci"],
-         ["req.two words", undefined, null],
-         ["req.two words.x", undefined, "binary"],
+         ["req.url", "string", "bigquery:und:ci"],
+         ["req.two words", "record", null],
+         ["req.two words.x", "string", "binary"],
+         ["req.shape", "sql native", null],
+         ["req.tags", "array", "binary"],
+         ["req.price", "number", null],
          ["id", "number", null],
       ]);
    });

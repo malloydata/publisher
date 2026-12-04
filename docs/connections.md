@@ -420,8 +420,10 @@ only one, and any other value, or a repeated parameter, is a 400.
   `nativeType` and, for a string, its own `collation`. A `STRUCT` carries no
   collation of its own. A field the plain listing leaves out is listed too: a
   name that is not a plain identifier, or a field nested deeper than the
-  listing goes. It has no `type`, and it follows its record and the members
-  listed under it.
+  listing goes. It is typed as Malloy would type it (`sql native` for a type
+  Malloy does not know), and it follows its record and the members listed
+  under it. It is listed for its collation, and a query may not be able to
+  name it by that path.
 - **`relationKind`** says what the catalog says the relation is (`table`,
   `view`, `materialized_view`, `foreign_table`, ...). On BigQuery only a
   `table` reports collations; a view, a materialized view or an external table
