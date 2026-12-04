@@ -2251,7 +2251,10 @@ describe("the extracts contract", () => {
       );
       // 3, 4: bytewise string watermarks; the message names the type.
       expect(d).toContain(
-         "The bound is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is. On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.",
+         "The bound is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is.",
+      );
+      expect(d).toContain(
+         "On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.",
       );
       const wm = row("| `extract-watermark-unsupported`");
       expect(wm).toContain(
@@ -2288,9 +2291,55 @@ describe("the extracts contract", () => {
                schemas.ExtractManifestFields.properties?.watermark?.description,
             ),
          ).toContain(
-            "A string watermark is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load (`extract-watermark-unsupported`).",
+            "BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`).",
          );
       }
+   });
+
+   it("P3's re-review: UTF8-only Postgres string watermarks, NaN in a numeric, head tables in the listing", () => {
+      const d = flat(docs);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      expect(d).toContain(
+         "On Postgres this holds only when the server's `server_encoding` is UTF8, since only then does `COLLATE \"C\"` byte order match DuckDB's code-point order; on any other encoding a string watermark refuses the extract at load.",
+      );
+      expect(row("| `extract-watermark-unsupported`")).toContain(
+         '`<q>\'s watermark="<column>" is a string on <conn>, whose server_encoding is <encoding>, not UTF8, so COLLATE "C" does not order it as its copy\'s code points do and its bound would not select the rows its bytewise copy replaces`',
+      );
+      const precision = row("| `extract-precision-lost`");
+      expect(precision).toContain(
+         "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
+      );
+      expect(precision).toContain("none (`fix: []`) for NaN");
+      expect(d).toContain(
+         "the fourth build failure (a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold)",
+      );
+      expect(d).toContain(
+         "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
+      );
+      expect(d).toContain(
+         "**Garbage collection.** A host never drops a `*__head` table, which its listing of the destination shows beside the generation tables.",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            'Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB\'s code-point order',
+         );
+         expect(flat(schemas.ExtractInstruction.description)).toContain(
+            "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
+         );
+      }
+      expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
+         "or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold",
+      );
+      expect(
+         flat(propertyOf(v1.SourceFailure, "reason")?.description),
+      ).toContain(
+         "or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold",
+      );
    });
 
    it("docs/extracts.md words every finding code with its class", () => {

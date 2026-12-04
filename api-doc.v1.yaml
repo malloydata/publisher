@@ -6247,7 +6247,7 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. Each build tags its commit with its
+        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table. Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
         confirmed fails, never retryable (v0 `code`
@@ -6503,7 +6503,7 @@ components:
             extract at load (`extract-watermark-unsupported`), as do a
             `lookback=` that does not fit the type (a duration on a date,
             timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
-            dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
+            dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
             rendering: a host echoes it unchanged and never parses it.
         upstreams:
           type: array
@@ -10026,7 +10026,7 @@ components:
                 (the built table's captured shape does not compile in DuckDB, so a storage destination cannot serve it)
                 or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a storage build
                 refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
-                extract's build met a timestamp with a digit past the microsecond; `message` is the finding's message and
+                extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `message` is the finding's message and
                 `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
                 extract stays `not_built`), `EXTRACT_MERGE_KEY_INVALID` (in development: an orchestrated incremental
                 extract's staged delta held a null or duplicate merge key, so nothing was written; not retryable, and the
