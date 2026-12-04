@@ -98,7 +98,7 @@ changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPA
 `#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
-so no generated client offers it. `x-publisher-page-context` is the other, but only when the
+so no generated client offers it. `x-publisher-page-context` is a second one to strip, but only when the
 `trustPageContextHeader` setting is on (off by default; with it off the header is never read): it
 sets the environment, package and API base of the data-app page it is sent with, so strip it from
 every client request at the gateway, then set it, or leave the setting off.
@@ -421,13 +421,14 @@ same origin as the REST API. The consequences follow from that and are all inten
   package (`public -> web`) serves. A file in it must resolve inside the real `public/`: a
   symlink escaping the directory returns 403 whether or not its target exists, and a page
   outside it is never opened, not even for its `<title>`.
-- Every HTML page loaded as a document or frame (`Sec-Fetch-Dest` of `document`, `iframe` or `frame`,
-  or none) is served with a `publisher-context` JSON block spliced in (its environment,
+- Every `.html` or `.htm` page the static route serves to a document or frame (`Sec-Fetch-Dest` of
+  `document`, `iframe` or `frame`, or none) carries a `publisher-context` JSON block spliced in (its environment,
   package, version, API base and the hosts that may embed it). The block is ASCII-only, so no
   name in it can close the element or change meaning with the page's charset, and the splice
-  works on bytes, so the file is never decoded. It is built from the server's own settings,
-  not from the request, unless `trustPageContextHeader` is on (see the gateway requirement
-  below).
+  works on bytes, so the file is never decoded. It is built from the request's route
+  parameters (the environment and package its path names, which the route has already checked),
+  the version served and the server's own settings, never from another part of the request,
+  unless `trustPageContextHeader` is on (see the gateway requirement below).
 - A page embedded by another page can exchange messages with it over the **host bus**
   (`postMessage`, see [html-data-apps.md](html-data-apps.md#talking-to-the-host)). It is a
   channel between a page and the host that framed it, not a new capability for the page, whose
@@ -448,7 +449,12 @@ same origin as the REST API. The consequences follow from that and are all inten
     nothing on a port until that nonce checks out**, and only the document that took the port can
     read it, so a document that navigated into the frame gets no token and no reply: it holds no
     port, and the host never sends it the nonce. Without this, origin and source checks alone
-    would accept a different document in the same window at the same origin.
+    would accept a different document in the same window at the same origin. The nonce tells
+    documents apart only when the host is at another origin than the page. A host at the page's
+    own origin is the same principal as any document in that frame, which can reach the host's
+    document directly (the sandbox note in [html-data-apps.md](./html-data-apps.md)), and the SDK's creation
+    hello can reach an `about:blank` frame, which has the host's origin and is the same
+    principal, so the nonce separates nothing there.
   - **`query.ran` carries query text** (the first 2000 characters) and the givens a query ran
     with, for every query the page runs, to any host `frameAncestors` allows, with no per-query
     consent. The host is trusted with the viewer's view of the data by listing it in

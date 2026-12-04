@@ -316,8 +316,10 @@ version's assets too, not `latest`'s. The rules:
   current version, never a redirect, so a bookmark keeps following `latest`. An
   `.html` or `.htm` file (or a directory's `index.html`) carries the
   [page context](#page-context) whose `versionId` names that version, which
-  pins the page's queries. Its relative assets resolve at the short URL, so they
-  come from `latest` as well.
+  pins the page's queries. Its relative assets resolve at the short URL, so each
+  comes from whatever `latest` names when it is fetched: a page left open across a
+  publish can mix newer assets with queries pinned to the version it opened at.
+  The versioned URL (the listing's link, `packageFileUrl`) keeps them together.
 - **`?versionId=` on the short URL redirects.** A page opened at
   `…/index.html?versionId=1.2.0` answers `302` to version 1.2.0's URL
   (`no-store`, the rest of the query kept) when the package has that version, so
