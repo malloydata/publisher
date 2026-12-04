@@ -44,6 +44,12 @@ export interface BoundTables {
    /** The database entries bound now, by identity: a bind replaces them wholesale. */
    boundDatabaseEntries(): FreshnessManifest | undefined;
    /**
+    * The bound entries that name an extract's generation (`extract` set),
+    * as the host echoed them: what a package's extract binding reads
+    * (extracts/extract_binding.ts).
+    */
+   boundExtractEntries(): readonly ManifestEntry[];
+   /**
     * The `lateRows` the bound entries report, by content address, which an
     * incremental delta carries until a rebuild.
     */

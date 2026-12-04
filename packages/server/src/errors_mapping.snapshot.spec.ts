@@ -52,6 +52,9 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractRefinementRefusedError,
+   ExtractSqlRefusedError,
+   ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -593,6 +596,54 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "IndexSourceUnbuiltError refused",
       () => new IndexSourceUnbuiltError("orders", "refused"),
+   ],
+   [
+      "ExtractUnavailableError not built",
+      () =>
+         new ExtractUnavailableError("EXTRACT_NOT_BUILT", "credible.orders", {
+            queryName: "orders_extract",
+            modelPath: "sales.malloy",
+         }),
+   ],
+   [
+      "ExtractUnavailableError refused",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_REFUSED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
+            { findingCode: "extract-type-unmapped" },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+         ),
+   ],
+   [
+      "ExtractSqlRefusedError",
+      () =>
+         new ExtractSqlRefusedError(
+            "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
+         ),
+   ],
+   [
+      "ExtractUnavailableError expired",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_EXPIRED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            'its rows are 7200s old; freshness.max="1h"',
+            {
+               generation: 3,
+               dataAsOf: "2026-12-02T00:00:00.000Z",
+               freshnessMaxSeconds: 3600,
+            },
+         ),
    ],
    [
       "MaterializedTableDropRefusedError in use",
