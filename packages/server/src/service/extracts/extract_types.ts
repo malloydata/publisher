@@ -253,7 +253,11 @@ export function castHead(code: string): string {
 
 /** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
 export function castText(code: string, cast: OriginCast): string {
-   if (cast.template !== undefined) return cast.template.replace("{}", code);
+   // A function replacement: `code` is inserted as written, never read as
+   // a replacement pattern (`$&`, `$1`).
+   if (cast.template !== undefined) {
+      return cast.template.replace("{}", () => code);
+   }
    return `${castHead(code)}${cast.cast}`;
 }
 
