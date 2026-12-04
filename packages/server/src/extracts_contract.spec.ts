@@ -962,7 +962,7 @@ describe("the extracts contract", () => {
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)`'s refusals still refuse that extract alone",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base fails the load (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
@@ -2479,14 +2479,19 @@ source: orders is pg.table('public.orders') -> {
       }
    });
 
-   it("extract-reader-stored: P1's declaration finding, decided from the text", () => {
+   it("extract-reader-stored refuses only the stored source, never the load", () => {
+      const d = flat(docs);
       const row = flat(
          docs
             .split("\n")
             .find((l) => l.startsWith("| `extract-reader-stored`")),
       );
-      expect(row).toMatch(/^\| `extract-reader-stored` \| declaration \|/);
-      expect(row).not.toContain("(phase 4)");
+      expect(row).toMatch(
+         /^\| `extract-reader-stored` \| stored-source refusal \|/,
+      );
+      expect(row).toContain(
+         "`extract_reader_stored` / `EXTRACT_READER_STORED`",
+      );
       for (const phrase of [
          "`<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`",
          "`st_over stores a table over st_reader, which reads the extract into credible.st_q: …`",
@@ -2495,6 +2500,46 @@ source: orders is pg.table('public.orders') -> {
       ]) {
          expect(row).toContain(phrase);
       }
+      for (const phrase of [
+         "**Refused stored sources.** One code refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
+         "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
+         "`<file>:<line>: [extract-reader-stored] <message>` (severity `warn`, 1-based line)",
+         "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",
+         "over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
+         "A stored table that is not an extract over a rewritten source is refused alone (`extract-reader-stored`); the package keeps loading.",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      // No longer a load-failing declaration finding.
+      const declarations = docs.slice(
+         docs.indexOf("**Declaration findings fail the load**"),
+         docs.indexOf("**Refusals refuse that extract alone.**"),
+      );
+      expect(declarations).not.toContain("extract-reader-stored");
+      expect(d).not.toContain("| `extract-reader-stored` | declaration |");
+      expect(d).not.toContain(
+         "a stored table that is not an extract over it, a rollup over it",
+      );
+      expect(d).not.toContain(
+         "over a rewritten base fails the load (`extract-reader-stored`",
+      );
+      expect(d).not.toContain(
+         "over a rewritten source fails the load (`extract-reader-stored`)",
+      );
+      // Both enums carry the reason.
+      expect(v0.RefusedSource.properties?.reason?.enum).toContain(
+         "extract_reader_stored",
+      );
+      expect(v1.RefusalReason.enum).toContain("EXTRACT_READER_STORED");
+      expect(flat(v0.RefusedSource.properties?.reason?.description)).toContain(
+         "Only that source is refused, never the package's load",
+      );
+      expect(flat(v1.RefusalReason.description)).toContain(
+         "only that source is refused, never the version's load",
+      );
+      expect(v0.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
+      expect(v1.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
+      // Owed by phase 1, never phase 4.
       const owed = docs.slice(
          docs.indexOf("### What the implementations still owe"),
       );
@@ -2503,7 +2548,7 @@ source: orders is pg.table('public.orders') -> {
          "extract-reader-stored",
       );
       expect(flat(owed)).toContain(
-         "`extract-reader-stored` as worded above, for stored tables that are not extracts (emitted at `bed4690b7`)",
+         "`extract-reader-stored` as worded above, for stored tables that are not extracts, refusing only that stored source (a `refusedSources` entry with `reason` `extract_reader_stored` / `EXTRACT_READER_STORED`, and a `warn` load warning line) where `bed4690b7` fails the load",
       );
    });
 
@@ -2544,7 +2589,7 @@ source: orders is pg.table('public.orders') -> {
       for (const code of codes) {
          expect(docs).toMatch(
             new RegExp(
-               `^\\| \`${code}\`[^|]*\\| (declaration|refusal|notice|build failure)`,
+               `^\\| \`${code}\`[^|]*\\| (declaration|refusal|notice|build failure|stored-source refusal)`,
                "m",
             ),
          );

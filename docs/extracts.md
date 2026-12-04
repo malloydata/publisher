@@ -388,8 +388,7 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   extract would read; an access gate, or a given-reading `where:` kept on the re-root, that reads a
   column given an inferred `compare="exact"` (a deny-list term fails open over it); an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
-  no inferred `compare=` can acknowledge; a definition that cannot be carried, a stored table that
-  is not an extract over it, a rollup over it, a chained upstream in another package, a MotherDuck
+  no inferred `compare=` can acknowledge; a definition that cannot be carried, a chained upstream in another package, a MotherDuck
   origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
   refusals still refuse that extract alone. So a generated extract is never refused alone, and a
   host's empty-`fix` rejection never applies to it.
@@ -402,12 +401,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   [Findings](#findings)): the extract stays `bound` and keeps serving that generation, with a
   package warning naming the finding, and the next build fails without changing what serves. With
   no bound generation it fails the load. Findings from the text alone always fail the load.
-- **Rollups.** A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base fails the load
-  (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base). A
+- **Rollups.** A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading. A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a base that is not rewritten drops
   `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
-- **Stored readers.** A stored table that is not an extract over a rewritten source fails the load
-  (`extract-reader-stored`). A chained `storage=` source is rewritten into an extract built from its
+- **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (`extract-reader-stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
 - **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
   and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy.
@@ -752,7 +749,6 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
 | `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`. A `.sql()` on an origin, in an extract's reads, is not refused: it is identified by its SQL text and its connection's identity ([The table's name](#the-tables-name)). Only SQL on the connection the package extracts into is refused. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix), `A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`, names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
 | `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one` |
-| `extract-reader-stored` | declaration | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read |
 
 **Refusals refuse that extract alone.** Its readers fail `EXTRACT_REFUSED` and the rest of the
 package serves. One exception, for a hand-written extract and a generated one alike: only a finding
@@ -824,6 +820,18 @@ A refused extract appears in `BuildPlan.refusedSources` with `reason` `extract_f
 | `extract-merge-key-invalid` | build failure | `EXTRACT_MERGE_KEY_INVALID` | `<q>'s merge_key="<column>" is <null or not unique> in the delta of generation <n>: a merge needs a key that is non-null and unique within each delta, so <n> was not written` | reseeds with a full generation. In `auto` mode Publisher does so in the same run and reports no failure |
 | `extract-generation-unconfirmed` | build failure | `EXTRACT_GENERATION_UNCONFIRMED` | `generation <n> of <address> committed, but its snapshot could not be confirmed: build generation <n+1> next, and never build <n> again` | builds the next generation; never retries generation N, which may exist |
 | `extract-build-conflict` | build failure | `EXTRACT_BUILD_CONFLICT` | `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again` | builds again: nothing was written, and the build that committed first holds the address's head |
+
+**Refused stored sources.** One code refuses a stored source, not an extract, and never fails the
+load: the annotation is valid, but the table cannot be built, so only that source is refused and
+the package keeps loading and serving everything else. It appears in `BuildPlan.refusedSources`
+with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1) and the message below,
+and the package gets a load warning line, `<file>:<line>: [extract-reader-stored] <message>`
+(severity `warn`, 1-based line). The refused source is not stored: a query on it runs over the
+extract's copy, never the origin.
+
+| Code | Class | v0 / v1 `reason` | Message |
+|---|---|---|---|
+| `extract-reader-stored` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read |
 
 ### The path report
 
@@ -913,7 +921,7 @@ item is owed by the PR or step named.
     `extract-connection-identity-incomplete` and "set organization on <conn>", which names a field
     the connection does not have;
   - `extract-raw-sql`'s load lines in the `<file>:<line>: [<code>] <message>` form (it emits
-    `<file>: extract-raw-sql: <message>` today); `extract-reader-stored` as worded above, for stored tables that are not extracts (emitted at `bed4690b7`); `<q>` rendered `s.v` for a view in every load
+    `<file>: extract-raw-sql: <message>` today); `extract-reader-stored` as worded above, for stored tables that are not extracts, refusing only that stored source (a `refusedSources` entry with `reason` `extract_reader_stored` / `EXTRACT_READER_STORED`, and a `warn` load warning line) where `bed4690b7` fails the load; `<q>` rendered `s.v` for a view in every load
     line; `extract-unknown-key`'s message listing `refresh=`, `watermark=`, `merge_key=` and
     `lookback=` among the keys `#(extract)` takes;
   - `extract-type-unmapped` in phase 2's wording; expiry measured from the entry's `dataAsOf`,
