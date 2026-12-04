@@ -193,7 +193,14 @@ export class GeneratedFiles {
       const { runtime, importBaseURL } = await this.runtimeFor(
          keyedOverlay(overlay),
       );
-      const materializer = runtime.loadModel(entry, { importBaseURL });
+      // The entry's own folder, not the runtime's: Malloy resolves the
+      // entry's relative imports against `importBaseURL`, and the runtime's is
+      // the folder of the model it was made for. A generated file is written
+      // for its own folder, and a cross-file parent's companion is compiled
+      // over the runtime of an extension's model in another folder.
+      const materializer = runtime.loadModel(entry, {
+         importBaseURL: new URL(".", entry),
+      });
       return { runtime, importBaseURL, materializer };
    }
 
