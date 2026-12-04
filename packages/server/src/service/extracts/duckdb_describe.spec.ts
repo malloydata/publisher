@@ -96,72 +96,35 @@ describe("parseDuckdbType", () => {
       });
    });
 
-   function stuckOn(instance: unknown): {
-      connection: Connection;
-      sharedInterrupted: () => boolean;
-   } {
-      let shared = false;
-      const connection = {
-         name: "stuck",
+   it("waits for a describe past its budget to settle, never interrupting the shared connection", async () => {
+      let interrupted = false;
+      let settled = false;
+      const slow = {
+         name: "slow",
          dialectName: "duckdb",
-         ownedInstance: instance,
-         runSQL: async () => ({ rows: [{ d: "memory", s: "main", p: "" }] }),
+         runSQL: () =>
+            new Promise((resolve) =>
+               setTimeout(() => {
+                  settled = true;
+                  resolve({ rows: [] });
+               }, 400),
+            ),
          connection: {
             interrupt: () => {
-               shared = true;
+               interrupted = true;
             },
          },
       } as unknown as Connection;
-      return { connection, sharedInterrupted: () => shared };
-   }
-
-   it("interrupts its own connection, never the shared one, when a describe outlasts its budget", async () => {
-      let interrupted = false;
-      let closed = false;
-      let settle: (e: Error) => void = () => undefined;
-      const own = {
-         run: async () => undefined,
-         runAndReadAll: () =>
-            new Promise((_, reject) => {
-               settle = reject;
-            }),
-         interrupt: () => {
-            interrupted = true;
-            settle(new Error("INTERRUPT"));
-         },
-         closeSync: () => {
-            closed = true;
-         },
-      };
-      const { connection, sharedInterrupted } = stuckOn({
-         connect: async () => own,
-      });
       const d = await describeExtractColumns(
-         connection,
+         slow,
          { sql: "SELECT 1 AS a", columns: [] },
-         { target: { queryName: "q" }, timeoutMs: 200 },
+         { target: { queryName: "q" }, timeoutMs: 100 },
       );
       expect(d.findings.map((f) => f.code)).toEqual([
          "extract-origin-unreachable",
       ]);
-      expect(interrupted).toBe(true);
-      expect(sharedInterrupted()).toBe(false);
-      await new Promise((r) => setTimeout(r, 0));
-      expect(closed).toBe(true);
-   });
-
-   it("fails closed when the connection has no native instance to describe on", async () => {
-      const { connection, sharedInterrupted } = stuckOn(undefined);
-      const d = await describeExtractColumns(
-         connection,
-         { sql: "SELECT 1 AS a", columns: [] },
-         { target: { queryName: "q" }, timeoutMs: 200 },
-      );
-      expect(d.findings.map((f) => f.code)).toEqual([
-         "extract-origin-unreachable",
-      ]);
-      expect(d.findings[0].message).toContain("no native instance");
-      expect(sharedInterrupted()).toBe(false);
+      expect(settled).toBe(true);
+      expect(interrupted).toBe(false);
    });
 
    it("finds a column's COLLATE in its table's definition", () => {
@@ -322,7 +285,7 @@ describe("describeExtractColumns on DuckDB", () => {
       }
    });
 
-   it("describes on its own connection in the shared one's schema and search path", async () => {
+   it("describes in the connection's schema and search path", async () => {
       const scoped = new DuckDBConnection(
          "duckdb",
          path.join(dir, "scoped.duckdb"),
@@ -341,6 +304,34 @@ describe("describeExtractColumns on DuckDB", () => {
          expect(types(d)).toEqual({ k: "BIGINT" });
       } finally {
          await scoped.close();
+      }
+   });
+
+   it("reads a package file by its relative path from the package root, whatever the process's cwd", async () => {
+      const pkg = fs.mkdtempSync(path.join(os.tmpdir(), "extract-pkg-"));
+      const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "extract-cwd-"));
+      fs.mkdirSync(path.join(pkg, "data"));
+      fs.writeFileSync(path.join(pkg, "data", "x.csv"), "id,label\n1,a\n");
+      const cwd = process.cwd();
+      const rooted = new DuckDBConnection(
+         "duckdb",
+         path.join(pkg, "pkg.duckdb"),
+         pkg,
+      );
+      try {
+         process.chdir(elsewhere);
+         const d = await describeOn(
+            rooted,
+            "source: x is duckdb.table('data/x.csv')\nquery: q is x -> { select: id, label }",
+            "q",
+         );
+         expect(d.findings).toEqual([]);
+         expect(types(d)).toEqual({ id: "BIGINT", label: "VARCHAR" });
+      } finally {
+         process.chdir(cwd);
+         await rooted.close();
+         fs.rmSync(pkg, { recursive: true, force: true });
+         fs.rmSync(elsewhere, { recursive: true, force: true });
       }
    });
 
