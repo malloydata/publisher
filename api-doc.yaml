@@ -997,9 +997,7 @@ paths:
         `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at bind time to learn
         its columns, so a describe could return what a file holds, and the environment's shared
         DuckDB instance keeps the paths its setup reads allowed and is locked after that setup,
-        so the route cannot turn file access off for one describe. The message is `<file> reads
-        a file: an extract's origin is never a file read through a publisher proxy` when the
-        SQL's parse finds a file read, and otherwise `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher
+        so the route cannot turn file access off for one describe. The message is `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment), and otherwise `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher
         proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 maps locally to `extract-origin-unsupported`, which is permanent, never to `extract-origin-unreachable`. A local DuckDB or DuckLake origin is unchanged.
 
         A proxy relays only its documented fields, dropping
@@ -1050,8 +1048,14 @@ paths:
         Confirmation. Every relayed fix is `requiresConfirmation: true`, whatever the remote
         says: whether an edit changes answers is the client's call, never the remote's.
 
-        Notes. A relayed cast fix's `note` is always the client's own, never the remote's:
-        for a cast with `set_column_compare`, `casts to text and declares the column
+        Edits and notes. A `set_column_compare` edit is relayed only under
+        `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time
+        check of the annotation, which no describe produces, so it never crosses the proxy),
+        and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`. Every
+        edit's `column` is an asked name and the root of the finding's `location.column`,
+        and a fix holds at most one `set_query_column`. Every
+        relayed fix's `note` is the client's own, and the remote's note is never shown: for
+        a cast with `set_column_compare`, `casts to text and declares the column
         compare="exact": the copy compares the stored values exactly, which can answer
         differently from the origin's comparison`; otherwise for `VARCHAR`, `the extract
         holds the value's text, which a reader cannot compare or aggregate as the original
@@ -1061,15 +1065,22 @@ paths:
         or aggregate it as the original type`, numeric `the extract holds the value at the
         cast's precision and scale: digits past the scale are rounded at the origin, and a
         value past the precision cannot be held`. A fix that only declares `compare="exact"`
-        keeps the remote's note as it is, and every relayed fix needs confirmation.
+        gets the client's default compare note, `the stored copy compares the column
+        exactly; a filter, a grouping, a join or an access gate over it may answer
+        differently`. Every relayed fix needs confirmation. The `float8` gate trusts the
+        remote's `originType` (#2218's L5); the client's own note and the forced
+        confirmation cover it.
 
-        Fixed messages. A failure reaches the caller as one of six fixed messages, in
-        `extract-origin-unreachable`'s `<conn> could not describe <q>: <message>`: `could
-        not connect to the remote`, `the remote does not describe extracts (404): it
-        predates extracts`, `the remote refused the extract query (400)`, `the remote
-        answered <status>`, `the remote answered more than it may` and `the remote answered
-        something other than a description`. Only a 400 whose `reason` is
-        `EXTRACT_DESCRIBE_ORIGIN_REFUSED` maps instead to `extract-origin-unsupported`, its
+        Fixed messages. A failure reaches the caller as `<conn> could not describe <q>: ` followed
+        by one of nine fixed messages: `the proxy names no remote connection`, `could not
+        connect to the remote`, `the remote did not answer within the describe's timeout`,
+        `the remote answered more than it may`, `the remote does not describe extracts
+        (404): it predates extracts`, `the remote refused the extract query (400)`, `the
+        remote refused its connection as an origin`, `the remote answered <status>` and `the
+        remote answered something other than a description`. Each is
+        `extract-origin-unreachable` but the refused origin, a 400 whose `reason` is
+        `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, which maps instead to
+        `extract-origin-unsupported`, its
         message `<conn> is a <dialect> connection, which an extract cannot read from` and
         its why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck
         connection: DuckDB reads a file at bind time to learn its columns, so a describe
@@ -15590,7 +15601,7 @@ components:
         never from the echoed `watermark`, which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
-        for where to start. A row whose watermark is NULL is in every delta:
+        for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
         a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
@@ -15793,7 +15804,7 @@ components:
             extract at load (`extract-watermark-unsupported`), as do a
             `lookback=` that does not fit the type (a duration on a date,
             timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
-            dialect whose session zone Publisher cannot pin to UTC, or on BigQuery when the plan does not know whether its origin type is `DATETIME` (a known `DATETIME` renders a `DATETIME` literal). A `number` bound is rendered from the value's exact text. Publisher's own
+            dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. Publisher's own
             rendering: a host echoes it unchanged and never parses it.
         upstreams:
           type: array
