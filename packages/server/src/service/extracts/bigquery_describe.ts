@@ -299,7 +299,17 @@ export async function describeBigQueryColumns(
    // A projection's table is read only when the dry run (BigQuery's own
    // parse) lists it among the tables the query reads: a caller's shape
    // never names a table to read that the query does not.
+   // A two-part path names a table of the connection's own project, and
+   // only one resolved (no `{{projectId}}` placeholder) can match.
    const referenced = dryRunResult(statistics);
+   const ownProject = (connection as unknown as { projectId?: unknown })
+      .projectId;
+   const project =
+      typeof ownProject === "string" &&
+      ownProject !== "" &&
+      !ownProject.includes("{{")
+         ? ownProject
+         : undefined;
    const readByQuery = (segments: readonly string[]) =>
       typeof referenced !== "string" &&
       referenced.tables.some((t) =>
@@ -308,6 +318,8 @@ export async function describeBigQueryColumns(
               segments[1] === t.dataset &&
               segments[2] === t.table
             : segments.length === 2 &&
+              project !== undefined &&
+              t.project === project &&
               segments[0] === t.dataset &&
               segments[1] === t.table,
       );

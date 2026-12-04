@@ -323,6 +323,53 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
       expect(d.columns[0].strings[0].comparison.kind).toBe("unknown");
    });
 
+   it("matches a two-part projection path only in the connection's own project", async () => {
+      for (const [projectId, expected] of [
+         ["p", true],
+         ["other", false],
+         ["{{projectId}}", false],
+      ] as const) {
+         let read = false;
+         const connection = standIn({
+            fields: [STRING],
+            // No canary: the listed tables are not read for the gap, only the projection.
+            canary: false,
+            referenced: [{ table: "t", type: "TABLE", collated: true }],
+         });
+         const c = connection as unknown as {
+            projectId: string;
+            bigQuery: { dataset: unknown };
+         };
+         c.projectId = projectId;
+         c.bigQuery.dataset = () => ({
+            table: () => ({
+               async getMetadata() {
+                  read = true;
+                  throw new Error("Not found");
+               },
+            }),
+         });
+         await describeExtractColumns(
+            connection,
+            {
+               sql: "SELECT s FROM d.t",
+               columns: [
+                  {
+                     name: "s",
+                     projection: {
+                        kind: "table",
+                        tablePath: "d.t",
+                        column: "s",
+                     },
+                  },
+               ],
+            },
+            { target: { queryName: "q" } },
+         );
+         expect(read, projectId).toBe(expected);
+      }
+   });
+
    it("refuses SQL the dry run reads as anything but one SELECT", async () => {
       for (const statementType of ["SCRIPT", "DELETE", "CREATE_TABLE"]) {
          const { d } = await kindOf({ fields: [STRING], statementType });

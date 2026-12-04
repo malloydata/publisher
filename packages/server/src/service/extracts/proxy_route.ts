@@ -28,15 +28,43 @@ import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
-import { duckdbFileReadIn, tableParts, tablesReadIn } from "./duckdb_describe";
+import { duckdbFileReadIn, tablesReadIn } from "./duckdb_describe";
+import { shownPath } from "./duckdb_read_identity";
+import { pgNameAt, pgTableParts } from "./postgres_describe";
 import type { ExtractDescription } from "./extract_types";
 
 /**
+ * Each table Postgres SQL reads, by its parts as Postgres folds them (a
+ * plain identifier lower-cased, a quoted one as written): DuckDB's parse
+ * finds the table and where its name starts, and the name is read there in
+ * the SQL's own text, which says which parts are quoted. Throws when a name
+ * cannot be read back as the parse holds it.
+ */
+async function pgTablesReadIn(sql: string): Promise<string[][]> {
+   const bytes = Buffer.from(sql, "utf8");
+   return (await tablesReadIn(sql)).map((ref) => {
+      const folded =
+         ref.location !== undefined
+            ? pgNameAt(bytes.subarray(ref.location).toString("utf8"))
+            : undefined;
+      if (
+         folded === undefined ||
+         folded.length !== ref.parts.length ||
+         folded.some((f, i) => f.toLowerCase() !== ref.parts[i].toLowerCase())
+      ) {
+         throw new Error("a table name the parse could not place");
+      }
+      return folded;
+   });
+}
+
+/**
  * Whether a table reference may be read, for SQL on a `dialect` origin: on
- * Postgres when the parse of the SQL reads that table, by its parts as
- * written; on BigQuery always (its describe reads a projection's table only
- * when the dry run lists it); on any other dialect, never. A SQL that does
- * not parse reads none.
+ * Postgres when the parse of the SQL reads that table, both compared as
+ * Postgres folds them, and the reference's path is plain or quoted
+ * identifiers only; on BigQuery always (its describe reads a projection's
+ * table only when the dry run lists it); on any other dialect, never. A SQL
+ * that does not parse reads none.
  */
 async function tableReadTest(
    sql: string,
@@ -46,12 +74,15 @@ async function tableReadTest(
    if (dialect !== "postgres") return () => false;
    let read: string[][];
    try {
-      read = await tablesReadIn(sql);
+      read = await pgTablesReadIn(sql);
    } catch {
       return () => false;
    }
    const keys = new Set(read.map((parts) => JSON.stringify(parts)));
-   return (tablePath) => keys.has(JSON.stringify(tableParts(tablePath)));
+   return (tablePath) => {
+      const parts = pgTableParts(tablePath);
+      return parts !== undefined && keys.has(JSON.stringify(parts));
+   };
 }
 
 /** `columns` with every table reference the SQL's parse does not read dropped. */
@@ -108,7 +139,7 @@ export async function refusedDuckdbOrigin(
       file = undefined;
    }
    return file !== undefined
-      ? `${file} reads a file: an extract's origin is never a file read through a publisher proxy`
+      ? `${shownPath(file)} reads a file: an extract's origin is never a file read through a publisher proxy`
       : `'${connectionName}' is a ${DUCKDB_FAMILY[connectionType ?? ""] ?? "DuckDB"} connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`;
 }
 

@@ -137,6 +137,47 @@ function pgIdent(name: string): string {
    return `"${name.replace(/"/g, '""')}"`;
 }
 
+/** One part of a Postgres name: a quoted identifier, or a plain one. */
+const PG_PART = /\s*(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*))/y;
+const PG_DOT = /\s*\./y;
+
+/**
+ * The parts of the dotted name `text` starts with, as Postgres folds them:
+ * a plain identifier lower-cased, a quoted one as written. Undefined when a
+ * part is neither, or, when `whole`, anything follows the name.
+ */
+function pgNameParts(text: string, whole: boolean): string[] | undefined {
+   const parts: string[] = [];
+   let pos = 0;
+   for (;;) {
+      PG_PART.lastIndex = pos;
+      const m = PG_PART.exec(text);
+      if (!m) return undefined;
+      parts.push(
+         m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2].toLowerCase(),
+      );
+      pos = PG_PART.lastIndex;
+      PG_DOT.lastIndex = pos;
+      if (!PG_DOT.exec(text)) break;
+      pos = PG_DOT.lastIndex;
+   }
+   if (whole && text.slice(pos).trim() !== "") return undefined;
+   return parts;
+}
+
+/**
+ * A `.table()` path's parts as Postgres folds them, or undefined when a
+ * part is not a plain or quoted identifier.
+ */
+export function pgTableParts(tablePath: string): string[] | undefined {
+   return pgNameParts(tablePath, true);
+}
+
+/** The folded parts of the dotted name `text` starts with (the rest ignored). */
+export function pgNameAt(text: string): string[] | undefined {
+   return pgNameParts(text, false);
+}
+
 /** `numeric`'s precision and scale from its typmod, as Postgres 15+ packs a negative scale. */
 export function numericTypmod(
    typmod: number,
@@ -509,10 +550,13 @@ async function describeOperand(
    catalog: PgCatalog,
    origin: ExtractColumnRef,
 ): Promise<Resolved | undefined> {
-   const from =
-      origin.kind === "table"
-         ? origin.tablePath
-         : `(${origin.sql}) AS extract_operand`;
+   // A table by its folded parts, each quoted: never the path's own text.
+   const parts =
+      origin.kind === "table" ? pgTableParts(origin.tablePath) : undefined;
+   if (origin.kind === "table" && parts === undefined) return undefined;
+   const from = parts
+      ? parts.map(pgIdent).join(".")
+      : `(${origin.kind === "sql" ? origin.sql : ""}) AS extract_operand`;
    await session.query("SAVEPOINT extract_operand");
    try {
       // The extended protocol runs one statement, whatever `from` holds.

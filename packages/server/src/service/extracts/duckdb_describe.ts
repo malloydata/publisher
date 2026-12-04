@@ -368,25 +368,35 @@ export async function duckdbFileReadIn(
    return undefined;
 }
 
+/** A table a query reads: its parts as DuckDB's parse holds them, and where its name starts. */
+export interface TableRef {
+   readonly parts: string[];
+   /** The byte offset in the SQL (UTF-8) where the table's name starts. */
+   readonly location: number | undefined;
+}
+
 /**
- * Every table `sql` reads, each by its parts as written, by DuckDB's parse
- * (whose grammar is Postgres's): none of the query's own `WITH` names, and
- * no table function. Throws when the SQL does not parse or nests deeper
- * than the walk reads.
+ * Every table `sql` reads, by DuckDB's parse (whose grammar is Postgres's):
+ * none of the query's own `WITH` names, and no table function. Throws when
+ * the SQL does not parse or nests deeper than the walk reads.
  */
-export async function tablesReadIn(sql: string): Promise<string[][]> {
+export async function tablesReadIn(sql: string): Promise<TableRef[]> {
    const { reads, ctes } = await readsIn(sql);
    return reads.flatMap((r) =>
       r.kind === "table" &&
       !(r.parts.length === 1 && ctes.has(r.parts[0].toLowerCase()))
-         ? [r.parts]
+         ? [{ parts: r.parts, location: r.location }]
          : [],
    );
 }
 
 type ParsedRead =
    | { readonly kind: "function"; readonly name: string }
-   | { readonly kind: "table"; readonly parts: string[] };
+   | {
+        readonly kind: "table";
+        readonly parts: string[];
+        readonly location: number | undefined;
+     };
 
 /** What `sql` reads, in its parse's order, and its `WITH` names (lowercased). */
 async function readsIn(
@@ -425,6 +435,10 @@ async function readsIn(
             parts: [n.catalog_name, n.schema_name, n.table_name].filter(
                (x): x is string => typeof x === "string" && x !== "",
             ),
+            location:
+               typeof n.query_location === "number"
+                  ? n.query_location
+                  : undefined,
          });
       }
       for (const v of Object.values(n)) walk(v, depth + 1);

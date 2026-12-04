@@ -32,6 +32,13 @@ describe("the describe route's DuckDB refusal", () => {
             "SELECT * FROM read_csv('/x.csv')",
          ),
       ).toContain("the table function read_csv reads a file");
+      const refused = await refusedDuckdbOrigin(
+         "lake",
+         "duckdb",
+         "SELECT * FROM 'https://u:pw@example.com/x.csv?sig=s3cr3t'",
+      );
+      expect(refused).toContain("https://example.com/x.csv reads a file");
+      expect(refused).not.toMatch(/s3cr3t|pw/);
    });
 });
 
@@ -115,6 +122,29 @@ describe("the describe route's reads and relay", () => {
          },
       },
    ];
+
+   it("compares a table as Postgres folds it, and refuses a path that is not identifiers", async () => {
+      const ref = (tablePath: string) => [
+         {
+            name: "a",
+            projection: { kind: "table" as const, tablePath, column: "a" },
+         },
+      ];
+      const kept = async (sql: string, tablePath: string) =>
+         (await shapesReadBy(sql, "postgres", ref(tablePath)))[0].projection !==
+         undefined;
+      // A non-ASCII literal first: the parse's offset is in bytes.
+      const plain = "SELECT 'é' AS x, base.a FROM Public.Orders AS base";
+      expect(await kept(plain, "public.orders")).toBe(true);
+      expect(await kept(plain, "PUBLIC.ORDERS")).toBe(true);
+      expect(await kept(plain, '"Public"."Orders"')).toBe(false);
+      const quoted = 'SELECT base.a FROM "Public"."Orders" AS base';
+      expect(await kept(quoted, '"Public"."Orders"')).toBe(true);
+      expect(await kept(quoted, "Public.Orders")).toBe(false);
+      expect(await kept(quoted, '"Public".Orders')).toBe(false);
+      expect(await kept(plain, "public.orders; DROP TABLE x")).toBe(false);
+      expect(await kept(plain, "public.orders AS o")).toBe(false);
+   });
 
    it("keeps only the table references the parse of the SQL reads, never one its text merely names", async () => {
       // public.secret is in a string literal and a comment, never read.
