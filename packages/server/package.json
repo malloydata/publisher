@@ -19,7 +19,7 @@
       "snowflake"
    ],
    "homepage": "https://docs.malloydata.dev/documentation/user_guides/publishing/mcp_agents",
-   "version": "0.18.10",
+   "version": "0.0.0-dev",
    "main": "dist/server.mjs",
    "bin": {
       "malloy-publisher": "dist/server.mjs"
@@ -27,7 +27,8 @@
    "files": [
       "dist",
       "publisher.config.example.duckdb.json",
-      "publisher.config.example.bigquery.json"
+      "publisher.config.example.bigquery.json",
+      "CHANGELOG.md"
    ],
    "engines": {
       "node": ">=24"
@@ -62,6 +63,7 @@
       "lint": "bunx eslint \"./src/**/*.ts\" \"./tests/**/*.ts\"",
       "format": "bunx prettier --write '**/*.{ts,tsx}'",
       "build:app": "cd ../app && NODE_ENV=production bun run build:server",
+      "generate-migration-checksums": "bun scripts/generate-migration-checksums.ts",
       "generate-settings-reference": "bun scripts/generate-settings-reference.ts",
       "generate-skill-directory-replies": "bun scripts/generate-skill-directory-replies.ts",
       "generate-api-types": "bunx openapi-typescript ../../api-doc.yaml --output src/api.ts && node ../../scripts/add-license-headers.mjs src/api.ts"
@@ -73,20 +75,20 @@
       "@duckdb/node-api": "1.5.5-r.4",
       "@google-cloud/bigquery": "^7.9.4",
       "@google-cloud/storage": "^7.22.0",
-      "@malloydata/db-bigquery": "^0.0.441",
-      "@malloydata/db-databricks": "^0.0.441",
-      "@malloydata/db-duckdb": "^0.0.441",
-      "@malloydata/db-mysql": "^0.0.441",
-      "@malloydata/db-postgres": "^0.0.441",
-      "@malloydata/db-publisher": "^0.0.441",
-      "@malloydata/db-snowflake": "^0.0.441",
-      "@malloydata/db-sqlserver": "^0.0.441",
-      "@malloydata/db-trino": "^0.0.441",
-      "@malloydata/malloy": "^0.0.441",
-      "@malloydata/malloy-filter": "^0.0.441",
-      "@malloydata/malloy-sql": "^0.0.441",
-      "@malloydata/malloy-tag": "^0.0.441",
-      "@malloydata/render-validator": "^0.0.441",
+      "@malloydata/db-bigquery": "^0.0.442",
+      "@malloydata/db-databricks": "^0.0.442",
+      "@malloydata/db-duckdb": "^0.0.442",
+      "@malloydata/db-mysql": "^0.0.442",
+      "@malloydata/db-postgres": "^0.0.442",
+      "@malloydata/db-publisher": "^0.0.442",
+      "@malloydata/db-snowflake": "^0.0.442",
+      "@malloydata/db-sqlserver": "^0.0.442",
+      "@malloydata/db-trino": "^0.0.442",
+      "@malloydata/malloy": "^0.0.442",
+      "@malloydata/malloy-filter": "^0.0.442",
+      "@malloydata/malloy-sql": "^0.0.442",
+      "@malloydata/malloy-tag": "^0.0.442",
+      "@malloydata/render-validator": "^0.0.442",
       "@modelcontextprotocol/sdk": "^1.32.2",
       "@opentelemetry/api": "^1.9.0",
       "@opentelemetry/auto-instrumentations-node": "^0.80.0",

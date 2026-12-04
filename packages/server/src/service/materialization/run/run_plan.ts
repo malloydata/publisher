@@ -168,7 +168,10 @@ export function projectToStoredColumns(
 export {
    buildSQLOf,
    plannedAddressOf,
+   type PlanAddresses,
    upstreamSchemasOfSource,
+   withheldKeysOf,
+   withoutWithheldKeys,
 } from "../plan/addressing";
 export {
    addressSQL,

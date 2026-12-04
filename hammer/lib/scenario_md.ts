@@ -67,6 +67,21 @@
 //                                        add an Expect: table to compare its rows, or `(rows=<n>)`
 //                                        to assert only the count (an order-independent claim).
 //   ## Hook <exportName>                -> call hooks.ts export(api, assert)
+//   ## Restart [(init, refused)]        -> reboot the active publisher (store kept unless `init`);
+//                                        `(refused)` + `cites: <substring>` asserts the boot refuses
+//                                        its store: up, readiness 503, liveness 200, the reason in
+//                                        /api/v0/status initError
+//   ## Stop                             -> stop the active publisher, keeping its server root, so
+//                                        its store can be read (`## Ledger`) or edited (`## Store`)
+//   ## Store <label>                    + ```sql -> run the SQL on the stopped publisher's
+//                                        publisher.db, as an operator does with the duckdb CLI
+//   ## Ledger                           + `count: <n>|all` and/or an Expect: table `version [| name |
+//                                        checksum | compatible]`, rows matched by version ->
+//                                        assert the stopped store's schema_migrations; a checksum of
+//                                        `this release` is this build's; the ledger is printed
+//   ## Move store                       -> move the active publisher's server root to another
+//                                        directory (a volume at a new mount point); its next boot
+//                                        takes different ports
 // Server-facing steps (Publish/Query/Build/Compile/Warns/Bind/Connection/Rejected)
 // accept `(pub=<name>)` to target a specific started publisher instead of the
 // active one — e.g. query p1 and p2 side by side without switching active — and
@@ -329,7 +344,17 @@ type Step =
         refused: boolean;
         cites?: string;
      }
-   | { kind: "restart"; init: boolean }
+   | {
+        kind: "restart";
+        init: boolean;
+        /** `(refused)`: the boot must refuse its store, citing `cites`. */
+        refused: boolean;
+        cites?: string;
+     }
+   | { kind: "stop" }
+   | { kind: "store"; label: string; sql: string }
+   | { kind: "ledger"; expect?: Table; count?: number | "all" }
+   | { kind: "move" }
    | {
         /** `## Version <pkg>@<x.y.z>`: publish an immutable version. */
         kind: "version";
@@ -444,7 +469,11 @@ const SECTION_SPEC: Record<string, { attrs?: string[]; keys?: string[] }> = {
    },
    binding: { keys: ["status"] },
    manifest: { attrs: ["pkg"] },
-   restart: { attrs: ["init"] },
+   restart: { attrs: ["init", "refused"], keys: ["cites"] },
+   stop: {},
+   store: {},
+   ledger: { keys: ["count"] },
+   move: {},
    // Package versions: publish one, move latest, archive, and assert the list.
    version: { attrs: ["scope", "refused"], keys: ["reason", "cites"] },
    latest: { attrs: ["refused"], keys: ["reason"] },
@@ -484,6 +513,9 @@ const SIDE_EFFECT_ONLY_STEPS = new Set([
    "operator",
    "publisher",
    "restart",
+   "stop",
+   "store",
+   "move",
    "bind",
    "manifest",
    "hook",
@@ -1227,7 +1259,88 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             // `(init)` reboots with --init: re-copies packages (picks up a mid-run
             // `## Model` edit) and resets the store. Bare `## Restart` preserves the
             // materialization store (no --init).
-            steps.push({ kind: "restart", init: !!attrs.init });
+            const cites = firstKey(sec.body, "cites");
+            if (!!attrs.refused !== (cites !== undefined)) {
+               throw new Error(
+                  `## ${sec.header}: (refused) and \`cites:\` go together: a refused restart names what it cites`,
+               );
+            }
+            steps.push({
+               kind: "restart",
+               init: !!attrs.init,
+               refused: !!attrs.refused,
+               cites,
+            });
+            break;
+         }
+         case "stop": {
+            steps.push({ kind: "stop" });
+            break;
+         }
+         case "store": {
+            const sql = extractCode(sec.body, "sql");
+            if (!sql) {
+               throw new Error(`## ${sec.header}: needs a \`\`\`sql block`);
+            }
+            steps.push({ kind: "store", label: arg.trim(), sql });
+            break;
+         }
+         case "ledger": {
+            const expect = parseExpectTable(sec.body);
+            const countKey = firstKey(sec.body, "count");
+            if (!expect && countKey === undefined) {
+               throw new Error(
+                  `## ${sec.header}: needs \`count: <n>\`, an Expect: table, or both`,
+               );
+            }
+            if (expect) {
+               const known = new Set([
+                  "version",
+                  "name",
+                  "checksum",
+                  "compatible",
+               ]);
+               const unknown = expect.cols.filter((c) => !known.has(c.name));
+               if (
+                  !expect.cols.some((c) => c.name === "version") ||
+                  unknown.length
+               ) {
+                  throw new Error(
+                     `## ${sec.header}: the Expect table needs a "version" column, and may add ` +
+                        `"name", "checksum" and "compatible"` +
+                        (unknown.length
+                           ? `; unknown: ${unknown.map((c) => c.name).join(", ")}`
+                           : ""),
+                  );
+               }
+            }
+            // `all`: as many rows as this build has migrations, so a scenario
+            // does not need editing each time a migration is added.
+            const count: number | "all" | undefined =
+               countKey === undefined
+                  ? undefined
+                  : countKey.trim() === "all"
+                    ? "all"
+                    : Number(countKey);
+            if (
+               count !== undefined &&
+               count !== "all" &&
+               !Number.isInteger(count)
+            ) {
+               throw new Error(
+                  `## ${sec.header}: count: must be a whole number or \`all\``,
+               );
+            }
+            steps.push({ kind: "ledger", expect, count });
+            break;
+         }
+         case "move": {
+            if (arg.trim() !== "store") {
+               throw new Error(
+                  `## ${sec.header}: the step is \`## Move store\``,
+               );
+            }
+            steps.push({ kind: "move" });
             break;
          }
          case "hook": {
@@ -3313,10 +3426,137 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                // materialization store (no --init), so serving is re-established
                // from the persisted store on load; `## Restart (init)` re-copies
                // packages (picking up a mid-run `## Model` edit) and resets it.
+               if (!step.refused) {
+                  activeRest = await ctx.reboot({
+                     name: activeName,
+                     init: step.init,
+                  });
+                  break;
+               }
+               // `(refused)`: the server must come up refusing its store.
                activeRest = await ctx.reboot({
                   name: activeName,
                   init: step.init,
+                  allowRefusal: true,
                });
+               const refusal = ctx.refusalOf(activeName);
+               assert.ok(
+                  "restart: the boot refuses its store",
+                  refusal !== undefined,
+                  "it reached ready",
+               );
+               if (refusal === undefined) break;
+               const base = activeRest.baseUrl;
+               const readiness = (await fetch(`${base}/health/readiness`))
+                  .status;
+               const liveness = (await fetch(`${base}/health/liveness`)).status;
+               const status = (await (
+                  await fetch(`${base}/api/v0/status`)
+               ).json()) as { initError?: string };
+               assert.eq("restart refused: readiness", readiness, 503);
+               assert.eq("restart refused: liveness", liveness, 200);
+               assert.ok(
+                  `restart refused: initError cites "${step.cites}"`,
+                  (status.initError ?? "").includes(step.cites ?? ""),
+                  `initError: ${status.initError ?? "(none)"}`,
+               );
+               break;
+            }
+            case "stop": {
+               await ctx.stopPublisher(activeName);
+               break;
+            }
+            case "store": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     `## Store ${step.label}: the publisher is running and holds publisher.db; add ## Stop before it`,
+                  );
+               }
+               await withStore(ctx.storePathOf(activeName), (c) =>
+                  c.run(step.sql),
+               );
+               break;
+            }
+            case "ledger": {
+               if (ctx.isRunning(activeName)) {
+                  throw new Error(
+                     "## Ledger: the publisher is running and holds publisher.db; add ## Stop before it",
+                  );
+               }
+               const rows = await withStore(
+                  ctx.storePathOf(activeName),
+                  async (c) =>
+                     (
+                        await c.runAndReadAll(
+                           "SELECT version, name, checksum, compatible_with_prior FROM schema_migrations ORDER BY version",
+                        )
+                     ).getRowObjectsJS() as Array<{
+                        version: number;
+                        name: string;
+                        checksum: string;
+                        compatible_with_prior: boolean;
+                     }>,
+               );
+               log.info(
+                  `ledger:\n${rows
+                     .map(
+                        (r) =>
+                           `  ${String(r.version).padStart(4, "0")} ${r.name.padEnd(34)} ${r.checksum.slice(0, 12).padEnd(12)} ${r.compatible_with_prior}`,
+                     )
+                     .join("\n")}`,
+               );
+               if (step.count !== undefined) {
+                  const want =
+                     step.count === "all"
+                        ? Object.keys(await releaseChecksums()).length
+                        : step.count;
+                  assert.eq("ledger: rows", rows.length, want);
+               }
+               if (step.expect) {
+                  const cols = step.expect.cols.map((c) => c.name);
+                  const thisRelease = await releaseChecksums();
+                  for (const row of step.expect.rows) {
+                     const want = Object.fromEntries(
+                        cols.map((c, i) => [c, row[i]]),
+                     );
+                     const got = rows.find(
+                        (r) => r.version === Number(want.version),
+                     );
+                     if (!got) {
+                        assert.fail(
+                           `ledger: row ${want.version}`,
+                           "absent from schema_migrations",
+                        );
+                        continue;
+                     }
+                     const actual: Record<string, string> = {
+                        version: String(got.version),
+                        name: got.name,
+                        checksum:
+                           got.checksum ===
+                           thisRelease[
+                              `${String(got.version).padStart(4, "0")}_${got.name}`
+                           ]
+                              ? "this release"
+                              : got.checksum,
+                        compatible: String(got.compatible_with_prior),
+                     };
+                     for (const c of cols) {
+                        assert.eq(
+                           `ledger: row ${want.version} ${c}`,
+                           actual[c],
+                           want[c],
+                        );
+                     }
+                  }
+               }
+               break;
+            }
+            case "move": {
+               const { from, to } = await ctx.moveStore(activeName);
+               log.info(
+                  `moved the server root ${from} -> ${to}; next boot on different ports`,
+               );
                break;
             }
             case "version": {
@@ -3504,4 +3744,28 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
       connections: parsed.connectionDecls,
       run,
    };
+}
+
+/** Open a stopped publisher's publisher.db, run `fn`, and close it. */
+async function withStore<T>(
+   dbPath: string,
+   fn: (c: import("@duckdb/node-api").DuckDBConnection) => Promise<T>,
+): Promise<T> {
+   const { DuckDBInstance } = await import("@duckdb/node-api");
+   const instance = await DuckDBInstance.create(dbPath);
+   const connection = await instance.connect();
+   try {
+      return await fn(connection);
+   } finally {
+      connection.closeSync();
+      instance.closeSync();
+   }
+}
+
+/** This build's migration checksums, keyed by label (`0005_themes`). */
+async function releaseChecksums(): Promise<Readonly<Record<string, string>>> {
+   const mod = (await import(
+      "../../packages/server/src/storage/migrations/checksums"
+   )) as { MIGRATION_CHECKSUMS: Readonly<Record<string, string>> };
+   return mod.MIGRATION_CHECKSUMS;
 }

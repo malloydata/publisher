@@ -79,3 +79,15 @@ export function parseGitHubUrl(
 
    return null;
 }
+
+/**
+ * The ref a `https://github.com/<owner>/<repo>/tree/<ref>[/...]` location
+ * names, or undefined when it names none. The ref is one path segment, so a
+ * branch or tag with a `/` in its name is not addressable this way.
+ */
+export function gitHubTreeRef(location: string): string | undefined {
+   const match = /^https:\/\/github\.com\/[^/]+\/[^/]+\/tree\/([^/]+)/.exec(
+      location,
+   );
+   return match ? match[1] : undefined;
+}

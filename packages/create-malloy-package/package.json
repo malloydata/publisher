@@ -12,7 +12,8 @@
    },
    "files": [
       "dist",
-      "templates"
+      "templates",
+      "CHANGELOG.md"
    ],
    "keywords": [
       "malloy",
@@ -50,7 +51,7 @@
    },
    "devDependencies": {
       "@eslint/js": "^8.57.0",
-      "@malloydata/malloy": "^0.0.441",
+      "@malloydata/malloy": "^0.0.442",
       "@modelcontextprotocol/sdk": "^1.32.2",
       "@types/bun": "^1.2.21",
       "@types/node": "^24.10.0",

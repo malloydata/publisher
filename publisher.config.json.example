@@ -85,7 +85,8 @@
     "s3CredentialChain": "any"
   },
   "authorize": {
-    "bypassSecret": null
+    "bypassSecret": null,
+    "bypassSecretPrevious": null
   },
   "logging": {
     "level": "debug",

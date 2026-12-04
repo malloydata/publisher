@@ -96,6 +96,12 @@ export interface ServerOptions {
     * `--mcp_port`, `--init`), for the upgrade test's released server.
     */
    legacyFlags?: boolean;
+   /**
+    * Return a server that reports PUBLISHER_INIT_FAILED instead of throwing:
+    * it stays up, not ready, and the handle's `refused` carries the line. For
+    * `## Restart (refused)`, which asserts on a store the server refuses.
+    */
+   allowRefusal?: boolean;
 }
 
 /** Rejects with `error()` after `ms`, unless `signal` aborts first. */
@@ -113,6 +119,8 @@ function deadline(
 export interface ServerHandle {
    baseUrl: string;
    mcpUrl: string;
+   /** With `allowRefusal`: the PUBLISHER_INIT_FAILED line the server printed. */
+   refused?: string;
    stop(): Promise<void>;
 }
 
@@ -187,6 +195,7 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
 
    // Drain captured output to the log file so a hang/crash is diagnosable.
    let tail = "";
+   let refusedLine: string | undefined;
    const pumps: Promise<void>[] = [];
    if (watched) {
       const pump = async (stream: ReadableStream): Promise<void> => {
@@ -196,7 +205,15 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
             // The marker can straddle a chunk boundary, so keep a short tail.
             tail = (tail + new TextDecoder().decode(chunk)).slice(-4096);
             if (tail.includes("PUBLISHER_READY")) signalReady?.();
-            else if (tail.includes("PUBLISHER_INIT_FAILED")) {
+            else if (
+               tail.includes("PUBLISHER_INIT_FAILED") &&
+               opts.allowRefusal
+            ) {
+               refusedLine ??= (/PUBLISHER_INIT_FAILED[^\n]*/.exec(tail) ?? [
+                  "PUBLISHER_INIT_FAILED",
+               ])[0];
+               signalReady?.();
+            } else if (tail.includes("PUBLISHER_INIT_FAILED")) {
                signalFailed?.(
                   `server reported PUBLISHER_INIT_FAILED (see ${opts.logFile ?? "stdio"})`,
                );
@@ -219,7 +236,13 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
             proc.exited.then(() => true),
             sleep(8000).then(() => false),
          ]);
-         if (!killed) proc.kill("SIGKILL");
+         if (!killed) {
+            proc.kill("SIGKILL");
+            // Wait for the process to be gone: until then it still holds its
+            // files (publisher.db's lock), and a step that opens the store
+            // right after a stop would find it locked.
+            await proc.exited;
+         }
       }
       await logSink?.end();
    };
@@ -282,6 +305,10 @@ export async function startServer(opts: ServerOptions): Promise<ServerHandle> {
    }
    // The race subscribed to every loser, so a later rejection is handled.
 
+   if (refusedLine) {
+      log.ok("server up, not ready: it refused its store");
+      return { baseUrl, mcpUrl, refused: refusedLine, stop };
+   }
    log.ok("server serving");
    return { baseUrl, mcpUrl, stop };
 }

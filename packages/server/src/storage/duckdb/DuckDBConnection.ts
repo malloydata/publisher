@@ -155,10 +155,12 @@ export class DuckDBConnection {
                this.instance = null;
             }
             this.reopenPending = false;
-            // Debug, not stdout: the schema reconcile opens and closes a
-            // scratch in-memory database on every boot, and an unconditional
-            // "closed" line during startup reads as the real store going away.
-            logger.debug("DuckDB connection closed");
+            // Not for an in-memory database: the migration runner builds and
+            // closes a scratch one on every boot to check the store's schema,
+            // and a "closed" line there reads as the real store going away.
+            if (this.dbPath !== ":memory:") {
+               logger.debug("DuckDB connection closed", { path: this.dbPath });
+            }
          } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             throw new Error(`Failed to close DuckDB connection: ${message}`);
