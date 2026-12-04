@@ -822,12 +822,21 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
     def test_as_of_filters_a_named_log_source_and_counts_the_rest(self):
         qs = [{"qid": "a", "query": "run: events -> by_day"}, {"qid": "b", "query": "run: users -> n"}]
         qr.apply_as_of(qs, "2026-12-03T10:00:00Z", ["events=event_ts"])
-        self.assertEqual(qs[0]["sent"], "run: events extend { where: event_ts <= @2026-12-03 10:00:00 } -> by_day")
+        self.assertEqual(qs[0]["sent"], "run: events extend { where: `event_ts` <= @2026-12-03 10:00:00 } -> by_day")
         self.assertEqual(qs[0]["query"], "run: events -> by_day")      # compared by its logged text
         self.assertTrue(qs[1]["as_of_not_applied"])
         with self.assertRaises(SystemExit) as e:
             qr.apply_as_of([{"qid": "a", "query": "run: events -> x"}], "yesterday", [])
         self.assertIn("Fix:", str(e.exception))
+
+    def test_as_of_quotes_a_reserved_word_field(self):
+        for given in ("timestamp", "`timestamp`"):
+            qs = [{"qid": "a", "query": "run: llm_usage -> by_day"}]
+            qr.apply_as_of(qs, "2026-12-03", [f"llm_usage={given}"])
+            self.assertEqual(qs[0]["sent"], "run: llm_usage extend { where: `timestamp` <= @2026-12-03 } -> by_day")
+        qs = [{"qid": "a", "query": "run: turns -> n"}]
+        qr.apply_as_of(qs, "2026-12-03", ["turns=session.started_at"])
+        self.assertIn("where: `session`.`started_at` <= @2026-12-03", qs[0]["sent"])
 
     def test_floats_a_hair_apart_are_the_same_answer(self):
         a = [{"k": "x", "s": 9212760.000000001}, {"k": "y", "s": 1.0}]

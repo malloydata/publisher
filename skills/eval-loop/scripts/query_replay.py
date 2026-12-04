@@ -518,6 +518,12 @@ def as_of_literal(ts: str) -> str:
     return f"@{m.group(1)}" + (f" {m.group(2)}" if m.group(2) else "")
 
 
+def quote_path(field: str) -> str:
+    """`a.b` -> `` `a`.`b` ``, so a reserved word such as `timestamp` is read as a name.
+    A segment already in backquotes is kept as written."""
+    return ".".join(seg if seg.startswith("`") else f"`{seg}`" for seg in field.split("."))
+
+
 def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]) -> None:
     """With an --as-of time, each query on a source a --time-field names is
     sent as `run: <source> extend { where: <field> <= @ts } -> ...`, so the
@@ -532,7 +538,7 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
         src, _, field = f.partition("=")
         if not (src.strip() and field.strip()):
             raise SystemExit(f"Invalid --time-field {f!r}: expected SOURCE=FIELD. Fix: --time-field events=event_ts")
-        by_source[src.strip()] = field.strip()
+        by_source[src.strip()] = quote_path(field.strip())
     for q in queries:
         m = SOURCE_RUN.match(q["query"])
         field = by_source.get(m.group(2)) if m else None
