@@ -69,7 +69,8 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
-import { createReadStream, promises as fsp } from "fs";
+import { constants as fsConstants, promises as fsp } from "fs";
+import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
 import { pathToFileURL } from "url";
 import { logger } from "../../logger";
@@ -358,26 +359,56 @@ function globRe(pattern: string): RegExp {
 /** The largest package file an extract names by content: hashed at load. */
 export const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
 
-/** One package file's content hash, by its real path, modification time and size. */
+/** The most files one declaration's package-file patterns may match. */
+export const PACKAGE_FILE_COUNT_CAP = 10_000;
+
+/** How many file hashes the process keeps, least recently used dropped first. */
+const FILE_HASH_CACHE_SIZE = 4096;
+
+/** Package files' content hashes, by their identity on disk; least recently used first. */
 const fileHashes = new Map<string, Promise<string>>();
 
-/** `file`'s sha256, streamed, cached while its real path, mtime and size hold. */
+/**
+ * The sha256 of the file open on `handle` (whose `stats` are its fstat),
+ * streamed; cached by real path, inode, change and modification times and
+ * size, so a file replaced or edited in place is read again.
+ */
 function hashOf(
-   file: string,
-   stats: { mtimeMs: number; size: number },
+   real: string,
+   handle: FileHandle,
+   stats: { ino: number; ctimeMs: number; mtimeMs: number; size: number },
 ): Promise<string> {
-   const key = `${file}\u0000${stats.mtimeMs}\u0000${stats.size}`;
+   const key = [real, stats.ino, stats.ctimeMs, stats.mtimeMs, stats.size].join(
+      "\u0000",
+   );
    let found = fileHashes.get(key);
-   if (!found) {
-      found = new Promise<string>((resolve, reject) => {
-         const hash = createHash("sha256");
-         createReadStream(file)
-            .on("data", (chunk) => hash.update(chunk))
-            .on("error", reject)
-            .on("end", () => resolve(hash.digest("hex")));
-      });
+   if (found) {
+      // Most recently used last.
+      fileHashes.delete(key);
       fileHashes.set(key, found);
-      found.catch(() => fileHashes.delete(key));
+      return found;
+   }
+   found = (async () => {
+      const hash = createHash("sha256");
+      const buffer = Buffer.alloc(1 << 20);
+      let position = 0;
+      for (;;) {
+         const { bytesRead } = await handle.read(
+            buffer,
+            0,
+            buffer.length,
+            position,
+         );
+         if (bytesRead === 0) break;
+         hash.update(buffer.subarray(0, bytesRead));
+         position += bytesRead;
+      }
+      return hash.digest("hex");
+   })();
+   fileHashes.set(key, found);
+   found.catch(() => fileHashes.delete(key));
+   while (fileHashes.size > FILE_HASH_CACHE_SIZE) {
+      fileHashes.delete(fileHashes.keys().next().value!);
    }
    return found;
 }
@@ -385,10 +416,12 @@ function hashOf(
 /**
  * The identity of the package files `relative` matches: each file's
  * package-relative path, size and sha256, sorted; or why one cannot be
- * named. A file must be a regular file whose real path is inside the
- * package (a link out of it, a FIFO, a device, is refused) and no larger
- * than {@link PACKAGE_FILE_HASH_CAP}. Hashes are cached by real path,
- * modification time and size, so an edited file is read again.
+ * named. Each file is opened once (never blocking, so a FIFO is not waited
+ * on) and judged by the descriptor's own fstat: a regular file whose real
+ * path is inside the package, or refused (a link out of it, a FIFO, a
+ * device). The files one pattern matches may number at most
+ * {@link PACKAGE_FILE_COUNT_CAP} and total at most
+ * {@link PACKAGE_FILE_HASH_CAP} bytes.
  */
 async function packageFilesIdentity(
    root: string,
@@ -399,7 +432,13 @@ async function packageFilesIdentity(
       .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
       .filter((f) => pattern.test(f))
       .sort();
+   if (files.length > PACKAGE_FILE_COUNT_CAP) {
+      return {
+         refused: `${relative} matches ${files.length} files, more than the ${PACKAGE_FILE_COUNT_CAP} an extract names by their content at load`,
+      };
+   }
    const out: [string, number, string][] = [];
+   let total = 0;
    for (const file of files) {
       let real: string;
       try {
@@ -413,16 +452,25 @@ async function packageFilesIdentity(
          }
          throw error;
       }
-      const stats = await fsp.stat(real);
-      if (!stats.isFile()) {
-         return { refused: `${file} is not a regular file` };
+      const handle = await fsp.open(
+         real,
+         fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+      );
+      try {
+         const stats = await handle.stat();
+         if (!stats.isFile()) {
+            return { refused: `${file} is not a regular file` };
+         }
+         total += stats.size;
+         if (total > PACKAGE_FILE_HASH_CAP) {
+            return {
+               refused: `${relative} matches more than ${PACKAGE_FILE_HASH_CAP} bytes, the most an extract names by their content at load`,
+            };
+         }
+         out.push([file, stats.size, await hashOf(real, handle, stats)]);
+      } finally {
+         await handle.close();
       }
-      if (stats.size > PACKAGE_FILE_HASH_CAP) {
-         return {
-            refused: `${file} is larger than ${PACKAGE_FILE_HASH_CAP} bytes, the most an extract names by its content at load`,
-         };
-      }
-      out.push([file, stats.size, await hashOf(real, stats)]);
    }
    return { identity: JSON.stringify(out) };
 }

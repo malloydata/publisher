@@ -1646,6 +1646,20 @@ query: q_extract is pg.table('data/a.csv') -> { select: * }
          ).addresses,
       ][0];
       expect(second).not.toBe(first);
+      // Edited in place to the same size and modification time: its
+      // change time still moves, and it is read again.
+      const stats = fs.statSync(path.join(dir, "data/a.csv"));
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n9\n9\n9\n");
+      fs.utimesSync(path.join(dir, "data/a.csv"), stats.atime, stats.mtime);
+      const third = [
+         ...(
+            (await binder.lookup(
+               "credible",
+               await binder.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      expect(third).not.toBe(second);
    });
 
    it("binds a table named in full, or a file by URL or a path inside the package", async () => {
