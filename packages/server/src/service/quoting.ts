@@ -175,11 +175,33 @@ export function isQuotedIdentifierPath(tableName: string): boolean {
 }
 
 /** One identifier of a table path written as SQL, as the dialect reads it. */
-interface TablePathPart {
+export interface TablePathPart {
    /** The identifier, its quotes and escapes removed; unquoted, not folded. */
-   value: string;
+   readonly value: string;
    /** Whether it was quoted, so its case is kept as written. */
-   quoted: boolean;
+   readonly quoted: boolean;
+}
+
+/**
+ * How a table path is read. `strict` reads it as SQL names it, for a path
+ * an author wrote (`.table('...')`): each unquoted part a bare identifier
+ * (`[A-Za-z_][A-Za-z0-9_$]*`, so `my-db` and `1t` are refused, and so is a
+ * dashed BigQuery project id unless it is backticked), whitespace (anything
+ * JavaScript's `\s` matches) allowed around parts and dots, and only the
+ * dialect's own quote character (a backtick on BigQuery, MySQL and
+ * Databricks, a double quote elsewhere).
+ */
+export interface TablePathReading {
+   readonly strict?: boolean;
+}
+
+/** A bare SQL identifier, as {@link TablePathReading} `strict` reads one. */
+const BARE_IDENTIFIER = /[A-Za-z_][A-Za-z0-9_$]*/y;
+
+/** The index of the first character at or after `i` that is not whitespace. */
+function pastSpace(path: string, i: number): number {
+   while (i < path.length && /\s/.test(path[i])) i++;
+   return i;
 }
 
 /**
@@ -206,8 +228,18 @@ interface TablePathPart {
 export function tablePathParts(
    path: string,
    dialect: string,
+   reading: TablePathReading = {},
 ): string[] | undefined {
-   return parseTablePath(path, dialect)?.map((p) => p.value);
+   return parseTablePath(path, dialect, reading)?.map((p) => p.value);
+}
+
+/** {@link tablePathParts}, with whether each part was quoted. */
+export function readTablePath(
+   path: string,
+   dialect: string,
+   reading: TablePathReading = {},
+): TablePathPart[] | undefined {
+   return parseTablePath(path, dialect, reading);
 }
 
 /**
@@ -218,24 +250,32 @@ export function tablePathParts(
 export function foldedTablePathParts(
    path: string,
    dialect: string,
+   reading: TablePathReading = {},
 ): string[] | undefined {
-   return parseTablePath(path, dialect)?.map((p) =>
+   return parseTablePath(path, dialect, reading)?.map((p) =>
       p.quoted ? p.value : foldUnquoted(p.value, dialect),
    );
 }
 
-/** {@link tablePathParts}, with whether each part was quoted. */
+/** {@link readTablePath}; `dottedParts` is {@link isUsableTableName}'s every-dialect check. */
 function parseTablePath(
    path: string,
    dialect: string,
-   { dottedParts = false }: { dottedParts?: boolean } = {},
+   {
+      strict = false,
+      dottedParts = false,
+   }: TablePathReading & { dottedParts?: boolean } = {},
 ): TablePathPart[] | undefined {
    const bigQuery = dialect === "standardsql";
    const parts: TablePathPart[] = [];
    let i = 0;
    for (;;) {
+      if (strict) i = pastSpace(path, i);
       const q = path[i];
       if (q === '"' || q === "`") {
+         if (strict && (q === "`") !== BACKTICK_DIALECTS.has(dialect)) {
+            return undefined;
+         }
          const backslashes = bigQuery && q === "`";
          let value = "";
          let j = i + 1;
@@ -269,6 +309,12 @@ function parseTablePath(
             parts.push({ value, quoted: true });
          }
          i = j + 1;
+      } else if (strict) {
+         BARE_IDENTIFIER.lastIndex = i;
+         const bare = BARE_IDENTIFIER.exec(path);
+         if (!bare) return undefined;
+         parts.push({ value: bare[0], quoted: false });
+         i = BARE_IDENTIFIER.lastIndex;
       } else {
          const end = path.indexOf(".", i);
          const value = end < 0 ? path.slice(i) : path.slice(i, end);
@@ -276,6 +322,7 @@ function parseTablePath(
          parts.push({ value, quoted: false });
          i = end < 0 ? path.length : end;
       }
+      if (strict) i = pastSpace(path, i);
       if (i >= path.length) break;
       if (path[i] !== ".") return undefined;
       i++;

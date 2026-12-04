@@ -1552,11 +1552,13 @@ source: events is warehouse.sql("""
             `DESCRIBE "lake"."${TABLE}"`,
             'SELECT column_name AS "column_name", data_type AS "column_type"',
             `SELECT 1 AS present FROM "lake"."${TABLE}" LIMIT 1`,
-            'SELECT * FROM postgres_query(\'warehouse\', \'SELECT MAX("wm") AS "watermark_max" FROM (SELECT ',
+            // The frontier read twice, as the value and as text, so
+            // whichever is exact for the column is kept (numberFrontier).
+            'SELECT * FROM postgres_query(\'warehouse\', \'SELECT MAX("wm") AS "watermark_max", CAST(MAX("wm") AS VARCHAR) AS "watermark_text" FROM (',
             "DESCRIBE (passthrough)",
             "DESCRIBE (passthrough)",
             "BEGIN;",
-            'SELECT (SELECT COUNT(*) FROM (SELECT * FROM postgres_query(\'warehouse\', \'SELECT "wm" FROM (SELECT "id", "cat", "amt", "wm" FROM (SELECT * FROM (SELECT ',
+            'SELECT (SELECT COUNT(*) FROM (SELECT * FROM postgres_query(\'warehouse\', \'SELECT "wm" FROM (SELECT "id", "cat", "amt", "wm" FROM (SELECT * FROM (',
             `DESCRIBE "lake"."${TABLE}"`,
             `SELECT count(*) AS n FROM "lake"."${TABLE}"`,
             // The column contract's read of its collations.
