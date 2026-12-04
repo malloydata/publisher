@@ -430,7 +430,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     calls += [call(i, bust) for i in range(2, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "notebook", "loggedModelPath", "as_of", "as_of_not_applied"):
+    for k in ("surfaces", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_not_applied"):
         if q.get(k):
             row[k] = q[k]
     row["count"] = q.get("count") or 1
@@ -526,10 +526,17 @@ def quote_path(field: str) -> str:
 
 def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]) -> None:
     """With an --as-of time, each query on a source a --time-field names is
-    sent as `run: <source> extend { where: <field> <= @ts } -> ...`, so the
-    rows a growing log added since are not read; `as_of` on the row says so.
-    A query it cannot apply to (another source, or not that shape) is marked
-    `as_of_not_applied`, and the summary counts those."""
+    cut off at that time, so the rows a growing log added since are not read;
+    `as_of` on the row says so, and `as_of_form` says how.
+
+    A one-stage query (`run: <source> -> <view or {...}>`) is refined:
+    `... + { where: <field> <= @ts }`. That keeps the query on the source it
+    names, so a stored table or rollup of that source can still answer it.
+    A longer pipeline cannot be refined that way (the filter would land on its
+    last stage), so it is sent as `run: <source> extend { where: ... } -> ...`,
+    which is a new source: no stored table answers it, and Publisher may refuse
+    it where the source inherits a `where:`. A query it cannot apply to at all
+    is marked `as_of_not_applied`, and the summary counts those."""
     if not ts:
         return
     lit = as_of_literal(ts)
@@ -542,12 +549,17 @@ def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]
     for q in queries:
         m = SOURCE_RUN.match(q["query"])
         field = by_source.get(m.group(2)) if m else None
-        if field:
+        if not field:
+            q["as_of_not_applied"] = True
+            continue
+        q["as_of"] = ts
+        if "->" not in q["query"][m.end():]:
+            q["sent"] = f"{q['query'].rstrip()} + {{ where: {field} <= {lit} }}"
+            q["as_of_form"] = "refine"
+        else:
             q["sent"] = SOURCE_RUN.sub(lambda m_: f"{m_.group(1)}{m_.group(2)} extend {{ where: {field} <= {lit} }}"
                                                   f"{m_.group(3)}", q["query"], count=1)
-            q["as_of"] = ts
-        else:
-            q["as_of_not_applied"] = True
+            q["as_of_form"] = "extend"
 
 
 def cold_source(text: str, nonce: str) -> str:
@@ -662,6 +674,9 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # Under --as-of, queries the cutoff could not be applied to (no time
         # field named for their source): their rows can still move.
         "as_of_not_applied": sorted(r["qid"] for r in rows if r.get("as_of_not_applied")),
+        # Queries cut off by extending their source: a stored table of that
+        # source cannot answer them, so their time is the live query's.
+        "as_of_extended": sorted(r["qid"] for r in rows if r.get("as_of_form") == "extend"),
         # Queries a warehouse result cache answered on every call: their time
         # is the cache's, not the query's.
         "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),

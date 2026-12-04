@@ -88,7 +88,8 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    candidate's build time so new rows do not read as a changed answer:
    pass `-- --as-of <time> --time-field <source>=<time field>` to `R
    measure`. The summary counts the queries it could not apply to
-   (`as_of_not_applied`). Float results equal to a relative 1e-9 are the
+   (`as_of_not_applied`), and the pipelines it had to cut off by extending
+   their source (`as_of_extended`): no stored table answers those. Float results equal to a relative 1e-9 are the
    same answer (`within_float_tolerance`).
 4. **Decide whether the number stands.** Queries that failed or could not be
    replayed make the total smaller than it should be: say how many, and leave
