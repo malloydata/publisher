@@ -293,6 +293,27 @@ function parseFile(
    };
 }
 
+/**
+ * The UTF-16 spans of `text`'s `#@` notes, as Malloy's lexer reads them
+ * (ANNOTATION tokens; never a `#@` inside a string), each up to its line's
+ * end; undefined when `text` does not parse.
+ */
+export function persistNoteSpans(
+   text: string,
+): [from: number, to: number][] | undefined {
+   const file = parseFile("internal://notes.malloy", "notes.malloy", text);
+   if (!file) return undefined;
+   const out: [number, number][] = [];
+   for (const token of file.tokens) {
+      if (file.symbol(token) !== "ANNOTATION") continue;
+      const note = (token.text ?? "").replace(/\r?\n$/, "");
+      if (!note.startsWith("#@")) continue;
+      const from = file.at(token.start);
+      out.push([from, from + note.length]);
+   }
+   return out;
+}
+
 /** The source text of `node`. */
 function textOf(file: ParsedFile, node: ParseNode | undefined): string {
    if (!node?.start || !node.stop) return "";
@@ -1019,102 +1040,84 @@ export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
- * The givens a source-level `where:` of `def`'s extension reads: its
- * top-level statements only, never a view's or a measure's own filter.
+ * The givens a query-shaped source target's own definition reads outside
+ * its copied query part (`def.queryNode`): its extension's `where:`, a
+ * dimension a `where:` reads, a join's `on`, a second `extend`, wherever.
+ * Fails closed: only the bodies of `view:` and `measure:` statements, whose
+ * filters narrow no row of the copy, are left out.
  */
-function extensionWhereGivens(file: ParsedFile, def: Definition): Set<string> {
+function givensOutsideCopiedQuery(
+   file: ParsedFile,
+   def: Definition,
+): Set<string> {
    const out = new Set<string>();
-   const tokens = codeTokens(file, def.node);
-   const sym = (k: number) => (tokens[k] ? file.symbol(tokens[k]) : undefined);
-   // From the extension's `{` on: the depth of its top-level statements is 1.
-   let start = tokens.findIndex(
-      (t, k) => file.symbol(t) === "EXTEND" && sym(k + 1) === "OCURLY",
+   const query = def.queryNode;
+   const from = query?.start?.tokenIndex ?? -1;
+   const to = query?.stop?.tokenIndex ?? -1;
+   const tokens = codeTokens(file, def.node).filter(
+      (t) => t.tokenIndex < from || t.tokenIndex > to,
    );
-   if (start < 0) return out;
-   start += 2;
-   let depth = 1;
-   let inWhere = false;
-   for (let k = start; k < tokens.length && depth > 0; k++) {
-      const t = sym(k);
-      if (t === "OCURLY" || t === "OPAREN" || t === "OBRACK") {
+   let depth = 0;
+   /** The depth of the `view:` or `measure:` statement being skipped. */
+   let skipping: number | undefined;
+   for (const token of tokens) {
+      const symbol = file.symbol(token);
+      if (symbol === "OCURLY" || symbol === "OPAREN" || symbol === "OBRACK") {
          depth++;
          continue;
       }
-      if (t === "CCURLY" || t === "CPAREN" || t === "CBRACK") {
+      if (symbol === "CCURLY" || symbol === "CPAREN" || symbol === "CBRACK") {
          depth--;
+         if (skipping !== undefined && depth < skipping) skipping = undefined;
          continue;
       }
-      if (depth === 1 && (tokens[k].text ?? "").endsWith(":")) {
-         inWhere = t === "WHERE";
+      const text = token.text ?? "";
+      if (text.endsWith(":") && (skipping === undefined || depth <= skipping)) {
+         skipping = /^(view|measure)\s*:$/i.test(text) ? depth : undefined;
          continue;
       }
-      if (inWhere && t === "GIVEN_REF") {
-         out.add((tokens[k].text ?? "").replace(/^\$/, ""));
-      }
+      if (skipping !== undefined) continue;
+      if (symbol === "GIVEN_REF") out.add(text.replace(/^\$/, ""));
    }
    return out;
 }
 
+/** Every parse node under `node`, `node` included. */
+function* parseNodesOf(node: ParseNode | undefined): Generator<ParseNode> {
+   if (!node) return;
+   yield node;
+   const children = (node as { children?: unknown[] }).children ?? [];
+   for (const child of children) {
+      if (child && typeof child === "object" && "start" in child) {
+         yield* parseNodesOf(child as ParseNode);
+      }
+   }
+}
+
 /**
- * The names `def` reads as sources: the head its expression starts from
- * (`is <here> extend`, `is <here> -> …`, `is <here> + …`), and each join's
- * source (`join_*: a is <here>`, or `join_*: <here> on …` naming the source
- * itself). A dimension, a measure or a join's alias is none of these.
+ * The names `def` reads as sources: the head of its expression, of each
+ * join's source expression (`join_*: a is <expr>`, a parenthesized or
+ * extended one included, or `join_*: <here> on …` naming the source
+ * itself), and of each argument of a `compose(…)`, read from the parse
+ * tree. A dimension, a measure or a join's alias is none of these.
  */
 function sourceRefNamesOf(file: ParsedFile, def: Definition): Set<string> {
    const out = new Set<string>();
    if (def.head) out.add(def.head);
-   const tokens = codeTokens(file, def.node);
-   const sym = (k: number) => (tokens[k] ? file.symbol(tokens[k]) : undefined);
-   const nameAt = (k: number) => {
-      const symbol = sym(k);
-      if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") return undefined;
-      const text = tokens[k].text ?? "";
-      return symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text;
+   const headsOf = (expr: ParseNode | undefined) => {
+      const head = headOf(file, expr).head;
+      if (head) out.add(head);
    };
-   for (let i = 0; i < tokens.length; i++) {
-      const symbol = sym(i);
-      if (
-         symbol !== "JOIN_ONE" &&
-         symbol !== "JOIN_MANY" &&
-         symbol !== "JOIN_CROSS"
-      ) {
+   for (const node of parseNodesOf(def.node)) {
+      if (call(node, "COMPOSE")) {
+         for (const argument of callList(node, "sqExpr")) headsOf(argument);
          continue;
       }
-      let k = i + 1;
-      if (sym(k) === "COLON") k++;
-      // Each join of the list: `a is s …` or `s …`, comma separated.
-      for (;;) {
-         const alias = nameAt(k);
-         if (alias === undefined) break;
-         if (sym(k + 1) === "IS") {
-            const source = nameAt(k + 2);
-            // `a is conn.table(…)` reads a table, not a name.
-            if (source !== undefined && sym(k + 3) !== "DOT") out.add(source);
-         } else {
-            out.add(alias);
-         }
-         // On to the next comma at this depth, or the end of the list.
-         let depth = 0;
-         let j = k + 1;
-         for (; j < tokens.length; j++) {
-            const t = sym(j);
-            if (t === "OPAREN" || t === "OCURLY" || t === "OBRACK") depth++;
-            else if (t === "CPAREN" || t === "CCURLY" || t === "CBRACK") {
-               if (depth === 0) break;
-               depth--;
-            } else if (depth === 0 && t === "COMMA") break;
-            else if (
-               depth === 0 &&
-               // The next statement (`measure:`, `join_one:`, …).
-               (tokens[j].text ?? "").endsWith(":")
-            ) {
-               break;
-            }
-         }
-         if (sym(j) !== "COMMA") break;
-         k = j + 1;
-      }
+      const joinName = call<ParseNode>(node, "joinNameDef");
+      if (!joinName || !("isExplore" in node)) continue;
+      const is = call<ParseNode>(node, "isExplore");
+      if (is) headsOf(call<ParseNode>(is, "sqExpr"));
+      else out.add(idName(file, joinName));
    }
    return out;
 }
@@ -1696,10 +1699,10 @@ function declarationsOf(
          let perCaller: string | undefined;
          if (target.kind === "source") {
             const kinds = [...gateKindsOf(file.file, def), ...file.modelGates];
-            // A given filters its rows per caller only in a source-level
-            // where: of its extension, never in a view or a measure.
+            // Any given its definition reads outside the copied query part,
+            // but in a view's or a measure's body: fails closed.
             const extensionGivens = [
-               ...extensionWhereGivens(file.file, def),
+               ...givensOutsideCopiedQuery(file.file, def),
             ].sort();
             perCaller = kinds.length
                ? gatedWhat(def.name, kinds[0])
@@ -1884,15 +1887,23 @@ function declarationsOf(
                     u.target.toLowerCase() === named,
               );
       });
+   /**
+    * The chain of extracts `d` copies down to a gated one (`d` reads the
+    * first, which copies the next, …, the last gated per caller), and why.
+    */
    const chainedWhat = (
       d: ExtractDeclaration,
       seen: Set<ExtractDeclaration>,
-   ): { up: string; what: string } | undefined => {
+   ): { chain: string[]; what: string } | undefined => {
       for (const u of upstreamsOf(d)) {
          if (seen.has(u)) continue;
          seen.add(u);
-         const what = callerWhatOf.get(u) ?? chainedWhat(u, seen)?.what;
-         if (what) return { up: u.queryName, what };
+         const own = callerWhatOf.get(u);
+         if (own) return { chain: [u.queryName], what: own };
+         const deeper = chainedWhat(u, seen);
+         if (deeper) {
+            return { chain: [u.queryName, ...deeper.chain], what: deeper.what };
+         }
       }
       return undefined;
    };
@@ -1900,7 +1911,10 @@ function declarationsOf(
       if (d.callerDependent) continue;
       const chained = chainedWhat(d, new Set([d]));
       if (chained) {
-         d.callerDependent = `${d.queryName} reads ${chained.up}, an extract whose copy is gated per caller (it reads ${chained.what}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read ${chained.up} through a gated source, outside the copied query part, rather than copying it`;
+         const [first, ...copies] = chained.chain;
+         const root = chained.chain.at(-1)!;
+         const through = copies.map((c) => `, which copies ${c}`).join("");
+         d.callerDependent = `${d.queryName} reads ${first}${through}, an extract whose copy is gated per caller (it reads ${chained.what}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read ${root} through a gated source, outside the copied query part, rather than copying it`;
       }
    }
 

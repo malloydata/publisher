@@ -742,6 +742,37 @@ source: up_view is pg.table('public.t') -> { select: id, org } extend {
 }
 #(extract) into="credible.down_view"
 query: down_view is credible.table('up_view') -> { select: id }
+#(extract) into="credible.up_dim"
+source: up_dim is pg.table('public.t') -> { select: id, org } extend {
+  dimension: mine is org = $ORG
+  where: mine
+}
+#(extract) into="credible.down_dim"
+query: down_dim is credible.table('up_dim') -> { select: id }
+#(extract) into="credible.up_twice"
+source: up_twice is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+} extend {
+  where: org = $ORG
+}
+#(extract) into="credible.down_twice"
+query: down_twice is credible.table('up_twice') -> { select: id }
+#(extract) into="credible.up_inner"
+source: up_inner is pg.table('public.t') extend { dimension: k is 1 } -> {
+  select: id, org
+} extend {
+  where: org = $ORG
+}
+#(extract) into="credible.down_inner"
+query: down_inner is credible.table('up_inner') -> { select: id }
+source: orgs is pg.table('public.orgs')
+#(extract) into="credible.up_join"
+source: up_join is pg.table('public.t') -> { select: id, org } extend {
+  join_one: o is orgs on org = o.org and o.owner = $ORG
+  where: o.org is not null
+}
+#(extract) into="credible.down_join"
+query: down_join is credible.table('up_join') -> { select: id }
 `,
          }),
       });
@@ -760,7 +791,7 @@ query: down_view is credible.table('up_view') -> { select: id }
          open: undefined,
          up_view: undefined,
          down: refused("down", "up", upGate),
-         deeper: refused("deeper", "down", upGate),
+         deeper: `deeper reads down, which copies up, an extract whose copy is gated per caller (it reads ${upGate}), so its rows depend on the caller: copying it again would serve every caller the rows the gate keeps from some. Read up through a gated source, outside the copied query part, rather than copying it`,
          down_conn: refused("down_conn", "up", upGate),
          down_full: refused("down_full", "up", upGate),
          down_where: refused("down_where", "up_where", "the given $ORG"),
@@ -768,6 +799,17 @@ query: down_view is credible.table('up_view') -> { select: id }
          // A given in a view's or a measure's own filter filters no row of
          // the copy: copying it again copies nothing gated.
          down_view: undefined,
+         // A given read anywhere else outside the copied query part: a
+         // dimension a where: reads, a second extend, an extend inside the
+         // query part before the extension, a join's on.
+         up_dim: undefined,
+         up_twice: undefined,
+         up_inner: undefined,
+         up_join: undefined,
+         down_dim: refused("down_dim", "up_dim", "the given $ORG"),
+         down_twice: refused("down_twice", "up_twice", "the given $ORG"),
+         down_inner: refused("down_inner", "up_inner", "the given $ORG"),
+         down_join: refused("down_join", "up_join", "the given $ORG"),
       });
    });
 
@@ -825,6 +867,13 @@ source: aliased_like is credible.table('customers') extend {
   join_one: st_q is credible.table('customers') on id = st_q.id
 }
 #(materialize) storage="credible"
+source: parens_join is credible.table('customers') extend {
+  primary_key: id
+  join_one: o is (st_reader extend { dimension: z is 1 }) on id = o.account_id
+}
+#(materialize) storage="credible"
+source: composed is compose(st_reader, plain)
+#(materialize) storage="credible"
 source: joined_many is credible.table('customers') extend {
   primary_key: id
   join_one: p2 is plain on id = p2.id, r2 is st_reader on id = r2.account_id
@@ -851,6 +900,16 @@ source: joined_many is credible.table('customers') extend {
          ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("parens_join", "st_reader"),
+         ],
+         [
+            "extract-reader-stored",
+            "b.malloy",
+            message("composed", "st_reader"),
+         ],
          [
             "extract-reader-stored",
             "b.malloy",
