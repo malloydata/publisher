@@ -80,6 +80,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["givens", "array"],
    ["notebookCells", "array"],
    ["modelSourceText", "string"],
+   ["modelCompiledText", "string"],
    ["dataStyles", "object"],
    ["compileDurationMs", "number"],
    ["problems", "array"],

@@ -46,8 +46,14 @@ type TextReader = {
 export interface JobFiles {
    /** Reads each URL once, however many models ask for it at once. */
    reader: TextReader;
-   /** Every text read in the load, by URL. */
+   /** Every text read in the load, by URL: each file's own text. */
    texts: Map<string, string>;
+   /**
+    * The text the compiler was handed for a file the load re-rooted (an
+    * extract's readers), by URL; the IR's locations index it, not the
+    * file's own text. Absent for a file read as it is.
+    */
+   compiledTexts: Map<string, string>;
    /** Each file's own `--! styles` data styles, by URL. */
    stylesByUrl: Map<string, DataStyles>;
    /** The sha256 of each notebook's text, by `urlKey`; kept out of `texts` so no digest-keyed serving decision reads it. */
@@ -68,6 +74,7 @@ export interface JobFiles {
 
 export function jobFiles(inner: TextReader): JobFiles {
    const texts = new Map<string, string>();
+   const compiledTexts = new Map<string, string>();
    const stylesByUrl = new Map<string, DataStyles>();
    const reads = new Map<string, Promise<string>>();
    const reader: TextReader = {
@@ -77,8 +84,11 @@ export function jobFiles(inner: TextReader): JobFiles {
          if (!read) {
             read = (async () => {
                const contents = await inner.readURL(url);
-               // The file's own text, never a rewrite of it.
-               texts.set(key, inner.original?.(url) ?? contents);
+               // The file's own text, never a rewrite of it; a rewrite is
+               // kept apart, for slicing the IR's locations out of.
+               const own = inner.original?.(url) ?? contents;
+               texts.set(key, own);
+               if (own !== contents) compiledTexts.set(key, contents);
                stylesByUrl.set(
                   key,
                   await dataStylesForFile(key, contents, inner as URLReader),
@@ -95,6 +105,7 @@ export function jobFiles(inner: TextReader): JobFiles {
    return {
       reader,
       texts,
+      compiledTexts,
       stylesByUrl,
       notebookShas: new Map<string, string>(),
       models: new Map<string, CachedModel>(),
@@ -206,19 +217,19 @@ export class ModelCacheView extends CacheManager {
 
 /**
  * The texts a model's own compile read, by file path: its file and the files
- * it imports, as a Runtime of its own captured them. The entity plan splits
- * each one into lines, so it is given only these rather than every file the
- * load read.
+ * it imports, as the compiler was handed them (a re-rooted file's rewrite,
+ * which the IR's locations index). The entity plan splits each one into
+ * lines, so it is given only these rather than every file the load read.
  */
 export function modelFileTexts(
-   files: Pick<JobFiles, "texts">,
+   files: Pick<JobFiles, "texts" | "compiledTexts">,
    modelUrl: string,
    dependencies: unknown,
 ): Map<string, string> {
    const byPath = new Map<string, string>();
    for (const url of [modelUrl, ...importReadOrder(dependencies)]) {
       const key = urlKey(url);
-      const text = files.texts.get(key);
+      const text = files.compiledTexts.get(key) ?? files.texts.get(key);
       if (text !== undefined && key.startsWith("file:")) {
          byPath.set(fileURLToPath(key), text);
       }

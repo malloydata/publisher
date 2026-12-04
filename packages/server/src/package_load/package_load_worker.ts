@@ -1126,6 +1126,7 @@ function sharedRuntimeForModel(
 ): {
    runtime: Runtime;
    textFor: (url: URL) => string | undefined;
+   compiledTextFor: (url: URL) => string | undefined;
    fileTexts: (dependencies: unknown) => Map<string, string>;
 } {
    const runtime = jobRuntime(
@@ -1137,6 +1138,7 @@ function sharedRuntimeForModel(
    return {
       runtime,
       textFor: (url: URL) => files.texts.get(url.toString()),
+      compiledTextFor: (url: URL) => files.compiledTexts.get(url.toString()),
       fileTexts: (dependencies: unknown) =>
          modelFileTexts(files, modelURL.toString(), dependencies),
    };
@@ -1202,7 +1204,7 @@ async function compileMalloyModel(
    const importBaseURL = new URL(".", modelURL);
 
    const shared = sharedRuntimeForModel(job, malloyConfig, files, modelURL);
-   const { textFor, fileTexts } = shared;
+   const { textFor, compiledTextFor, fileTexts } = shared;
    const runtime = shared.runtime;
    const mm = runtime.loadModel(modelURL, { importBaseURL });
    const compiled = await mm.getModel();
@@ -1247,6 +1249,7 @@ async function compileMalloyModel(
       // DocumentLocation out of them is cutting the same snapshot the
       // coordinates were computed against. See SerializedModel.
       modelSourceText: textFor(modelURL),
+      modelCompiledText: compiledTextFor(modelURL),
       dataStyles: dataStylesForModel(
          files,
          modelURL.toString(),

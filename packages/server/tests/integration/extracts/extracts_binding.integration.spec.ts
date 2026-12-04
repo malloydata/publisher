@@ -479,6 +479,12 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          },
          // Astral characters before a view target, before its source's
          // name, and in a compact named query on the line before it.
+         // A view on the line a named query target's re-root rewrites.
+         codes: {
+            "codes.malloy": `#(extract) into="credible.cq"
+query: cq is pg.table('public.orders') -> { group_by: name } source: cs is pg.table('public.orders') extend { view: by_acct_code is { group_by: account_id } }
+`,
+         },
          astral: {
             "astral.malloy": `#(extract) into="credible.aq"
 query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
@@ -517,7 +523,16 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
    describe("on a server watching its packages", () => {
       beforeAll(async () => {
          await start(
-            ["sales", "other", "plain", "edges", "served", "shapes", "astral"],
+            [
+               "sales",
+               "other",
+               "plain",
+               "edges",
+               "served",
+               "shapes",
+               "astral",
+               "codes",
+            ],
             { PUBLISHER_WATCH: ENV },
          );
       });
@@ -1011,6 +1026,54 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          ]);
          const named = await run("astral", "astral.malloy", "run: aq");
          expect([named.status, rows(named)]).toEqual([200, [{ name: "COPY" }]]);
+      });
+
+      it("indexes no generated name, and slices a view's code from the text the IR was built from", async () => {
+         const entities = await fetch(
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/astral/entities?includeHiddenFilesAndSources=true`,
+         );
+         expect(entities.status).toBe(200);
+         expect(await entities.text()).not.toMatch(/__publisher_extract/i);
+         for (const args of [
+            { scopes: [{ environment: ENV, package: "astral" }] },
+            {
+               scopes: [{ environment: ENV, package: "astral" }],
+               search_targets: [
+                  { target_type: "source", search_text: "publisher extract" },
+                  { target_type: "view", search_text: "a_acct" },
+                  { target_type: "view" },
+               ],
+            },
+         ]) {
+            const listed = await mcp((client) =>
+               client.callTool({ name: "get_context", arguments: args }),
+            );
+            expect(toolText(listed)).not.toMatch(/__publisher_extract/i);
+         }
+         // The view shares a line with the named query target's re-root,
+         // whose columns differ from the file's own: its code is still its own.
+         const fields = await mcp((client) =>
+            client.callTool({
+               name: "get_context",
+               arguments: {
+                  scopes: [
+                     {
+                        environment: ENV,
+                        package: "codes",
+                        source: "cs",
+                     },
+                  ],
+                  search_targets: [{ target_type: "view" }],
+                  include_code: true,
+               },
+            }),
+         );
+         expect(toolText(fields)).toContain(
+            JSON.stringify("by_acct_code is { group_by: account_id }").slice(
+               1,
+               -1,
+            ),
+         );
       });
 
       it("binds a compile_model what-if to the targets its own text declares", async () => {

@@ -513,6 +513,8 @@ export class Model {
     * on disk is newer than the served IR.
     */
    private compiledSourceText: string | undefined;
+   /** The text the IR was built from, when a re-root made it differ from {@link compiledSourceText}. */
+   private rerootedSourceText: string | undefined;
    /**
     * The non-fatal gate findings this model's load made, which the package
     * carries as warnings (`row-level-gate-*`).
@@ -1135,6 +1137,7 @@ export class Model {
       // Paired with `modelDef` above: the coordinates in that IR index this
       // text and no other revision of the file.
       model.compiledSourceText = data.modelSourceText;
+      model.rerootedSourceText = data.modelCompiledText;
       model.preparedRenderTagResults = data.renderTagResults as
          | { label: string; result?: Malloy.Result }[]
          | undefined;
@@ -1418,6 +1421,17 @@ export class Model {
     */
    public getCompiledSourceText(): string | undefined {
       return this.compiledSourceText;
+   }
+
+   /**
+    * The text the IR's locations index: {@link getCompiledSourceText}, or,
+    * for a file the load re-rooted (an extract's readers), the rewrite the
+    * compiler was handed, which keeps the file's lines but not every
+    * column. Discovery slices code out of this; the file's own text stays
+    * {@link getCompiledSourceText}.
+    */
+   public getIndexedSourceText(): string | undefined {
+      return this.rerootedSourceText ?? this.compiledSourceText;
    }
 
    /**

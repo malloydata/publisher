@@ -263,6 +263,13 @@ export interface SerializedModel {
     * belong to the pre-edit text. `.malloy` models only.
     */
    modelSourceText?: string;
+   /**
+    * The text the compiler was handed for the model file, when the load
+    * re-rooted it (an extract's readers) and so it differs from
+    * {@link modelSourceText}: the IR's locations index this text, so
+    * discovery slices code out of it. Absent for a file compiled as it is.
+    */
+   modelCompiledText?: string;
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */

@@ -2572,9 +2572,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             absolutePath,
             model: new MalloyModel(modelDef, [], []),
             // The text the model compiled from, so a field's code is sliced
-            // from the revision its range describes.
+            // from the revision its range describes (a re-rooted file's
+            // rewrite, which the IR's locations index).
             text:
-               model.getCompiledSourceText() ??
+               model.getIndexedSourceText() ??
                (await readPackageURL(
                   this.packagePath,
                   pathToFileURL(absolutePath),

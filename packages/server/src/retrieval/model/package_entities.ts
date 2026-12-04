@@ -246,7 +246,8 @@ export function sliceRange(
  *
  * A view's definition is sliced out of the model file at the IR's range, so
  * both must come from one revision. This reads the compile's snapshot
- * (`Model.getCompiledSourceText`) and deliberately never the file on disk: a
+ * (`Model.getIndexedSourceText`: a re-rooted file's rewrite, whose columns
+ * the IR's ranges count) and deliberately never the file on disk: a
  * package whose last reload failed (`stale: true`), or an unreloaded edit,
  * has disk ahead of the model, and slicing post-edit bytes at pre-edit
  * coordinates yields confident text that is not the view. A model with no
@@ -269,10 +270,13 @@ export function makeSourceTextReader(
                .relative(packagePath, fileURLToPath(url))
                .split(path.sep)
                .join("/");
-            text =
+            const model =
                relative && !relative.startsWith("..")
-                  ? pkg.getModel?.(relative)?.getCompiledSourceText?.()
+                  ? pkg.getModel?.(relative)
                   : undefined;
+            text =
+               model?.getIndexedSourceText?.() ??
+               model?.getCompiledSourceText?.();
          }
       } catch {
          text = undefined;
