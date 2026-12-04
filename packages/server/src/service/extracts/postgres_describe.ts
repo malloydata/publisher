@@ -34,7 +34,11 @@ import {
    postgresJudged,
 } from "../materialization/domain/collation";
 import { unfinalizedPostgresSQL } from "../materialization";
-import { quoteIdentifier } from "../quoting";
+import {
+   foldedTablePathParts,
+   quoteIdentifier,
+   quotePathParts,
+} from "../quoting";
 import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
@@ -512,10 +516,18 @@ async function describeOperand(
    catalog: PgCatalog,
    origin: ExtractColumnRef,
 ): Promise<Resolved | undefined> {
-   const from =
-      origin.kind === "table"
-         ? origin.tablePath
-         : `(${origin.sql}) AS extract_operand`;
+   // A table by its parts as Postgres folds them, each quoted: never the
+   // path's own text, and never a path that is not SQL names.
+   let from: string;
+   if (origin.kind === "table") {
+      const parts = foldedTablePathParts(origin.tablePath, "postgres", {
+         strict: true,
+      });
+      if (parts === undefined) return undefined;
+      from = quotePathParts(parts, "postgres");
+   } else {
+      from = `(${origin.sql}) AS extract_operand`;
+   }
    await session.query("SAVEPOINT extract_operand");
    try {
       // The extended protocol runs one statement, whatever `from` holds.

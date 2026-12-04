@@ -540,4 +540,34 @@ describe("the describe's output", () => {
       }
       expect(text).toBe(fs.readFileSync(GOLDEN_PATH, "utf8"));
    });
+
+   it("reads an operand only by a table path of SQL names, each quoted", async () => {
+      const pg = pgStandIn();
+      const d = await describeExtractColumns(
+         pg.connection,
+         {
+            ...PG_QUERY,
+            columns: PG_QUERY.columns.map((c) =>
+               c.name === "total"
+                  ? {
+                       ...c,
+                       aggregate: {
+                          fn: "sum",
+                          operand: {
+                             kind: "table" as const,
+                             tablePath: "t; DROP TABLE x",
+                             column: "amount",
+                          },
+                       },
+                    }
+                  : c,
+            ),
+         },
+         { target: { queryName: "q" } },
+      );
+      expect(pg.log.some((s) => s.includes("DROP"))).toBe(false);
+      expect(
+         d.findings.find((f) => f.location.column === "total")?.message,
+      ).toContain("sum() of a column whose type could not be read");
+   });
 });

@@ -726,7 +726,7 @@
       "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [90001,-1]",
       "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [1700,-1]",
       "SAVEPOINT extract_operand",
-      "Parse SELECT \"amount\" FROM public.t | Describe | Sync",
+      "Parse SELECT \"amount\" FROM \"public\".\"t\" | Describe | Sync",
       "RELEASE SAVEPOINT extract_operand",
       "SELECT attname, atttypid::int AS atttypid, atttypmod, attcollation::int AS attcollation FROM pg_attribute WHERE attrelid = $1::oid AND attnum = $2::int2 [5000,2]",
       "SELECT t.typname, n.nspname, t.typtype, t.typbasetype::int AS typbasetype, t.typtypmod, t.typelem::int AS typelem, t.typcategory, t.typrelid::int AS typrelid, t.typlen, format_type(t.oid, $2::int) AS formatted FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid [700,-1]",
