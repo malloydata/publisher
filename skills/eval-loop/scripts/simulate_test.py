@@ -813,6 +813,20 @@ class SimulationFolder(unittest.TestCase):
         self.assertEqual(sim.sim_label("perf-01/"), "sim-perf-01")
         self.assertEqual(sim.sim_label("perf-01"), "sim-perf-01")
 
+
+
+class OwnReplaysOnly(unittest.TestCase):
+    def test_measured_reads_come_only_from_the_target_packages_replays(self):
+        import tempfile
+        runs = pathlib.Path(tempfile.mkdtemp())
+        for name, pkg, at in (("mine", "p", "2"), ("other", "q", "3"), ("old", None, "1")):
+            d = runs / name
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps({"phase": "query-replay", "package": pkg, "started": at}))
+            (d / "results.jsonl").write_text(json.dumps({"qid": "a", "served_by": {"kind": "rollup"}}) + "\n")
+        self.assertEqual(sim.replays_newest_first(runs, "p"), ["mine", "old"])
+        self.assertEqual(sim.replays_newest_first(runs), ["other", "mine", "old"])
+
 if __name__ == "__main__":
     unittest.main()
 

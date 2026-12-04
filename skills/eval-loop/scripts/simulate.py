@@ -138,9 +138,11 @@ def read_replay(run: pathlib.Path) -> list[dict[str, Any]]:
     return [r for r in rows if rules.kind(r) is not None]
 
 
-def replays_newest_first(runs: pathlib.Path) -> list[str]:
+def replays_newest_first(runs: pathlib.Path, package: str | None = None) -> list[str]:
     """Every query replay in the workdir that a table answered a query in,
-    newest first."""
+    newest first; with `package`, only replays of that package (a workdir
+    shared by several targets holds others' replays, whose read speeds are
+    not this target's)."""
     out = []
     for d in runs.iterdir() if runs.is_dir() else []:
         meta, res = d / "run.json", d / "results.jsonl"
@@ -148,6 +150,8 @@ def replays_newest_first(runs: pathlib.Path) -> list[str]:
             continue
         m = json.loads(meta.read_text())
         if m.get("phase") != "query-replay":
+            continue
+        if package and m.get("package") not in (None, package):
             continue
         if any(rules.kind(r) not in (rules.LIVE, None) for r in ledger.read_jsonl(res)):
             out.append((m.get("started") or "", d.name))
@@ -1874,7 +1878,7 @@ def main(argv: list[str] | None = None) -> int:
     # Every replay of built tables is a measurement the next forecast should
     # use, newest first: the loop learns from each build without anyone
     # listing them. --measured names them instead.
-    replays = a.measured or replays_newest_first(runs)
+    replays = a.measured or replays_newest_first(runs, cfg.get("model", "package"))
     for m in replays:
         for qid, got in costmodel.measured_reads(read_replay(runs / m), m).items():
             obj.setdefault("measured", {}).setdefault(qid, []).append(got)
