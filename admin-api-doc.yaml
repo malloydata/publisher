@@ -134,6 +134,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -164,7 +166,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          $ref: "#/components/responses/WriteRefused"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -213,7 +215,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          $ref: "#/components/responses/WriteRefused"
         "412":
           description: "`If-None-Match: *` and the schema exists (`SCHEMA_EXISTS`)"
           content:
@@ -243,7 +245,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+          description: The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           content:
             application/json:
               schema:
@@ -277,6 +279,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -304,6 +308,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -330,6 +336,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -382,8 +390,9 @@ paths:
         the table again, **before** `If-None-Match` is checked: a create-only
         resend of a committed create is `201`, not `412`. The same key with a
         different `source` is `409 IDEMPOTENCY_KEY_REUSED`. A resend that
-        arrives while the first is still running waits for it, then replays it;
-        past 30 seconds it answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
+        arrives while the first is still running waits for it, then replays it
+        if it committed (and otherwise runs as a new write); past 30 seconds it
+        answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
         A key ends with the table its copy wrote: a DELETE or a later replace
         of the table drops it.
 
@@ -411,9 +420,15 @@ paths:
         dropped column), and replaces the table only when it writes rows or its
         layout differs, so a corrected file is not held to a layout an earlier,
         failed file chose. A table made any other way, and one a load has
-        emptied, keeps its columns. The define record lasts as long as its
-        snapshot, and a column added to a defined table before its first load
-        is replaced by that load.
+        emptied, keeps its columns. The rule has three limits, and only the
+        first fails closed. The define record lasts as long as its snapshot,
+        after which a corrected file meets `LOAD_COLUMN_MISMATCH`. An `ALTER`
+        does not end it, so DDL added to a defined table before its first load
+        (a partition spec, a column added, renamed or dropped) is dropped when
+        that load rebuilds the table, with no refusal. And whether a table was
+        defined is read before the load's transaction, so out-of-band DDL that
+        recreates the table between that read and the commit lets a load that
+        finds it empty replace it as the defined one.
       parameters:
         - name: If-None-Match
           in: header
@@ -448,7 +463,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different `source` (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -466,6 +481,12 @@ paths:
                 $ref: "#/components/schemas/Error"
         "422":
           description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); or a define's objects or key break the table contract (`LOAD_COLUMN_MISMATCH`, with `type_change` for a column the objects type incompatibly); nothing was written, and a retry fails the same way
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "424":
+          description: A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). It carries no `detail`; have the table exported from the snapshot before the one that lost its files, then rebuild it from that export
           content:
             application/json:
               schema:
@@ -496,7 +517,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          $ref: "#/components/responses/WriteRefused"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -575,8 +596,8 @@ paths:
 
         One table loads at a time, across every replica of this server (a
         Postgres advisory lock in the catalog database), and this server runs
-        `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once (one by default; the same
-        slots a table PUT takes). A load waits up to 60 seconds for a slot, then
+        `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once (one by default; a `{source}`
+        table PUT and a compaction share the slots, and a define takes none). A load waits up to 60 seconds for a slot, then
         is refused with `503 LOAD_BUSY` (`detail.cause` `slot`) and nothing
         written: retry it, possibly on another replica. A load that finds the
         table's lock held is refused at once (`lock`), and one whose lock is
@@ -660,8 +681,9 @@ paths:
         …/snapshots?olderThan` expires snapshots, and the key with them, as does
         a storage destination's cleanup on the caller's `snapshotsOlderThan`);
         and a duplicate that arrives while the first is running waits for it,
-        up to 30 seconds, then replays it. Past that wait it answers `409
-        LOAD_IN_PROGRESS` with `Retry-After: 10`: resend the same request. A
+        up to 30 seconds, then replays it if it committed (otherwise it runs
+        as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with
+        `Retry-After: 10`: resend the same request. A
         keyed request that finds an earlier write's catalog connection that
         will not end answers the same, since that connection may be its own
         first send's. `LOAD_BUSY` therefore never means that the key is
@@ -699,7 +721,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -878,7 +900,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: A commit changed the table while it was compacted (`LOAD_CONFLICT`), so retry; or the schema is one a storage destination builds (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`)
+          description: A commit changed the table while it was compacted (`LOAD_CONFLICT`), so retry; or the schema is one a storage destination builds (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           content:
             application/json:
               schema:
@@ -928,6 +950,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -964,7 +988,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -1086,8 +1114,9 @@ components:
         Use a fresh UUID per request. Unlike `Idempotency-Key` in the v1
         API, a record lasts as long as its snapshot, which may be shorter or
         longer than 24 hours, and a duplicate that arrives while the first runs
-        waits for it (30 seconds), then replays it, or answers `409
-        LOAD_IN_PROGRESS` with `Retry-After: 10`.
+        waits for it (30 seconds), then replays it if it committed (otherwise
+        it runs as a new write), or answers `409 LOAD_IN_PROGRESS` with
+        `Retry-After: 10`.
       schema:
         type: string
         minLength: 1
@@ -1107,7 +1136,19 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: The catalog already exists (`CATALOG_EXISTS`)
+      description: The catalog already exists (`CATALOG_EXISTS`), the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`), or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    OwnerUnsupported:
+      description: The catalog's owner role is not a plain name (letters, digits, `_`, `-`), so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    WriteRefused:
+      description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`), or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
       content:
         application/json:
           schema:
@@ -1377,8 +1418,11 @@ components:
         `mode` and `objects` are required. A merge also needs `key`; a replace
         is keyless when `key` is omitted. Every other field is optional and
         behaves as its documented default when left out. A field left out is
-        no part of the request an `Idempotency-Key` identifies, so a retry
-        that omits it replays.
+        not part of the request an `Idempotency-Key` identifies, so a retry
+        that leaves out the same fields as the first send replays it, even
+        from a client that predates a field. Sending a field, even at its
+        default, makes a different request, which the same key refuses
+        (`409 IDEMPOTENCY_KEY_REUSED`).
       properties:
         commitMessage:
           type: string
@@ -1428,9 +1472,10 @@ components:
           type: integer
           minimum: 0
           description: |
-            A merge only (a replace is refused `400`: it counts an edited row as
-            a delete). The most stored rows the merge may rewrite because a
-            column differs, counting the identical copy of a key stored twice;
+            A merge only (a replace is refused `400`; its guard is
+            `maxDeletedRows`). The most stored rows the merge may rewrite
+            because a column differs, counting the identical copy of a key
+            stored twice;
             more is refused with `LOAD_REPLACE_LIMIT_EXCEEDED` and nothing is
             written. 0 makes the merge append-only. Absent is no limit. The
             delete limit is checked first

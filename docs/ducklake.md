@@ -239,14 +239,16 @@ curl -s -X POST $A/catalogs -H 'Content-Type: application/json' \
   -d '{"name": "sales", "dataPath": "/srv/lake/sales", "fileDeletionGrace": "1 day"}'
 
 # Copy a CSV that sits under the data path into main.orders (201 created, 200 replaced;
-# add `If-None-Match: *` to refuse a table that exists, and an `Idempotency-Key` to make a retry safe).
+# add `If-None-Match: *` to refuse a table that exists; with an `Idempotency-Key`, a resend of a create
+# that committed answers 201 again instead of 412).
 curl -s -X PUT $A/catalogs/sales/schemas/main/tables/orders -H 'Content-Type: application/json' \
   -d '{"source": {"uri": "/srv/lake/sales/uploads/orders.csv", "format": "csv"}}'
 
 # Create a schema (201 created, 200 existed; `If-None-Match: *` refuses one that exists with
 # 412 SCHEMA_EXISTS). Lowercase names only; `main`, `memory`, `information_schema`,
 # `pg_catalog`, `temp` and `system` answer 400 SCHEMA_RESERVED. A load or a define may not target
-# `main` either, and no table write may target the schema a storage destination builds into.
+# `main` either, and no table PUT, load or compaction may target the schema a storage destination builds
+# into.
 curl -s -X PUT $A/catalogs/sales/schemas/staging
 
 # Define staging.charges empty, typed from a Parquet object's footer, so a package that names it
@@ -294,11 +296,12 @@ INVALID_REQUEST`). A copy, `{"source": {…}}`, reads one CSV, Parquet, Excel or
 catalog's data path, the only location its session can read, and rewrites the bytes as the catalog's own
 Parquet in one DuckLake transaction, so an encrypted catalog stays encrypted and a reader sees the old
 table or the new one. The rows never stay in the catalog database, even in a catalog that records a
-`dataInliningRowLimit`: the write's inlined rows are flushed to Parquet straight after it. A copy takes the
-table's lock and a load slot, as a load does (below), and an `Idempotency-Key`, which replays a copy that
-committed under the rules of a load's. A copy of an object that is missing, is not the format it claims or
-holds a value its column cannot is `422 OBJECT_UNREADABLE`, as a load's is: the request is well-formed but
-the named data cannot be applied, so correct the object rather than retry.
+`dataInliningRowLimit`: the write's inlined rows are flushed to Parquet straight after it. A copy takes
+the table's lock and a load slot, as a load does (below). Its retry is safe, since it writes the whole table
+again, and an `Idempotency-Key` replays a copy that committed under the rules of a load's. A copy of an
+object that is missing, is not the format it claims or holds a value its column cannot is `422
+OBJECT_UNREADABLE`, as a load's is: the request is well-formed but the named data cannot be applied, so
+correct the object rather than retry.
 
 A define, `{"columnsFrom": {"objects": […], "key": […]}}`, creates the table empty, with the columns a first
 load of those Parquet objects would give it, so a package that names the table compiles before its first
@@ -310,8 +313,9 @@ refused in `main` (`400 SCHEMA_RESERVED`) as a load is, takes the table's lock b
 writes no data, and answers `201` with the table and a `rowCount` of 0.
 
 The snapshot of a copy or a define carries a record, `{"publisherTable":1,…}`, which is no load, so
-`GET …/loads` never lists it. `GET …/tables/{table}` reports a table's partition spec as `partitionedBy` (one a since-retired
-`partition=` build wrote, or any `SET PARTITIONED BY`), empty for an unpartitioned table.
+`GET …/loads` never lists it. `GET …/tables/{table}` reports a table's partition spec as `partitionedBy`
+(one a since-retired `partition=` build wrote, or any `SET PARTITIONED BY`), empty for an unpartitioned
+table.
 
 **Loads.** A table PUT copies one file, whatever it holds becoming the table, or defines an empty one. A
 load (`POST …/tables/{table}/loads`) applies rows to a table under a contract, for a pipeline that delivers
@@ -321,11 +325,13 @@ a stream in batches:
   key, as a whole; a replace that would delete more than `maxDeletedRows` rows writes nothing (`422
   LOAD_DELETE_LIMIT_EXCEEDED`), so an empty or truncated extract cannot empty a table. An absent
   `maxDeletedRows` is 0, for a merge and a replace alike (a merge deletes only the extra copies of a key
-  stored more than once). A merge may also take `maxReplacedRows`, the most stored rows it may rewrite
-  because a column differs (`422 LOAD_REPLACE_LIMIT_EXCEEDED`, with nothing written): 0 makes the merge
-  append-only, and absent is no limit. A replace that names one is `400`, since it counts an edited row as a
-  delete. A keyless replace compares whole rows as a multiset: a stored row with no identical row in the
-  objects counts as deleted, an object row with no identical stored row as inserted (an edited row is one
+  stored more than once, which a merge counts as deleted even when the copies are identical, so a merge
+  into a table that holds such a key is refused `LOAD_DELETE_LIMIT_EXCEEDED` unless `maxDeletedRows` covers
+  the extra copies). A merge may also take `maxReplacedRows`, the most stored rows it may rewrite because a
+  column differs, counting the identical copy of a key stored twice (`422 LOAD_REPLACE_LIMIT_EXCEEDED`, with
+  nothing written): 0 makes the merge append-only, and absent is no limit. A replace that names one is `400`;
+  its guard is `maxDeletedRows`. A keyless replace compares whole rows as a multiset: a stored row with no
+  identical row in the objects counts as deleted, an object row with no identical stored row as inserted (an edited row is one
   of each, and `rowsReplaced` is 0), and `maxDeletedRows` guards the deleted count.
 - A load that changes no row and adds or widens no column, keyed or keyless, writes nothing and takes no
   snapshot, so a load retried after it committed writes nothing. It reports the same `rowCount` and
@@ -391,9 +397,9 @@ a stream in batches:
   The key differs from the v1 API's `Idempotency-Key` in two further ways: a record lasts as long as its
   snapshot, which may be shorter or longer than 24 hours (a storage destination's cleanup expires
   snapshots on the caller's `snapshotsOlderThan`); and a duplicate that arrives while the first is
-  running waits for it, up to 30 seconds, then replays it. Past that wait it answers
-  `409 LOAD_IN_PROGRESS` with `Retry-After: 10`: resend the same request, and it replays. `LOAD_BUSY`
-  therefore never means that the key is running.
+  running waits for it, up to 30 seconds, then replays it if it committed (if it did not, the duplicate runs
+  as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`: resend the
+  same request. `LOAD_BUSY` therefore never means that the key is running.
 - A new column is added, even when no row changes. An existing one keeps its type when the objects type
   it the same or narrower, losslessly, and is widened to the objects' type when that is a lossless widening
   of the table's: a wider integer, a decimal with no fewer integer or fraction digits, an integer into a
@@ -416,12 +422,16 @@ a stream in batches:
   a define record). Such a load takes the objects' own layout, a changed type or a dropped column
   included, and replaces the table when it writes rows or its layout differs, so a corrected file is not
   held to a layout an earlier, failed file chose. A table made any other way (DDL, a `{source}` copy) and
-  a table a load emptied keep their columns: nothing changes for them. The rule has three limits, each of
-  which fails closed. The define's record lasts as long as its snapshot (`DELETE …/snapshots`, or a
-  destination's cleanup, expires it), after which a corrected file meets `LOAD_COLUMN_MISMATCH` as for any
-  table. DDL added to a defined table before its first load (`NOT NULL`, a partition spec) is replaced by
-  that load, so add such DDL after the first load. And whether a table was defined is read before the
-  load's transaction, so only out-of-band DDL between that read and the commit escapes the rule.
+  a table a load emptied keep their columns: nothing changes for them. The rule has three limits. Only the
+  first fails closed. (a) The define's record lasts as long as its snapshot (`DELETE …/snapshots`, or a
+  destination's cleanup, expires it), after which the table is an ordinary empty one and a corrected file
+  meets `LOAD_COLUMN_MISMATCH`. (b) An `ALTER` does not end the record, so DDL added to a defined table
+  before its first load (a partition spec, a column added, renamed or dropped) does not stop the load
+  treating the table as defined: the load rebuilds the table from the objects, and that DDL is gone,
+  with no refusal. Add such DDL after the first load. (c) Whether a table was defined is read before the
+  load's transaction, so if out-of-band DDL drops and recreates the table between that read and the
+  commit, a load that finds the new table empty replaces it as the defined table it replaced, and its
+  columns are lost.
 - One write of a table runs at a time across every replica (a Postgres advisory lock in the catalog
   database), and this server runs `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once (`admin.loadSlots`, 1 by
   default): loads, `{source}` PUTs and compactions share those slots. A write waits up to 60 seconds for a
@@ -433,21 +443,24 @@ a stream in batches:
   which a lost lock goes unnoticed but does not close it. The lock is a session advisory lock, so the
   catalog database connection must be a session-mode one: a transaction-mode pooler such as PgBouncer does
   not hold it, and two loads of a table could then run together.
-- A request with an `Idempotency-Key` holds one catalog database connection for the whole of its wait: up to
-  30 seconds at its key, then up to 60 seconds for a slot. A request with no key takes its slot first and
-  opens that connection after, so a busy slot holds none. Size the catalog database's Postgres
-  `max_connections` for the keyed requests that may wait together, on top of the DuckLake sessions
-  (`PUBLISHER_ADMIN_LOAD_SLOTS` of them).
+- Every write holds a catalog database connection for its lock, beside the connections of its DuckLake
+  session, for as long as it runs. A request with an `Idempotency-Key` opens its lock connection before it
+  waits and holds it for the whole wait: up to 30 seconds at its key, then up to 60 seconds for a slot. A
+  request with no key takes its slot first and opens its connection after, so a busy slot holds none. A
+  define, and a keyed request that replays a write, open both a lock connection and a DuckLake session
+  without a slot, so `PUBLISHER_ADMIN_LOAD_SLOTS` does not cap them. Size the catalog database's Postgres
+  `max_connections` for the writes that may run or wait together, not for the slots alone.
 - A load, copy or compaction first ends any connection an earlier write of the table left open on the
   catalog database (`pg_terminate_backend(pid, timeout)`, found by the `application_name` Publisher gives
   each table's load sessions), so a commit that was in doubt is final before it reads. One that will not
   end is `503 LOAD_BUSY` with `cause` `predecessor`: retry. A request with an `Idempotency-Key` answers
   `409 LOAD_IN_PROGRESS` instead, since the connection may be its own first send's: resend the same
-  request, and it replays. A define takes no such step. This needs **PostgreSQL 14 or later** for the
-  catalog database, and the lock's connection and the DuckLake connection to log in as the same role. Publisher sets the
-  `application_name` of every catalog session it opens for the admin API (an `application_name` in
-  `catalogDatabase` is replaced), so a pooler between Publisher and the catalog database must not
-  rewrite it (PgBouncer's `application_name_add_host`, for one).
+  request, and it replays the first send if that committed. A define takes no such step. This needs
+  **PostgreSQL 14 or later** for the catalog database, and the lock's connection and the DuckLake
+  connection to log in as the same role. Publisher sets the `application_name` of every catalog session
+  it opens for the admin API (an `application_name` in `catalogDatabase` is replaced), so a pooler between
+  Publisher and the catalog database must not rewrite it (PgBouncer's `application_name_add_host`, for
+  one).
 - A retry after a `500` is safe: a load never commits its rows twice, even when the reply to its commit
   was lost and the retry arrives while that commit is still in doubt. A load whose commit or flush may
   have gone through answers by what committed. The commit's reply being lost has a known cost: DuckLake
@@ -456,8 +469,11 @@ a stream in batches:
   `snapshotId` of the load that committed in `detail` when known, and so is every later load of the
   table, and a retry with the same `Idempotency-Key`, until the table is restored: have it exported from the
   snapshot before the load's (`detail.snapshotId - 1`, the last known good), then rebuild it from that
-  export. A retry does not cure it. `GET …/loads/{id}` still shows that load as committed. Do not expire
-  snapshots before its `snapshotId` until the table is rebuilt. Any other failure after a commit that cannot
+  export. The export happens outside Publisher: DuckLake reads a table as of a snapshot
+  (`AT (VERSION => n)`), so attach the catalog with DuckDB and write that read to a Parquet file under the
+  catalog's data path. A `{source}` table PUT of that file then replaces the table. A retry does not cure
+  it. `GET …/loads/{id}` still shows that load as committed. Do not expire snapshots before its
+  `snapshotId` until the table is rebuilt. Any other failure after a commit that cannot
   be confirmed is a plain `500`, which a retry handles.
 - The load reads the table inside the transaction that writes it, so a load that races a table PUT or
   DELETE of the same table (or a schema drop) on another replica is refused when it commits, `409
@@ -490,15 +506,18 @@ reader mid-scan is never cut off; files it retires go on a later call. It delete
 recorded, never an untracked file under the data path.
 
 **Compaction.** Many small loads leave many small files, and deletes leave files that are mostly dead rows.
-`POST …/tables/{table}/compactions` (no body, no query parameter and no `Idempotency-Key`) repairs that
-layout and changes no row: it flushes the rows the table holds inlined in the catalog database to files,
-rewrites the data files whose deleted rows pass DuckLake's threshold (95% of a file's rows by default), then
-merges adjacent small files. It answers `{filesRewritten, filesMerged}`. Run it when a table's `fileCount`
-or `deleteFileCount` (in the table lists) grows. Each call merges a bounded number of new files, so repeat
-it until both counts are zero; a table that needs nothing answers zeros and commits nothing. The rewrite has
-no such bound: `PUBLISHER_ADMIN_MEMORY_LIMIT` caps it, and one that outgrows the memory or spill limit
-answers `422 LOAD_TOO_LARGE`, so compact before the files pile up. It is let in as a load is, one write of a
-table at a time: a load slot, waited on for up to 60 seconds, then the table's lock, never waited on
+`POST …/tables/{table}/compactions` repairs that layout and changes no row. It takes no body and no query
+parameter (`400` otherwise) and ignores an `Idempotency-Key`, since a repeat is safe. It flushes the rows
+the table holds inlined in the catalog database to files, rewrites the data files whose deleted rows pass
+DuckLake's threshold (95% of a file's rows by default), then merges adjacent small files, and answers
+`{filesRewritten, filesMerged}`. Run it when a table's `fileCount` or `deleteFileCount` (in the table
+lists) grows. Each call merges a bounded number of new files, so repeat it until a call answers zero for
+both `filesRewritten` and `filesMerged`. The file counts themselves do not fall to zero: a live table keeps
+its data files, and the delete files under the rewrite threshold. A table with nothing to compact and no
+inlined rows answers zeros and commits nothing. The rewrite has no per-call bound:
+`PUBLISHER_ADMIN_MEMORY_LIMIT` caps it, and one that outgrows the memory or spill limit answers
+`422 LOAD_TOO_LARGE`, so compact before the files pile up. It is let in as a load is, one write of a table
+at a time: a load slot, waited on for up to 60 seconds, then the table's lock, never waited on
 (`503 LOAD_BUSY`). It refuses a schema a storage destination writes (`409 SCHEMA_IS_DESTINATION`), `main`
 included when a destination builds there, and a table that does not exist is `404`.
 
