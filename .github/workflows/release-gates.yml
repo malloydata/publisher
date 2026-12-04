@@ -4,7 +4,8 @@
 # The release gates: the whole suite on macOS and Windows, and the main-thread
 # check. Each run marks the commit it tested (publisher/cross-platform,
 # publisher/main-thread), and the release takes the newest commit whose marks
-# pass (release.yml, RELEASING.md).
+# pass, publisher/build from build.yml's push run among them (release.yml,
+# RELEASING.md).
 #
 # - push to main: gates main as it moves. A run takes about an hour, so the
 #   concurrency group debounces: one run at a time, and while one runs, only
