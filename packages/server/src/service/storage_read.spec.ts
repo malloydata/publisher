@@ -414,6 +414,53 @@ describe("a storage read's numbers", () => {
       expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
    });
 
+   it("empty the log even when reading it failed", async () => {
+      const { sessions } = await destination(2);
+      // A long read keeps the instance busy, so only the cap would empty the
+      // log. A read whose log read fails cannot know the log's size, so it
+      // empties it anyway: a failure that repeats must not let it grow.
+      const long = await beginStorageRead();
+      const { timing, result } = withStatementTiming(() => {
+         long.watch();
+         return sessions[1].runSQL(
+            `SELECT count(DISTINCT s) FROM '${url("a.parquet")}?long=${randomUUID()}'`,
+         );
+      });
+      while (!timing.holds?.length) {
+         await new Promise((resolve) => setImmediate(resolve));
+      }
+      const session = sessions[0] as unknown as {
+         runDuckDBQuery(sql: string): Promise<unknown>;
+      };
+      const original = session.runDuckDBQuery.bind(session);
+      session.runDuckDBQuery = (sql: string) =>
+         sql.includes("FROM duckdb_logs WHERE")
+            ? Promise.reject(new Error("the log changed shape"))
+            : original(sql);
+      const ticket = await beginStorageRead();
+      try {
+         const run = withStatementTiming(() => {
+            ticket.watch();
+            return sessions[0].runSQL(
+               `SELECT sum(i) FROM '${url("b.parquet")}?q=${randomUUID()}'`,
+            );
+         });
+         await run.result;
+         await ticket.settled();
+         expect(ticket.outcome(run.timing)).toEqual({
+            storageReadUnavailable: "log_read_failed",
+         });
+      } finally {
+         ticket.end();
+         session.runDuckDBQuery = original;
+      }
+      await result;
+      await long.settled();
+      const outcome = long.outcome(timing);
+      long.end();
+      expect(outcome).toEqual({ storageReadUnavailable: "log_emptied" });
+   });
+
    it("are whole for a read that begins while the log is being emptied", async () => {
       const { sessions } = await destination(2);
       // A lone read empties the log inside its hold, as it ends. Catch that

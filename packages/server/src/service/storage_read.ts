@@ -345,7 +345,9 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
          logger.debug("Could not read a storage destination's read log", {
             error: error instanceof Error ? error.message : String(error),
          });
-         return;
+         // The log's size is unknown, so treat it as past the cap: a read
+         // that keeps failing must not leave the log to grow without end.
+         logRows = Infinity;
       }
       // No other read is on this instance, or could yet be: every row in its
       // log is read, so empty it now, while the hold keeps the session from

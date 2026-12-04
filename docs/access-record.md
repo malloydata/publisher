@@ -116,7 +116,9 @@ yet granted a session), the log is emptied there too. On a destination whose rea
 that never happens, so once the log holds 20,000 rows (about 20 MB) the read empties it anyway. Any
 query that held a session of that instance while it was emptied records
 `storageReadUnavailable: "log_emptied"` rather than a short count. The response does not wait for
-either step; the access record does, and is written a few milliseconds after the response.
+either step; the access record does, and is written a few milliseconds after the response. A
+stored query that begins while any destination's log is being emptied waits for that to finish
+before it runs (2 to 8 ms), since which instance it will read from is not known yet.
 
 **What it leaves out.** Three numbers are not in the block. Two of them, DuckDB 1.5 never gives.
 Peak memory is measured per query only by DuckDB's profiler, and a session's profiler cannot be
@@ -142,11 +144,11 @@ logged or read and no record carries `storageRead`.
 and headers. For a signed request, the headers include its credentials: an S3 request's
 `Authorization` signature and any session token. The log lives in the instance's memory and is
 never written to disk or emitted; Publisher reads counts out of it and nothing else. Only SQL run on
-the destination's instance can read it, and that instance runs Publisher's own statements over
-stored tables, never caller or author SQL, which the instance's lockdown refuses for logging
-functions in any case. The same memory already holds the credentials themselves, in the
-destination's secret. Reads that keep overlapping delay the emptying, so the log can hold them until
-it reaches 20,000 rows.
+the destination's instance can read it, and the instance's lockdown refuses the logging functions to
+every statement but Publisher's own, whatever SQL a model put into a query. The same memory already
+holds the credentials themselves, in the destination's secret. Reads that keep overlapping delay the
+emptying, so the log can hold them until it reaches 20,000 rows. A read that fails to read the log
+empties it anyway, so a failure that repeats cannot let it grow.
 
 ## What it can leave out
 
