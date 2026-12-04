@@ -37,6 +37,12 @@ export interface ExtractNameInput {
    >;
    /** Each connection it reads, by name: its identity (extract_connection_identity.ts), or undefined when it does not resolve. */
    connectionIdentities: Readonly<Record<string, string | undefined>>;
+   /**
+    * The package files it reads (a DuckDB file by a package-relative path),
+    * each pattern's matched files by path, size and sha256: a file is named
+    * by its content, never its server's path.
+    */
+   files?: readonly string[];
 }
 
 /** `<target>__x<16 hex>`, lower case: the extract's table in its destination schema. */
@@ -56,6 +62,10 @@ export function extractPhysicalName(input: ExtractNameInput): string {
                c,
                input.connectionIdentities[c] ?? null,
             ]),
+            // Only when it reads one, so no other address moves.
+            ...(input.files?.length
+               ? [["files", [...input.files].sort()]]
+               : []),
          ]),
       )
       .digest("hex")

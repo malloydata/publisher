@@ -58,6 +58,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "nested",
             "tableId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732"
           }
         ],
@@ -138,6 +139,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "nested",
             "tableId": "4365b8d3eda178e6b33df6bcaad07414941c816f5a3fac47ef192273eea6c732"
           }
         ],

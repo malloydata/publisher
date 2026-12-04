@@ -82,9 +82,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "g"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e"
           }
         ],
@@ -157,9 +161,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "g"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "5c1c053fa54529388c833f7ecd094d930dbe6d35bbd41903bd6e2ea7b1ae870e"
           }
         ],
@@ -232,9 +240,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "dec"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "2f2aed1542b2e149ed951f3e604311ce8e823dc4c0278a2e77709ed9b731b12a"
           }
         ],
@@ -307,9 +319,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "tstz"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "typed",
             "tableId": "c444edfd5a5741c760d9495684adbea67c59fc03012797c891f6ac0ae9f3eaa1"
           }
         ],

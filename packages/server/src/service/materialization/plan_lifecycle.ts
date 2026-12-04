@@ -34,6 +34,8 @@ import type {
    SourceEligibility,
 } from "./domain/package_plan";
 import { computeLoadPlan } from "./plan/build_plan_compile";
+import { withheldKeysOf } from "./plan/addressing";
+import { planStoresNothing } from "./plan/index_upstreams";
 import {
    recordEligibilityRefusals,
    recordOmissions,
@@ -125,6 +127,11 @@ interface PlanRecord {
     * compiler named none. Read by the plan's `indexes`.
     */
    rollupBases: Readonly<Record<string, string | null>>;
+   /**
+    * The keys withheld because sources on two connections share them
+    * (`withheldKeysOf`): no manifest handed to Malloy holds one.
+    */
+   withheldKeys: ReadonlySet<string>;
 }
 
 /** A record holding nothing: no plan, both eligibilities unknown. */
@@ -150,6 +157,7 @@ const EMPTY_RECORD: PlanRecord = {
    missingContainers: {},
    connectionDigests: {},
    rollupBases: {},
+   withheldKeys: new Set(),
 };
 
 /**
@@ -257,6 +265,10 @@ export class PlanLifecycle {
    /** Each planned rollup's base, by its sourceID (see PlanRecord). */
    get rollupBases(): Readonly<Record<string, string | null>> {
       return this.serving().rollupBases;
+   }
+   /** See PlanRecord.withheldKeys. */
+   get withheldKeys(): ReadonlySet<string> {
+      return this.serving().withheldKeys;
    }
    get annotationFindings(): PackageAnnotationFinding[] {
       return this.serving().annotationFindings;
@@ -546,6 +558,7 @@ export class PlanLifecycle {
          missingContainers: outcome.missingContainers ?? {},
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
+         withheldKeys: withheldKeysOf(outcome.addresses),
       };
    }
 
@@ -729,6 +742,20 @@ export class PlanLifecycle {
       } finally {
          if (timer) clearTimeout(timer);
       }
+   }
+
+   /**
+    * Whether the plan in force was derived and holds no stored source of
+    * any kind (`planStoresNothing`), so no index can reach a table.
+    */
+   storesNothing(): boolean {
+      const current = this.state.current;
+      return planStoresNothing(
+         current !== null && !this.state.failed,
+         current?.plan ?? null,
+         current?.buildConnectionNames ?? [],
+         current?.rollupBases ?? {},
+      );
    }
 
    /**

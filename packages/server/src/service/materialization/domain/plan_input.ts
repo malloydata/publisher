@@ -38,7 +38,22 @@ type WirePackageMaterialization =
  * Minimal surface a package must expose to compile its build plan; satisfied by
  * {@link Package} and the materialization service.
  */
+/**
+ * A stored source over an extract's reader (`extract-reader-stored`), as the
+ * package's extract scan found it: refused alone in the build plan.
+ */
+export interface ExtractReaderStoredSource {
+   modelPath: string;
+   /** The stored source's declared name. */
+   sourceName: string;
+   /** 0-based line of its definition. */
+   line: number;
+   message: string;
+}
+
 export interface BuildPlanPackage {
+   /** The stored sources over extract readers its scan found; none when absent. */
+   extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
@@ -61,6 +76,13 @@ export interface BuildPlanPackage {
     * scope.
     */
    getVersionId(): string | undefined;
+   /**
+    * Whether this package's plan plans each `publisher` proxy as the host
+    * connection it stands for (`CompiledBuildPlan.proxiedConnections`):
+    * true under simulated materialization for an unversioned package.
+    * Absent (a spec's package): false.
+    */
+   plansProxiesAsHost?(): boolean;
    /**
     * The native column types of `tables` (the tables its persist sources
     * read), for the plan's addresses to fold in. `load`: as this load reads

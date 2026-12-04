@@ -17,6 +17,8 @@
 export { PackageMaterialization } from "./package_materialization";
 export { BUILD_PLAN_REFRESH_WAIT_MS } from "./plan_lifecycle";
 export { withNameProblems } from "./plan/load_gate_text";
+export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
+export { connectionMismatch, connectionsByAddress } from "./serve/bind";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,
@@ -25,6 +27,8 @@ export {
 export { removeStaleBuildDirs } from "./run/materialization_build_session";
 export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
+// The extract binding confirms a generation's snapshot as its build does.
+export { snapshotsChanging } from "./run/extract_catalog";
 export { isUsableTableName } from "./run/manifest_loader";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
@@ -40,7 +44,11 @@ export { chainBuildStringReads } from "./reads/chain_string_reads";
 export { planChainBuildText } from "./serve/served_copy_serve";
 export { destinationOfAlias } from "./serve/served_copy_config";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
-export { SimulationCache, simulateBuild } from "./simulated_build";
+export {
+   type DestinationAbsence,
+   SimulationCache,
+   simulateBuild,
+} from "./simulated_build";
 export { simulationNoteMessage } from "./simulation_facts";
 export {
    readColumnCollations,
@@ -49,3 +57,13 @@ export {
    type ColumnCollations,
    type TableStats,
 } from "./run/table_metadata_read";
+// An extract's describe (`service/extracts/`): the dry run and its canary,
+// and Malloy's Postgres SQL without its JSON wrapper.
+export { catalogIO } from "./serve/collation/catalog_io";
+export {
+   bqPathSegments,
+   canaryPassed,
+   DRY_RUN_CANARY_SQL,
+   dryRunResult,
+} from "./serve/collation/bigquery";
+export { unfinalizedPostgresSQL } from "./serve/collation/postgres";

@@ -4,7 +4,7 @@
 import { MalloyError } from "@malloydata/malloy";
 import {
    BadRequestError,
-   DatabaseBusyError,
+   isLoadRefusal,
    ModelCompilationError,
    PackageManifestError,
    ServiceUnavailableError,
@@ -14,8 +14,7 @@ import { logger } from "../logger";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
-import { ExtractDeclarationError } from "./extracts/extract_binding";
-import type { ExtractFinding } from "./extracts/extract_scan";
+import { EXTRACT_DECLARATIONS_HEADER } from "./extracts/extract_scan";
 import type { components } from "../api";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
@@ -38,7 +37,6 @@ export interface LoadGatedPackage {
    formatArrayQueryJoins(): string;
    formatCarriesCeilingLeaks(prepared: PreparedCeilingQueries): string;
    formatAuthorSqlRefusals(): Promise<string>;
-   extractReaderStoredFindings(): Promise<ExtractFinding[]>;
 }
 
 /**
@@ -65,8 +63,9 @@ export async function loadOutcomeOrThrow(
          realError instanceof ModelCompilationError ||
          realError instanceof PackageManifestError ||
          realError instanceof PackageLoadProtocolError ||
-         // Already a 503, and its message names the connection and the cause.
-         realError instanceof DatabaseBusyError
+         // Already a 503 (a busy database, a DuckDB instance being replaced or
+         // lost), and its message names the cause.
+         isLoadRefusal(realError)
       ) {
          throw realError;
       }
@@ -136,7 +135,18 @@ export async function applyLoadGates(
 ): Promise<void> {
    // Author SQL on a DuckDB connection reads as one SELECT, or the package
    // does not load (duckdb_lockdown.ts): independent of any listing.
-   const authorSql = await pkg.formatAuthorSqlRefusals();
+   const refusals = await pkg.formatAuthorSqlRefusals();
+   // Author SQL on a connection the package extracts into is a declaration
+   // finding of its extracts (docs/extracts.md, "Findings"), listed under
+   // their heading.
+   const lines = refusals ? refusals.split("\n") : [];
+   const extractLines = lines.filter((l) => / \[extract-raw-sql\] /.test(l));
+   const authorSql = [
+      ...(extractLines.length > 0
+         ? [EXTRACT_DECLARATIONS_HEADER, ...extractLines]
+         : []),
+      ...lines.filter((l) => !extractLines.includes(l)),
+   ].join("\n");
    if (authorSql) {
       const packageName = pkg.getPackageName();
       logger.error(
@@ -147,19 +157,6 @@ export async function applyLoadGates(
          },
       );
       throw new BadRequestError(authorSql);
-   }
-   // An extract's reader is never stored again: its table is the only
-   // answer its readers get (extracts/extract_reader_stored.ts).
-   // A declaration finding, as the binder's own are (extracts contract).
-   const readerStored = await pkg.extractReaderStoredFindings();
-   if (readerStored.length > 0) {
-      const packageName = pkg.getPackageName();
-      const error = new ExtractDeclarationError(readerStored);
-      logger.error(`Package ${packageName} stores a reader of an extract`, {
-         packageName,
-         detail: error.message,
-      });
-      throw error;
    }
    // The only await ahead of the listing, so no request is served under one the gates have not judged.
    const prepared = await pkg.prepareCeilingQueries();

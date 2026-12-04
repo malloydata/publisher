@@ -20,7 +20,6 @@ import type { SiblingModelDefResolver } from "./filter_binding_guard";
 import type { MaterializedTableCatalog } from "./materialization/serve/query_path";
 import type { Snapshot } from "./materialization/domain/binding";
 import type { ReportLayout } from "./report";
-import type { ExtractQueryRef } from "./extracts/extract_query_guard";
 
 /** The package's published surface, as an explained refusal describes it:
  *  `indexModel` when the package is curated by its root index.malloy rather
@@ -83,12 +82,6 @@ export interface ModelPolicy {
     * the package wires it; the report then names no database table.
     */
    materializedTables(): MaterializedTableCatalog | undefined;
-   /**
-    * The package's extract queries, which no query may be rooted at
-    * (extracts/extract_query_guard.ts). Undefined outside a package. Rejects
-    * when the package's declarations cannot be read: the query fails closed.
-    */
-   extractQueries?(): Promise<readonly ExtractQueryRef[]> | undefined;
    /**
     * Report that a stored read found these tables (by virtual handle) not as
     * their bind found them (the drift handler's failed-read trigger). A
@@ -190,9 +183,6 @@ export class PackageModelPolicy {
    private discoveryCuration = false;
    private boundaries: ReadonlyMap<string, QueryBoundaryPolicy> | undefined;
    private siblingResolver: SiblingModelDefResolver | undefined;
-   private extractQueryProvider:
-      | (() => Promise<readonly ExtractQueryRef[]>)
-      | undefined;
    private serving:
       | {
            snapshot: () => Snapshot;
@@ -215,7 +205,6 @@ export class PackageModelPolicy {
          queryBoundary: () =>
             live().boundaries?.get(modelPath) ?? UNDECIDED_PACKAGE_BOUNDARY,
          siblingModelDefResolver: () => live().siblingResolver,
-         extractQueries: () => live().extractQueryProvider?.(),
          snapshot: () => live().serving?.snapshot(),
          preaggregateEntityIds: () => live().serving?.preaggregateEntityIds(),
          materializedTables: () => live().serving?.materializedTables?.(),
@@ -260,13 +249,6 @@ export class PackageModelPolicy {
    /** Resolve a sibling file's `ModelDef` by `file://` URL. */
    public setSiblingModelDefResolver(resolver: SiblingModelDefResolver): void {
       this.siblingResolver = resolver;
-   }
-
-   /** Install the package's extract queries, which no query may be rooted at. */
-   public setExtractQueries(
-      provider: () => Promise<readonly ExtractQueryRef[]>,
-   ): void {
-      this.extractQueryProvider = provider;
    }
 
    /**

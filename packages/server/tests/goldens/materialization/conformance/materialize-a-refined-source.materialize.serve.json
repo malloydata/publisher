@@ -58,6 +58,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "east_west",
             "tableId": "66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8"
           }
         ],
@@ -134,6 +135,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "east_west",
             "tableId": "66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8"
           }
         ],
@@ -215,6 +217,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "east_west",
             "tableId": "66844921999eecf1f00874459a3b65a47e4947dad08dbb52d961e11f2951bbf8"
           }
         ],

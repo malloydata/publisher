@@ -135,7 +135,15 @@ export interface RefusedRollup {
  * `refusedSources` key: the record says why, the notice says how the
  * package warning names it.
  */
-export type RefusalNotices = Record<string, { code: string; subject?: string }>;
+export type RefusalNotices = Record<
+   string,
+   {
+      code: string;
+      subject?: string;
+      /** 1-based line its warning names (`<file>:<line>: [code] message`). */
+      line?: number;
+   }
+>;
 
 /**
  * A `#@ persist name=` the raw model text holds that its DDL cannot take (not
@@ -180,6 +188,8 @@ export interface PackagePlan<Finding = unknown> {
    connectionDigests: Record<string, string>;
    /** Each connection's configured type, by name (see `CompiledBuildPlan`). */
    connectionTypes: Record<string, string>;
+   /** See `CompiledBuildPlan.proxiedConnections`; absent when none. */
+   proxiedConnections?: string[];
    /** The connections configured `managed` (see `CompiledBuildPlan`). */
    managedConnections: string[];
    /**
@@ -200,7 +210,11 @@ export interface PackagePlan<Finding = unknown> {
     */
    upstreamSchemas: UpstreamSchemaReadings;
    /** Each planned source's content address, or why it has none, by sourceID. */
-   addresses: Record<string, string | { unaddressable: string }>;
+   addresses: Record<
+      string,
+      | string
+      | { unaddressable: string; code?: string; withheld?: readonly string[] }
+   >;
    /**
     * The key Malloy files each table under (its target's `buildId`), by
     * content address, where the two differ.

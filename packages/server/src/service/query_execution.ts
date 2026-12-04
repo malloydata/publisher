@@ -23,11 +23,14 @@ import {
    BadRequestError,
    ConnectionError,
    databaseAccessFailure,
+   DuckDBQueryCrashedError,
    ExtractUnavailableError,
    ResultShapeError,
+   ServiceUnavailableError,
    storageAccessFailure,
 } from "../errors";
 import { redactStorageUrls } from "../pg_helpers";
+import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";
@@ -301,8 +304,10 @@ interface RunErrorContext {
  * sees. Bad client-supplied givens surface as a Malloy `runtime-given-*` error
  * and become a 400 carrying Malloy's message; a `MalloyError`, a
  * {@link ConnectionError} (a truncated page, a misshapen row, an exhausted
- * pool) and any `passThrough` class keeps its own mapping; a database that could not be reached or refused the credentials is
- * a 502/424; anything else is a 400.
+ * pool: 502 unless its row says otherwise), a
+ * {@link ServiceUnavailableError} (503) and any `passThrough` class keeps its
+ * own mapping; a database that could not be reached or refused the credentials
+ * is a 502/424; anything else is a 400.
  */
 export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // Duck-type on `.code`: MalloyCompileError is not a MalloyError and is not
@@ -331,11 +336,27 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // An extract that cannot answer keeps its own 409 and reason: it is the
    // extract's state, never the query, and never answered live.
    if (err instanceof ExtractUnavailableError) throw err;
+   // A refusal that says "retry" keeps its 503 on every run path.
+   if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
       if (err instanceof passThrough) throw err;
    }
 
    const errorMessage = err instanceof Error ? err.message : String(err);
+   const killer = duckDBKillerOf(err);
+   if (killer) {
+      // DuckDB's text can quote a value: the log and the answer carry its error class only.
+      const fatal = fatalLogFields(killer);
+      logger.warn("A request crashed its connection's DuckDB instance", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         ...fatal,
+      });
+      throw new DuckDBQueryCrashedError(
+         `${ctx.failurePrefix}: this request crashed the connection's database engine (a DuckDB ${fatal?.fatalType ?? "fatal"} error); do not resend it unchanged.`,
+         { cause: err },
+      );
+   }
    // Unreachable database (502) or rejected credentials (424): the query never
    // ran, so a 400 would wrongly tell the caller to fix it.
    const accessFailure = databaseAccessFailure(err);

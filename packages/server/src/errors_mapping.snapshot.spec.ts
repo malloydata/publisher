@@ -20,10 +20,12 @@ import {
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
    UpstreamContractUnreadError,
+   UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
    ConnectionNotFoundError,
@@ -36,6 +38,10 @@ import {
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    SimulationActiveError,
@@ -46,12 +52,15 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
-   ExtractRouteRefusedError,
+   ExtractRefinementRefusedError,
+   ExtractSqlRefusedError,
    ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractDescribeOriginRefusedError,
+   DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -363,6 +372,11 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
+   [
+      "DuckDBInstanceUnrecoverableError",
+      () => new DuckDBInstanceUnrecoverableError(),
+   ],
+   ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
    ["ResultShapeError", () => new ResultShapeError()],
    [
@@ -461,6 +475,21 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamConnectionUnprovenError",
+      () =>
+         new UpstreamConnectionUnprovenError(
+            "daily",
+            [
+               {
+                  name: "orders",
+                  detail:
+                     "'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it",
+               },
+            ],
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -487,6 +516,24 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
+         ),
+   ],
+   [
+      "ExtractDescribeOriginRefusedError",
+      () =>
+         new ExtractDescribeOriginRefusedError(
+            "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+         ),
+   ],
+   [
+      "ConnectionSetupCrashedError",
+      () => new ConnectionSetupCrashedError("INTERNAL"),
+   ],
+   [
+      "DuckDBQueryCrashedError",
+      () =>
+         new DuckDBQueryCrashedError(
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
          ),
    ],
    [
@@ -573,8 +620,22 @@ const CASES: Array<[string, () => unknown]> = [
             "EXTRACT_REFUSED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
-            "extract-type-unmapped: orders_extract selects tags (array)",
+            "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+         ),
+   ],
+   [
+      "ExtractSqlRefusedError",
+      () =>
+         new ExtractSqlRefusedError(
+            "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
          ),
    ],
    [
@@ -584,33 +645,12 @@ const CASES: Array<[string, () => unknown]> = [
             "EXTRACT_EXPIRED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
-            'built 7200s ago; freshness.max="1h"',
-            { builtAt: "2026-12-02T00:00:00.000Z", freshnessMaxSeconds: 3600 },
-         ),
-   ],
-   [
-      "ExtractRouteRefusedError sql",
-      () =>
-         new ExtractRouteRefusedError(
-            "EXTRACT_SQL_REFUSED",
-            "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders)",
-         ),
-   ],
-   [
-      "ExtractRouteRefusedError target",
-      () =>
-         new ExtractRouteRefusedError(
-            "EXTRACT_TARGET_REFUSED",
-            "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target",
-         ),
-   ],
-   [
-      "ExtractUnavailableError query not runnable",
-      () =>
-         new ExtractUnavailableError(
-            "EXTRACT_QUERY_NOT_RUNNABLE",
-            "credible.orders",
-            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            'its rows are 7200s old; freshness.max="1h"',
+            {
+               generation: 3,
+               dataAsOf: "2026-12-02T00:00:00.000Z",
+               freshnessMaxSeconds: 3600,
+            },
          ),
    ],
    [
@@ -676,6 +716,17 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ManifestBindFailedError (transient)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("sorry, too many clients already"),
+            false,
+            undefined,
+            true,
+         ),
+   ],
+   [
       "ManifestBindFailedError (invalid)",
       () =>
          new ManifestBindFailedError(
@@ -717,6 +768,11 @@ const CASES: Array<[string, () => unknown]> = [
             "pg",
             "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
          ),
+   ],
+   ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   [
+      "DuckLakeCatalogUnavailableError",
+      () => new DuckLakeCatalogUnavailableError("lake"),
    ],
    [
       "DryRunCapacityError",

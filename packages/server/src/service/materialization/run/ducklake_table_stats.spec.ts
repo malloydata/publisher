@@ -7,10 +7,8 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { recordConnectionType } from "../../connection_type";
-import {
-   inlinedSnapshotColumns,
-   postgresLiteral,
-} from "./ducklake_table_stats";
+import { postgresLiteral } from "./ducklake_metadata";
+import { inlinedSnapshotColumns } from "./ducklake_table_stats";
 import { readTableStats, statsCountRows } from "./table_metadata_read";
 
 /**

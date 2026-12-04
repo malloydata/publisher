@@ -21,6 +21,7 @@ import { servedCopyAlias } from "../materialization/serve/served_copy_config";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { ExtractBinder } from "./extract_binding";
 import { withExtractTargetsDenied } from "./extract_target_denial";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-denial-"));
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -40,6 +41,7 @@ query: orders_extract is pg.table('public.orders') -> { select: id }
       { packageName: "sales", packagePath: tmp },
       {
          environmentName: "e",
+         snapshotsChanging,
          destinations: () => [],
          destinationConfig: () => config,
       },
@@ -180,6 +182,68 @@ describe("the same-catalog move in a package that declares extracts", () => {
             new Set(["main"]),
          ),
       ).toBeUndefined();
+   });
+
+   it("denies every table of main when the package's files cannot be listed", async () => {
+      const config = new MalloyConfig({ connections: {} });
+      new ExtractBinder(
+         {
+            packageName: "gone",
+            packagePath: path.join(tmp, "no-such-package"),
+         },
+         {
+            environmentName: "e",
+            snapshotsChanging,
+            destinations: () => [],
+            destinationConfig: () => config,
+         },
+         async () => {
+            throw new Error("the denial reads no connection");
+         },
+      ).register(config);
+      const { wrapped } = ports(config);
+      expect(
+         await wrapped.managedTablePathRefusal(
+            "customers",
+            "credible",
+            new Set(["main"]),
+         ),
+      ).toContain("cannot be read");
+   });
+
+   it("denies every table of main when the package's declarations cannot be read at all", async () => {
+      const config = new MalloyConfig({ connections: {} });
+      new ExtractBinder(
+         {
+            packageName: "unreadable",
+            get packagePath(): string {
+               throw new Error("the package cannot be read");
+            },
+         },
+         {
+            environmentName: "e",
+            snapshotsChanging,
+            destinations: () => [],
+            destinationConfig: () => config,
+         },
+         async () => {
+            throw new Error("the denial reads no connection");
+         },
+      ).register(config);
+      const { wrapped } = ports(config);
+      expect(
+         await wrapped.managedTablePathRefusal(
+            "customers",
+            "credible",
+            new Set(["main"]),
+         ),
+      ).toContain("cannot be read");
+      expect(
+         await wrapped.sameCatalogTablesReadable(config, {
+            connection: "credible",
+            tables: [["credible", "main", "customers"]],
+         }),
+      ).toBe(false);
    });
 
    it("leaves a package with no binder as it was", async () => {

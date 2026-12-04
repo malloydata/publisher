@@ -73,15 +73,18 @@ import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
-import type { StoredSubject } from "../extracts/extract_reader_stored";
-import { quotedIdentifier } from "../malloy_text";
-
 import type {
    IndexedDimension,
    IndexUpstreamsEntry,
    IndexUpstreamsUnknown,
+   WorkerIndexReach,
 } from "./domain/index_upstreams";
-import { indexReaches, renderIndexes } from "./plan/index_upstreams";
+import {
+   declaredSourceIn,
+   indexReachesYielding,
+   renderIndexes,
+   workerRootReaches,
+} from "./plan/index_upstreams";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
@@ -271,19 +274,31 @@ export class PackageMaterialization {
     * plan renders its own addresses. Returns the cause of each entry the
     * plan in force lists as `null`. Never throws: a reach that cannot be
     * computed is unknown.
+    *
+    * `computed` is the load worker's reach of each indexed source, used when
+    * it was computed against what is in force here (`workerRootReaches`);
+    * any source it lacks is walked here, one per task.
     */
-   recordIndexUpstreams(
+   async recordIndexUpstreams(
       dimensions: readonly IndexedDimension[],
-   ): IndexUpstreamsUnknown[] {
+      computed?: WorkerIndexReach,
+   ): Promise<IndexUpstreamsUnknown[]> {
       const models = this.owner.models();
+      const inputs = {
+         modelDefOf: (modelPath: string) =>
+            models.get(modelPath)?.getModelDef(),
+         plan: this.plan.buildPlan,
+         compilerKeys: this.plan.compilerKeys,
+         connectionDigests: this.plan.connectionDigests,
+         declaredSource: (sourceID: string) => this.declaredSource(sourceID),
+         storesNothing: this.plan.storesNothing(),
+      };
       try {
-         this.indexEntries = indexReaches(dimensions, {
-            modelDefOf: (modelPath) => models.get(modelPath)?.getModelDef(),
-            plan: this.plan.buildPlan,
-            compilerKeys: this.plan.compilerKeys,
-            connectionDigests: this.plan.connectionDigests,
-            declaredSource: (sourceID) => this.declaredSource(sourceID),
-         });
+         this.indexEntries = await indexReachesYielding(
+            dimensions,
+            inputs,
+            workerRootReaches(computed, inputs),
+         );
       } catch {
          this.indexEntries = dimensions.map(
             ({ recorded: _, ...dimension }) => ({
@@ -311,32 +326,13 @@ export class PackageMaterialization {
       return rendered;
    }
 
-   /**
-    * A sourceID's declaration in the model file its URL names, by its name
-    * there; undefined when no model of the package declares it.
-    */
+   /** See `declaredSourceIn` (plan/index_upstreams.ts). */
    private declaredSource(
       sourceID: string,
    ): { struct: object; modelDef: ModelDef } | undefined {
-      const at = splitSourceID(sourceID);
-      if (!at) return undefined;
-      let modelPath: string;
-      try {
-         modelPath = path
-            .relative(
-               path.resolve(this.owner.packagePath()),
-               fileURLToPath(at.url),
-            )
-            .split(path.sep)
-            .join("/");
-      } catch {
-         return undefined;
-      }
-      const modelDef = this.owner.models().get(modelPath)?.getModelDef();
-      const struct = modelDef?.contents[at.name];
-      return modelDef && struct && typeof struct === "object"
-         ? { struct, modelDef }
-         : undefined;
+      return declaredSourceIn(this.owner.packagePath(), sourceID, (modelPath) =>
+         this.owner.models().get(modelPath)?.getModelDef(),
+      );
    }
 
    private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {
@@ -647,6 +643,16 @@ export class PackageMaterialization {
       this.binding.recordManifestBound(key);
    }
 
+   /** See {@link BindingLifecycle.servedTableIds}. */
+   servedTableIds(): ReadonlySet<string> {
+      return this.binding.servedTableIds();
+   }
+
+   /** See {@link BindingLifecycle.boundManifestKey}. */
+   boundManifestKey(): string | undefined {
+      return this.binding.boundManifestKey();
+   }
+
    /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
    manifestRebindUnchanged(key: string): boolean {
       return this.binding.manifestRebindUnchanged(key);
@@ -754,13 +760,21 @@ export class PackageMaterialization {
       for (const model of this.owner.models().values()) {
          model.setServeDestinationConfig(this.serveDestinationConfig);
       }
+      // A replaced provider drops each compiled copy: compiled again now.
+      void this.binding.recompileServedCopies();
    }
 
-   /** Drop every model's compiled serving legs, when its destinations are replaced. */
+   /**
+    * Drop every model's compiled serving legs, when its destinations are
+    * replaced, and compile each served copy again at once, as a bind's
+    * commit does: until it lands, verdicts read what the dropped copy
+    * judged, never a copy that has not.
+    */
    invalidateCompiledLegs(): void {
       for (const model of this.owner.models().values()) {
          model.invalidateCompiledLegs();
       }
+      void this.binding.recompileServedCopies();
    }
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
@@ -1333,100 +1347,6 @@ export class PackageMaterialization {
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
-   }
-
-   /**
-    * Every table the plan holds or refused, named as its author wrote it,
-    * with the model-level definitions it is built over and, for a view or a
-    * named query, the text whose SQL is its own: what a check of what each
-    * stores reads (extracts/extract_reader_stored.ts). Empty with no plan.
-    */
-   storedSubjects(): StoredSubject[] {
-      const plan = this.plan.buildPlan;
-      if (!plan) return [];
-      const views = this.plan.persistedViews;
-      const rollups = this.plan.refusedRollups;
-      const bases = this.plan.rollupBases;
-      const subject = (
-         sourceID: string,
-         entry: {
-            name: string;
-            modelPath?: string | null;
-            origin?: string | null;
-            sql?: string | null;
-         },
-         record: unknown,
-         base?: string | null,
-      ): StoredSubject => {
-         const modelPath = entry.modelPath ?? "";
-         const origin = entry.origin ?? undefined;
-         if (origin === "view") {
-            // Its build source, `<source>__<view>__view` (plan/persisted_view.ts).
-            const named = views[sourceID] ?? {
-               sourceName: entry.name.replace(/__[^_].*$/, ""),
-               viewName: entry.name.replace(/^.*?__(.*)__view$/, "$1"),
-            };
-            return {
-               name: named.viewName,
-               modelPath,
-               declaredAt: { name: named.sourceName, field: named.viewName },
-               origin,
-               definitions: [named.sourceName],
-               ...(entry.sql ? { ownSql: entry.sql } : {}),
-               ownQuery: `run: ${quotedIdentifier(named.sourceName)} -> ${quotedIdentifier(named.viewName)}`,
-               record,
-            };
-         }
-         if (origin === "query") {
-            // Its build source, `<query>__query`.
-            const query = entry.name.replace(/__query$/, "");
-            return {
-               name: query,
-               modelPath,
-               declaredAt: { name: query },
-               origin,
-               definitions: [query],
-               ...(entry.sql ? { ownSql: entry.sql } : {}),
-               ownQuery: `run: ${quotedIdentifier(query)}`,
-               record,
-            };
-         }
-         if (origin === "rollup" || origin === "preaggregate") {
-            // A rollup refused before it was planned (`upstream_unread`) has
-            // no record of its base but its generated name,
-            // `<base>__rollup__…` (plan/rollup_plan.ts `rollupName`).
-            const at = entry.name.lastIndexOf("__rollup__");
-            const baseName =
-               base ??
-               rollups[sourceID]?.baseSourceName ??
-               bases[sourceID] ??
-               (at > 0 ? entry.name.slice(0, at) : undefined);
-            return {
-               name: baseName ?? entry.name,
-               modelPath,
-               ...(baseName ? { declaredAt: { name: baseName } } : {}),
-               origin,
-               definitions: baseName ? [baseName] : [],
-               record,
-            };
-         }
-         return {
-            name: entry.name,
-            modelPath,
-            declaredAt: { name: entry.name },
-            origin,
-            definitions: [entry.name],
-            record,
-         };
-      };
-      return [
-         ...Object.entries(plan.sources ?? {}).map(([sourceID, s]) =>
-            subject(sourceID, s, s, s.preaggregate?.baseSourceName),
-         ),
-         ...Object.entries(plan.refusedSources ?? {}).map(([sourceID, r]) =>
-            subject(sourceID, r, r),
-         ),
-      ];
    }
 
    /** Each model's misspelled materialization routes, one line each. */

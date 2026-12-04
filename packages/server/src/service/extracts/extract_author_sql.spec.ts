@@ -53,6 +53,7 @@ async function refusalsOf(text: string, bound: boolean): Promise<string[]> {
    return authorSqlRefusals("m.malloy", modelDef, {
       extractScope: async (name) =>
          bound && name === "credible" ? SCOPE : undefined,
+      modelPathOf: () => "m.malloy",
    });
 }
 
@@ -63,9 +64,13 @@ source: s is credible.sql("SELECT 1 AS n") extend {
   dimension: leak is sql_number("(SELECT count(*) FROM credible.extracts.orders__xbbbb)")
 }`;
       const refused = await refusalsOf(text, true);
-      expect(refused.some((r) => r.includes("extract-raw-sql"))).toBe(true);
-      expect(refused.join("\n")).toContain("A raw SQL expression");
-      expect(refused.join("\n")).toContain("A .sql() source");
+      // Load lines, as the contract writes a declaration finding.
+      expect(refused).toContain(
+         "m.malloy:2: [extract-raw-sql] A .sql() source on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
+      );
+      expect(refused).toContain(
+         "m.malloy:3: [extract-raw-sql] A raw SQL expression on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
+      );
       // The same model on a connection with no extract is not refused for it.
       expect(
          (await refusalsOf(text, false)).some((r) =>
@@ -82,6 +87,37 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       expect(
          await read("SELECT * FROM credible.extracts.orders__xaaaa"),
       ).toEqual({ reads: { moved: [], extracts: ["orders__xaaaa"] } });
+      // A generation read at its snapshot: aliased, or in a subquery, and
+      // only at exactly the snapshot its binding names.
+      const atScope = { ...SCOPE, snapshots: new Map([["orders__xaaaa", 3]]) };
+      const readAt = async (sql: string) =>
+         boundCatalogReadsInParse(
+            (await serializeSQL(sql)).statements,
+            atScope,
+         );
+      for (const sql of [
+         "SELECT * FROM credible.extracts.orders__xaaaa AS a AT (VERSION => 3)",
+         "SELECT * FROM (SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 3)) AS base",
+      ]) {
+         expect([sql, await readAt(sql)]).toEqual([
+            sql,
+            { reads: { moved: [], extracts: ["orders__xaaaa"] } },
+         ]);
+      }
+      for (const sql of [
+         "SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 2)",
+         "SELECT * FROM credible.extracts.orders__xaaaa",
+         "SELECT * FROM credible.main.customers AT (VERSION => 3)",
+      ]) {
+         expect([sql, "refused" in (await readAt(sql))]).toEqual([sql, true]);
+      }
+      // With no snapshot bound, no read is at a version.
+      expect(
+         "refused" in
+            (await read(
+               "SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 3)",
+            )),
+      ).toBe(true);
       expect(await read("SELECT * FROM credible.main.customers")).toEqual({
          reads: { moved: [["main", "customers"]], extracts: [] },
       });

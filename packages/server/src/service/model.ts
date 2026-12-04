@@ -98,7 +98,12 @@ import {
    readNotebookCells,
    type NotebookReaderError,
 } from "./notebook";
-import { FILTER_ANNOTATION_PREFIX, type FilterDefinition } from "./filter";
+import {
+   FILTER_ANNOTATION_PREFIX,
+   type FilterDefinition,
+   type InvalidFilterNote,
+   parseFilterNotes,
+} from "./filter";
 import { assertFilterGivensParse, gateGivenSource } from "./given";
 import {
    deprecatedPersistAnnotations,
@@ -218,11 +223,12 @@ import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { managedTablePathRefusal } from "./managed_catalog_scope";
 import { sameCatalogTablesReadable } from "./same_catalog_tables";
 import { withExtractTargetsDenied } from "./extracts/extract_target_denial";
+import { extractBinderOf } from "./extracts/extract_binding";
+import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
-   extractQueryNames,
-   extractQueryNotRunnable,
-   rootedExtractQuery,
-} from "./extracts/extract_query_guard";
+   refinementRefused,
+   rerootViewCall,
+} from "./extracts/extract_reroot_query";
 import {
    type ColumnContract,
    parseContract,
@@ -346,6 +352,11 @@ export interface ModelState {
     */
    modelFile?: string;
 }
+
+/** A `#(filter)` note a file declares that the query path cannot apply as written. */
+export type FilterNoteFinding =
+   | { source: string; kind: "invalid"; note: InvalidFilterNote }
+   | { source: string; kind: "not-read"; annotation: string };
 
 export class Model {
    private packageName: string;
@@ -511,6 +522,8 @@ export class Model {
     * on disk is newer than the served IR.
     */
    private compiledSourceText: string | undefined;
+   /** The text the IR was built from, when a re-root made it differ from {@link compiledSourceText}. */
+   private rerootedSourceText: string | undefined;
    /**
     * The non-fatal gate findings this model's load made, which the package
     * carries as warnings (`row-level-gate-*`).
@@ -658,17 +671,23 @@ export class Model {
       this.modelFile = state.modelFile;
       this.modelMaterializer = state.modelMaterializer;
       this.sources = state.sources;
-      this.queries = state.queries;
-      this.sourceInfos = state.sourceInfos;
+      // A query the extracts compile generates is never discovered.
+      this.queries = state.queries?.filter(
+         (q) => !isGeneratedExtractName(q.name),
+      );
+      this.sourceInfos = state.sourceInfos?.filter(
+         (s) => !isGeneratedExtractName(s.name),
+      );
       this.runnableNotebookCells = state.runnableNotebookCells;
       this.compilationError = state.compilationError;
       this.filterMap = state.filterMap ?? new Map();
       this.givens = state.givens;
       this.policy = state.policy ?? ModelPolicy.standalone();
       this.governor = new QueryGovernor(this.governorHost(state.gateRuntime));
-      this.modelInfo =
+      this.modelInfo = withoutGeneratedEntries(
          state.modelInfo ??
-         (this.modelDef ? modelInfoOf(this.modelDef) : undefined);
+            (this.modelDef ? modelInfoOf(this.modelDef) : undefined),
+      );
 
       // One-time `#(filter)` deprecation notice per Model instance.
       if (this.filterMap.size > 0) {
@@ -705,6 +724,43 @@ export class Model {
          if (declares) names.push(entry.as || entry.name);
       }
       return names.sort();
+   }
+
+   /**
+    * The `#(filter)` problems THIS file declares, each once, on the source it
+    * is written on: a note that does not parse (dropped alone, or refusing the
+    * source's queries when it is `required`), and a note Malloy files under
+    * the source's `notes`, which the filter walk never reads.
+    */
+   public declaredFilterNoteFindings(): FilterNoteFinding[] {
+      if (!this.modelDef) return [];
+      const findings: FilterNoteFinding[] = [];
+      const ownFilterNotes = (
+         notes: { text: string; at?: { url: string } }[],
+      ) =>
+         notes.filter(
+            (note) =>
+               note.text.trim().startsWith(FILTER_ANNOTATION_PREFIX) &&
+               note.at !== undefined &&
+               this.declaredHere(note.at.url),
+         );
+      for (const entry of Object.values(this.modelDef.contents)) {
+         if (!isSourceDef(entry)) continue;
+         const source = entry.as || entry.name;
+         const blockNotes = ownFilterNotes(entry.annotations?.blockNotes ?? []);
+         for (const note of parseFilterNotes(blockNotes.map((n) => n.text))
+            .invalid) {
+            findings.push({ source, kind: "invalid", note });
+         }
+         for (const note of ownFilterNotes(entry.annotations?.notes ?? [])) {
+            findings.push({
+               source,
+               kind: "not-read",
+               annotation: note.text.trim(),
+            });
+         }
+      }
+      return findings;
    }
 
    /**
@@ -799,6 +855,10 @@ export class Model {
          packageName: this.packageName,
          modelPath: this.modelPath,
          gateRuntime,
+         isExtractTable: (entryPoint) =>
+            extractBinderOf(this.servedCopyContext?.[1])?.isTargetTable(
+               entryPoint,
+            ) ?? false,
          modelDef: () => this.modelDef,
          modelMaterializer: () => this.modelMaterializer,
          sources: () => this.sources,
@@ -922,6 +982,7 @@ export class Model {
          dataStyles,
          modelType,
          compiledTextFor,
+         rerootedTextFor,
       } = await Model.getModelRuntime(
          packagePath,
          modelPath,
@@ -986,6 +1047,7 @@ export class Model {
             gateRuntime: runtime as HydrationRuntime,
          });
          model.compiledSourceText = compiledTextFor(modelURL);
+         model.rerootedSourceText = rerootedTextFor(modelURL);
          model.gateLoadWarningList = checked?.warnings ?? [];
          return model;
       } catch (thrown) {
@@ -1123,6 +1185,7 @@ export class Model {
       // Paired with `modelDef` above: the coordinates in that IR index this
       // text and no other revision of the file.
       model.compiledSourceText = data.modelSourceText;
+      model.rerootedSourceText = data.modelCompiledText;
       model.preparedRenderTagResults = data.renderTagResults as
          | { label: string; result?: Malloy.Result }[]
          | undefined;
@@ -1406,6 +1469,17 @@ export class Model {
     */
    public getCompiledSourceText(): string | undefined {
       return this.compiledSourceText;
+   }
+
+   /**
+    * The text the IR's locations index: {@link getCompiledSourceText}, or,
+    * for a file the load re-rooted (an extract's readers), the rewrite the
+    * compiler was handed, which keeps the file's lines but not every
+    * column. Discovery slices code out of this; the file's own text stays
+    * {@link getCompiledSourceText}.
+    */
+   public getIndexedSourceText(): string | undefined {
+      return this.rerootedSourceText ?? this.compiledSourceText;
    }
 
    /**
@@ -3125,7 +3199,43 @@ export class Model {
     */
    private servedCopyEnabled(): boolean {
       // A notebook or report is not a model file the served copy can load.
-      return this.modelType === "model" && !this.isNotebook();
+      // Nor is a model an extract target is re-rooted in: the copy compiles
+      // its files as written, which would answer the target live.
+      return (
+         this.modelType === "model" &&
+         !this.isNotebook() &&
+         !this.readsRerootedExtracts()
+      );
+   }
+
+   /** Whether this model compiled any file the extracts compile re-roots. */
+   private readsRerootedExtracts(): boolean {
+      const rewritten =
+         extractBinderOf(this.servedCopyContext?.[1])?.rerootedModelPaths() ??
+         [];
+      if (rewritten.length === 0 || !this.modelDef) return false;
+      // Every file the compile read: this one, and every import, however deep.
+      const read = new Set<string>([this.modelDef.modelID ?? ""]);
+      const walk = (tree: Record<string, unknown> | undefined) => {
+         for (const [url, inner] of Object.entries(tree ?? {})) {
+            if (read.has(url)) continue;
+            read.add(url);
+            walk(inner as Record<string, unknown>);
+         }
+      };
+      walk(
+         (this.modelDef as { dependencies?: Record<string, unknown> })
+            .dependencies,
+      );
+      return [...read].some((url) => {
+         let decoded: string;
+         try {
+            decoded = decodeURI(url);
+         } catch {
+            decoded = url;
+         }
+         return rewritten.some((p) => decoded.endsWith(`/${p}`));
+      });
    }
 
    /**
@@ -3355,6 +3465,16 @@ export class Model {
    public servedCopyProblems(): readonly ServedCopyProblem[] {
       if (!this.servedCopyEnabled()) return [];
       return this.servedCopy.problems();
+   }
+
+   /**
+    * Whether this model's served copy judged before and must compile again
+    * to be the copy queries read now: an invalidation dropped it, or the
+    * tables moved since. Verdicts read its last judgment meanwhile, so the
+    * package compiles it again at once (`recompileServedCopies`).
+    */
+   public servedCopyStale(): boolean {
+      return this.servedCopyEnabled() && this.servedCopy.isStale();
    }
 
    /** Drop every compiled leg (the destinations or the model changed). */
@@ -3659,6 +3779,9 @@ export class Model {
       request: QueryRequest,
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
+      // A call of an extract's view target answers from its stored copy,
+      // never live (extracts/extract_reroot_query.ts).
+      const rerooted = this.rerootExtractViewCall(request);
       return withSpan(
          "publisher.query",
          {
@@ -3667,40 +3790,36 @@ export class Model {
          },
          // How it was served is set on the span by the pipeline, under
          // the query metrics' names (model_serving.ts querySpanAttributes).
-         () => this.serving.run(audit, request, privileges),
+         () =>
+            rerooted
+               ? this.serving
+                    .run(audit, { ...request, ...rerooted.request }, privileges)
+                    .catch((error: unknown) => {
+                       throw rerooted.refined && error instanceof MalloyError
+                          ? refinementRefused(rerooted.target, error)
+                          : error;
+                    })
+               : this.serving.run(audit, request, privileges),
       );
    }
 
    /**
-    * The SQL author text `queryText` compiles to against this model, or
-    * undefined when the model has not compiled. Compiles only; runs nothing.
+    * `request` re-rooted when it calls one of the package's view targets
+    * declared on the source this model compiles under that name, else
+    * undefined; throws the query route's refusal. compile_model at scope
+    * "append" asks it too, so it refuses in the same words.
     */
-   public async compiledSqlOf(queryText: string): Promise<string | undefined> {
-      const materializer = this.modelMaterializer;
-      if (!materializer) return undefined;
-      return (await materializer.loadQuery(queryText).getPreparedResult()).sql;
-   }
-
-   /**
-    * Refuse a query rooted at one of the package's extract queries, which
-    * only the extract's build runs (extracts/extract_query_guard.ts): 400
-    * `EXTRACT_QUERY_NOT_RUNNABLE`, before anything compiles.
-    */
-   private async assertNotExtractQuery(request: {
-      sourceName?: string;
-      queryName?: string;
-      query?: string;
-   }): Promise<void> {
-      const refs = await this.policy.extractQueries?.();
-      if (!refs || refs.length === 0) return;
-      const hit = rootedExtractQuery(
+   public rerootExtractViewCall(
+      request: QueryRequest,
+   ): ReturnType<typeof rerootViewCall> {
+      const targets =
+         extractBinderOf(this.servedCopyContext?.[1])?.viewTargets() ?? [];
+      if (!this.modelDef) return undefined;
+      return rerootViewCall(
          request,
-         extractQueryNames(
-            (this.modelDef?.contents ?? {}) as Record<string, unknown>,
-            refs,
-         ),
+         this.modelDef.contents as Parameters<typeof rerootViewCall>[1],
+         targets,
       );
-      if (hit) throw extractQueryNotRunnable(hit);
    }
 
    /** This model's query pipeline (model_serving.ts), made on first use. */
@@ -3749,8 +3868,6 @@ export class Model {
             this.ensureSharedQueryModel(materializer),
          getFilters: (sourceName) => this.getFilters(sourceName),
          assertFilterGivens: (givens) => this.assertFilterGivens(givens),
-         assertNotExtractQuery: (request) =>
-            this.assertNotExtractQuery(request),
          assertQueryBoundaryEarly: (sourceName, queryName, query) =>
             this.assertQueryBoundaryEarly(sourceName, queryName, query),
          unqueryableTextRefusal: (query, compileError) =>
@@ -3954,7 +4071,9 @@ export class Model {
          modelPath: this.modelPath,
          malloyVersion: MALLOY_VERSION,
          dataStyles: JSON.stringify(this.dataStyles),
-         modelDef: JSON.stringify(this.publishedModelDef(published)),
+         modelDef: this.withoutExtractInternals(
+            JSON.stringify(this.publishedModelDef(published)),
+         ),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
          modelInfo: JSON.stringify(
@@ -4018,6 +4137,47 @@ export class Model {
     * `published`: a whole-file import carries unexported sources in `contents`,
     * which the response must not name. Other keys are kept.
     */
+   /**
+    * `json` (a served modelDef) naming no physical extract table and no
+    * generated query: each table as its target, each generated query as the
+    * view it re-roots, and no generated definition of its own.
+    */
+   private withoutExtractInternals<T extends string | undefined>(json: T): T {
+      if (
+         json === undefined ||
+         (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
+      ) {
+         return json;
+      }
+      const parsed = JSON.parse(json) as {
+         contents?: Record<string, unknown>;
+         exports?: string[];
+      } | null;
+      if (parsed?.contents) {
+         for (const name of Object.keys(parsed.contents)) {
+            if (isGeneratedExtractName(name)) delete parsed.contents[name];
+         }
+      }
+      if (parsed?.exports) {
+         parsed.exports = parsed.exports.filter(
+            (name) => !isGeneratedExtractName(name),
+         );
+      }
+      let out = JSON.stringify(parsed);
+      for (const t of extractBinderOf(
+         this.servedCopyContext?.[1],
+      )?.viewTargets() ?? []) {
+         out = out.replaceAll(
+            t.generatedQuery,
+            `${t.sourceName}.${t.viewName}`,
+         );
+      }
+      return out.replace(
+         /(?:[A-Za-z0-9_]+\.){0,2}([A-Za-z0-9_]+)__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]+)?/g,
+         "$1",
+      ) as T;
+   }
+
    private publishedModelDef(
       published: Set<string> | undefined,
    ): ModelDef | undefined {
@@ -4400,4 +4560,22 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
+}
+
+/** Whether `name` is one the extracts compile generates (never discovered). */
+function isGeneratedExtractName(name: string | undefined): boolean {
+   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
+}
+
+/** `info` without the entries the extracts compile generates. */
+function withoutGeneratedEntries(
+   info: Malloy.ModelInfo | undefined,
+): Malloy.ModelInfo | undefined {
+   if (!info?.entries?.some((e) => isGeneratedExtractName(e.name))) {
+      return info;
+   }
+   return {
+      ...info,
+      entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
+   };
 }

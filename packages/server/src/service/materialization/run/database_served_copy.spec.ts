@@ -467,4 +467,65 @@ source: ev_own is ev extend {
          },
          { timeout: 60_000 },
       );
+
+      it.skipIf(!tier.incremental)(
+         "refreshes a number watermark past 2^53 with a delta, reading a source whose SQL ends in a -- comment",
+         async () => {
+            // Ids a JS Number cannot hold: 9007199254740993 reads as …992.
+            await sql(`CREATE TABLE ${table("big")} AS SELECT * FROM (VALUES
+            (9007199254740991::bigint, 'east', 1.0),
+            (9007199254740993::bigint, 'west', 2.0)
+          ) AS t(id, region, amt)`);
+            // The trailing comment swallowed a hand-written closing paren.
+            modelOverride = (q) => `source: big is warehouse.sql("""
+  SELECT id, region, amt FROM ${q("big")} -- the feed's own note
+""")
+
+#(materialize) name="${q("big_inc")}" refresh="incremental" watermark="id"
+source: big_inc is big extend {
+  measure: total is amt.sum(), n is count()
+}
+`;
+            await publish("1.0.0");
+            const first = await build();
+            expect(first.status).toBe("MANIFEST_FILE_READY");
+            const ledgerOf = (run: Materialization) =>
+               (
+                  Object.values(
+                     (run.manifest as { entries?: Record<string, unknown> })
+                        ?.entries ?? {},
+                  ) as {
+                     sourceName?: string;
+                     refresh?: string;
+                     ledger?: { coveredThrough?: string };
+                  }[]
+               ).find((e) => e.sourceName === "big_inc");
+            expect(ledgerOf(first)?.ledger?.coveredThrough).toBe(
+               "9007199254740993",
+            );
+            await sql(`INSERT INTO ${table("big")} VALUES
+            (9007199254740994::bigint, 'east', 4.0),
+            (9007199254740995::bigint, 'west', 8.0)`);
+            const second = await build();
+            expect(second.status).toBe("MANIFEST_FILE_READY");
+            expect(ledgerOf(second)?.refresh).toBe("delta");
+            expect(ledgerOf(second)?.ledger?.coveredThrough).toBe(
+               "9007199254740995",
+            );
+            // The range is [993, 995): half-open at the frontier, so 995 waits
+            // for the next run. Through a JS Number its end read as …996 and
+            // took 995 early, past the boundary the ledger records.
+            const rows = await sql(
+               `SELECT row_to_json(t) AS row FROM (SELECT id::text AS id FROM ${table(
+                  "big_inc",
+               )} ORDER BY id) t`,
+            );
+            expect(rows.map((r) => r.id)).toEqual([
+               "9007199254740991",
+               "9007199254740993",
+               "9007199254740994",
+            ]);
+         },
+         { timeout: 60_000 },
+      );
    });

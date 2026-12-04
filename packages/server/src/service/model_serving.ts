@@ -153,6 +153,10 @@ import { quotedIdentifier } from "./malloy_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
+import {
+   recordingExtractReads,
+   type ExtractRead,
+} from "./extracts/extract_binding";
 
 type ApiSource = components["schemas"]["Source"];
 type ApiGiven = components["schemas"]["Given"];
@@ -341,8 +345,6 @@ export interface ModelServingHost {
       queryName?: string,
       query?: string,
    ): "cleared" | "deferred";
-   /** Refuse a query rooted at an extract query (400 `EXTRACT_QUERY_NOT_RUNNABLE`). */
-   assertNotExtractQuery(request: QueryRequest): Promise<void>;
    /**
     * The refusal for caller text that did not compile and names a source the
     * caller may not query (the boundary's 404), or undefined when the
@@ -402,6 +404,8 @@ interface Ran {
    readonly measuredOn?: "table" | "live";
    /** A routed answer's: the SQL that reads its table (`path.servedBy.tableSql`). */
    readonly tableSql?: string;
+   /** The extract generations the run's statements read (`path.servedBy.extracts`). */
+   readonly extractReads?: readonly ExtractRead[];
 }
 
 /** What a routed answer's run reads, as the run stage resolved it. */
@@ -424,6 +428,26 @@ interface QueryContext {
     * stored one.
     */
    mode?: Snapshot["mode"];
+}
+
+/**
+ * `servedBy`, unless the query read extracts: then it was answered by them,
+ * their tables the only answer its readers get (docs/extracts.md, "The path
+ * report"), and the report is theirs alone. No stored table's fields carry
+ * over, whether one answered beside them or an attempt at one fell back
+ * live; how a mixed answer reports both is not settled yet.
+ */
+export function servedByExtracts(
+   servedBy: ApiQueryPath["servedBy"],
+   extractReads: readonly ExtractRead[] | undefined,
+   mode: QueryContext["mode"],
+): ApiQueryPath["servedBy"] {
+   if (!extractReads || extractReads.length === 0) return servedBy;
+   return {
+      kind: "extract",
+      extracts: [...extractReads],
+      ...(mode ? { mode } : {}),
+   };
 }
 
 export class ModelServing {
@@ -462,8 +486,6 @@ export class ModelServing {
          pinnedManifest(pinned),
       );
       const admitted = await this.admit(ctx);
-      // Before any compile: an extract query runs only in its build.
-      await this.host.assertNotExtractQuery(request);
       let prepared: Prepared;
       let answer: Answer;
       // Query parsing errors from the compile and the route map to a 400.
@@ -481,14 +503,19 @@ export class ModelServing {
          governed,
          servedCopy,
       });
-      const ran = await this.execute(ctx, {
-         pinned,
-         viewManifest,
-         admitted,
-         prepared,
-         answer,
-         governed,
-      });
+      // The extract generations its statements read, for the path report.
+      const { value: executed, reads: extractReads } =
+         await recordingExtractReads(() =>
+            this.execute(ctx, {
+               pinned,
+               viewManifest,
+               admitted,
+               prepared,
+               answer,
+               governed,
+            }),
+         );
+      const ran: Ran = { ...executed, extractReads };
       try {
          return await this.report(ctx, {
             pinned,
@@ -1582,6 +1609,13 @@ export class ModelServing {
          },
       );
       if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
+      if (path) {
+         path.servedBy = servedByExtracts(
+            path.servedBy,
+            ran.extractReads,
+            ctx.mode,
+         );
+      }
       const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
       if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";

@@ -22,6 +22,7 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
+import type { ExtractReaderStoredSource } from "../domain/plan_input";
 import { refusalKey, tierOf } from "./refusal_key";
 import type { RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
@@ -115,6 +116,7 @@ import {
 } from "../domain/table_plans";
 import {
    materializeRefusalFinding,
+   inlineColumnLiveFinding,
    pairFullRefreshFinding,
    extensionRefusal,
    extensionFullRefreshFinding,
@@ -214,6 +216,7 @@ import {
 } from "./rollup_plan";
 import {
    resolveConnectionTypes,
+   resolveRemoteConnectionTypes,
    resolveManagedConnections,
 } from "../../connection_type";
 import { sourceReads } from "../../governance/ir/source_reads";
@@ -836,6 +839,12 @@ async function collectGeneratedMaterialize(
             pairFullRefreshFinding(plan, plan.pairFullRefresh, args.modelPath),
          );
       }
+      const inlineLive = inlineColumnLiveFinding(
+         plan,
+         authorDef.contents ?? {},
+         args.modelPath,
+      );
+      if (inlineLive) addAnnotationFinding(parts, inlineLive);
       const reseeds = extensionFullRefreshFinding(plan, args.modelPath);
       if (reseeds) addAnnotationFinding(parts, reseeds);
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
@@ -2846,11 +2855,17 @@ export function deriveBuildPlan(
          // leaving the plan; by a code, never the message, which may quote SQL.
          // A gate failing with an error (not a refusal) is told apart from the
          // rest of the projection.
+         // A source withheld for an address shared across connections says
+         // so, so a host can refuse and unbind what it holds at the address.
+         const code = errorCodeOf(err);
          const reason: OmittedSourceReason = isUnkeyable(source)
             ? "unkeyable"
-            : err instanceof EligibilityCheckFailed
-              ? "eligibility_check_failed"
-              : "projection_failed";
+            : code === "address_shared_across_connections" ||
+                code === "upstream_address_shared_across_connections"
+              ? code
+              : err instanceof EligibilityCheckFailed
+                ? "eligibility_check_failed"
+                : "projection_failed";
          reportPlanDiagnostic(
             "warn",
             "persist_projection_failed",
@@ -3053,6 +3068,10 @@ export function projectRefusals(
       refusalNotices[key.sourceID] = {
          code: finding.code,
          ...(finding.subject !== undefined ? { subject: finding.subject } : {}),
+         // Its warning line names where, as an extract finding's does.
+         ...(finding.code === EXTRACT_READER_STORED_CODE && finding.at
+            ? { line: finding.at.range.start.line + 1 }
+            : {}),
       };
       countRefusal(counts, key.reason);
    }
@@ -3061,6 +3080,28 @@ export function projectRefusals(
       plan: { ...(plan ?? { graphs: [], sources: {} }), refusedSources },
       annotationFindings: kept,
       refusalNotices,
+   };
+}
+
+/**
+ * The plan's `connectionTypes` and `proxiedConnections`: each connection's
+ * configured type, and, when its caller asked to plan proxies as the host,
+ * each proxy whose host named its type recorded as that type and listed as
+ * proxied. A proxy whose host named no type keeps `publisher` and plans as a
+ * proxy (refused).
+ */
+export function connectionTypesOf(ctx: {
+   connections: Map<string, MalloyConnection>;
+   planProxiesAsHost?: boolean;
+}): { connectionTypes: Record<string, string>; proxiedConnections?: string[] } {
+   const connectionTypes = resolveConnectionTypes(ctx.connections);
+   if (!ctx.planProxiesAsHost) return { connectionTypes };
+   const host = resolveRemoteConnectionTypes(ctx.connections);
+   const proxied = Object.keys(host).sort();
+   if (proxied.length === 0) return { connectionTypes };
+   return {
+      connectionTypes: { ...connectionTypes, ...host },
+      proxiedConnections: proxied,
    };
 }
 
@@ -3089,6 +3130,11 @@ export function finishBuildPlan(
       connections: Map<string, MalloyConnection>;
       /** The package names its tables per version (`scope: "version"`). */
       versionScoped: boolean;
+      /**
+       * The stored sources over extract readers the package's extract scan
+       * found ({@link refuseExtractReaderStored}); none when absent.
+       */
+      extractReaderStored?: readonly ExtractReaderStoredSource[];
       keyCheckCompilers?: ReadonlyMap<string, KeyCheckCompiler>;
       /**
        * Refuse author collisions only, keeping a source whose valid
@@ -3096,6 +3142,13 @@ export function finishBuildPlan(
        * that plans incremental machinery on DuckDB, which no load or run does.
        */
       keepIncrementalUnbuildable?: boolean;
+      /**
+       * Plan each `publisher` proxy as the host connection it stands for
+       * ({@link CompiledBuildPlan.proxiedConnections}). Set by the caller
+       * for simulated materialization of an unversioned package; read
+       * nowhere else, since plan/ reads no setting.
+       */
+      planProxiesAsHost?: boolean;
    },
 ): FinishedBuildPlan {
    const kept = withoutFailedPersistLegSources(parts);
@@ -3122,7 +3175,7 @@ export function finishBuildPlan(
       ),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
-      connectionTypes: resolveConnectionTypes(ctx.connections),
+      ...connectionTypesOf(ctx),
       managedConnections: resolveManagedConnections(ctx.connections),
       connections: ctx.connections,
       ...(ctx.keyCheckCompilers && ctx.keyCheckCompilers.size > 0
@@ -3131,12 +3184,20 @@ export function finishBuildPlan(
    };
    // Each `storage=` source's stored columns read as its build writes them.
    const tableFolds = foldDistinctTableNames(plan, storedColumnNames);
+   // A failed `#@ persist` leg's sources left the plan, but the compiler
+   // still keys them: they count toward a key's connections.
+   const alsoKeyed = Object.fromEntries(
+      Object.entries(parts.tables).filter(([id]) => !(id in kept.tables)),
+   );
    const full = {
       ...plan,
       tableFolds,
-      addresses: planAddresses({ ...plan, tableFolds }),
+      addresses: planAddresses({ ...plan, tableFolds, alsoKeyed }),
    };
-   const refused = refuseCollidingMaterialize(refuseRewrittenNames(full));
+   const refused = refuseExtractReaderStored(
+      refuseCollidingMaterialize(refuseRewrittenNames(full)),
+      ctx.extractReaderStored ?? [],
+   );
    const known = refuseMissingContainers(
       refuseUpstreamUnread(refused),
       ctx.targetContainers,
@@ -3752,6 +3813,9 @@ export function derivePackagePlan(
       builds: compiled.builds,
       connectionDigests: compiled.connectionDigests,
       connectionTypes: compiled.connectionTypes ?? {},
+      ...(compiled.proxiedConnections
+         ? { proxiedConnections: compiled.proxiedConnections }
+         : {}),
       managedConnections: compiled.managedConnections ?? [],
       buildConnectionNames: [
          ...new Set(compiled.builds.map((b) => b.connectionName)),
@@ -3945,10 +4009,80 @@ function refuseIncrementalUnbuildable<
 }
 
 /**
- * An extract's physical table (`<target>__x<16 hex>`), as an extract's
- * binding names it: a stored source reading one reads an extract's reader.
+ * The compiled plan less every stored source the package's extract scan
+ * found over an extract's reader (`extract-reader-stored`): an extract's
+ * refresh would not rebuild its table, so it is refused alone, under reason
+ * `extract_reader_stored`, with a load warning line `<file>:<line>:
+ * [extract-reader-stored] <message>`. It is not stored: a query on it runs
+ * over the extract's copy, never the origin. The package keeps loading.
  */
-const EXTRACT_TABLE = /__x[0-9a-f]{16}"?$/i;
+function refuseExtractReaderStored<
+   T extends Omit<FinishedBuildPlan, "connections">,
+>(compiled: T, found: readonly ExtractReaderStoredSource[]): T {
+   if (found.length === 0) return compiled;
+   // By model and name together: two models may declare the same name.
+   const byDeclaration = new Map(
+      found.map((f) => [`${f.modelPath}\u0000${f.sourceName}`, f]),
+   );
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      const { source, modelPath } = table;
+      const view = persistedViewOf(source);
+      // The stored source's declared name: its own, its #(materialize)'s,
+      // its rollup's base's, its persisted view's source's, or its
+      // persisted query's.
+      // A persisted query's build source is `<query>__query`.
+      const query = isPersistedResultSourceID(source.sourceID)
+         ? /^(.+)__query$/.exec(source.name)?.[1]
+         : undefined;
+      const entry = [
+         source.name,
+         table.materialize?.sourceName,
+         table.rollup?.baseSourceName,
+         view?.sourceName,
+         query,
+      ]
+         .filter((n): n is string => n !== undefined)
+         .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
+         .find((f) => f !== undefined);
+      if (!entry) continue;
+      dropped.add(sourceID);
+      findings.push({
+         route: "@",
+         tier: "unservable",
+         code: EXTRACT_READER_STORED_CODE,
+         reason: "extract_reader_stored",
+         message: entry.message,
+         subject: entry.sourceName,
+         model: entry.modelPath,
+         at: {
+            url: "",
+            range: {
+               start: { line: entry.line, character: 0 },
+               end: { line: entry.line, character: 0 },
+            },
+         },
+         refused: refusalKey(
+            sourceID,
+            source.name,
+            "extract_reader_stored",
+            tierOf(declaredStorage(source)),
+         ),
+      });
+   }
+   return withoutSources(compiled, findings, dropped);
+}
+
+/** The code of a stored source refused over an extract's reader. */
+export const EXTRACT_READER_STORED_CODE = "extract-reader-stored";
+
+/**
+ * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for
+ * one refused at load), which its readers compile to: a stored source
+ * reading one reads an extract's reader.
+ */
+const EXTRACT_TABLE = /__x(?:[0-9a-f]{16}|refused)"?$/i;
 
 /**
  * The compiled plan less every source a table of whose `reads` has no

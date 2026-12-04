@@ -11,9 +11,9 @@ import { neverLiveField } from "./service/materialization/domain/never_live";
  * `neverLive` is how a host learns a plan entry's table is the only answer
  * its readers get (an extract's), so it never plans or serves one with a live
  * fallback. Both specs declare it the same way, optional, absent meaning
- * false. Every serving surface now fails an extract's readers closed, so
- * Publisher marks an extract's entry; no entry is an extract's until phase 3
- * builds extracts, so the specs say no release emits it yet.
+ * false; and Publisher does not emit it until every serving surface fails an
+ * extract's readers closed, since the control plane's fleet gate keys on the
+ * release that does.
  */
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 
@@ -34,21 +34,18 @@ describe("the neverLive contract", () => {
       ["v1", schemasOf("api-doc.v1.yaml")],
    ] as const) {
       for (const schema of ["PersistSourcePlan", "RefusedSource"]) {
-         it(`${name}: ${schema}.neverLive is an optional boolean, absent meaning false, emitted by no release until extracts are built`, () => {
+         it(`${name}: ${schema}.neverLive is an optional boolean, absent meaning false, not yet emitted`, () => {
             const field = schemas[schema].properties?.neverLive;
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
             expect(field?.description ?? "").toContain("Absent means false");
-            expect(field?.description ?? "").toContain(
-               "Not emitted by any release yet",
-            );
-            expect(field?.description ?? "").toContain("builds extracts");
+            expect(field?.description ?? "").toContain("Not emitted");
          });
       }
    }
 
-   it("marks an extract's entry, and never a cache of a live source", () => {
-      expect(neverLiveField(true)).toEqual({ neverLive: true });
+   it("is held off: no entry carries it, an extract's included", () => {
+      expect(neverLiveField(true)).toEqual({});
       expect(neverLiveField(false)).toEqual({});
    });
 });

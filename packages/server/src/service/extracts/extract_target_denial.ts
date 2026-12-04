@@ -46,9 +46,17 @@ export function withExtractTargetsDenied<
    ports: SameCatalogMovePorts<R>,
    packageConfig: () => object | undefined,
 ): SameCatalogMovePorts<R> {
-   const targets = async (connection: string) =>
-      (await extractBinderOf(packageConfig())?.targetsOf(connection)) ??
-      new Set<string>();
+   const targets = async (connection: string) => {
+      const declared =
+         await extractBinderOf(packageConfig())?.targetsOf(connection);
+      // "every": the package's declarations could not be read, so every
+      // table of `main` is denied rather than none.
+      return {
+         every: declared === "every",
+         has: (table: string) =>
+            declared === "every" || (declared?.has(table) ?? false),
+      };
+   };
    return {
       ...ports,
       managedTablePathRefusal: async (path, connection, schemas) => {
@@ -58,11 +66,14 @@ export function withExtractTargetsDenied<
             schemas: MAIN_ONLY,
          });
          const [, schema, table] = placed?.split(".") ?? [];
+         const declared = await targets(connection);
          if (
             schema?.toLowerCase() === "main" &&
-            (await targets(connection)).has(table.toLowerCase())
+            declared.has(table.toLowerCase())
          ) {
-            return `'${path}', the declared extract target ${connection}.${table}, which is read only from its extract`;
+            return declared.every
+               ? `'${path}', a table of ${connection}'s main, which is not read while the package's #(extract) declarations cannot be read`
+               : `'${path}', the declared extract target ${connection}.${table}, which is read only from its extract`;
          }
          return ports.managedTablePathRefusal(path, connection, schemas);
       },

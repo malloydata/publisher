@@ -231,6 +231,19 @@ WORKDIR /publisher/packages/server
 # edit to the admin spec would invalidate the dependency install layer.
 COPY admin-api-doc.yaml /publisher/
 COPY packages/server/ ./
+# The version the image reports, written into the manifests here rather than in
+# the checkout: the repository's read 0.0.0-dev, and a real version in the
+# manifests copied above bun install would change that layer's cache key on
+# every canary and release. The server bundle is the only build output that
+# inlines it (src/version.ts), so nothing before this step depends on it. Empty
+# in a local build, which keeps 0.0.0-dev.
+ARG PUBLISHER_VERSION=""
+COPY scripts/set-version.mjs /publisher/scripts/
+RUN if [ -n "$PUBLISHER_VERSION" ]; then \
+      bun /publisher/scripts/set-version.mjs "$PUBLISHER_VERSION" \
+        /publisher/packages/server/package.json /publisher/packages/app/package.json \
+        /publisher/packages/sdk/package.json; \
+    fi
 RUN --mount=type=cache,target=/root/.bun \
     bun run build:server-only:bundle
 
@@ -420,17 +433,21 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
 # 4040); this just makes them discoverable.
 EXPOSE 4000 4040
 
-# Healthy while the server answers queries: `serving`, or `throttled`, where
-# memory back-pressure refuses new package loads but queries are still
-# answered. `initializing` and `draining` are not healthy. start-period covers a
-# first boot that loads every configured package (the same 90 s as
-# docker-compose.example.yml), so a slow start reads as "starting", not
-# "unhealthy". The port follows PUBLISHER_PORT; a `--port` passed by overriding
-# CMD is not seen here, so set PUBLISHER_PORT instead, or override the check.
+# Healthy while liveness answers 200 and the server answers queries: `serving`,
+# or `throttled`, where memory back-pressure refuses new package loads but
+# queries are still answered. `initializing` and `draining` are not healthy.
+# start-period covers a first boot that loads every configured package (the
+# same 90 s as docker-compose.example.yml), so a slow start reads as
+# "starting", not "unhealthy". The port follows PUBLISHER_PORT; a `--port`
+# passed by overriding CMD is not seen here, so set PUBLISHER_PORT instead, or
+# override the check.
+# Liveness is the strict form: a container serves one deployment, so a DuckDB
+# connection it cannot recover is worth a restart (docs/deployment.md).
 # Docker and Compose act on this; Kubernetes ignores it and uses its own probes,
-# which should hit the same endpoint.
+# where a pod shared by many tenants keeps the plain liveness probe.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
+    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/health/liveness?strict=true" >/dev/null \
+        && curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
         | grep -Eq '"operationalState":"(serving|throttled)"' || exit 1
 
 # Pass --root explicitly so the zero-arg bundled-default trigger

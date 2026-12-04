@@ -270,6 +270,12 @@ export interface BoundCatalogScope {
    extractSchema: string;
    /** The package's own extract tables in it, lower case. */
    extracts: ReadonlySet<string>;
+   /**
+    * The snapshot each extract table may be read at, when its bound
+    * generation names one: a read of it must be `AT (VERSION => <that>)`,
+    * and no other table may be read at a version at all.
+    */
+   snapshots?: ReadonlyMap<string, number>;
 }
 
 /** Each extract-bound connection's scope ({@link extractScopeOf}). */
@@ -340,6 +346,22 @@ export function resolveConnectionTypes(
    const types: Record<string, string> = {};
    for (const [name, connection] of connections) {
       const type = connectionTypeOf(connection);
+      if (type !== undefined) types[name] = type;
+   }
+   return types;
+}
+
+/**
+ * The host connection type of each resolved `publisher` proxy, by name
+ * ({@link remoteConnectionTypeOf}); a proxy whose host named no type, and
+ * every other connection, is left out.
+ */
+export function resolveRemoteConnectionTypes(
+   connections: ReadonlyMap<string, object>,
+): Record<string, string> {
+   const types: Record<string, string> = {};
+   for (const [name, connection] of connections) {
+      const type = remoteConnectionTypeOf(connection);
       if (type !== undefined) types[name] = type;
    }
    return types;

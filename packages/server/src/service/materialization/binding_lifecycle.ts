@@ -21,6 +21,10 @@
  */
 
 import {
+   digestSharedConnections,
+   digestSharedConnectionsOf,
+} from "../connection_digest_peers";
+import {
    type ColumnContract,
    compatible,
    contractWithoutPassedKeys,
@@ -64,6 +68,7 @@ import {
    recordStoredColumnTypeMismatch,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
+import { withRecompileSlot } from "./recompile_slots";
 import type { MaterializationSummary } from "./materialization_summary";
 import type { Model } from "../model";
 import {
@@ -90,6 +95,8 @@ import {
    applyObservedColumns,
    type DriftDeclaration,
    bindDatabaseEntries,
+   connectionsByAddress,
+   type ConnectionGuard,
    bindStorageEntries,
    deriveDatabaseServeBindings,
    holdStorageToContracts,
@@ -1050,6 +1057,27 @@ export class BindingLifecycle implements BoundTables {
       };
    }
 
+   /**
+    * The tables queries are served from now, by content address: what a
+    * manifest bind whose read of one fails transiently keeps serving
+    * (`refuseTransientlyUnread`).
+    */
+   servedTableIds(): ReadonlySet<string> {
+      return new Set(
+         this.servedSnapshot().bindings.map((b) => b.virtualHandle),
+      );
+   }
+
+   /**
+    * The key of the manifest the last manifest bind bound
+    * ({@link recordManifestBound}), while it is still bound.
+    */
+   boundManifestKey(): string | undefined {
+      return this.manifestBindingStatus === "bound"
+         ? this.lastManifestBind?.key
+         : undefined;
+   }
+
    /** Record that `uri`'s manifest is bound (see the facade's `markManifestBound`). */
    markManifestBound(uri: string, digest?: string): void {
       this.boundManifestUri = uri;
@@ -1139,6 +1167,9 @@ export class BindingLifecycle implements BoundTables {
     * always has.
     */
    async bindCompiled(update: BindUpdate) {
+      // Which connections may share a digest, read before the bind holds an
+      // entry to them (connectionGuard); unread, every one may.
+      await digestSharedConnections(this.owner.malloyConfig?.());
       await this.commit(() => this.applyBind(update), update.models);
       this.afterBind(update);
    }
@@ -1199,6 +1230,15 @@ export class BindingLifecycle implements BoundTables {
                }),
             );
             this.bindTypeFindings(next.bindings);
+         } else {
+            // The same tables: each copy is compiled already, unless
+            // something dropped it since (an invalidation), which this
+            // commit compiles again as any other would.
+            await Promise.all(
+               [...this.owner.models().values()]
+                  .filter((model) => model.servedCopyStale())
+                  .map((model) => model.prepareServedCopyOver(next)),
+            );
          }
          // What each source's gates and row scope read, over this commit's
          // tables: a commit that changes only the manifest entries (a
@@ -1253,6 +1293,47 @@ export class BindingLifecycle implements BoundTables {
       }, delay);
       (timer as { unref?: () => void }).unref?.();
       this.lapseTimer = timer;
+   }
+
+   /**
+    * Compile again, behind any commit in flight (as a lapse is), every
+    * model's served copy that judged before and is no longer current: an
+    * invalidation (a destination list change, a DuckLake reopen, the
+    * destinations attached again) drops a compiled copy without compiling
+    * it, and until a copy compiled since lands its verdicts read the
+    * dropped copy's judgment. Never throws.
+    */
+   recompileServedCopies(): Promise<void> {
+      const run = this.commitChain.then(async () => {
+         if (this.disposed) return;
+         const stale = [...this.owner.models().values()].filter((model) =>
+            model.servedCopyStale(),
+         );
+         if (stale.length === 0) return;
+         // Within the process-wide limit: one invalidation recompiles every
+         // package and cached version. Only the copy and its scope facts:
+         // an invalidation changes neither the warehouse nor the model's
+         // runtime, so the string capabilities read at the last bind hold,
+         // and the next bind reads them again.
+         await withRecompileSlot(async () => {
+            if (this.disposed) return;
+            const snapshot = this.snapshot();
+            await Promise.all(
+               stale.map(async (model) => {
+                  await model.prepareServedCopyOver(snapshot);
+                  await model.recordScopeFactsOver(snapshot);
+               }),
+            );
+         });
+      });
+      const settled = run.catch((err: unknown) => {
+         logger.warn("Could not compile the served copies again", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
+      });
+      this.commitChain = settled;
+      return settled;
    }
 
    /** The commit {@link scheduleLapse} arms: every model compiled over the tables read now. */
@@ -1925,6 +2006,18 @@ export class BindingLifecycle implements BoundTables {
       return this.databaseEntries;
    }
 
+   /** Every bound storage entry: its `storage=` tables and extract generations. */
+   boundStorageEntries(): readonly ManifestEntry[] {
+      return Object.values(this.storageEntries);
+   }
+
+   /** The bound storage entries that name an extract's generation. */
+   boundExtractEntries(): readonly ManifestEntry[] {
+      return Object.values(this.storageEntries).filter(
+         (entry) => entry.extract !== undefined,
+      );
+   }
+
    /**
     * Drop the passed key checks bound for these content addresses: a run is
     * about to write their tables, so what a check found over the rows before
@@ -1975,12 +2068,19 @@ export class BindingLifecycle implements BoundTables {
    private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
       const eligibility = this.plan.databaseSourceEligibility;
       const dialects = new Map<string, string>();
-      for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
+      const planned = Object.values(this.plan.buildPlan?.sources ?? {});
+      for (const source of planned) {
          if (source.sourceEntityId && source.dialect) {
             dialects.set(source.sourceEntityId, source.dialect);
          }
       }
-      const admitted = bindDatabaseEntries({ entries, eligibility, dialects });
+      const admitted = bindDatabaseEntries({
+         entries,
+         eligibility,
+         dialects,
+         connections: connectionsByAddress(planned),
+         guard: this.connectionGuard(),
+      });
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
          recordSourceDeclined(decline.reason);
@@ -2039,6 +2139,7 @@ export class BindingLifecycle implements BoundTables {
          destinationSchema: this.destinationSchema(),
          eligibility: this.plan.sourceEligibility,
          kindOf: this.bindingKinds(),
+         guard: this.connectionGuard(),
       });
       // Once per stored table: a source's alias names share its binding's
       // virtual handle.
@@ -2159,7 +2260,20 @@ export class BindingLifecycle implements BoundTables {
          persistSchema: (sourceID) =>
             persistStoredColumnsOf(this.declarationLookup(sourceID)),
          notPersist: (sourceID) => viewBuilds.has(sourceID),
+         guard: this.connectionGuard(),
       });
+   }
+
+   /**
+    * What every bind holds an entry's connection to: the plan's withheld
+    * keys, and the configured connections that may share a digest.
+    */
+   connectionGuard(): ConnectionGuard {
+      return {
+         withheld: this.plan.withheldKeys,
+         // A spec's owner may hold no config: then none is known to share.
+         digestShared: digestSharedConnectionsOf(this.owner.malloyConfig?.()),
+      };
    }
 
    /** Every model's persisted views' generated build sources, by sourceID. */

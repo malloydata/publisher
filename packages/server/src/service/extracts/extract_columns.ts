@@ -35,15 +35,32 @@ export interface CompiledExtractQuery {
    connectionName: string;
    /** The query's output fields, as Malloy types them. */
    fields: readonly FieldDef[];
+   /** Its final stage's ordering: each output, by name or 1-based position, and its direction. */
+   orderBy?: readonly { field: string | number; dir?: "asc" | "desc" }[];
+}
+
+/**
+ * A notice the describe reports on one output column: refuses nothing, and
+ * is reported as a `warn` package load warning (`extract-collation-order`).
+ * A `#(column) compare="exact"` on the column acknowledges it, and it is not
+ * reported.
+ */
+export interface ExtractNotice {
+   code: string;
+   /** The output column it is on. */
+   column: string;
+   message: string;
+   why: string;
 }
 
 /** A prediction, or a refusal with the stand-in columns readers compile against. */
-export type ExtractColumnPrediction =
+export type ExtractColumnPrediction = (
    | { columns: ExtractColumn[] }
    | {
         refused: { code: string; message: string };
         standIn: ExtractColumn[];
-     };
+     }
+) & { notices?: ExtractNotice[] };
 
 /** Predicts an extract's table before its first build. */
 export interface ExtractColumnPredictor {
@@ -83,21 +100,26 @@ function duckdbTypeOf(field: FieldDef): string | undefined {
 export const malloyTypePredictor: ExtractColumnPredictor = {
    async predict(query, declaration) {
       const columns: ExtractColumn[] = [];
-      const unmapped: string[] = [];
+      const unmapped: { name: string; type: string }[] = [];
       for (const field of query.fields) {
          const duckdbType = duckdbTypeOf(field);
-         if (duckdbType === undefined)
-            unmapped.push(`${field.name} (${field.type})`);
+         if (duckdbType === undefined) {
+            unmapped.push({ name: field.name, type: String(field.type) });
+         }
          columns.push({
             name: field.name,
             duckdbType: duckdbType ?? "VARCHAR",
          });
       }
       if (unmapped.length === 0) return { columns };
+      // The contract's wording (docs/extracts.md), for the first column; a
+      // refusal names one. Phase 2 reads the origin's own type instead of
+      // Malloy's.
+      const first = unmapped[0];
       return {
          refused: {
             code: "extract-type-unmapped",
-            message: `${declaration.queryName} selects ${unmapped.join(", ")}, which no DuckDB column holds exactly: cast it in the extract query to a type that does`,
+            message: `${declaration.queryName}.${first.name} is ${first.type} on ${query.connectionName}; no DuckDB type holds it exactly`,
          },
          standIn: columns,
       };

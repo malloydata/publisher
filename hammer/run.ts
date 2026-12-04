@@ -18,6 +18,7 @@ import {
    mkdirSync,
    mkdtempSync,
    readdirSync,
+   renameSync,
    rmSync,
    writeFileSync,
 } from "fs";
@@ -194,6 +195,12 @@ class PublisherCluster {
    private ports = new Map<string, { port: number; mcpPort: number }>();
    /** Every server root this cluster created, so teardown can remove them. */
    private roots: string[] = [];
+   /** A publisher's server root after `## Move store` put it somewhere else. */
+   private movedRoots = new Map<string, string>();
+   /** Publishers whose next boot takes fresh ports (after `## Move store`). */
+   private freshPortsNext = new Set<string>();
+   /** The PUBLISHER_INIT_FAILED line of a publisher booted with `refused`. */
+   private refusals = new Map<string, string>();
 
    constructor(
       private readonly cfg: {
@@ -265,7 +272,12 @@ class PublisherCluster {
    /** Force a restart of `name` (default preserves the store — no --init). */
    async reboot(
       name: string,
-      opts: { init?: boolean; extraEnv?: Record<string, string> } = {},
+      opts: {
+         init?: boolean;
+         extraEnv?: Record<string, string>;
+         /** Expect the server may refuse its store: see `refusalOf`. */
+         allowRefusal?: boolean;
+      } = {},
    ): Promise<Rest> {
       // A restart is the same server coming back, so it keeps the flags it was
       // started with unless the caller names new ones: a `## Restart` of a
@@ -274,14 +286,67 @@ class PublisherCluster {
       return this.boot(
          name,
          opts.init ?? false,
-         opts.extraEnv ?? this.pubs.get(name)?.extraEnv,
+         opts.extraEnv ??
+            this.pubs.get(name)?.extraEnv ??
+            this.lastEnv.get(name),
+         opts.allowRefusal,
       );
+   }
+
+   /** The flags a stopped publisher was started with, for its next boot. */
+   private lastEnv = new Map<string, Record<string, string> | undefined>();
+
+   /** The PUBLISHER_INIT_FAILED line of `name`'s last boot, if it refused its store. */
+   refusalOf(name: string): string | undefined {
+      return this.refusals.get(name);
+   }
+
+   /** Stop `name`, keeping its root and ports, so its store can be read or edited. */
+   async stopPublisher(name: string): Promise<void> {
+      const p = this.pubs.get(name);
+      if (!p) return;
+      await p.server.stop();
+      this.lastEnv.set(name, p.extraEnv);
+      this.pubs.delete(name);
+   }
+
+   /** Whether `name` is running. */
+   isRunning(name: string): boolean {
+      return this.pubs.has(name);
+   }
+
+   /** `name`'s server root. */
+   rootOf(name: string): string {
+      return (
+         this.movedRoots.get(name) ??
+         path.join(this.cfg.workdir, `server-${this.cfg.tag}${name}`)
+      );
+   }
+
+   /**
+    * Move `name`'s server root to another directory, as a volume attached at a
+    * different mount point, and make its next boot take different ports. The
+    * publisher is stopped first. Returns where the root was and where it is.
+    */
+   async moveStore(name: string): Promise<{ from: string; to: string }> {
+      await this.stopPublisher(name);
+      const from = this.rootOf(name);
+      const to = path.join(
+         this.cfg.workdir,
+         `moved-${this.cfg.tag}${name}-${this.movedRoots.size + 1}`,
+      );
+      renameSync(from, to);
+      this.movedRoots.set(name, to);
+      this.freshPortsNext.add(name);
+      if (!this.roots.includes(to)) this.roots.push(to);
+      return { from, to };
    }
 
    private async boot(
       name: string,
       init: boolean,
       extraEnv?: Record<string, string>,
+      allowRefusal = false,
    ): Promise<Rest> {
       const existing = this.pubs.get(name);
       if (existing) {
@@ -290,10 +355,7 @@ class PublisherCluster {
          bootStats.stopMs += performance.now() - stopStart;
          this.pubs.delete(name);
       }
-      const serverRoot = path.join(
-         this.cfg.workdir,
-         `server-${this.cfg.tag}${name}`,
-      );
+      const serverRoot = this.rootOf(name);
       mkdirSync(serverRoot, { recursive: true });
       if (!this.roots.includes(serverRoot)) this.roots.push(serverRoot);
       const bootStart = performance.now();
@@ -303,7 +365,8 @@ class PublisherCluster {
       const MAX_BOOT_ATTEMPTS = 5;
       let server: ServerHandle | undefined;
       for (let attempt = 1; !server; attempt++) {
-         const { port, mcpPort } = await this.portsFor(name, attempt > 1);
+         const fresh = attempt > 1 || this.freshPortsNext.delete(name);
+         const { port, mcpPort } = await this.portsFor(name, fresh);
          try {
             server = await startServer({
                repoRoot: this.cfg.repoRoot,
@@ -313,6 +376,7 @@ class PublisherCluster {
                mcpPort,
                init,
                extraEnv,
+               allowRefusal,
                logFile: path.join(
                   this.cfg.workdir,
                   `server-${this.cfg.tag}${name}${attempt > 1 ? `-${attempt}` : ""}.log`,
@@ -329,6 +393,13 @@ class PublisherCluster {
       bootStats.count++;
       bootStats.startMs += performance.now() - bootStart;
       const rest = new Rest(server.baseUrl, this.cfg.env);
+      if (server.refused) {
+         // Up, not ready: no environment loaded, so nothing more to read here.
+         this.refusals.set(name, server.refused);
+         this.pubs.set(name, { server, rest, extraEnv });
+         return rest;
+      }
+      this.refusals.delete(name);
       const st = await rest.status();
       bootStats.ms = bootStats.startMs + bootStats.stopMs;
       if (st.loadErrors)
@@ -893,9 +964,16 @@ async function main(): Promise<void> {
                bind(
                   await mgr.reboot(opts?.name ?? "default", {
                      init: opts?.init,
+                     allowRefusal: opts?.allowRefusal,
                   }),
                ),
             restOf: (name) => bind(mgr.restOf(name)),
+            refusalOf: (name = "default") => mgr.refusalOf(name),
+            stopPublisher: (name = "default") => mgr.stopPublisher(name),
+            isRunning: (name = "default") => mgr.isRunning(name),
+            storePathOf: (name = "default") =>
+               path.join(mgr.rootOf(name), "publisher.db"),
+            moveStore: (name = "default") => mgr.moveStore(name),
             editPackageModel: editPackageModelFor(r),
             packageDir: (pkg: string, pkgEnv: string = PRIMARY) =>
                path.join(packagesDir, r.envFor(pkgEnv), pkg),

@@ -1,0 +1,1195 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract's builds, over a real DuckLake catalog in Postgres and a
+ * Postgres origin (docs/extracts.md, "Building a generation", "Incremental
+ * extracts"): a full generation written once, an incremental one committed
+ * onto its base's table at its own snapshot, the head check that makes a
+ * rollback reseed and lets only one of two concurrent builds commit, a
+ * high-water mark derived from the data whatever the host echoes, and a
+ * chained extract built from its upstream's generation.
+ *
+ * Also the DuckLake behaviour the builds stand on, pinned so an upgrade that
+ * changes it fails here: two transactions that append to one table from one
+ * head both commit; two that also update one address's head table
+ * (`<address>__head`, the per-address conflict object) commit once, the
+ * loser failing extract-build-conflict; and builds of two addresses, each
+ * updating its own head table, both commit.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+   spyOn,
+} from "bun:test";
+import type { components } from "../../../src/api";
+import type { PlannedExtract } from "../../../src/service/materialization/domain/extract_generation";
+import { checkExtractInstructions } from "../../../src/service/materialization/domain/extract_instructions";
+import {
+   claimHeadSql,
+   headTableName,
+   headTableSql,
+} from "../../../src/service/materialization/run/extract_catalog";
+import { isBuildConflict } from "../../../src/service/materialization/run/extract_build_errors";
+import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
+import {
+   buildExtracts,
+   type ExtractBuildContext,
+} from "../../../src/service/materialization/run/extract_build";
+import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
+import { tempDir } from "../../harness/spawn_server";
+
+setDefaultTimeout(180_000);
+
+type ApiConnection = components["schemas"]["Connection"];
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+
+describe.skipIf(!url)("extract builds", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDb = `extract_builds_catalog_${token}`;
+   const originDb = `extract_builds_origin_${token}`;
+   let admin: PostgresConnection;
+   let origin: PostgresConnection;
+   let pg: { host: string; port: number; userName: string; password: string };
+   let dataPath: string;
+   const cleanups: (() => void)[] = [];
+   let context: ExtractBuildContext;
+
+   /** The catalog, as a host's own writer sees it: the last statement's rows. */
+   async function lake(
+      statements: readonly string[],
+   ): Promise<Record<string, unknown>[]> {
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      try {
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+         );
+         let rows: Record<string, unknown>[] = [];
+         for (const sql of statements) {
+            rows = (await (await w.run(sql)).getRowObjectsJson()) as Record<
+               string,
+               unknown
+            >[];
+         }
+         return rows;
+      } finally {
+         w.closeSync();
+         instance.closeSync();
+      }
+   }
+
+   /** Two sessions on the catalog, for a race the spec steps by hand. */
+   async function sessions(): Promise<{
+      a: (sql: string) => Promise<unknown>;
+      b: (sql: string) => Promise<unknown>;
+      close: () => void;
+   }> {
+      const open = async () => {
+         const instance = await DuckDBInstance.create(":memory:");
+         const c = await instance.connect();
+         await c.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await c.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+         );
+         await c.run("CALL credible.set_option('data_inlining_row_limit', 0)");
+         return {
+            run: async (sql: string) => (await c.run(sql)).getRowObjectsJson(),
+            close: () => {
+               c.closeSync();
+               instance.closeSync();
+            },
+         };
+      };
+      const [a, b] = [await open(), await open()];
+      return {
+         a: a.run,
+         b: b.run,
+         close: () => {
+            a.close();
+            b.close();
+         },
+      };
+   }
+
+   const pgConfig = (databaseName: string) => ({ ...pg, databaseName });
+   const originConfig = (): ApiConnection => ({
+      name: "pg",
+      type: "postgres",
+      postgresConnection: pgConfig(originDb),
+   });
+   const destinationConfig = (): ApiConnection => ({
+      name: "credible",
+      type: "ducklake",
+      ducklakeConnection: {
+         catalog: { postgresConnection: pgConfig(catalogDb) },
+         storage: { bucketUrl: dataPath },
+         destinationSchema: "extracts",
+      },
+   });
+
+   /** An extract as its package plans it, read from `public.<table>`. */
+   const planned = (
+      name: string,
+      over: Partial<PlannedExtract> = {},
+   ): PlannedExtract => {
+      const address = `${name}__x${"0123456789abcdef"}`;
+      return {
+         sourceEntityId: address,
+         sourceID: `${name}_extract@a.malloy`,
+         target: `credible.${name}`,
+         connection: "credible",
+         address,
+         queryName: `${name}_extract`,
+         modelPath: "a.malloy",
+         line: 0,
+         destination: { name: "credible", schema: "extracts" },
+         originConnection: "pg",
+         originDialect: "postgres",
+         sql: `SELECT base."id" AS "id", base."updated_at" AS "updated_at", base."amount" AS "amount" FROM "public"."${name}" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "updated_at", type: "timestamp" },
+            { name: "amount", type: "number" },
+         ],
+         upstreams: [],
+         upstreamAddresses: {},
+         exactCompare: [],
+         ...over,
+      };
+   };
+
+   /** Build `generation` of `p`, full or extending `base` (its entry). */
+   async function build(
+      p: PlannedExtract,
+      generation: number,
+      base?: ManifestEntry,
+      options: {
+         upstreams?: ManifestEntry[];
+         read?: typeof issuePassthroughRead;
+         planned?: PlannedExtract[];
+      } = {},
+   ) {
+      const instruction = {
+         sourceEntityId: p.sourceEntityId,
+         materializedTableId: `m-${p.address}-${generation}`,
+         physicalTableName: base
+            ? base.physicalTableName
+            : `${p.address}__g${generation}`,
+         destination: "credible",
+         extract: {
+            generation,
+            ...(base
+               ? {
+                    mode: "incremental" as const,
+                    base: { generation: base.extract!.generation, entry: base },
+                 }
+               : {}),
+            ...(options.upstreams ? { upstreams: options.upstreams } : {}),
+         },
+      };
+      const checked = checkExtractInstructions(
+         [instruction],
+         options.planned ?? [p],
+      );
+      expect(checked.problems).toEqual([]);
+      const ctx = options.read
+         ? { ...context, deps: { read: options.read } }
+         : context;
+      const result = await buildExtracts(checked.extracts, ctx);
+      return {
+         entry: result.entries[p.sourceEntityId],
+         failure: result.failures[p.sourceEntityId],
+      };
+   }
+
+   /** `table`'s ids at `snapshot`, or as it stands. */
+   const idsAt = async (table: string, snapshot?: number) =>
+      (
+         await lake([
+            `SELECT list(id::INTEGER ORDER BY id) AS ids FROM credible.extracts.${table}${snapshot !== undefined ? ` AT (VERSION => ${snapshot})` : ""}`,
+         ])
+      )[0]?.ids;
+
+   /** The catalog's snapshots, newest last. */
+   const snapshotCount = async () =>
+      Number(
+         (await lake(["SELECT count(*) AS n FROM credible.snapshots()"]))[0].n,
+      );
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
+      await admin.runSQL(`CREATE DATABASE ${originDb}`);
+      origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      for (const table of [
+         "full",
+         "incr",
+         "rollback",
+         "race",
+         "merge",
+         "forged",
+         "up",
+         "pair_a",
+         "pair_b",
+         "full_race",
+         "lost_reply",
+         "nonce_race",
+         "commented",
+      ]) {
+         await origin.runSQL(
+            `CREATE TABLE public.${table} (id bigint primary key, updated_at timestamp, amount numeric(12,2))`,
+         );
+         await origin.runSQL(
+            `INSERT INTO public.${table} VALUES (1, '2026-01-01 00:00:00', 1.10), (2, '2026-01-02 00:00:00', 2.20)`,
+         );
+      }
+      const data = tempDir("extract-builds-data-");
+      cleanups.push(data.cleanup);
+      dataPath = data.dir + "/";
+      await lake(["CREATE SCHEMA credible.extracts"]);
+      const root = tempDir("extract-builds-env-");
+      cleanups.push(root.cleanup);
+      context = {
+         environment: {
+            getApiConnection: (name) => {
+               if (name === "pg") return originConfig();
+               if (name === "credible") {
+                  return { ...destinationConfig(), managed: true };
+               }
+               throw new Error(`no connection ${name}`);
+            },
+            getStorageDestination: (name) => {
+               if (name === "credible") return destinationConfig();
+               throw new Error(`no destination ${name}`);
+            },
+            getEnvironmentPath: () => root.dir,
+         },
+         managedSchemas: async () => new Set(["main"]),
+      };
+   });
+
+   afterAll(async () => {
+      await origin?.close();
+      for (const db of [catalogDb, originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close();
+      for (const cleanup of cleanups) cleanup();
+   });
+
+   describe("DuckLake's commits onto one table, on the pinned engine", () => {
+      it("commits both of two appends from one head, both builds of two addresses, and one of two builds of one address", async () => {
+         const head = (address: string) =>
+            `credible.extracts.${headTableName(address)}`;
+         await lake([
+            "CREATE TABLE credible.extracts.pin_plain AS SELECT 1 AS i",
+            "CREATE TABLE credible.extracts.pin_x AS SELECT 1 AS i",
+            "CREATE TABLE credible.extracts.pin_y AS SELECT 1 AS i",
+            "CREATE TABLE credible.extracts.pin_range AS SELECT * FROM range(3) r(i)",
+            headTableSql(head("pin_x")),
+            headTableSql(head("pin_y")),
+         ]);
+         const { a, b, close } = await sessions();
+         const refusals: string[] = [];
+         const race = async (
+            first: (n: number) => string[],
+            second: (n: number) => string[] = first,
+         ) => {
+            await a("BEGIN TRANSACTION");
+            await b("BEGIN TRANSACTION");
+            for (const sql of first(2)) await a(sql);
+            for (const sql of second(3)) await b(sql);
+            const outcome = async (run: typeof a) =>
+               run("COMMIT").then(
+                  () => "committed",
+                  (error: unknown) => {
+                     refusals.push(String(error));
+                     return "refused";
+                  },
+               );
+            return [await outcome(a), await outcome(b)];
+         };
+         try {
+            expect(
+               await race((n) => [
+                  `INSERT INTO credible.extracts.pin_plain VALUES (${n})`,
+               ]),
+            ).toEqual(["committed", "committed"]);
+            // Two addresses, each with its own head table: both commit.
+            expect(
+               await race(
+                  (n) => [
+                     `INSERT INTO credible.extracts.pin_x VALUES (${n})`,
+                     claimHeadSql(head("pin_x"), n),
+                  ],
+                  (n) => [
+                     `INSERT INTO credible.extracts.pin_y VALUES (${n})`,
+                     claimHeadSql(head("pin_y"), n),
+                  ],
+               ),
+            ).toEqual(["committed", "committed"]);
+            // One address: the second build's commit is refused, as a
+            // conflict the build reports as extract-build-conflict.
+            expect(
+               await race((n) => [
+                  `INSERT INTO credible.extracts.pin_x VALUES (${n + 10})`,
+                  claimHeadSql(head("pin_x"), n + 10),
+               ]),
+            ).toEqual(["committed", "refused"]);
+            expect(isBuildConflict(refusals.at(-1))).toBe(true);
+            // A range replace of the same rows conflicts on its own.
+            expect(
+               await race((n) => [
+                  "DELETE FROM credible.extracts.pin_range WHERE i >= 2",
+                  `INSERT INTO credible.extracts.pin_range VALUES (${n + 10})`,
+               ]),
+            ).toEqual(["committed", "refused"]);
+         } finally {
+            close();
+         }
+         expect(
+            (
+               await lake([
+                  "SELECT list(i::INTEGER ORDER BY i) AS l FROM credible.extracts.pin_x",
+               ])
+            )[0].l,
+         ).toEqual([1, 2, 12]);
+      });
+   });
+
+   it("writes a full generation once, tagged, and refuses to write it again", async () => {
+      const p = planned("full");
+      const first = await build(p, 1);
+      expect(first.failure).toBeUndefined();
+      expect(first.entry).toMatchObject({
+         sourceEntityId: p.sourceEntityId,
+         physicalTableName: `${p.address}__g1`,
+         storageDestinationName: "credible",
+         rowCount: 2,
+         extract: {
+            target: "credible.full",
+            address: p.address,
+            generation: 1,
+         },
+      });
+      // A full generation names its snapshot too: the tagged commit.
+      expect(typeof first.entry.extract?.snapshot).toBe("number");
+      expect(Date.parse(first.entry.dataAsOf!)).not.toBeNaN();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
+      // Every column, at the snapshot its build tagged, as its readers pin it.
+      const tagged = await lake([
+         `SELECT snapshot_id FROM credible.snapshots() WHERE commit_extra_info LIKE '%${p.address}%'`,
+      ]);
+      expect(tagged).toHaveLength(1);
+      expect(
+         await lake([
+            `SELECT list(amount::VARCHAR ORDER BY id) AS a FROM credible.extracts.${p.address}__g1 AT (VERSION => ${Number(tagged[0].snapshot_id)})`,
+         ]),
+      ).toEqual([{ a: ["1.10", "2.20"] }]);
+      await origin.runSQL(
+         "INSERT INTO public.full VALUES (3, '2026-01-03', 3.30)",
+      );
+      const again = await build(p, 1);
+      expect(again.entry).toBeUndefined();
+      expect(again.failure).toMatchObject({
+         retryable: false,
+         reason: expect.stringContaining("already written"),
+      });
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
+      // The next generation is a table of its own.
+      const second = await build(p, 2);
+      expect(second.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g2`)).toEqual([1, 2, 3]);
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
+   });
+
+   it("commits an incremental generation onto its base's table, read at its own snapshot, the base's rows unchanged at the base's", async () => {
+      const p = planned("incr", {
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      // A changed row past the mark, and a new one.
+      await origin.runSQL(
+         "UPDATE public.incr SET amount = 9.99, updated_at = '2026-01-05' WHERE id = 2",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.incr VALUES (3, '2026-01-06', 3.30)",
+      );
+      const g2 = await build(p, 2, g1);
+      expect(g2.failure).toBeUndefined();
+      expect(g2.entry).toMatchObject({
+         physicalTableName: `${p.address}__g1`,
+         extract: {
+            generation: 2,
+            base: { generation: 1 },
+            watermark: expect.stringContaining("2026-01-06"),
+         },
+         rowCount: 3,
+      });
+      const snapshot = g2.entry.extract!.snapshot!;
+      expect(await idsAt(`${p.address}__g1`, snapshot)).toEqual([1, 2, 3]);
+      const amounts = await lake([
+         `SELECT list(amount::VARCHAR ORDER BY id) AS a FROM credible.extracts.${p.address}__g1 AT (VERSION => ${snapshot})`,
+      ]);
+      expect(amounts[0].a).toEqual(["1.10", "9.99", "3.30"]);
+      // Generation 1, at the snapshot that created it, is as it was.
+      const created = await lake([
+         `SELECT snapshot_id FROM credible.snapshots() WHERE commit_extra_info LIKE '%"generation":1}}' AND commit_extra_info LIKE '%${p.address}%'`,
+      ]);
+      expect(
+         await idsAt(`${p.address}__g1`, Number(created[0].snapshot_id)),
+      ).toEqual([1, 2]);
+      // And it extends again from its own head.
+      await origin.runSQL(
+         "INSERT INTO public.incr VALUES (4, '2026-01-07', 4.40)",
+      );
+      const g3 = await build(p, 3, g2.entry);
+      expect(g3.failure).toBeUndefined();
+      expect(
+         await idsAt(`${p.address}__g1`, g3.entry.extract!.snapshot!),
+      ).toEqual([1, 2, 3, 4]);
+   });
+
+   it("fails an incremental build from a base that is not the table's head (a rollback), changing nothing", async () => {
+      const p = planned("rollback", {
+         incremental: { watermark: "updated_at" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      await origin.runSQL(
+         "INSERT INTO public.rollback VALUES (3, '2026-01-03', 3.30)",
+      );
+      const g2 = (await build(p, 2, g1)).entry;
+      expect(g2).toBeDefined();
+      const before = await snapshotCount();
+      // The host rolled back to generation 1, and asks for 3 on top of it.
+      const stale = await build(p, 3, g1);
+      expect(stale.entry).toBeUndefined();
+      expect(stale.failure).toMatchObject({
+         retryable: false,
+         reason: expect.stringContaining("extends the table's head"),
+      });
+      expect(await snapshotCount()).toBe(before);
+      // A reseed writes a full generation.
+      const reseeded = await build(p, 4);
+      expect(reseeded.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g4`)).toEqual([1, 2, 3]);
+   });
+
+   it("fails a base entry whose snapshot is not on the table, and derives the mark from the data, not the echoed watermark", async () => {
+      const p = planned("forged", {
+         incremental: { watermark: "updated_at" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      // A snapshot that is not there: a failure, never a 400.
+      const missing = await build(p, 2, {
+         ...g1,
+         physicalTableName: `${p.address}__g1`,
+         extract: {
+            ...g1.extract!,
+            generation: 1,
+         },
+      });
+      expect(missing.failure).toBeUndefined();
+      const g2 = missing.entry;
+      const forgedSnapshot = await build(p, 3, {
+         ...g2,
+         extract: { ...g2.extract!, snapshot: 999_999 },
+      });
+      expect(forgedSnapshot.failure).toMatchObject({
+         reason: expect.stringContaining("does not exist"),
+      });
+      // A forged watermark far ahead would skip every new row: it is read
+      // from the data instead, so the new row lands.
+      await origin.runSQL(
+         "INSERT INTO public.forged VALUES (3, '2026-01-03', 3.30)",
+      );
+      const g4 = await build(p, 4, {
+         ...g2,
+         extract: { ...g2.extract!, watermark: "2999-01-01 00:00:00" },
+      });
+      expect(g4.failure).toBeUndefined();
+      expect(
+         await idsAt(`${p.address}__g1`, g4.entry.extract!.snapshot!),
+      ).toEqual([1, 2, 3]);
+   });
+
+   for (const [kind, incremental] of [
+      ["range replace", { watermark: "updated_at" }],
+      ["merge", { watermark: "updated_at", mergeKey: "id" }],
+   ] as const) {
+      it(`commits exactly one of two concurrent incremental builds on one base (${kind}), writing nothing of the other`, async () => {
+         const table = kind === "merge" ? "merge" : "race";
+         const p = planned(table, { incremental });
+         const g1 = (await build(p, 1)).entry;
+         await origin.runSQL(
+            `INSERT INTO public.${table} VALUES (3, '2026-01-03', 3.30)`,
+         );
+         // Each build holds its transaction open, its head checked, until
+         // both have reached their reads.
+         let arrived = 0;
+         let release!: () => void;
+         const both = new Promise<void>((resolve) => {
+            release = resolve;
+         });
+         const read: typeof issuePassthroughRead = async (...args) => {
+            arrived += 1;
+            if (arrived === 2) release();
+            await both;
+            return issuePassthroughRead(...args);
+         };
+         const before = await snapshotCount();
+         const [a, b] = await Promise.all([
+            build(p, 2, g1, { read }),
+            build(p, 3, g1, { read }),
+         ]);
+         const won = [a, b].filter((r) => r.entry !== undefined);
+         const lost = [a, b].filter((r) => r.failure !== undefined);
+         expect([won.length, lost.length]).toEqual([1, 1]);
+         // The loser lost a race: coded, and safe to try again.
+         expect(lost[0].failure).toMatchObject({
+            code: "extract-build-conflict",
+            retryable: true,
+         });
+         // One snapshot landed: the winner's.
+         expect(await snapshotCount()).toBe(before + 1);
+         expect(
+            await idsAt(`${p.address}__g1`, won[0].entry.extract!.snapshot!),
+         ).toEqual([1, 2, 3]);
+         expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
+      });
+   }
+
+   it("bounds a delta by finite watermarks only, and carries NaN and infinite rows in every delta", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.nonfinite (id bigint primary key, wm double precision, ts timestamp)",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nonfinite VALUES (1, 1.0, '2026-01-01'), (2, 2.0, '2026-01-02'), (3, 'NaN', 'infinity'), (4, 'Infinity', '-infinity'), (5, '-Infinity', '2026-01-03')",
+      );
+      const sql = (name: string) =>
+         `SELECT base."id" AS "id", base."wm" AS "wm", base."ts" AS "ts" FROM "public"."${name}" AS base`;
+      const columns = [
+         { name: "id", type: "number" },
+         { name: "wm", type: "number" },
+         { name: "ts", type: "timestamp" },
+      ];
+      for (const watermark of ["wm", "ts"]) {
+         const p = planned(`nonfinite_${watermark}`, {
+            sql: sql("nonfinite"),
+            columns,
+            incremental: { watermark },
+         });
+         const g1 = (await build(p, 1)).entry;
+         const g2 = await build(p, 2, g1);
+         expect(g2.failure).toBeUndefined();
+         // Every row once: the non-finite rows were deleted and read again.
+         expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3, 4, 5]);
+      }
+   });
+
+   it("bounds a string watermark bytewise at the origin, as the copy deletes it ('B' and 'b' on PG16)", async () => {
+      await origin.runSQL(
+         'CREATE TABLE public.collated (id bigint primary key, code text COLLATE "en-US-x-icu")',
+      );
+      await origin.runSQL(
+         "INSERT INTO public.collated VALUES (1, 'B'), (2, 'a')",
+      );
+      const p = planned("collated", {
+         sql: `SELECT base."id" AS "id", base."code" AS "code" FROM "public"."collated" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "code", type: "string" },
+         ],
+         exactCompare: ["code"],
+         incremental: { watermark: "code" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      // Under the column's collation 'B' sorts after 'a'; bytewise it sorts
+      // before. The copy's mark is 'a', so a collated bound would read 'B'
+      // again without the copy deleting it.
+      await origin.runSQL("INSERT INTO public.collated VALUES (3, 'b')");
+      const g2 = await build(p, 2, g1);
+      expect(g2.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
+   });
+
+   it("commits exactly one of two concurrent full builds of one generation; the other is extract-build-conflict", async () => {
+      const p = planned("full_race");
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const read: typeof issuePassthroughRead = async (...args) => {
+         arrived += 1;
+         if (arrived === 2) release();
+         await both;
+         return issuePassthroughRead(...args);
+      };
+      const [a, b] = await Promise.all([
+         build(p, 1, undefined, { read }),
+         build(p, 1, undefined, { read }),
+      ]);
+      const won = [a, b].filter((r) => r.entry !== undefined);
+      const lost = [a, b].filter((r) => r.failure !== undefined);
+      expect([won.length, lost.length]).toEqual([1, 1]);
+      expect(lost[0].failure).toMatchObject({
+         code: "extract-build-conflict",
+         retryable: true,
+      });
+   });
+
+   it("fails a build whose Postgres numeric holds NaN, as a plain column or as the watermark, writing nothing", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.nan_plain (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_plain VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 'NaN')",
+      );
+      const plain = planned("nan_plain");
+      const failed = await build(plain, 1);
+      expect(failed.entry).toBeUndefined();
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "nan_plain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+      expect(failed.failure?.extractFinding?.fix).toEqual([]);
+      expect(
+         await lake([
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${plain.address}__g1'`,
+         ]),
+      ).toEqual([{ n: "0" }]);
+
+      await origin.runSQL(
+         "CREATE TABLE public.nan_wm (id bigint primary key, seq numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_wm VALUES (1, 1.00), (2, 2.00)",
+      );
+      const wm = planned("nan_wm", {
+         sql: `SELECT base."id" AS "id", base."seq" AS "seq" FROM "public"."nan_wm" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "seq", type: "number" },
+         ],
+         incremental: { watermark: "seq" },
+      });
+      const g1 = (await build(wm, 1)).entry;
+      await origin.runSQL("INSERT INTO public.nan_wm VALUES (3, 'NaN')");
+      const g2 = await build(wm, 2, g1);
+      expect(g2.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+      });
+      expect(await idsAt(`${wm.address}__g1`)).toEqual([1, 2]);
+   });
+
+   it("checks long numeric column names by position, past Postgres's 63-byte identifiers", async () => {
+      // 60 bytes, and two that share a 47-byte prefix.
+      const long = "a".repeat(60);
+      const shared = "p".repeat(47);
+      const [x, y] = [`${shared}_x`, `${shared}_y`];
+      await origin.runSQL(
+         `CREATE TABLE public.longnames (id bigint primary key, "${long}" numeric(12,2), "${x}" numeric(12,2), "${y}" numeric(12,2))`,
+      );
+      await origin.runSQL(
+         "INSERT INTO public.longnames VALUES (1, 1.10, 2.20, 3.30)",
+      );
+      const columns = [
+         { name: "id", type: "number" },
+         { name: long, type: "number" },
+         { name: x, type: "number" },
+         { name: y, type: "number" },
+      ];
+      const sql = `SELECT ${columns.map((c) => `base."${c.name}" AS "${c.name}"`).join(", ")} FROM "public"."longnames" AS base`;
+      const p = planned("longnames", { sql, columns });
+      const ok = await build(p, 1);
+      expect(ok.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1]);
+      // A NaN in the second shared-prefix column names that column.
+      await origin.runSQL(`UPDATE public.longnames SET "${y}" = 'NaN'`);
+      const nan = await build(p, 2);
+      expect(nan.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason: `longnames_extract.${y} holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
+      });
+   });
+
+   it("fails a build whose Postgres numeric array holds NaN", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.nan_array (id bigint primary key, amounts numeric(12,2)[], ratios double precision[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_array VALUES (1, ARRAY[1.10, 2.20], ARRAY['NaN'::float8]), (2, ARRAY[3.30, 'NaN'::numeric], ARRAY[1.0])",
+      );
+      const p = planned("nan_array", {
+         sql: `SELECT base."id" AS "id", base."amounts" AS "amounts", base."ratios" AS "ratios" FROM "public"."nan_array" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "amounts", type: "array", elementType: "number" },
+            { name: "ratios", type: "array", elementType: "number" },
+         ],
+      });
+      const failed = await build(p, 1);
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "nan_array_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+   });
+
+   it("fails a NaN in a domain over numeric, and in an array of that domain", async () => {
+      await origin.runSQL("CREATE DOMAIN money2 AS numeric(12,2)");
+      await origin.runSQL(
+         "CREATE TABLE public.nan_domain (id bigint primary key, amount money2, amounts money2[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_domain VALUES (1, 1.10, ARRAY[1.10]::money2[])",
+      );
+      const sql = `SELECT base."id" AS "id", base."amount" AS "amount", base."amounts" AS "amounts" FROM "public"."nan_domain" AS base`;
+      const columns = [
+         { name: "id", type: "number" },
+         { name: "amount", type: "number" },
+         { name: "amounts", type: "array", elementType: "number" },
+      ];
+      const p = planned("nan_domain", { sql, columns });
+      expect((await build(p, 1)).failure).toBeUndefined();
+      await origin.runSQL("UPDATE public.nan_domain SET amount = 'NaN'");
+      expect((await build(p, 2)).failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "nan_domain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+      await origin.runSQL(
+         "UPDATE public.nan_domain SET amount = 1.10, amounts = ARRAY[2.20, 'NaN']::money2[]",
+      );
+      expect((await build(p, 3)).failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason:
+            "nan_domain_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+   });
+
+   it("builds an extract whose query ends in a -- comment, full and incremental", async () => {
+      const base = planned("commented");
+      const p = planned("commented", {
+         sql: `${base.sql}\n-- a trailing note`,
+         incremental: { watermark: "updated_at" },
+      });
+      const g1 = await build(p, 1);
+      expect(g1.failure).toBeUndefined();
+      await origin.runSQL(
+         "INSERT INTO public.commented VALUES (3, '2026-01-03', 3.30)",
+      );
+      const g2 = await build(p, 2, g1.entry);
+      expect(g2.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
+   });
+
+   it("fails closed on a NaN whose type chain runs past the resolver's depth (nine domains deep)", async () => {
+      await origin.runSQL("CREATE DOMAIN d1 AS numeric(12,2)");
+      for (let i = 2; i <= 9; i++) {
+         await origin.runSQL(`CREATE DOMAIN d${i} AS d${i - 1}`);
+      }
+      await origin.runSQL(
+         "CREATE TABLE public.nan_deep (id bigint primary key, amount d9)",
+      );
+      await origin.runSQL("INSERT INTO public.nan_deep VALUES (1, 'NaN')");
+      const p = planned("nan_deep", {
+         sql: `SELECT base."id" AS "id", base."amount" AS "amount" FROM "public"."nan_deep" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "amount", type: "number" },
+         ],
+      });
+      expect((await build(p, 1)).failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+      });
+   });
+
+   it("fails a value DuckDB cannot take on arrival, a 2-D array in a numeric[] column, as not retryable", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.twod (id bigint primary key, amounts numeric(12,2)[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.twod VALUES (1, '{{1.10,2.20},{3.30,4.40}}')",
+      );
+      const p = planned("twod", {
+         sql: `SELECT base."id" AS "id", base."amounts" AS "amounts" FROM "public"."twod" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "amounts", type: "array", elementType: "number" },
+         ],
+      });
+      const failed = await build(p, 1);
+      expect(failed.failure?.reason).toContain(
+         "a value the origin sent cannot be taken by the copy's column type, so no retry will build it",
+      );
+      expect(failed.failure?.retryable).toBe(false);
+   });
+
+   it("codes a full race's loser by the winner's nonce, though its COMMIT error is not DuckLake's Transaction conflict", async () => {
+      const p = planned("nonce_race");
+      // The losing COMMIT fails as DuckLake's snapshot-id retries end: a
+      // duplicate key, not "Transaction conflict".
+      const original = DuckDBConnection.prototype.runSQL;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "runSQL",
+      ).mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         try {
+            return await original.call(this, sql, ...rest);
+         } catch (error) {
+            if (sql === "COMMIT" && isBuildConflict(error)) {
+               throw new Error(
+                  'duplicate key value violates unique constraint "ducklake_snapshot_pkey"',
+               );
+            }
+            throw error;
+         }
+      } as typeof original);
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const read: typeof issuePassthroughRead = async (...args) => {
+         arrived += 1;
+         if (arrived === 2) release();
+         await both;
+         return issuePassthroughRead(...args);
+      };
+      try {
+         const [a, b] = await Promise.all([
+            build(p, 1, undefined, { read }),
+            build(p, 1, undefined, { read }),
+         ]);
+         const lost = [a, b].filter((r) => r.failure !== undefined);
+         expect([a, b].filter((r) => r.entry !== undefined)).toHaveLength(1);
+         expect(lost[0].failure).toMatchObject({
+            code: "extract-build-conflict",
+            retryable: true,
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("reports a generation whose COMMIT landed but whose reply was lost, full and incremental", async () => {
+      // The build's tagged COMMIT runs, then the session reports a failure.
+      // Here the session stays usable, so the incremental build's own
+      // confirmation reads its snapshot. A real lost reply usually takes the
+      // session with it: the incremental path then ends as
+      // extract-generation-unconfirmed, which is safe (never retried at the
+      // same number).
+      let armed = false;
+      const original = DuckDBConnection.prototype.runSQL;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "runSQL",
+      ).mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         const result = await original.call(this, sql, ...rest);
+         if (sql.includes("set_commit_message")) armed = true;
+         if (armed && sql === "COMMIT") {
+            armed = false;
+            throw new Error("server closed the connection unexpectedly");
+         }
+         return result;
+      } as typeof original);
+      try {
+         const p = planned("lost_reply", {
+            incremental: { watermark: "updated_at" },
+         });
+         const g1 = await build(p, 1);
+         expect(g1.failure).toBeUndefined();
+         expect(typeof g1.entry.extract?.snapshot).toBe("number");
+         await origin.runSQL(
+            "INSERT INTO public.lost_reply VALUES (3, '2026-01-03', 3.30)",
+         );
+         const g2 = await build(p, 2, g1.entry);
+         expect(g2.failure).toBeUndefined();
+         expect(
+            await idsAt(`${p.address}__g1`, g2.entry.extract!.snapshot!),
+         ).toEqual([1, 2, 3]);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("leaves an origin error that mentions a conflict uncoded", async () => {
+      const p = planned("full");
+      const failed = await build(p, 7, undefined, {
+         read: async () => {
+            throw new Error(
+               "could not serialize access due to read/write dependencies among transactions (conflict out)",
+            );
+         },
+      });
+      expect(failed.failure?.code).toBeUndefined();
+   });
+
+   it("confirms and binds an incremental generation whose delta is empty", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.shrink (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.shrink VALUES (1, '2026-01-01 00:00:00', 1.10), (2, '2026-01-02 00:00:00', 2.20)",
+      );
+      const p = planned("shrink", {
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      // The row at the high-water mark goes: the next delta reads nothing.
+      await origin.runSQL("DELETE FROM public.shrink WHERE id = 2");
+      const g2 = await build(p, 2, g1);
+      expect(g2.failure).toBeUndefined();
+      const snapshot = g2.entry.extract!.snapshot!;
+      // Its snapshot changed the generation's table, so it is confirmed and
+      // read at.
+      expect(await idsAt(`${p.address}__g1`, snapshot)).toEqual([1, 2]);
+   });
+
+   it("commits both of two concurrent incremental builds of different extracts in one destination", async () => {
+      const incremental = { watermark: "updated_at" };
+      const pa = planned("pair_a", { incremental });
+      const pb = planned("pair_b", { incremental });
+      const a1 = (await build(pa, 1)).entry;
+      const b1 = (await build(pb, 1)).entry;
+      for (const t of ["pair_a", "pair_b"]) {
+         await origin.runSQL(
+            `INSERT INTO public.${t} VALUES (3, '2026-01-03', 3.30)`,
+         );
+      }
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const read: typeof issuePassthroughRead = async (...args) => {
+         arrived += 1;
+         if (arrived === 2) release();
+         await both;
+         return issuePassthroughRead(...args);
+      };
+      const [a, b] = await Promise.all([
+         build(pa, 2, a1, { read }),
+         build(pb, 2, b1, { read }),
+      ]);
+      expect(a.failure).toBeUndefined();
+      expect(b.failure).toBeUndefined();
+      expect(await idsAt(`${pa.address}__g1`)).toEqual([1, 2, 3]);
+      expect(await idsAt(`${pb.address}__g1`)).toEqual([1, 2, 3]);
+   });
+
+   it("builds a chained extract from its upstream's generation, full and then incremental", async () => {
+      const up = planned("up", { incremental: { watermark: "updated_at" } });
+      const down = planned("down", {
+         originConnection: "credible",
+         originDialect: "duckdb",
+         upstreams: ["credible.up"],
+         upstreamAddresses: { "credible.up": up.address },
+         incremental: { watermark: "updated_at" },
+         sql: `SELECT base."id" AS "id", base."updated_at" AS "updated_at", base."amount" AS "amount" FROM "credible"."extracts"."${up.address}" AS base WHERE base."id" > 0`,
+      });
+      const all = [up, down];
+      // One run: the upstream first, the downstream reads what it just wrote.
+      const instructions = [
+         {
+            sourceEntityId: down.sourceEntityId,
+            materializedTableId: "d1",
+            physicalTableName: `${down.address}__g1`,
+            destination: "credible",
+            extract: { generation: 1 },
+         },
+         {
+            sourceEntityId: up.sourceEntityId,
+            materializedTableId: "u1",
+            physicalTableName: `${up.address}__g1`,
+            destination: "credible",
+            extract: { generation: 1 },
+         },
+      ];
+      const checked = checkExtractInstructions(instructions, all);
+      expect(checked.problems).toEqual([]);
+      const first = await buildExtracts(checked.extracts, context);
+      expect(first.failures).toEqual({});
+      const downEntry = first.entries[down.sourceEntityId];
+      const upEntry = first.entries[up.sourceEntityId];
+      expect(downEntry.extract?.upstreams).toEqual([
+         { target: "credible.up", generation: 1 },
+      ]);
+      expect(downEntry.dataAsOf).toBe(upEntry.dataAsOf);
+      expect(await idsAt(`${down.address}__g1`)).toEqual([1, 2]);
+      // The upstream gains a row as generation 2; the downstream extends
+      // its own head from it, reading generation 2 as the host echoes it.
+      await origin.runSQL(
+         "INSERT INTO public.up VALUES (3, '2026-01-03', 3.30)",
+      );
+      const up2 = await build(up, 2, upEntry, { planned: all });
+      expect(up2.failure).toBeUndefined();
+      const down2 = await build(down, 2, downEntry, {
+         upstreams: [up2.entry],
+         planned: all,
+      });
+      expect(down2.failure).toBeUndefined();
+      expect(down2.entry.extract?.upstreams).toEqual([
+         { target: "credible.up", generation: 2 },
+      ]);
+      expect(
+         await idsAt(`${down.address}__g1`, down2.entry.extract!.snapshot!),
+      ).toEqual([1, 2, 3]);
+      // A full generation read from the upstream's generation 1 reads it at
+      // its own snapshot, never its table's head, which generation 2 moved.
+      const down3 = await build(down, 3, undefined, {
+         upstreams: [upEntry],
+         planned: all,
+      });
+      expect(down3.failure).toBeUndefined();
+      expect(await idsAt(`${down.address}__g3`)).toEqual([1, 2]);
+      // An echoed upstream snapshot that is not its generation's own is
+      // never read.
+      const forged = await build(down, 4, undefined, {
+         upstreams: [
+            {
+               ...up2.entry,
+               extract: { ...up2.entry.extract!, snapshot: 1 },
+            },
+         ],
+         planned: all,
+      });
+      expect(forged.failure?.reason).toMatch(/is not at snapshot 1/);
+   });
+
+   it("fails a build whose rows hold a value the copy cannot hold, as its SourceFailure with the finding, writing nothing", async () => {
+      // An origin's exact read, as an origin stream adds one: a check
+      // column the build reads and drops, here flagging id 3.
+      const finding = (value: string) => ({
+         code: "extract-precision-lost" as const,
+         severity: "error" as const,
+         location: { file: "a.malloy", queryName: "precise_extract" },
+         message: `precise_extract.updated_at holds ${value} on pg, a TIMESTAMP_NTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+         why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+         fix: [],
+      });
+      const originReads: ExtractBuildContext["originReads"] = new Map([
+         [
+            "postgres",
+            (p: PlannedExtract) => ({
+               sql: `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${p.sql}) q`,
+               checks: ["__check"],
+               findings: (row: Record<string, unknown>) =>
+                  row.__check ? [finding(String(row.__check))] : [],
+            }),
+         ],
+      ]);
+      await origin.runSQL(
+         "CREATE TABLE public.precise (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.precise VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
+      );
+      const p = planned("precise", {
+         incremental: { watermark: "updated_at" },
+      });
+      const withReads = async (generation: number, base?: ManifestEntry) => {
+         const saved = context;
+         context = { ...context, originReads };
+         try {
+            return await build(p, generation, base);
+         } finally {
+            context = saved;
+         }
+      };
+      // Clean rows: built, the check column left out of the copy.
+      const g1 = await withReads(1);
+      expect(g1.failure).toBeUndefined();
+      expect(g1.entry.schema?.map((c) => c.name)).toEqual([
+         "id",
+         "updated_at",
+         "amount",
+      ]);
+      const columns = await lake([
+         `SELECT list(column_name ORDER BY column_index) AS c FROM duckdb_columns() WHERE table_name = '${p.address}__g1'`,
+      ]);
+      expect(columns[0].c).toEqual(["id", "updated_at", "amount"]);
+      // A delta that meets the value fails, and commits nothing.
+      await origin.runSQL(
+         "INSERT INTO public.precise VALUES (3, '2026-01-03', 3.30)",
+      );
+      const before = await snapshotCount();
+      const g2 = await withReads(2, g1.entry);
+      expect(g2.entry).toBeUndefined();
+      expect(g2.failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason: finding("id 3").message,
+         retryable: false,
+         extractFinding: finding("id 3"),
+      });
+      expect(await snapshotCount()).toBe(before);
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
+      // A full build that meets it writes no table.
+      const g3 = await withReads(3);
+      expect(g3.failure?.code).toBe("extract-precision-lost");
+      expect(
+         await lake([
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g3'`,
+         ]),
+      ).toEqual([{ n: "0" }]);
+   });
+
+   it("refuses a chained build that would read a table that is not one of the package's extracts", async () => {
+      const down = planned("leak", {
+         originConnection: "credible",
+         originDialect: "duckdb",
+         upstreams: [],
+         sql: `SELECT 1 AS "id" FROM "credible"."extracts"."other_package__x1111111111111111__g1" AS base`,
+      });
+      // With no upstream it is read from its origin, which is no warehouse.
+      const result = await build(down, 1);
+      expect(result.failure?.reason).toMatch(/which no extract build reads/);
+   });
+});

@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -21,6 +21,9 @@ import {
    recordCompiledTexts,
 } from "./utils";
 import { createHash } from "crypto";
+import { restoredSpies } from "./test_helpers/restored_spies";
+
+const spied = restoredSpies();
 
 /**
  * The package URL reader: a model reads its own package's files and nothing
@@ -186,8 +189,8 @@ describe("readPackageURL", () => {
    });
 
    it("refuses a path outside the package before asking the filesystem about it", async () => {
-      const realpath = spyOn(fs.promises, "realpath");
-      const lstat = spyOn(fs.promises, "lstat");
+      const realpath = spied(fs.promises, "realpath");
+      const lstat = spied(fs.promises, "lstat");
       try {
          for (const target of [
             path.join(tmp, "env", "other", "x.malloy"),
@@ -399,7 +402,7 @@ describe("a path that goes out of the package and comes back", () => {
       // the link was made: it names the package's own file and reads it.
       // Either way, present and absent answer alike.
       const kept = linkTextKeptVerbatim();
-      const lstat = spyOn(fs.promises, "lstat");
+      const lstat = spied(fs.promises, "lstat");
       try {
          for (const form of ["rel", "abs"]) {
             const refused = kept || form === "rel";
@@ -473,8 +476,8 @@ describe("listPackageTree on a directory link that goes out and comes back", () 
    afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
    it("lists the same files whether the outside directory exists, and never looks at it", async () => {
-      const stat = spyOn(fs.promises, "stat");
-      const realpath = spyOn(fs.promises, "realpath");
+      const stat = spied(fs.promises, "stat");
+      const realpath = spied(fs.promises, "realpath");
       try {
          const listings: string[] = [];
          for (const form of ["abs", "rel"]) {

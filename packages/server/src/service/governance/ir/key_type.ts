@@ -102,7 +102,15 @@ export function keyTypeProblem(
    joining: KeyType | undefined,
 ):
    | { problem: "unsupported" }
-   | { problem: "different"; proven: boolean }
+   | {
+        problem: "different";
+        proven: boolean;
+        /**
+         * The number sides that record no width (a `::number` cast records
+         * none), when that is why the two cannot be proven to agree.
+         */
+        noWidth?: ("joined" | "joining")[];
+     }
    | undefined {
    if (!joined || !SCALAR_KEY_TYPES.has(joined.type)) {
       return { problem: "unsupported" };
@@ -110,7 +118,19 @@ export function keyTypeProblem(
    const known = (t: KeyType | undefined): t is KeyType =>
       t !== undefined && (t.type !== "number" || t.numberType !== undefined);
    if (!known(joined) || !known(joining)) {
-      return { problem: "different", proven: false };
+      const noWidth = (
+         [
+            ["joined", joined],
+            ["joining", joining],
+         ] as const
+      )
+         .filter(([, t]) => t?.type === "number" && t.numberType === undefined)
+         .map(([side]) => side);
+      return {
+         problem: "different",
+         proven: false,
+         ...(noWidth.length > 0 ? { noWidth } : {}),
+      };
    }
    if (joined.type !== joining.type) {
       return { problem: "different", proven: true };
@@ -173,4 +193,30 @@ export function describeKeyType(t: KeyType): string {
    ]
       .filter((p) => p !== undefined)
       .join(", ");
+}
+
+/**
+ * The native type a key's cast names to record a bigint width, in the
+ * dialect's own words, one its compiler reads back as a bigint: a cast to a
+ * native type records the width, which `::number` never does. A bigint,
+ * whatever the other side's integer width: an integer against a bigint
+ * compares exactly, and a narrower cast could overflow a bigint-valued key.
+ * MySQL's `CAST` names no integer type (`SIGNED` records none), so an exact
+ * decimal of 20 digits, which its compiler reads as a bigint and which holds
+ * every `BIGINT UNSIGNED` (a narrower one would clamp the largest, with only
+ * a warning, so two keys could become one).
+ */
+export function nativeBigintCast(dialect: unknown): string {
+   switch (dialect) {
+      case "standardsql":
+         return "INT64";
+      case "postgres":
+      case "trino":
+      case "presto":
+         return "bigint";
+      case "mysql":
+         return "DECIMAL(20,0)";
+      default:
+         return "BIGINT";
+   }
 }

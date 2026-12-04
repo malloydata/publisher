@@ -92,6 +92,26 @@ describe("get_status", () => {
       const payload = parse(await handler());
       expect("loadErrors" in payload).toBe(false);
       expect("emptyReason" in payload).toBe(false);
+      expect("unrecoverable" in payload).toBe(false);
+   });
+
+   it("passes unrecoverable through, since a connection held down reads as serving", async () => {
+      const unrecoverable = [
+         { environment: "local", kind: "connection", name: "lake" },
+         { environment: "local", kind: "destination", name: "warehouse" },
+         { environment: "local", kind: "package", name: "orders" },
+      ];
+      const handler = captureHandler({
+         getStatus: async () =>
+            ({
+               initialized: true,
+               operationalState: "serving",
+               version: "9.9.9",
+               environments: [],
+               unrecoverable,
+            }) as never,
+      });
+      expect(parse(await handler()).unrecoverable).toEqual(unrecoverable);
    });
 
    it("passes emptyReason through, since serving alone reads as healthy", async () => {

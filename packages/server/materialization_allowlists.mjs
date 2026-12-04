@@ -43,6 +43,9 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // which a worker thread must never open (duckdb_instance_sharing.spec.ts).
    "package_load/package_load_worker.ts -> service/materialization/serve/served_copy_serve":
       "2n",
+   // The same: the index reach the worker computes (BuildPlan.indexes).
+   "package_load/package_load_worker.ts -> service/materialization/plan/index_upstreams":
+      "2n",
    "service/catalog_admin.ts -> service/materialization/run/materialization_build_session":
       "2n",
    "service/catalog_admin.ts -> service/materialization/run/storage_admin":

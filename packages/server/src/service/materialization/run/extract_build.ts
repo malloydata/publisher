@@ -1,0 +1,484 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract's builds (docs/extracts.md, "Building a generation",
+ * "Incremental extracts"): each instruction a run checked
+ * (`ExtractBuildOrder`) writes one generation into its destination's
+ * `destinationSchema`, and reports its manifest entry, or its failure
+ * (extract_build_errors.ts).
+ *
+ * - **Full** (`<address>__g<N>`): the extract query's rows, written once
+ *   (`CREATE TABLE`, never replaced) in one transaction that claims the
+ *   generation (extract_catalog.ts). An origin that is a passthrough
+ *   warehouse is read through the `storage=` engine's passthrough
+ *   (`buildSourceIntoStorage`), with its exact read (extract_origin_read.ts).
+ *   A chained extract (its origin is DuckLake: it reads the package's own
+ *   extracts) is computed in the destination's session, from the upstream
+ *   generations this run wrote or the host echoed, each read at its own
+ *   tagged snapshot.
+ * - **Incremental**: a delta committed onto the base's table
+ *   (extract_delta.ts).
+ *
+ * Every failure changes nothing that serves: a transaction that does not
+ * commit leaves no table and no snapshot, and the previous generation keeps
+ * serving.
+ *
+ * Effects: destination and warehouse SQL through build-scoped sessions.
+ */
+
+import { randomUUID } from "node:crypto";
+import { logger } from "../../../logger";
+import { renameIdentifiers } from "../../extracts/extract_binding";
+import { boundCatalogReads } from "../../managed_catalog_scope";
+import { quoteIdentifier } from "../../quoting";
+import { STORAGE_DIALECT } from "../domain/dialect";
+import {
+   chainedDataAsOf,
+   extractManifestEntry,
+   extractsInBuildOrder,
+   generationTable,
+   type EchoedGeneration,
+   type ExtractBuildOrder,
+   type ExtractBuildOutcome,
+} from "../domain/extract_generation";
+import { taggedSnapshots } from "../domain/extract_snapshots";
+import type { ManifestEntry, SourceFailure } from "../domain/types";
+import type { BuildEnvironment } from "./build_upstreams";
+import {
+   ExtractBuildRefusedError,
+   ExtractReseedError,
+   ExtractUnconfirmedError,
+   extractFailureOf,
+} from "./extract_build_errors";
+import {
+   afterCommitFailed,
+   claimGeneration,
+   confirmedSnapshot,
+   ensureAddressHead,
+   settleCommit,
+   quoted,
+   refuseWrittenGeneration,
+   rowsOf,
+   siteOf,
+   type Site,
+} from "./extract_catalog";
+import { commitDelta, type GenerationWritten } from "./extract_delta";
+import {
+   ORIGIN_BUILDS,
+   originReadFor,
+   plainRead,
+   refuseOnFindings,
+   type ExtractOriginReads,
+} from "./extract_origin_read";
+import {
+   buildSourceIntoStorage,
+   createTableAndDescribe,
+   issuePassthroughRead,
+   withDestinationSession,
+   type BuildSessionDeps,
+} from "./materialization_build_session";
+
+/** What an extract run needs of its environment. */
+export interface ExtractBuildContext {
+   environment: Pick<
+      BuildEnvironment,
+      "getApiConnection" | "getStorageDestination" | "getEnvironmentPath"
+   >;
+   /**
+    * The schemas managed connection `connection` reads (its `main` and its
+    * `readableSchemas`), lower case: a chained build reads only those of
+    * the catalog, besides the package's own extracts.
+    */
+   managedSchemas(connection: string): Promise<ReadonlySet<string>>;
+   /**
+    * A generation of upstream `target` (lower case) the run neither wrote
+    * nor was given: a standalone run's newest of it. Absent: none.
+    */
+   upstreamGeneration?(target: string): EchoedGeneration | undefined;
+   signal?: AbortSignal;
+   now?: () => Date;
+   /** Test seam for the passthrough (`buildSourceIntoStorage`). */
+   deps?: BuildSessionDeps;
+   /** Test seam for the origins' exact reads. */
+   originReads?: ExtractOriginReads;
+   /**
+    * A standalone run: an incremental build that cannot extend its base
+    * ({@link ExtractReseedError}) is built in full, in the same run, rather
+    * than failed (a host reseeds its own).
+    */
+   reseedInRun?: boolean;
+}
+
+/** One generation as this run wrote it, for the chained builds after it. */
+type Written = EchoedGeneration & { dataAsOf: string };
+
+/**
+ * Build each order, upstreams first: the manifest entry of each generation
+ * written, by its plan entry's `sourceEntityId`, and each failure.
+ */
+export async function buildExtracts(
+   orders: readonly ExtractBuildOrder[],
+   context: ExtractBuildContext,
+): Promise<{
+   entries: Record<string, ManifestEntry>;
+   failures: Record<string, SourceFailure>;
+}> {
+   const entries: Record<string, ManifestEntry> = {};
+   const failures: Record<string, SourceFailure> = {};
+   const written = new Map<string, Written>();
+   const failed = new Set<string>();
+   const byPlanned = new Map(orders.map((o) => [o.planned, o]));
+   for (const planned of extractsInBuildOrder([...byPlanned.keys()])) {
+      let order = byPlanned.get(planned)!;
+      const target = planned.target.toLowerCase();
+      try {
+         const blocked = planned.upstreams.find((u) => failed.has(u));
+         if (blocked) {
+            throw new ExtractBuildRefusedError(
+               `its upstream ${blocked} failed to build in this run`,
+            );
+         }
+         let outcome: ExtractBuildOutcome;
+         try {
+            outcome = await buildOne(order, written, context);
+         } catch (error) {
+            // A standalone run reseeds itself: the same generation, in full.
+            if (
+               !context.reseedInRun ||
+               order.mode !== "incremental" ||
+               !(error instanceof ExtractReseedError)
+            ) {
+               throw error;
+            }
+            // Never the error's text: it may quote stored values.
+            logger.info(
+               "Extract incremental build fell back to a full generation",
+               {
+                  target: planned.target,
+                  address: planned.address,
+                  generation: order.generation,
+                  reason: error.reason,
+               },
+            );
+            order = asFullGeneration(order);
+            outcome = await buildOne(order, written, context);
+         }
+         entries[planned.sourceEntityId] = extractManifestEntry(outcome);
+         written.set(target, {
+            target: planned.target,
+            address: planned.address,
+            generation: order.generation,
+            table: order.table,
+            snapshot: outcome.snapshot,
+            ...(order.mode === "incremental" && order.base !== undefined
+               ? { base: order.base }
+               : {}),
+            dataAsOf: outcome.dataAsOf,
+         });
+      } catch (error) {
+         failed.add(target);
+         failures[planned.sourceEntityId] = extractFailureOf(order, error);
+      }
+   }
+   return { entries, failures };
+}
+
+/** `order` as a full generation of the same number: what a standalone run reseeds with. */
+function asFullGeneration(order: ExtractBuildOrder): ExtractBuildOrder {
+   const table = generationTable(order.planned.address, order.generation);
+   return {
+      instruction: {
+         ...order.instruction,
+         physicalTableName: table,
+         extract: { generation: order.generation },
+      },
+      planned: order.planned,
+      generation: order.generation,
+      mode: "full",
+      table,
+      upstreamEntries: order.upstreamEntries,
+   };
+}
+
+async function buildOne(
+   order: ExtractBuildOrder,
+   written: ReadonlyMap<string, Written>,
+   context: ExtractBuildContext,
+): Promise<ExtractBuildOutcome> {
+   const started = Date.now();
+   const now = context.now ?? (() => new Date());
+   const site = siteOf(order.planned.destination!.name, context.environment);
+   const nonce = randomUUID();
+   const chained = order.planned.upstreams.length > 0;
+   const upstreams = chained ? upstreamsOf(order, written, context) : [];
+   await refuseWrittenGeneration(order, site, context.signal);
+   await ensureAddressHead(order, site, context.signal);
+   const dataAsOf = chained
+      ? chainedDataAsOf(upstreams.map((u) => u.dataAsOf ?? ""))
+      : now().toISOString();
+   if (dataAsOf === undefined) {
+      throw new ExtractBuildRefusedError(
+         "an upstream generation it reads has no dataAsOf",
+      );
+   }
+   const result = chained
+      ? await buildChained(order, site, upstreams, nonce, context)
+      : await buildFromOrigin(order, site, nonce, context);
+   return {
+      order,
+      dataAsOf,
+      builtAt: now().toISOString(),
+      snapshot: result.snapshot,
+      ...(result.watermark !== undefined
+         ? { watermark: result.watermark }
+         : {}),
+      ...(chained
+         ? {
+              upstreams: upstreams.map((u) => ({
+                 target: u.target,
+                 generation: u.generation,
+              })),
+           }
+         : {}),
+      schema: result.schema,
+      rowCount: result.rowCount,
+      buildDurationMs: Date.now() - started,
+   };
+}
+
+/** Each upstream generation a chained build reads: this run's, else the echoed, else the run's own record. */
+function upstreamsOf(
+   order: ExtractBuildOrder,
+   written: ReadonlyMap<string, Written>,
+   context: ExtractBuildContext,
+): EchoedGeneration[] {
+   return order.planned.upstreams.map((target) => {
+      const generation =
+         written.get(target) ??
+         order.upstreamEntries[target] ??
+         context.upstreamGeneration?.(target);
+      if (!generation) {
+         throw new ExtractBuildRefusedError(
+            `no generation of its upstream ${target} is built in this run or named in its instruction's extract.upstreams`,
+         );
+      }
+      return generation;
+   });
+}
+
+/** A generation read from the extract query's origin. */
+async function buildFromOrigin(
+   order: ExtractBuildOrder,
+   site: Site,
+   nonce: string,
+   context: ExtractBuildContext,
+): Promise<GenerationWritten> {
+   const { planned } = order;
+   const origin = context.environment.getApiConnection(
+      planned.originConnection,
+   );
+   const type = origin.type ?? "";
+   if (!ORIGIN_BUILDS.has(type)) {
+      throw new ExtractBuildRefusedError(
+         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads (Postgres, BigQuery and Snowflake do)`,
+      );
+   }
+   const read = originReadFor(type, planned, context.originReads);
+   const common = {
+      destinationName: site.destinationName,
+      destinationConnection: site.destinationConnection,
+      sourceConnection: origin,
+      buildSQL: read.sql,
+      physicalTableName: order.table,
+      environmentPath: site.environmentPath,
+      ...(context.signal ? { signal: context.signal } : {}),
+      ...(context.deps ? { deps: context.deps } : {}),
+   };
+   if (order.mode === "incremental") {
+      let applied: GenerationWritten | undefined;
+      await buildSourceIntoStorage({
+         ...common,
+         incremental: {
+            plan: async ({ session, sourceType, handle }) => {
+               applied = await commitDelta(
+                  order,
+                  site,
+                  session,
+                  read,
+                  (deltaSQL) =>
+                     (context.deps?.read ?? issuePassthroughRead)(
+                        session,
+                        sourceType,
+                        handle,
+                        deltaSQL,
+                        undefined,
+                     ).then((r) => r.selectSQL),
+                  nonce,
+               );
+               return { refresh: "delta", readCost: null };
+            },
+            afterSeed: async () => undefined,
+         },
+      }).catch((error: unknown) => {
+         // The delta committed and was confirmed; a step after it failed.
+         if (applied === undefined) throw error;
+         afterCommitFailed(order, error);
+      });
+      return applied!;
+   }
+   let claimed = false;
+   let committed = false;
+   const built = await buildSourceIntoStorage({
+      ...common,
+      declaredColumns: planned.columns,
+      extract: {
+         beforeCommit: async (session) => {
+            // In the transaction: a finding rolls the table back.
+            const target = quoted(
+               site.destinationName,
+               site.schema,
+               order.table,
+            );
+            await refuseOnFindings(session, target, read);
+            for (const check of read.checks) {
+               await session.runSQL(
+                  `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(check, STORAGE_DIALECT)}`,
+               );
+            }
+            await claimGeneration(
+               session,
+               site,
+               planned.address,
+               order.generation,
+               nonce,
+            );
+            claimed = true;
+         },
+         afterCommit: () => {
+            committed = true;
+         },
+      },
+   }).catch(async (error: unknown) => {
+      await settleCommit(error, order, site, nonce, { claimed, committed });
+      return undefined;
+   });
+   const checks = new Set(read.checks);
+   const snapshot = await withDestinationSession(
+      site,
+      { purpose: "extract_check", readOnly: true, signal: context.signal },
+      (session) => confirmedSnapshot(session, site, order),
+   ).catch((error: unknown) => {
+      throw error instanceof ExtractUnconfirmedError
+         ? error
+         : new ExtractUnconfirmedError(planned.address, order.generation);
+   });
+   return {
+      snapshot,
+      schema: (built?.schema ?? []).flatMap((c) =>
+         c.name && c.type && !checks.has(c.name)
+            ? [{ name: c.name, type: c.type }]
+            : [],
+      ),
+      rowCount: built?.rowCount ?? null,
+   };
+}
+
+/**
+ * A chained generation: computed in the destination's session from the
+ * upstream generations it reads, each renamed to its table and pinned to
+ * its snapshot, and held first to the package's extract-bound scope: the
+ * upstreams' tables, and nothing else of the catalog.
+ */
+async function buildChained(
+   order: ExtractBuildOrder,
+   site: Site,
+   upstreams: readonly EchoedGeneration[],
+   nonce: string,
+   context: ExtractBuildContext,
+): Promise<GenerationWritten> {
+   const { planned } = order;
+   const renames = new Map<string, string>();
+   for (const u of upstreams) renames.set(u.address, u.table);
+   const extractSchema = site.schema.toLowerCase();
+   const renamed = renameIdentifiers(planned.sql, renames, extractSchema);
+   const read = await boundCatalogReads(renamed, {
+      catalog: site.destinationName.toLowerCase(),
+      schemas: await context.managedSchemas(planned.connection),
+      extractSchema,
+      extracts: new Set(upstreams.map((u) => u.table)),
+   });
+   if ("refused" in read) {
+      throw new ExtractBuildRefusedError(
+         `its query reads ${read.refused}, which a chained extract may not: it reads only the package's own extracts`,
+      );
+   }
+   if (read.reads.moved.length > 0) {
+      throw new ExtractBuildRefusedError(
+         "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
+      );
+   }
+   return withDestinationSession(
+      site,
+      { purpose: "extract_build", build: true, signal: context.signal },
+      async (session) => {
+         // Each upstream generation is read at the snapshot the catalog
+         // tags as its own, never at a version an echoed entry names
+         // otherwise, nor at its table's head, which later generations
+         // built on it have moved.
+         const tagged = await taggedSnapshots(
+            (q) => rowsOf(session, q),
+            site.destinationName,
+            upstreams.map((u) => u.address),
+         );
+         const pinned = new Map<string, { table: string; snapshot?: number }>();
+         for (const u of upstreams) {
+            const own = tagged.find(
+               (t) => t.address === u.address && t.generation === u.generation,
+            );
+            if (own?.snapshot !== u.snapshot) {
+               throw new ExtractBuildRefusedError(
+                  `its upstream ${u.target}'s generation ${u.generation} is not at snapshot ${u.snapshot} in the catalog`,
+               );
+            }
+            pinned.set(u.address, { table: u.table, snapshot: own.snapshot });
+         }
+         const sql = renameIdentifiers(planned.sql, pinned, extractSchema);
+         if (order.mode === "incremental") {
+            return commitDelta(
+               order,
+               site,
+               session,
+               plainRead(sql),
+               async (d) => d,
+               nonce,
+            );
+         }
+         const target = quoted(site.destinationName, site.schema, order.table);
+         const schema = await createTableAndDescribe(session, target, sql, {
+            writeOnce: true,
+            beforeCommit: () =>
+               claimGeneration(
+                  session,
+                  site,
+                  planned.address,
+                  order.generation,
+                  nonce,
+               ),
+         });
+         const [counted] = await rowsOf(
+            session,
+            `SELECT count(*) AS n FROM ${target}`,
+         ).catch(() => []);
+         return {
+            snapshot: await confirmedSnapshot(session, site, order),
+            schema: schema.flatMap((c) =>
+               c.name && c.type ? [{ name: c.name, type: c.type }] : [],
+            ),
+            rowCount: Number.isFinite(Number(counted?.n))
+               ? Number(counted?.n)
+               : null,
+         };
+      },
+   );
+}

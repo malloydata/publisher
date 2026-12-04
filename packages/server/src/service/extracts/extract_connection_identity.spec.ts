@@ -357,13 +357,17 @@ describe("an extract's connection identity", () => {
             },
          }),
       ).toBeUndefined();
-      expect(
-         missing({
-            name: "origin",
-            type: "motherduck",
-            motherduckConnection: { database: "sales", accessToken: SECRET },
-         }),
-      ).toContain("organization");
+      // MotherDuck is no origin yet: no field says which organization.
+      const motherduck = connectionIdentityOf("origin", {
+         name: "origin",
+         type: "motherduck",
+         motherduckConnection: { database: "sales", accessToken: SECRET },
+      } as ApiConnection);
+      expect(motherduck).toEqual({
+         unsupported:
+            "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads",
+      });
+      expect(JSON.stringify(motherduck)).not.toContain(SECRET);
       expect(
          missing({
             name: "origin",
@@ -418,18 +422,38 @@ describe("an extract's connection identity", () => {
       });
    });
 
-   it("strips the credentials from a publisher connection's URI", () => {
-      const uri = (token: string) =>
-         extractConnectionIdentity("origin", {
+   it("names a publisher proxy's remote: its base URL, environment and connection, never a credential", () => {
+      const identity = (connectionUri: string, token = SECRET) =>
+         connectionIdentityOf("origin", {
             name: "origin",
             type: "publisher",
-            publisherConnection: {
-               connectionUri: `https://user:${token}@pub.example.com/api/v0/projects/p/connections/c?access_token=${token}`,
-               accessToken: token,
-            },
+            publisherConnection: { connectionUri, accessToken: token },
          } as ApiConnection);
-      expect(uri(SECRET)).not.toContain(SECRET);
-      expect(uri(SECRET)).toBe(uri("rotated"));
+      const uri = (token: string) =>
+         `https://user:${token}@Pub.Example.com/api/v0/environments/sales/connections/wh?access_token=${token}`;
+      const found = identity(uri(SECRET));
+      expect(JSON.stringify(found)).not.toContain(SECRET);
+      expect(found).toEqual(identity(uri("rotated"), "rotated"));
+      expect(JSON.parse((found as { identity: string }).identity)).toEqual([
+         "publisher",
+         {
+            base: "https://pub.example.com/api/v0",
+            environment: "sales",
+            connection: "wh",
+         },
+      ]);
+      // Another remote environment or connection is another dataset.
+      expect(
+         identity(
+            "https://pub.example.com/api/v0/environments/ops/connections/wh",
+         ),
+      ).not.toEqual(found);
+      // A URI that names no remote connection names no dataset.
+      expect(identity("https://pub.example.com/api/v0/projects/p")).toEqual({
+         missing: [
+            "connectionUri (…/environments/<environment>/connections/<connection>)",
+         ],
+      });
    });
 
    it("names a local path relative to the environment's root, so every replica names it alike", () => {

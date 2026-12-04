@@ -60,6 +60,21 @@ export interface Fixture {
     * thread except a served copy that should not have been invalidated.
     */
    rebindProbe?: boolean;
+   /**
+    * The package the quiet blocking check loads (`largeIndexedLoad`, the
+    * most `#(index)` dimensions), or the one the persisted-index check loads
+    * (`persistedIndexLoad`, indexes over persisted sources).
+    */
+   indexProbe?: "blocking" | "persisted";
+   /**
+    * Left out when the baseline is the anchor release (anchor.json): the
+    * anchor's storm was calibrated without it, and 0.12.6 takes tens of
+    * seconds of main-thread time per load of it, which would push the
+    * anchor's /status p90 past its calibrated range and void every nightly
+    * and release verdict. Its checks run on pull requests (merge-base
+    * baseline) and on dispatches that name a baseline.
+    */
+   notWithAnchor?: boolean;
 }
 
 export interface FixtureSet {
@@ -139,7 +154,7 @@ async function matMiniData(pkgDir: string): Promise<string[]> {
    return ["data/by_category.parquet", "data/by_region.parquet"];
 }
 
-function matModel(): string {
+function matModel(indexReports = false): string {
    const imports = ROLLUPS.map(
       (r) =>
          `import { ${r.over} } from "model_${r.over.split("_")[1].padStart(2, "0")}.malloy"`,
@@ -153,7 +168,14 @@ source: ${r.name} is ${r.over} -> {
     units is quantity.sum()
 }
 
-source: ${r.name}_report is ${r.name} extend {
+source: ${r.name}_report is ${r.name} extend {${
+         indexReports
+            ? `
+  dimension:
+    #(index)
+    ${r.keys.split(",")[0]}_ix is ${r.keys.split(",")[0]}`
+            : ""
+      }
   view: top is { group_by: ${r.keys.split(",")[0]}; aggregate: total is units.sum(); limit: 5 }
 }`,
    );
@@ -388,6 +410,55 @@ export async function buildFixtures(
       kind: "indexed",
       versions: versionsOf(out, "gen-index", indexDir, versions),
       indexedDimensions,
+   });
+
+   // A fleet-sized indexed package, as Credible's storm generates them: the
+   // large preset, four indexed string dimensions on each of its 144 fact
+   // sources (576), nothing persisted. 0.18.11 walked each indexed source's
+   // struct on the main thread after every load (#2190), hundreds of ms in
+   // one block per load of this package.
+   const indexLargeDir = path.join(src, "gen-index-large");
+   await generatePackage({
+      dir: indexLargeDir,
+      preset: "large",
+      rows: 2000,
+      seed: 17,
+      name: "gen-index-large",
+   });
+   // Tagged before the versions are copied from it.
+   const indexLargeDimensions = tagIndexed(indexLargeDir);
+   fixtures.push({
+      name: "gen-index-large",
+      kind: "indexed",
+      versions: versionsOf(out, "gen-index-large", indexLargeDir, versions),
+      indexedDimensions: indexLargeDimensions,
+      indexProbe: "blocking",
+      notWithAnchor: true,
+   });
+
+   // Indexed dimensions over persisted sources: the `mat` package with its
+   // fact sources' four string dimensions indexed and one indexed dimension
+   // on each persisted rollup's report source, so an index reaches a stored
+   // table and its build ID is computed on every load.
+   const matIndexDir = path.join(src, "mat-index");
+   await generatePackage({
+      dir: matIndexDir,
+      preset: "medium",
+      rows: 2000,
+      seed: 19,
+      name: "mat-index",
+   });
+   writeFileSync(path.join(matIndexDir, "mat.malloy"), matModel(true));
+   const matIndexTables = await materializingTables(matIndexDir);
+   const matIndexDimensions = tagIndexed(matIndexDir) + ROLLUPS.length;
+   fixtures.push({
+      name: "mat-index",
+      kind: "materializing",
+      versions: versionsOf(out, "mat-index", matIndexDir, versions),
+      tables: matIndexTables,
+      indexedDimensions: matIndexDimensions,
+      indexProbe: "persisted",
+      notWithAnchor: true,
    });
 
    const govDir = path.join(src, "gov-arrays");
