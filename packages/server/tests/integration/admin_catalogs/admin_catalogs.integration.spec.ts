@@ -412,6 +412,7 @@ describe.skipIf(!SUPERUSER)(
          const tables = keep(await admin.listTables("ds_owned", "sales"));
          expect(tables.map((t) => t.name)).toEqual(["orders"]);
          expect(tables[0].sizeBytes).toBeGreaterThan(0);
+         expect(tables[0]).toMatchObject({ fileCount: 1, deleteFileCount: 0 });
          const table = keep(
             await admin.getTable("ds_owned", "sales", "orders"),
          );

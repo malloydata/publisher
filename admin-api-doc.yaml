@@ -262,7 +262,8 @@ paths:
       summary: List the tables in every schema of a catalog
       description: |
         Every table of the catalog's schemas, in schema then name order, each
-        with the bytes its live files hold. The engine's own schemas are left out.
+        with the bytes its live files hold, and how many data files and delete files
+        that is. The engine's own schemas are left out.
       responses:
         "200":
           description: The tables
@@ -289,7 +290,7 @@ paths:
       tags: [tables]
       operationId: list-tables
       summary: List the tables in a schema
-      description: The schema's tables in name order, each with the bytes its live files hold.
+      description: The schema's tables in name order, each with the bytes its live files hold and how many data files and delete files that is.
       responses:
         "200":
           description: The tables
@@ -614,9 +615,11 @@ paths:
         1985), or a plain `500` otherwise, including a failed flush whose files
         are present (the retry flushes what it left inlined). A table whose
         files are missing answers `LOAD_FILES_LOST` to every load of it until it
-        is rebuilt: `DELETE` it, and load it again from its sources; a retry
-        does not cure it. Until then `GET …/loads/{id}` still shows the load as
-        committed, and snapshots before its `snapshotId` should not be expired.
+        is rebuilt: have the table exported from the snapshot before the
+        load's (`detail.snapshotId - 1`), then rebuild it from that export; a
+        retry does not cure it. Until then `GET …/loads/{id}` still shows the
+        load as committed, and snapshots before its `snapshotId` should not be
+        expired.
 
         Synchronous: it answers once the rows are committed, with the counts of
         what changed. **A load that committed is a resource**: it answers `201`
@@ -719,7 +722,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Rebuild the table: `DELETE` it and load it again from its sources; a retry doesn't cure it
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Have the table exported from the snapshot before the load's (`detail.snapshotId - 1`), then rebuild it from that export; a retry doesn't cure it
           content:
             application/json:
               schema:
@@ -814,6 +817,86 @@ paths:
                 $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/NotConfigured"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /catalogs/{catalogName}/schemas/{schemaName}/tables/{tableName}/compactions:
+    parameters:
+      - $ref: "#/components/parameters/catalogName"
+      - $ref: "#/components/parameters/schemaName"
+      - $ref: "#/components/parameters/tableName"
+    post:
+      tags: [tables]
+      operationId: compact-table
+      summary: Compact a table's files
+      description: |
+        Merges the files a table's many small loads leave behind. It flushes the
+        rows the table holds inlined in the catalog database to files, rewrites the
+        data files whose deleted rows pass DuckLake's threshold (95% of a file's rows
+        by default), then merges adjacent small files into at most 8 new files a call:
+        a table with more to merge answers non-zero again until it answers zeros. It
+        changes no row. It takes no body and no query parameter (`400` otherwise),
+        and no `Idempotency-Key`, as a repeat is safe: the second compaction of a
+        table that needs no more answers zeros and commits nothing.
+
+        Each step that changes the table commits a snapshot of its own (at most
+        two), with the author `publisher-admin` and the message `compact
+        <schema>.<table>` and no record, so `GET …/loads` never lists it. The
+        files it replaced stay readable at an earlier snapshot until a snapshot
+        delete reclaims them. `fileCount` and `deleteFileCount` on the table's
+        summary say when a table needs it.
+
+        It is let in as a load of the table is: it waits for a load slot (up to 60
+        seconds), then takes the table's lock, which it never waits on, so it never
+        races a load or another compaction of the table (`503 LOAD_BUSY`, with a
+        `LoadBusyDetail`). `main` is allowed, but a schema a storage destination
+        builds is refused (`409 SCHEMA_IS_DESTINATION`).
+
+        If a commit's reply is lost and DuckLake then deletes the files it wrote
+        (DuckLake issue 1985), the compaction answers `424 LOAD_FILES_LOST`: the
+        table is broken until it is restored. A compaction has no load, so the
+        answer carries no `detail`; its message names the snapshot that lost its
+        files, and the snapshot before it is the last known good.
+      responses:
+        "200":
+          description: The table is compacted; a table with nothing to compact answers zeros
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Compaction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No such catalog, schema or table (`CATALOG_NOT_FOUND`, `SCHEMA_NOT_FOUND`, `TABLE_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A commit changed the table while it was compacted (`LOAD_CONFLICT`), so retry; or the schema is one a storage destination builds (`SCHEMA_IS_DESTINATION`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The compaction outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "424":
+          description: |
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's commit was in doubt and DuckLake then deleted its files. The message names the snapshot that lost them; have the table exported from the snapshot before it, then rebuild it from that export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the compaction was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or an earlier write's catalog connection has not ended. Retry"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/InternalServerError"
 
@@ -1138,7 +1221,7 @@ components:
 
     TableSummary:
       type: object
-      required: [name, sizeBytes]
+      required: [name, sizeBytes, fileCount, deleteFileCount]
       properties:
         name:
           type: string
@@ -1146,6 +1229,25 @@ components:
           type: integer
           format: int64
           description: Bytes its live files hold
+        fileCount:
+          type: integer
+          format: int64
+          description: Its live data files. Many small ones are what a compaction merges
+        deleteFileCount:
+          type: integer
+          format: int64
+          description: Its live delete files, which a compaction folds into rewritten data files
+
+    Compaction:
+      type: object
+      required: [filesRewritten, filesMerged]
+      properties:
+        filesRewritten:
+          type: integer
+          description: Data files rewritten because their deleted rows passed DuckLake's threshold
+        filesMerged:
+          type: integer
+          description: Small adjacent data files merged into larger ones
 
     Table:
       type: object
@@ -1629,14 +1731,16 @@ components:
             A storage failure (unavailable, throttled, a refused credential)
             or a full spill disk is a `500` instead: a retry is safe, and a
             keyed retry answers what happened.
-            `LOAD_FILES_LOST` (424, a load): files the table needs are missing
-            from storage, so reads of it fail, and so does any load of it until
-            it is rebuilt (`DELETE` the table and load it again from its
-            sources); a retry does not cure it. A load whose commit reply was lost can leave this: the
-            commit landed, then DuckLake deleted its files (DuckLake issue
-            1985). When the load that committed is known, `detail` is a
-            `FilesLostDetail`. A retry with the same `Idempotency-Key` answers
-            it too, until the rebuild.
+            `LOAD_FILES_LOST` (424, a load or a compaction): files the table
+            needs are missing from storage, so reads of it fail, and so does any
+            load of it until it is rebuilt (have the table exported from the
+            snapshot before the one that lost its files, then rebuild it from
+            that export); a retry does not cure it. A write whose commit reply
+            was lost can leave this: the commit landed, then DuckLake deleted
+            its files (DuckLake issue 1985). When the load that committed is
+            known, `detail` is a `FilesLostDetail`; a compaction has no load, so
+            its message names the snapshot instead. A retry with the same
+            `Idempotency-Key` answers it too, until the rebuild.
             Treat an unrecognized value as absent.
         detail:
           description: Present on the refusals that carry what a caller can act on; its shape is per `reason`
@@ -1755,7 +1859,7 @@ components:
 
     FilesLostDetail:
       type: object
-      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. The table's state before its `snapshotId` is the last known good. Absent when no committed load is known (a load that found the table already broken)
+      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. A restore needs its `snapshotId`, the snapshot whose commit lost its files; the table is exported from the snapshot before it (`snapshotId - 1`, the last known good) and rebuilt from that export. Absent when no committed load is known (a load that found the table already broken, or a compaction)
       required: [id, snapshotId]
       properties:
         id:
@@ -1765,7 +1869,7 @@ components:
         snapshotId:
           type: integer
           format: int64
-          description: The snapshot the load committed. Do not expire snapshots before it until the table is rebuilt
+          description: The snapshot the load committed, which lost its files. Export the table from the snapshot before it, and do not expire snapshots before it until the table is rebuilt
 
     ObjectUnreadableDetail:
       type: object

@@ -69,8 +69,10 @@ import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
 import {
    COPY_RECORD_PREFIX,
+   type CompactionResult,
    type CopyRecord,
    DEFINE_RECORD_PREFIX,
+   LOAD_COMMIT_AUTHOR,
    LOAD_RECORD_PREFIX,
    type LoadFormat,
    type LoadOptions,
@@ -82,6 +84,7 @@ import {
    LoadRefusalError,
    PostApplyError,
    checkFilesPresent,
+   compactStorageTable,
    defineStorageTable,
    lostCreateRace,
    schemaDroppedMeanwhile,
@@ -148,24 +151,34 @@ const loadInProgress = (message: string) =>
       "Retry-After": "10",
    });
 
-/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the load that committed them when known; only a rebuild repairs it. */
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a compaction none); only a restore from the snapshot before it repairs it. */
 const loadFilesLost = (
-   load?: { id: string; snapshotId: number },
+   lost?: { id?: string; snapshotId: number },
    cause?: unknown,
 ) => {
    logger.error("A table's files are missing from storage", {
-      ...(load ?? {}),
+      ...(lost ?? {}),
       ...(cause === undefined
          ? {}
          : { error: redactPgSecrets(errMessage(cause)) }),
    });
+   const committed = !lost
+      ? ""
+      : lost.id
+        ? `; load ${lost.id} committed snapshot ${lost.snapshotId}`
+        : `; a compaction committed snapshot ${lost.snapshotId}`;
+   const restore = lost
+      ? `snapshot ${lost.snapshotId - 1}, the last known good`
+      : "the snapshot before the one that lost its files";
    return new CatalogAdminError(
       424,
       "LOAD_FILES_LOST",
-      `Files the table needs are missing from storage, so reads of it fail${
-         load ? `; load ${load.id} committed snapshot ${load.snapshotId}` : ""
-      }. Rebuild the table: DELETE it and load it again from its sources. A retry with the same Idempotency-Key answers this until then.`,
-      load ? { id: load.id, snapshotId: load.snapshotId } : undefined,
+      `Files the table needs are missing from storage, so reads of it fail${committed}. Have the table exported from ${restore}, then rebuild it from that export.${
+         lost && !lost.id
+            ? ""
+            : " A retry with the same Idempotency-Key answers this until then."
+      }`,
+      lost?.id ? { id: lost.id, snapshotId: lost.snapshotId } : undefined,
    );
 };
 
@@ -206,6 +219,12 @@ export interface Arrival<T> {
    ) => Promise<
       { replay: (lock: TableLock) => Promise<T> } | { scanned: number }
    >;
+}
+
+/** A write's `Idempotency-Key` digest, and the replay of what the key committed for a request. */
+interface Keyed<T> {
+   keyDigest: string;
+   replayOf: (found: KeyedWrite) => (lock: TableLock) => Promise<T>;
 }
 
 /** How long a keyed write waits for a running write of its key. */
@@ -335,6 +354,9 @@ export interface Catalog {
 export interface CatalogTableSummary {
    name: string;
    sizeBytes: number;
+   /** Live data files, and live delete files: what a compaction reduces. */
+   fileCount: number;
+   deleteFileCount: number;
 }
 
 /** A table of a catalog-wide listing, which names each table's schema. */
@@ -661,27 +683,43 @@ export class CatalogAdmin {
          // ducklake_table_info names a table's schema by id; the catalog's own
          // schema table maps the name to it (the live row, end_snapshot null).
          const meta = metadataCatalogRef(name, name);
-         const sizes = new Map<string, number>();
+         const sizes = new Map<
+            string,
+            { bytes: number; files: number; deletes: number }
+         >();
          for (const r of (await rows(
             s,
-            `SELECT m.schema_name, i.table_name, i.file_size_bytes + i.delete_file_size_bytes AS bytes ` +
+            `SELECT m.schema_name, i.table_name, i.file_size_bytes + i.delete_file_size_bytes AS bytes, ` +
+               `i.file_count AS files, i.delete_file_count AS deletes ` +
                `FROM ducklake_table_info('${escapeSQL(name)}') i ` +
                `JOIN ${meta}.ducklake_schema m ON m.schema_id = CAST(i.schema_id AS BIGINT) ` +
                `AND m.end_snapshot IS NULL` +
                (schema === undefined
                   ? ""
                   : ` WHERE m.schema_name = '${escapeSQL(schema)}'`),
-         )) as { schema_name: string; table_name: string; bytes: unknown }[]) {
-            sizes.set(
-               `${r.schema_name}\u0000${r.table_name}`,
-               Number(r.bytes ?? 0),
-            );
+         )) as {
+            schema_name: string;
+            table_name: string;
+            bytes: unknown;
+            files: unknown;
+            deletes: unknown;
+         }[]) {
+            sizes.set(`${r.schema_name}\u0000${r.table_name}`, {
+               bytes: Number(r.bytes ?? 0),
+               files: Number(r.files ?? 0),
+               deletes: Number(r.deletes ?? 0),
+            });
          }
-         return tables.map((t) => ({
-            ...(schema === undefined ? { schema: t.schema_name } : {}),
-            name: t.table_name,
-            sizeBytes: sizes.get(`${t.schema_name}\u0000${t.table_name}`) ?? 0,
-         }));
+         return tables.map((t) => {
+            const size = sizes.get(`${t.schema_name}\u0000${t.table_name}`);
+            return {
+               ...(schema === undefined ? { schema: t.schema_name } : {}),
+               name: t.table_name,
+               sizeBytes: size?.bytes ?? 0,
+               fileCount: size?.files ?? 0,
+               deleteFileCount: size?.deletes ?? 0,
+            };
+         });
       });
    }
 
@@ -698,13 +736,7 @@ export class CatalogAdmin {
             `SELECT estimated_size FROM duckdb_tables() WHERE database_name = '${escapeSQL(name)}' ` +
                `AND schema_name = '${escapeSQL(schema)}' AND table_name = '${escapeSQL(table)}'`,
          )) as { estimated_size: unknown }[];
-         if (found.length === 0) {
-            throw new CatalogAdminError(
-               404,
-               "TABLE_NOT_FOUND",
-               `No table '${schema}.${table}' in catalog '${name}'.`,
-            );
-         }
+         if (found.length === 0) throw noSuchTable(name, schema, table);
          const columns = (
             (await rows(s, `DESCRIBE ${q(name)}.${q(schema)}.${q(table)}`)) as {
                column_name: string;
@@ -790,8 +822,7 @@ export class CatalogAdmin {
          name,
          schema,
          table,
-         keyDigest,
-         replayOf,
+         keyDigest ? { keyDigest, replayOf } : undefined,
          async (lock) => {
             const { pg, tag } = lock;
             const owner = await this.schemaOwner(pg, name);
@@ -1333,8 +1364,7 @@ export class CatalogAdmin {
          name,
          schema,
          table,
-         keyDigest,
-         replayOf,
+         keyDigest ? { keyDigest, replayOf } : undefined,
          async (lock) => {
             const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
             const destinationConnection = this.connection(
@@ -1372,16 +1402,7 @@ export class CatalogAdmin {
                   id: record.id,
                   why: redactPgSecrets(why),
                });
-            /** Ends an earlier load's backend, so what the catalog database answers next is final. */
-            const confirmed = async () => {
-               try {
-                  if ((await fence()).stuck.length === 0) return true;
-                  unconfirmed("an earlier backend would not end");
-               } catch (error) {
-                  unconfirmed(errMessage(error));
-               }
-               return false;
-            };
+            const confirmed = () => outcomeFinal(fence, unconfirmed);
             /** What a failed merge answers when its commit or flush may have gone through: the load by what committed, else the failure itself. */
             const settle = async (
                error: unknown,
@@ -1470,21 +1491,15 @@ export class CatalogAdmin {
                      r.outcome.result.rowsReplaced,
                );
             } catch (error) {
-               const failure = this.loadFailure(
+               return this.failedUnderLock(
+                  this.loadFailure(
+                     error,
+                     request.key.length > 0,
+                     request.objects,
+                  ),
                   error,
-                  request.key.length > 0,
-                  request.objects,
+                  assertLockHeld,
                );
-               // A session the next load's fence ended fails as its connection does: only its lock says why.
-               if (
-                  failure instanceof Error &&
-                  !(failure instanceof CatalogAdminError) &&
-                  !(error instanceof PostApplyError) &&
-                  !(error instanceof CommitOutcomeUnknownError)
-               ) {
-                  await assertLockHeld();
-               }
-               throw failure;
             }
             const { result, committedAfter } = applied.outcome;
             logger.info("Loaded rows into a DuckLake table", {
@@ -1587,6 +1602,120 @@ export class CatalogAdmin {
       };
    }
 
+   /**
+    * Compacts a table's files (see {@link compactStorageTable}). It changes no
+    * row and is safe to repeat, so it takes no `Idempotency-Key` and no arrival
+    * lock, but it is let in as an unkeyed load is (see {@link admitted}), so it
+    * never races one. A commit in doubt whose files are gone is 424
+    * `LOAD_FILES_LOST`. `main` is allowed, as for a table PUT or DELETE.
+    */
+   async compactTable(
+      name: string,
+      schema: string,
+      table: string,
+      body: unknown,
+   ): Promise<CompactionResult> {
+      refuseUnderSimulation("compacting a catalog table");
+      attachableCatalogName(name, "catalog");
+      identifier(schema, "schema");
+      identifier(table, "table");
+      if (body && Object.keys(body).length > 0) {
+         throw badRequest("The request takes no body.");
+      }
+      this.refuseDestinationSchema(name, schema);
+      return this.admitted(name, schema, table, undefined, async (lock) => {
+         const { pg, pgAfterCommit, assertLockHeld, fence, tag } = lock;
+         if (!(await liveTableExists(pg, name, schema, table))) {
+            throw noSuchTable(name, schema, table);
+         }
+         const target = {
+            destinationName: name,
+            destinationConnection: this.connection(
+               name,
+               await this.schemaOwner(pg, name),
+               tag,
+            ),
+            schemaName: schema,
+            tableName: table,
+         };
+         const unconfirmed = (why: string) =>
+            logger.warn(
+               "A compaction's commit outcome could not be confirmed",
+               {
+                  catalog: name,
+                  schema,
+                  table,
+                  why: redactPgSecrets(why),
+               },
+            );
+         /** A commit in doubt answers 424 when it landed and its files are gone; otherwise the failure itself. */
+         const settle = async (error: unknown): Promise<never> => {
+            if (
+               error instanceof CommitOutcomeUnknownError &&
+               (await outcomeFinal(fence, unconfirmed))
+            ) {
+               let snapshotId: number | undefined;
+               try {
+                  snapshotId = await readCompaction(
+                     pgAfterCommit,
+                     name,
+                     schema,
+                     table,
+                     error.fromSnapshot,
+                  );
+               } catch (readError) {
+                  unconfirmed(errMessage(readError));
+                  throw error;
+               }
+               if (
+                  snapshotId !== undefined &&
+                  (await checkCommittedFiles(
+                     pgAfterCommit,
+                     target,
+                     error.fromSnapshot,
+                  )) === "missing"
+               ) {
+                  throw loadFilesLost({ snapshotId }, error);
+               }
+            }
+            throw error;
+         };
+         let done: CompactionResult;
+         try {
+            done = await withStatementUsage(
+               {
+                  environment: "",
+                  connection: name,
+                  catalog: name,
+                  surface: "load",
+               },
+               () =>
+                  compactStorageTable({ ...target, assertLockHeld }).catch(
+                     settle,
+                  ),
+            );
+         } catch (error) {
+            return this.failedUnderLock(
+               this.loadFailure(
+                  error,
+                  false,
+                  [],
+                  "Compact the table more often, before so many files pile up",
+               ),
+               error,
+               assertLockHeld,
+            );
+         }
+         logger.info("Compacted a DuckLake table", {
+            catalog: name,
+            schema,
+            table,
+            ...done,
+         });
+         return done;
+      });
+   }
+
    // ---- internals ----
 
    /** A load's failure as an admin refusal: DuckLake's commit conflict, or a table another request created first, as a 409; a memory or spill failure before the commit as a 422; the load's own 422s come through {@link redacted}. */
@@ -1594,6 +1723,9 @@ export class CatalogAdmin {
       error: unknown,
       keyed = false,
       objects: readonly string[] = [],
+      advice = keyed
+         ? "Split the load's objects across loads"
+         : "Give the load a key, split its objects across loads",
    ): unknown {
       const mapped = this.redacted(error);
       // Past the apply, a 409 or 422 with this load's advice would mislead: the rows are written, or the flush after a no-op is sized by earlier loads.
@@ -1621,14 +1753,24 @@ export class CatalogAdmin {
             "The schema was dropped before the write began.",
          );
       }
-      return (
-         this.tooLarge(
-            mapped,
-            keyed
-               ? "Split the load's objects across loads"
-               : "Give the load a key, split its objects across loads",
-         ) ?? mapped
-      );
+      return this.tooLarge(mapped, advice) ?? mapped;
+   }
+
+   /** Throws `failure`, a {@link loadFailure} of `error`, after confirming the lock: a session the next write's fence ended fails as its connection does, and only the lock says why. */
+   private async failedUnderLock(
+      failure: unknown,
+      error: unknown,
+      assertLockHeld: () => Promise<void>,
+   ): Promise<never> {
+      if (
+         failure instanceof Error &&
+         !(failure instanceof CatalogAdminError) &&
+         !(error instanceof PostApplyError) &&
+         !(error instanceof CommitOutcomeUnknownError)
+      ) {
+         await assertLockHeld();
+      }
+      throw failure;
    }
 
    /** A write that outgrew the session's memory or spill cap as a 422 with `advice`; a full disk stays a 500, and `redacted()` leaves it so for the reads that share it. */
@@ -1657,16 +1799,17 @@ export class CatalogAdmin {
     * connection (see {@link withTableLock}). An unkeyed one takes the slot
     * first, so a busy slot opens no connection to the catalog database. Either
     * way `fn` runs under the table's lock after the fence, once the key has been
-    * read again above what the early read saw.
+    * read again above what the early read saw. A write safe to repeat takes no
+    * `keyed`, and is let in as an unkeyed one is.
     */
    private admitted<T>(
       name: string,
       schema: string,
       table: string,
-      keyDigest: string | undefined,
-      replayOf: (found: KeyedWrite) => (lock: TableLock) => Promise<T>,
+      keyed: Keyed<T> | undefined,
       fn: (lock: TableLock) => Promise<T>,
    ): Promise<T> {
+      const keyDigest = keyed?.keyDigest;
       const admit = async (lock: TableLock) => {
          // An earlier write's backend may still be committing: end it before anything is read.
          if ((await lock.fence()).stuck.length > 0) {
@@ -1675,25 +1818,26 @@ export class CatalogAdmin {
          await this.requireCatalog(lock.pg, name);
          await requireRecordedSchema(lock.pg, name, schema);
          // A send whose reply was lost can commit after the early read: the fence made it final, so a read above that read finds it.
-         const found = keyDigest
+         const found = keyed
             ? await readKeyedWrite(
                  lock.pg,
                  name,
                  schema,
                  table,
-                 keyDigest,
+                 keyed.keyDigest,
                  lock.scanned,
               )
             : undefined;
-         return found ? replayOf(found)(lock) : fn(lock);
+         return keyed && found ? keyed.replayOf(found)(lock) : fn(lock);
       };
-      if (!keyDigest) {
+      if (!keyed) {
          return this.withLoadSlot(() =>
             this.withTableLock(name, schema, table, admit),
          );
       }
+      const { replayOf } = keyed;
       return this.withTableLock(name, schema, table, admit, {
-         keyDigest,
+         keyDigest: keyed.keyDigest,
          find: async (pg) => {
             await this.requireCatalog(pg, name);
             await requireRecordedSchema(pg, name, schema);
@@ -1703,7 +1847,7 @@ export class CatalogAdmin {
                name,
                schema,
                table,
-               keyDigest,
+               keyed.keyDigest,
             );
             return found ? { replay: replayOf(found) } : { scanned };
          },
@@ -2328,6 +2472,29 @@ const noSuchSchema = (catalog: string, schema: string) =>
       `No schema '${schema}' in catalog '${catalog}'.`,
    );
 
+const noSuchTable = (catalog: string, schema: string, table: string) =>
+   new CatalogAdminError(
+      404,
+      "TABLE_NOT_FOUND",
+      `No table '${schema}.${table}' in catalog '${catalog}'.`,
+   );
+
+/** The snapshot of a compaction of the table above `above`, found by the plain message it commits under and the record it never carries (a load's caller may choose the same message). */
+async function readCompaction(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+   above: number,
+): Promise<number | undefined> {
+   const [row] = await pg(
+      `SELECT snapshot_id FROM ${pgIdent(catalog)}.ducklake_snapshot_changes ` +
+         `WHERE snapshot_id > ${above} AND commit_extra_info IS NULL AND author = ${pgLiteral(LOAD_COMMIT_AUTHOR)} ` +
+         `AND commit_message = ${pgLiteral(`compact ${schema}.${table}`)} ORDER BY snapshot_id DESC LIMIT 1`,
+   );
+   return row === undefined ? undefined : Number(row.snapshot_id);
+}
+
 /** The SHA-256 of an `Idempotency-Key`, which is all a load's record keeps of it: the key itself never reaches SQL text. */
 function idempotencyKeyDigest(key: string | undefined): string | undefined {
    if (key === undefined) return undefined;
@@ -2530,6 +2697,20 @@ async function readKeyedWrite(
            },
         }
       : undefined;
+}
+
+/** Ends an earlier write's backend, so what the catalog database answers next about a commit in doubt is final; false (with `unconfirmed` told why) when it could not be ended. */
+async function outcomeFinal(
+   fence: TableLock["fence"],
+   unconfirmed: (why: string) => void,
+): Promise<boolean> {
+   try {
+      if ((await fence()).stuck.length === 0) return true;
+      unconfirmed("an earlier backend would not end");
+   } catch (error) {
+      unconfirmed(errMessage(error));
+   }
+   return false;
 }
 
 /** Whether the files a commit above `fromSnapshot` (and through `throughSnapshot`) wrote are in storage; a check that cannot be made is a failure after the commit. */

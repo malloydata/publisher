@@ -441,18 +441,22 @@ const tableAlreadyExists = (
       `Table '${schema}.${table}' already exists in '${destination}'.`,
    );
 
-/** Sets the author, message and record of the snapshot the session's transaction commits. */
+/** Sets the author, message and, when given, the record of the snapshot the session's transaction commits. */
 function setCommitRecord(
    session: DuckDBConnection,
    destinationName: string,
    message: string,
-   record: LoadRecord | TableRecord,
+   record?: LoadRecord | TableRecord,
    author: string = LOAD_COMMIT_AUTHOR,
 ): Promise<unknown> {
    return runInternalSQL(
       session,
       `CALL ${q(destinationName)}.set_commit_message('${escapeSQL(author)}', ` +
-         `'${escapeSQL(message)}', extra_info => '${escapeSQL(JSON.stringify(record))}')`,
+         `'${escapeSQL(message)}'${
+            record === undefined
+               ? ""
+               : `, extra_info => '${escapeSQL(JSON.stringify(record))}'`
+         })`,
    );
 }
 
@@ -2005,6 +2009,93 @@ export async function flushCommittedLoad(params: {
          )
          .catch(afterCommit),
    );
+}
+
+/** DuckLake merges every group in one call unless capped, and a cap counts the files the merge creates, so this bounds one call's work to that many merged files. */
+const MAX_COMPACTED_FILES = 8;
+
+/** What a compaction did: the files each step processed. */
+export interface CompactionResult {
+   filesRewritten: number;
+   filesMerged: number;
+}
+
+/**
+ * Compacts one table: flushes the rows it holds inlined in the catalog
+ * database, rewrites the data files whose deletes pass DuckLake's threshold,
+ * then merges adjacent small files. Each step that changes the table commits as
+ * `publisher-admin` with the message `compact <schema>.<table>` and no record,
+ * so no load reader matches it. The caller holds the table's lock.
+ */
+export async function compactStorageTable(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   /** Throws when the caller's exclusion on the table is gone; called before the flush and before each commit. */
+   assertLockHeld: () => Promise<void>;
+}): Promise<CompactionResult> {
+   return withLoadSession(
+      { ...params, purpose: "compact", uris: [] },
+      (session) => compactTable(session, params),
+   );
+}
+
+/** {@link compactStorageTable} on a session that has the destination attached; a test seam, as {@link writeTableAs} is. */
+export async function compactTable(
+   session: IsolatedSessionConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      assertLockHeld: () => Promise<void>;
+   },
+): Promise<CompactionResult> {
+   const { destinationName, schemaName, tableName } = params;
+   const target = [destinationName, schemaName, tableName].map(q).join(".");
+   await params.assertLockHeld();
+   await flushInlinedRows(
+      session,
+      destinationName,
+      schemaName,
+      tableName,
+   ).catch(afterCommit);
+   // A merge does not see the files a rewrite made in its own transaction, so each step commits on its own and one call leaves nothing for the next.
+   const step = (fn: string, options = "") =>
+      inTransaction(
+         session,
+         target,
+         async () => {
+            const files = rows(
+               await session.runSQL(
+                  `CALL ${fn}('${escapeSQL(destinationName)}', '${escapeSQL(tableName)}', schema => '${escapeSQL(schemaName)}'${options})`,
+               ),
+            ).reduce((n, row) => n + Number(row.files_processed ?? 0), 0);
+            // A step that changed nothing commits nothing.
+            if (files === 0) return { files };
+            await setCommitRecord(
+               session,
+               destinationName,
+               `compact ${schemaName}.${tableName}`,
+            );
+            const [snapshot] = rows(
+               await runInternalSQL(
+                  session,
+                  `SELECT id FROM ${q(destinationName)}.current_snapshot()`,
+               ),
+            );
+            await params.assertLockHeld();
+            return { files, committedAfter: Number(snapshot.id) };
+         },
+         "Failed to roll back a table compaction",
+         (done) => done.committedAfter,
+      ).then((done) => done.files);
+   const filesRewritten = await step("ducklake_rewrite_data_files");
+   const filesMerged = await step(
+      "ducklake_merge_adjacent_files",
+      `, max_compacted_files => ${MAX_COMPACTED_FILES}`,
+   );
+   return { filesRewritten, filesMerged };
 }
 
 /**

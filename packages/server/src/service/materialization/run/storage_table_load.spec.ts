@@ -19,6 +19,7 @@ import {
    checkTableFiles,
    CommittedLoadError,
    comparePasses,
+   compactTable,
    createEmptyTable,
    filesPresent,
    LOAD_COMMIT_AUTHOR,
@@ -2272,5 +2273,191 @@ describe("a create another transaction won, or a schema another dropped", () => 
       const error = await copy(dropping.session, "create").catch((e) => e);
       expect(error).not.toBeInstanceOf(ConflictError);
       expect(error.message).toContain("dropped this schema");
+   });
+});
+
+describe("compacting a table", () => {
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
+   let counter = 0;
+   afterEach(async () => {
+      if (!lake) return;
+      await lake.session.runSQL("DETACH lake");
+      await lake.dispose();
+      lake = undefined;
+   });
+
+   async function attached(
+      inliningLimit = 0,
+   ): Promise<IsolatedSessionConnection> {
+      lake = createIsolatedBuildSession("compact");
+      const { session, workDir } = lake;
+      await session.runSQL("INSTALL ducklake");
+      await session.runSQL("LOAD ducklake");
+      await session.runSQL(
+         `ATTACH 'ducklake:${join(workDir, "catalog.ducklake")}' AS lake ` +
+            `(DATA_PATH '${join(workDir, "data")}/', DATA_INLINING_ROW_LIMIT ${inliningLimit})`,
+      );
+      await session.runSQL("CREATE SCHEMA lake.s");
+      return session;
+   }
+
+   const rowsOf = async (session: IsolatedSessionConnection, sql: string) =>
+      (
+         (await session.runSQL(sql)) as unknown as {
+            rows: Record<string, unknown>[];
+         }
+      ).rows;
+
+   /** One keyed merge of `select`'s rows into s.t, as its own commit. */
+   async function load(session: IsolatedSessionConnection, select: string) {
+      const file = join(lake!.workDir, `o${counter++}.parquet`);
+      await session.runSQL(`COPY (${select}) TO '${file}' (FORMAT parquet)`);
+      try {
+         await mergeIntoTable(session, {
+            destinationName: "lake",
+            destinationConnection: dest,
+            schemaName: "s",
+            tableName: "t",
+            mode: "merge",
+            key: ["id"],
+            objects: [file],
+            record: { id: String(counter), table: "s.t", requestDigest: "d" },
+            assertLockHeld: async () => undefined,
+         });
+      } finally {
+         await session.runSQL('DROP TABLE IF EXISTS "__publisher_stage"');
+         await session.runSQL('DROP TABLE IF EXISTS "__publisher_changes"');
+         await session.runSQL('DROP TABLE IF EXISTS "__publisher_stale"');
+      }
+   }
+
+   const compact = (
+      session: IsolatedSessionConnection,
+      assertLockHeld: () => Promise<void> = async () => undefined,
+   ) =>
+      compactTable(session, {
+         destinationName: "lake",
+         schemaName: "s",
+         tableName: "t",
+         assertLockHeld,
+      });
+
+   const counts = async (session: IsolatedSessionConnection) => {
+      const [row] = await rowsOf(
+         session,
+         "SELECT file_count::INTEGER AS files, delete_file_count::INTEGER AS deletes " +
+            "FROM ducklake_table_info('lake') WHERE table_name = 't'",
+      );
+      return { files: Number(row.files), deletes: Number(row.deletes) };
+   };
+   const table = (session: IsolatedSessionConnection) =>
+      rowsOf(session, "SELECT id, v FROM lake.s.t ORDER BY id");
+   const snapshots = async (session: IsolatedSessionConnection) =>
+      (
+         await rowsOf(
+            session,
+            "SELECT count(*)::INTEGER AS n FROM lake.snapshots()",
+         )
+      )[0].n;
+
+   /** Six loads of 1000 new keys, then one that replaces 990 of the first file's rows (past the rewrite threshold) and one that replaces 10 of another's (under it). */
+   async function pileUp(session: IsolatedSessionConnection) {
+      for (let i = 0; i < 6; i++) {
+         await load(
+            session,
+            `SELECT ${i * 1000} + x AS id, 'a' AS v FROM range(1000) r(x)`,
+         );
+      }
+      await load(session, "SELECT x AS id, 'b' AS v FROM range(990) r(x)");
+      await load(
+         session,
+         "SELECT 2000 + x AS id, 'c' AS v FROM range(10) r(x)",
+      );
+   }
+
+   it("rewrites a file most of whose rows are deleted and merges the small ones, changes no row, and reports what each step processed", async () => {
+      const session = await attached();
+      await pileUp(session);
+      const rowsBefore = await table(session);
+      const before = await counts(session);
+      expect(before.deletes).toBe(2);
+
+      const done = await compact(session);
+
+      const after = await counts(session);
+      expect(done.filesRewritten).toBe(1);
+      expect(done.filesMerged).toBeGreaterThan(1);
+      // The delete file the rewrite absorbed is gone; the one under the threshold stays.
+      expect(after.deletes).toBe(1);
+      expect(after.files).toBeLessThan(before.files);
+      // The merge swaps the files it processed for the one it creates.
+      expect(before.files - after.files).toBe(done.filesMerged - 1);
+      expect(await table(session)).toEqual(rowsBefore);
+      expect(rowsBefore).toHaveLength(6000);
+   });
+
+   it("answers zeros for a table with nothing to compact, and commits nothing", async () => {
+      const session = await attached();
+      await pileUp(session);
+      await compact(session);
+      const settled = await snapshots(session);
+      expect(await compact(session)).toEqual({
+         filesRewritten: 0,
+         filesMerged: 0,
+      });
+      expect(await snapshots(session)).toBe(settled);
+   });
+
+   it("commits as publisher-admin with a plain message that no load record reader matches", async () => {
+      const session = await attached();
+      await pileUp(session);
+      await compact(session);
+      const [last] = await rowsOf(
+         session,
+         "SELECT author, commit_message, commit_extra_info FROM lake.snapshots() ORDER BY snapshot_id DESC LIMIT 1",
+      );
+      expect(last.author).toBe(LOAD_COMMIT_AUTHOR);
+      expect(last.commit_message).toBe("compact s.t");
+      expect(String(last.commit_extra_info ?? "")).not.toStartWith(
+         LOAD_RECORD_PREFIX,
+      );
+      expect(String(last.commit_extra_info ?? "")).not.toStartWith(
+         TABLE_RECORD_PREFIX,
+      );
+   });
+
+   it("flushes the rows an inlining catalog holds first, so they are in files before the merge", async () => {
+      const session = await attached(100);
+      await session.runSQL("CREATE TABLE lake.s.t (id INTEGER, v VARCHAR)");
+      for (let i = 0; i < 3; i++) {
+         await session.runSQL(
+            `INSERT INTO lake.s.t SELECT ${i * 10} + x, 'a' FROM range(10) r(x)`,
+         );
+      }
+      expect((await counts(session)).files).toBe(0);
+      const rowsBefore = await table(session);
+      expect(await compact(session)).toEqual({
+         filesRewritten: 0,
+         filesMerged: 0,
+      });
+      expect((await counts(session)).files).toBe(1);
+      expect(await table(session)).toEqual(rowsBefore);
+   });
+
+   it("confirms the lock before it flushes and again right before it commits, and a lost lock commits nothing", async () => {
+      const session = await attached();
+      await pileUp(session);
+      const before = await counts(session);
+      const snapshotsBefore = await snapshots(session);
+      const lost = new Error("lock lost");
+      let asserted = 0;
+      await expect(
+         compact(session, async () => {
+            if (++asserted === 2) throw lost;
+         }),
+      ).rejects.toBe(lost);
+      expect(asserted).toBe(2);
+      expect(await counts(session)).toEqual(before);
+      expect(await snapshots(session)).toBe(snapshotsBefore);
    });
 });

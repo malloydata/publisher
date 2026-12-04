@@ -2714,6 +2714,35 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ).toMatchObject({ rowsUnchanged: 3, rowsInserted: 0 });
       });
 
+      it("never races a load: another replica's compaction is refused while a load of the table holds its lock", async () => {
+         const object = await parquet(
+            "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+         );
+         await merge("cp_busy", [object]);
+         const other = new CatalogAdmin({ catalogDatabase: conninfo });
+         let busy: CatalogAdminError | undefined;
+         await beforeCommit(
+            async () => {
+               busy = await refusal(
+                  other.compactTable(CATALOG, "s", "cp_busy", undefined),
+               );
+            },
+            async () =>
+               merge("cp_busy", [await parquet("SELECT 9 AS id, 'w' AS v")]),
+         );
+         expect([busy?.status, busy?.reason, busy?.detail]).toEqual([
+            503,
+            "LOAD_BUSY",
+            { cause: "lock" },
+         ]);
+         expect(
+            await other.compactTable(CATALOG, "s", "cp_busy", undefined),
+         ).toEqual({
+            filesRewritten: 0,
+            filesMerged: 2,
+         });
+      }, 60_000);
+
       it("rolls back and answers 503 when the lock's connection dies before the commit", async () => {
          const object = await parquet(
             "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
@@ -3749,6 +3778,122 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                load: { rowsInserted: 5 },
             });
             expect(await rowsOf(table)).toEqual(ALL);
+         }, 60_000);
+
+         it("a compaction whose COMMIT reply was lost answers LOAD_FILES_LOST naming the snapshot, as a load does, and a later load of the table answers it too", async () => {
+            const table = "lc_compact";
+            await seeded(table);
+            await admin.loadTable(
+               CATALOG,
+               "s",
+               table,
+               body([
+                  await parquet(
+                     "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+                  ),
+               ]),
+            );
+            const above = await snapshotId();
+            // The pinned DuckLake leaves a compaction's file when its reply is lost, so the loss DuckLake issue 1985 makes of a load's is made in the window the fence opens.
+            const gone = spyOn(proxied, "withTableLock");
+            gone.mockImplementation(
+               (catalog, schema, name, fn, arrival) =>
+                  CatalogAdmin.prototype.withTableLock.call(
+                     proxied,
+                     catalog,
+                     schema,
+                     name,
+                     (held) => {
+                        let fences = 0;
+                        return fn({
+                           ...held,
+                           fence: async () => {
+                              if (fences++ === 1) {
+                                 for (const row of await superuser(
+                                    `select f.path from ${CATALOG}.ducklake_data_file f join ${CATALOG}.ducklake_table t on f.table_id = t.table_id ` +
+                                       `where t.table_name = '${table}' and t.end_snapshot is null and f.end_snapshot is null`,
+                                    DB,
+                                 )) {
+                                    rmSync(
+                                       join(
+                                          dataPath,
+                                          "s",
+                                          table,
+                                          String(row.path),
+                                       ),
+                                    );
+                                 }
+                              }
+                              return held.fence();
+                           },
+                        });
+                     },
+                     arrival,
+                  ) as ReturnType<typeof fn>,
+            );
+            proxy.arm({ action: "lose-reply" });
+            let error: CatalogAdminError;
+            try {
+               error = lost(
+                  await failure(
+                     proxied.compactTable(CATALOG, "s", table, undefined),
+                  ),
+               );
+            } finally {
+               gone.mockRestore();
+            }
+            // The merge committed, in the one snapshot after the loads.
+            expect(await changesSince(above)).toEqual(["merge_adjacent"]);
+            const snapshot = await snapshotId();
+            expect(error.detail).toBeUndefined();
+            expect(error.message).toContain(`committed snapshot ${snapshot}`);
+            expect(error.message).toContain(
+               `exported from snapshot ${snapshot - 1}, the last known good`,
+            );
+            await expect(rowsOf(table)).rejects.toThrow(
+               /No such file or directory/,
+            );
+            lost(
+               await failure(
+                  admin.loadTable(
+                     CATALOG,
+                     "s",
+                     table,
+                     body([
+                        await parquet(
+                           "SELECT * FROM (VALUES (6, 'f')) t(id, v)",
+                        ),
+                     ]),
+                  ),
+               ),
+            );
+         }, 60_000);
+
+         it("a compaction whose COMMIT reply was lost, with its files present, stays a plain 500, and a retry compacts nothing more", async () => {
+            const table = "lc_compact_kept";
+            await seeded(table);
+            await admin.loadTable(
+               CATALOG,
+               "s",
+               table,
+               body([
+                  await parquet(
+                     "SELECT * FROM (VALUES (4, 'd'), (5, 'e')) t(id, v)",
+                  ),
+               ]),
+            );
+            const above = await snapshotId();
+            proxy.arm({ action: "lose-reply" });
+            const error = await failure(
+               proxied.compactTable(CATALOG, "s", table, undefined),
+            );
+            expect(error).toBeInstanceOf(Error);
+            expect(error).not.toBeInstanceOf(CatalogAdminError);
+            expect(await changesSince(above)).toEqual(["merge_adjacent"]);
+            expect(await rowsOf(table)).toEqual(ALL);
+            expect(
+               await admin.compactTable(CATALOG, "s", table, undefined),
+            ).toEqual({ filesRewritten: 0, filesMerged: 0 });
          }, 60_000);
 
          it("b: answers a plain 500 for a COMMIT that never arrived, and leaves the table as it was", async () => {
@@ -4822,6 +4967,144 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(failed.message).toContain("failed to offload");
          expect(await snapshotId()).toBe(snapshot);
          expect(await rowsOf("oom")).toHaveLength(3);
+      });
+   });
+
+   describe("compaction", () => {
+      const compact = (table: string, over: CatalogAdmin = admin) =>
+         over.compactTable(CATALOG, "s", table, undefined);
+      const summary = async (table: string) =>
+         (await admin.listTables(CATALOG, "s")).find((t) => t.name === table)!;
+      const deleteFiles = async (table: string) =>
+         Number(
+            (
+               await superuser(
+                  `select count(*)::int as n from ${CATALOG}.ducklake_delete_file f join ${CATALOG}.ducklake_table t ` +
+                     `on f.table_id = t.table_id where t.table_name = '${table}' and t.end_snapshot is null and f.end_snapshot is null ` +
+                     `and f.data_file_id in (select data_file_id from ${CATALOG}.ducklake_data_file where end_snapshot is null)`,
+                  DB,
+               )
+            )[0].n,
+         );
+
+      /** Six loads of 1000 new keys, then one replacing 990 of the first file's rows (past the rewrite threshold) and one replacing 10 of another's (under it). */
+      async function pileUp(table: string) {
+         for (let i = 0; i < 6; i++) {
+            await merge(table, [
+               await parquet(
+                  `SELECT ${i * 1000} + i AS id, 'a' AS v FROM range(1000) t(i)`,
+               ),
+            ]);
+         }
+         await merge(table, [
+            await parquet("SELECT i AS id, 'b' AS v FROM range(990) t(i)"),
+         ]);
+         await merge(table, [
+            await parquet(
+               "SELECT 2000 + i AS id, 'c' AS v FROM range(10) t(i)",
+            ),
+         ]);
+      }
+
+      it("lists a table's file counts, which a compaction reduces without changing a row", async () => {
+         await pileUp("cp_counts");
+         const rowsBefore = await rowsOf("cp_counts");
+         const before = await summary("cp_counts");
+         expect([before.fileCount, before.deleteFileCount]).toEqual([
+            await dataFiles("cp_counts"),
+            await deleteFiles("cp_counts"),
+         ]);
+         expect(before.deleteFileCount).toBe(2);
+         expect(before.fileCount).toBeGreaterThan(2);
+
+         const done = await compact("cp_counts");
+
+         const after = await summary("cp_counts");
+         expect(done.filesRewritten).toBe(1);
+         expect(done.filesMerged).toBeGreaterThan(1);
+         expect([after.fileCount, after.deleteFileCount]).toEqual([
+            await dataFiles("cp_counts"),
+            await deleteFiles("cp_counts"),
+         ]);
+         // The rewrite absorbed one delete file; the merge swapped what it processed for one file.
+         expect(after.deleteFileCount).toBe(1);
+         expect(before.fileCount - after.fileCount).toBe(done.filesMerged - 1);
+         expect(await rowsOf("cp_counts")).toEqual(rowsBefore);
+         expect(rowsBefore).toHaveLength(6000);
+         // The catalog-wide listing carries the same counts.
+         expect(
+            (await admin.listTables(CATALOG)).find(
+               (t) => t.schema === "s" && t.name === "cp_counts",
+            ),
+         ).toMatchObject({
+            fileCount: after.fileCount,
+            deleteFileCount: after.deleteFileCount,
+         });
+         // Nothing is left for the next one.
+         const snapshot = await snapshotId();
+         expect(await compact("cp_counts")).toEqual({
+            filesRewritten: 0,
+            filesMerged: 0,
+         });
+         expect(await snapshotId()).toBe(snapshot);
+      }, 60_000);
+
+      it("commits as publisher-admin with the plain message, and is never listed as a load", async () => {
+         await pileUp("cp_listed");
+         const loads = async () =>
+            (await admin.listLoads(CATALOG, "s", "cp_listed", 100)).items;
+         const before = await loads();
+         await compact("cp_listed");
+         const [last] = await admin.listSnapshots(CATALOG, 1);
+         expect([last.author, last.commitMessage]).toEqual([
+            "publisher-admin",
+            "compact s.cp_listed",
+         ]);
+         expect(await loads()).toEqual(before);
+         expect(before).toHaveLength(8);
+         await expect(
+            admin.getLoad(CATALOG, "s", "cp_listed", "not-a-load"),
+         ).rejects.toMatchObject({ reason: "LOAD_NOT_FOUND" });
+      }, 60_000);
+
+      it("answers 404 for a table, a schema or a catalog that is not there, writing nothing", async () => {
+         const snapshot = await snapshotId();
+         expect(
+            await refusal(compact("cp_nowhere")).then((e) => [
+               e.status,
+               e.reason,
+            ]),
+         ).toEqual([404, "TABLE_NOT_FOUND"]);
+         expect(
+            await refusal(
+               admin.compactTable(CATALOG, "nowhere", "t", undefined),
+            ).then((e) => [e.status, e.reason]),
+         ).toEqual([404, "SCHEMA_NOT_FOUND"]);
+         expect(
+            await refusal(
+               admin.compactTable("nowhere", "s", "t", undefined),
+            ).then((e) => [e.status, e.reason]),
+         ).toEqual([404, "CATALOG_NOT_FOUND"]);
+         expect(await snapshotId()).toBe(snapshot);
+      });
+
+      it("waits for a load slot, and answers 503 LOAD_BUSY slot when none frees", async () => {
+         await merge("cp_slot", [await parquet("SELECT 1 AS id, 'v' AS v")]);
+         const held = (await admin.slots.acquire())!;
+         try {
+            const busy = await refusal(compact("cp_slot"));
+            expect([busy.status, busy.reason, busy.detail]).toEqual([
+               503,
+               "LOAD_BUSY",
+               { cause: "slot" },
+            ]);
+         } finally {
+            held.release();
+         }
+         expect(await compact("cp_slot")).toEqual({
+            filesRewritten: 0,
+            filesMerged: 0,
+         });
       });
    });
 

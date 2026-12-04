@@ -221,6 +221,24 @@ export function registerAdminRoutes(
          ),
       ),
    );
+   app.post(
+      `${table}/compactions`,
+      adminRoute(catalogs, (c, req) => {
+         if (Object.keys(req.query).length > 0) {
+            throw new CatalogAdminError(
+               400,
+               "INVALID_REQUEST",
+               "The request takes no query parameters.",
+            );
+         }
+         return c.compactTable(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.body,
+         );
+      }),
+   );
    app.delete(
       table,
       adminRoute(catalogs, async (c, req, res) => {

@@ -317,6 +317,32 @@ describe("the admin listener", () => {
       expect(busy.body.detail).toEqual({ cause: "slot" });
    });
 
+   it("routes a compaction: a POST that answers 200 with its counts, and refuses a query parameter before it reaches the service", async () => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            compactTable: async (c, s, t, body) => {
+               seen.push([c, s, t, body]);
+               return { filesRewritten: 1, filesMerged: 3 };
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t/compactions";
+      const done = await request(app).post(path);
+      expect([done.status, done.body]).toEqual([
+         200,
+         { filesRewritten: 1, filesMerged: 3 },
+      ]);
+      expect(seen).toEqual([["ds_x", "s", "t", {}]]);
+      const extra = await request(app).post(`${path}?threshold=1`);
+      expect([extra.status, extra.body.reason]).toEqual([
+         400,
+         "INVALID_REQUEST",
+      ]);
+      expect(seen).toHaveLength(1);
+   });
+
    it("routes a load's reads: one by id, and a list with its limit and cursor, refusing a limit outside 1 to 1000", async () => {
       const seen: unknown[] = [];
       const read = { id: "abc", mode: "merge", author: "publisher-admin" };

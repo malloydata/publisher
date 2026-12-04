@@ -2500,7 +2500,10 @@ describe("a load whose commit or flush outcome is unknown", () => {
       );
       expect(outcome.detail.snapshotId).toBe(6);
       expect(outcome.message).toContain(`load ${outcome.detail.id}`);
-      expect(outcome.message).toContain("DELETE it and load it again");
+      expect(outcome.message).toContain(
+         `exported from snapshot ${outcome.detail.snapshotId - 1}, the last known good, then rebuild it from that export`,
+      );
+      expect(outcome.message).not.toContain("DELETE it and load it again");
       expect(outcome.message).not.toMatch(/s3:|gs:|https?:/);
       expect(order).not.toContain("flush");
       expect(errors).toContain("A table's files are missing from storage");
@@ -2741,6 +2744,243 @@ describe("a load whose commit or flush outcome is unknown", () => {
       const held = await run({ merge: async () => failure() });
       expect(held.outcome).not.toBeInstanceOf(CatalogAdminError);
       expect(held.outcome.message).toContain("terminating connection");
+   });
+});
+
+describe("a table compaction", () => {
+   const compact = (a: CatalogAdmin, schema = "s", body?: unknown) =>
+      refusalOf(() => a.compactTable("c", schema, "t", body));
+
+   it("takes no body", async () => {
+      expect(await compact(admin, "s", { x: 1 })).toEqual([
+         400,
+         "INVALID_REQUEST",
+      ]);
+      expect(await compact(admin, "s", {})).toBeUndefined();
+      expect(await compact(admin, "s", undefined)).toBeUndefined();
+   });
+
+   it("names a plain identifier, as every table route does", async () => {
+      expect(await compact(admin, "a-b")).toEqual([400, "INVALID_REQUEST"]);
+      expect(
+         await refusalOf(() => admin.compactTable("c", "s", "t-1", {})),
+      ).toEqual([400, "INVALID_REQUEST"]);
+   });
+
+   it("allows main, which a load refuses as reserved", async () => {
+      expect(await compact(admin, "main")).toBeUndefined();
+      expect(await compact(admin, "Main")).toBeUndefined();
+   });
+
+   it("waits for a load slot as a load does, and answers 503 LOAD_BUSY slot when none frees", async () => {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         loadSlotWaitMillis: 30,
+      });
+      const held = (await target.slots.acquire())!;
+      try {
+         const error = await target.compactTable("c", "s", "t", {}).then(
+            () => undefined,
+            (e) => e,
+         );
+         expect([error.status, error.reason, error.detail]).toEqual([
+            503,
+            "LOAD_BUSY",
+            { cause: "slot" },
+         ]);
+      } finally {
+         held.release();
+      }
+   });
+
+   describe("under the table's lock", () => {
+      const EARLIER_SNAPSHOT = 5;
+      interface Scenario {
+         /** Whether the catalog records the table. */
+         table?: boolean;
+         compact?: () => Promise<unknown>;
+         /** The snapshot the commit in doubt landed in, when it did. */
+         landed?: number;
+         check?: "present" | "missing";
+         stuck?: number[];
+      }
+
+      async function run(s: Scenario) {
+         const target = new CatalogAdmin({
+            catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         });
+         const internals = target as unknown as Record<string, unknown>;
+         const sent: string[] = [];
+         const pg = async (sql: string) => {
+            sent.push(sql);
+            if (sql.startsWith("SELECT 1 WHERE")) {
+               return s.table === false ? [] : [{}];
+            }
+            if (sql.includes("commit_message")) {
+               return s.landed === undefined ? [] : [{ snapshot_id: s.landed }];
+            }
+            return sql.includes("ducklake_schema") ? [{}] : [];
+         };
+         const lock = {
+            pg,
+            pgAfterCommit: pg,
+            assertLockHeld: async () => undefined,
+            tag: "publisher-load:00ff00ff00ff00ff",
+            fence: async () => ({ ended: 0, stuck: s.stuck ?? [] }),
+         };
+         const spies = [
+            spyOn(target, "withTableLock").mockImplementation(((
+               _name: string,
+               _schema: string,
+               _table: string,
+               fn: (lock: unknown) => unknown,
+            ) => fn(lock)) as never),
+            spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+               undefined as never,
+            ),
+            spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+               "o" as never,
+            ),
+            spyOn(tableLoad, "compactStorageTable").mockImplementation(
+               (async () =>
+                  s.compact?.() ??
+                  Promise.resolve({
+                     filesRewritten: 1,
+                     filesMerged: 2,
+                  })) as never,
+            ),
+            spyOn(tableLoad, "checkFilesPresent").mockImplementation(
+               (async () => s.check ?? "present") as never,
+            ),
+         ];
+         const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+         const error = spyOn(logger, "error").mockImplementation(() => logger);
+         const info = spyOn(logger, "info").mockImplementation(() => logger);
+         try {
+            const outcome = await target
+               .compactTable("c", "s", "t", {})
+               .catch((e) => e);
+            return {
+               outcome,
+               sent,
+               errors: error.mock.calls.map((c) => String(c[0])),
+            };
+         } finally {
+            for (const spy of [...spies, warn, error, info]) spy.mockRestore();
+         }
+      }
+
+      const lostReply = () =>
+         new CommitOutcomeUnknownError(
+            new Error("Failed to commit DuckLake transaction: reset"),
+            EARLIER_SNAPSHOT,
+         );
+
+      it("answers the counts of the compaction", async () => {
+         const { outcome } = await run({});
+         expect(outcome).toEqual({ filesRewritten: 1, filesMerged: 2 });
+      });
+
+      it("answers 404 TABLE_NOT_FOUND for a table the catalog does not record, before it compacts anything", async () => {
+         const { outcome } = await run({ table: false });
+         expect([outcome.status, outcome.reason]).toEqual([
+            404,
+            "TABLE_NOT_FOUND",
+         ]);
+      });
+
+      it("answers 503 LOAD_BUSY predecessor when an earlier write's backend will not end", async () => {
+         const { outcome } = await run({ stuck: [42] });
+         expect([outcome.status, outcome.reason, outcome.detail]).toEqual([
+            503,
+            "LOAD_BUSY",
+            { cause: "predecessor" },
+         ]);
+      });
+
+      it("answers 424 LOAD_FILES_LOST, naming the snapshot it committed, when a commit in doubt landed and its files are gone", async () => {
+         const { outcome, errors } = await run({
+            compact: async () => {
+               throw lostReply();
+            },
+            landed: 6,
+            check: "missing",
+         });
+         expect([outcome.status, outcome.reason]).toEqual([
+            424,
+            "LOAD_FILES_LOST",
+         ]);
+         // A compaction has no load id, so no FilesLostDetail: the message names the snapshots.
+         expect(outcome.detail).toBeUndefined();
+         expect(outcome.message).toContain("snapshot 6");
+         expect(outcome.message).toContain("snapshot 5, the last known good");
+         expect(outcome.message).not.toContain("DELETE it and load it again");
+         expect(outcome.message).not.toContain("Idempotency-Key");
+         expect(errors).toContain("A table's files are missing from storage");
+      });
+
+      it("answers a plain error, not a 424, when the commit in doubt landed with its files present, or did not land", async () => {
+         for (const s of [
+            { landed: 6, check: "present" as const },
+            { landed: undefined, check: "missing" as const },
+         ]) {
+            const { outcome } = await run({
+               ...s,
+               compact: async () => {
+                  throw lostReply();
+               },
+            });
+            expect(outcome).toBeInstanceOf(Error);
+            expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         }
+      });
+
+      it("answers a plain error without reading the catalog for a commit it could not settle, when an earlier backend will not end", async () => {
+         let fences = 0;
+         const { outcome, sent } = await run({
+            compact: async () => {
+               throw lostReply();
+            },
+            landed: 6,
+            check: "missing",
+            // The first fence (admission) is clean; the one after the failure is not.
+            get stuck() {
+               return fences++ === 0 ? [] : [42];
+            },
+         });
+         expect(outcome).not.toBeInstanceOf(CatalogAdminError);
+         expect(sent.some((sql) => sql.includes("commit_message"))).toBe(false);
+      });
+
+      it("answers a conflicting commit as 409 LOAD_CONFLICT", async () => {
+         const { outcome } = await run({
+            compact: async () => {
+               throw new Error(
+                  "Failed to commit: Transaction conflict - attempting to delete file",
+               );
+            },
+         });
+         expect([outcome.status, outcome.reason]).toEqual([
+            409,
+            "LOAD_CONFLICT",
+         ]);
+      });
+
+      it("answers a memory or spill failure as 422 LOAD_TOO_LARGE, advising a compaction", async () => {
+         const { outcome } = await run({
+            compact: async () => {
+               throw new Error(
+                  "Out of Memory Error: failed to pin block of size 256.0 KiB",
+               );
+            },
+         });
+         expect([outcome.status, outcome.reason]).toEqual([
+            422,
+            "LOAD_TOO_LARGE",
+         ]);
+         expect(outcome.message).toContain("Compact the table more often");
+         expect(outcome.message).not.toContain("load a key");
+      });
    });
 });
 
