@@ -19,6 +19,7 @@ import {
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
+   snowflakeObjectMissing,
    statementRejection,
    StorageAccessDeniedError,
    storageAccessFailure,
@@ -184,11 +185,11 @@ function validateAdminAuthoredConnection(
  * BigQuery's own API wording.
  *
  * Deliberately not generalized. Postgres reports a missing table as the generic
- * "Unable to read schema.", and Snowflake's DESCRIBE TABLE conflates absence
- * with denial ("does not exist or not authorized"); guessing would be worse
- * than leaving them 502. (On the sqlSource, sqlQuery and sqlTemporaryTable
- * paths a Postgres rejection carries a SQLSTATE, which statementRejection
- * reads; getTable's Postgres driver returns text and drops the code.)
+ * "Unable to read schema.", and guessing would be worse than leaving it 502.
+ * (On the sqlSource, sqlQuery and sqlTemporaryTable paths a Postgres rejection
+ * carries a SQLSTATE, which statementRejection reads; getTable's Postgres
+ * driver returns text and drops the code.) Snowflake throws its error with the
+ * code intact, so snowflakeObjectMissing reads that instead of any text.
  */
 const BIGQUERY_NOT_FOUND = /^Not found: (Table|Dataset)\b/;
 
@@ -255,6 +256,7 @@ function classifyDriverFailure(error: unknown): Error {
            : JSON.stringify(error);
    return (
       databaseAccessFailure(error) ??
+      snowflakeObjectMissing(error) ??
       statementRejection(error) ??
       driverErrorToPublisherError(message)
    );
@@ -264,9 +266,10 @@ function classifyDriverFailure(error: unknown): Error {
  * A failure running SQL the caller sent: a 502 with the driver's text logged
  * and generalized, unless the database was unreachable (502 with
  * `reason: CONNECTION_FAILED`), rejected the credentials (424 with
- * `reason: CONNECTION_AUTH_FAILED`), or -- Postgres only -- rejected the
- * statement itself (400 with the driver's message, or 404 for a table it does
- * not have).
+ * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
+ * names does not exist (404: a Postgres table, or any Snowflake object, which
+ * Snowflake also answers for one the role cannot see), or -- Postgres only --
+ * rejected the statement itself (400 with the driver's message).
  */
 function sqlRunFailure(
    error: unknown,
@@ -283,6 +286,7 @@ function sqlRunFailure(
          storageAccessFailure(error, subject, "connection"),
          environment,
       ) ??
+      snowflakeObjectMissing(error) ??
       statementRejection(error) ??
       new ConnectionError((error as Error).message)
    );
@@ -986,14 +990,21 @@ export class ConnectionController {
          versionId,
       );
 
-      return withDatabaseAccessClassified(() =>
-         listTablesForSchema(
-            connection,
-            schemaName,
-            malloyConnection,
-            tableNames,
-         ),
-      );
+      try {
+         return await withDatabaseAccessClassified(() =>
+            listTablesForSchema(
+               connection,
+               schemaName,
+               malloyConnection,
+               tableNames,
+            ),
+         );
+      } catch (error) {
+         // The database this path names, which Snowflake answers the same
+         // whether it is absent or hidden from the role: a 404, as on
+         // getTable, not a 500.
+         throw snowflakeObjectMissing(error) ?? error;
+      }
    }
 
    public async getConnectionSqlSource(

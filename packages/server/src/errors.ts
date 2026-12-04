@@ -425,6 +425,8 @@ const POSTGRES_RELATION_MISSING = /^relation ".*" does not exist$/;
  *
  * Postgres only: other drivers carry SQLSTATE elsewhere (Snowflake's
  * `sqlState`, whose 42S02 also means "not authorized") or lose it (MySQL).
+ * Snowflake's missing object is read by its own `code` instead, in
+ * {@link snowflakeObjectMissing}.
  */
 export function statementRejection(
    error: unknown,
@@ -443,6 +445,44 @@ export function statementRejection(
          POSTGRES_RELATION_MISSING.test(message)
          ? new TableNotFoundError(message)
          : new InvalidArgumentError(message);
+   }
+   return undefined;
+}
+
+/**
+ * Snowflake's error code for "Table/Schema/Database 'X' does not exist or not
+ * authorized", as its server sends it in `code`. Snowflake gives the same
+ * answer for an object that is absent and for one the role cannot see, on
+ * purpose, so this cannot tell them apart. Neither is a fault in the
+ * connection: the warehouse answered, and asking again, here or on another
+ * worker, gets the same answer.
+ */
+const SNOWFLAKE_OBJECT_MISSING = "002003";
+
+/** The object Snowflake named, as `<Kind> '<name>'`. */
+const SNOWFLAKE_OBJECT_MISSING_NAME =
+   /\b(Object|Table|View|Schema|Database) '([^']*)' does not exist or not authorized/;
+
+/**
+ * 404 TABLE_NOT_FOUND when Snowflake answered that an object the request names
+ * does not exist or the connection's role may not see it. Undefined for
+ * anything else.
+ *
+ * The message is rebuilt from the object's kind and name, which the caller
+ * sent, rather than passed on: Snowflake can add text about the connection's
+ * own role, which is not the caller's to read.
+ */
+export function snowflakeObjectMissing(
+   error: unknown,
+): TableNotFoundError | undefined {
+   for (const current of causeChain(error)) {
+      const { code } = current as Error & { code?: unknown };
+      if (code !== SNOWFLAKE_OBJECT_MISSING) continue;
+      const named = SNOWFLAKE_OBJECT_MISSING_NAME.exec(current.message);
+      const subject = named ? `${named[1]} '${named[2]}'` : "The object";
+      return new TableNotFoundError(
+         `${subject} does not exist, or the connection's role is not authorized to use it.`,
+      );
    }
    return undefined;
 }
