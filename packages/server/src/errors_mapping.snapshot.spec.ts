@@ -20,6 +20,7 @@ import {
    SchemaIncompatibleError,
    UpstreamContractInsufficientError,
    UpstreamContractUnreadError,
+   UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -470,6 +471,21 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamConnectionUnprovenError",
+      () =>
+         new UpstreamConnectionUnprovenError(
+            "daily",
+            [
+               {
+                  name: "orders",
+                  detail:
+                     "'orders''s manifest entry names no connectionName, and another configured connection may share the digest of 'warehouse', so its address does not say which connection built it",
+               },
+            ],
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -638,6 +654,17 @@ const CASES: Array<[string, () => unknown]> = [
             new Error("No build manifest at s3://bucket/manifest.json"),
             false,
             "not_found",
+         ),
+   ],
+   [
+      "ManifestBindFailedError (transient)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("sorry, too many clients already"),
+            false,
+            undefined,
+            true,
          ),
    ],
    [

@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   type DigestConnection,
+   FINGERPRINT_FAMILY,
+   recordDigestConnections,
+} from "./connection_digest_peers";
 import { externalEnv } from "../settings";
 import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
@@ -75,6 +80,7 @@ import {
 } from "./reserved_catalog_names";
 import {
    assembleEnvironmentConnections,
+   type CoreConnectionsPojo,
    attachesUnderItsName,
    EnvironmentConnectionMetadata,
    removeUndefined,
@@ -1514,24 +1520,76 @@ function statementTimeoutSetupSQL(
 }
 
 /**
- * The wrapper a DuckDB-backed connection is served through: DuckLake,
- * Azure-attached or plain (`duckdb`, `motherduck`). A plain one takes the
- * options Malloy's own `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ * The class a DuckDB-backed connection is served through (DuckLake,
+ * Azure-attached, or plain for `duckdb` and `motherduck`) and its
+ * constructor's arguments. A plain one takes the options Malloy's own `duckdb`
+ * factory is given (duckdb_connection_parity.spec.ts). The one choice both
+ * {@link buildDuckDBConnection} and {@link duckDBDigestUnopened} make, so a
+ * digest read never names another class than the one served.
  */
-export function buildDuckDBConnection(
+function duckDBServedClass(
    metadata: EnvironmentConnectionMetadata,
    entry: CoreConnectionEntry,
-): DuckDBConnection {
+): [new (...args: never[]) => DuckDBConnection, unknown[]] {
    const options = entryToDuckDBOptions(
       metadata.apiConnection.name!,
       entry,
       metadata.workingDirectory,
    );
-   if (metadata.isDuckLake) return new DuckLakeConnection(options);
+   if (metadata.isDuckLake) return [DuckLakeConnection, [options]];
    if (metadata.hasAzureAttachment) {
-      return new AzureDuckDBConnection(options, metadata.attachedDatabases);
+      return [AzureDuckDBConnection, [options, metadata.attachedDatabases]];
    }
-   return new DuckDBConnection(options);
+   return [DuckDBConnection, [options]];
+}
+
+/** The wrapper a DuckDB-backed connection is served through ({@link duckDBServedClass}). */
+export function buildDuckDBConnection(
+   metadata: EnvironmentConnectionMetadata,
+   entry: CoreConnectionEntry,
+): DuckDBConnection {
+   const [Class, args] = duckDBServedClass(metadata, entry);
+   return Reflect.construct(Class, args) as DuckDBConnection;
+}
+
+/**
+ * The digest of the connection {@link buildDuckDBConnection} serves, read
+ * without opening it. db-duckdb's constructor starts `init()`, which opens
+ * the database: for MotherDuck that loads (or downloads) the extension and
+ * logs in with the token, a network round trip that can outlast the digest
+ * read's timeout. The constructor here runs as written but with that open
+ * skipped, so `getDigest()` reads the fields the constructor set and nothing
+ * is opened, attached or locked.
+ */
+export function duckDBDigestUnopened(
+   metadata: EnvironmentConnectionMetadata,
+   entry: CoreConnectionEntry,
+): string {
+   const [Class, args] = duckDBServedClass(metadata, entry);
+   // The served class with `init()` (the open its constructor starts)
+   // replaced by a no-op; every other member is the class's own. Guarded by
+   // connection_digest_readers.spec.ts, "opens no DuckDB instance", which
+   // spies on DuckDBInstance.create: a db-duckdb release that opens anywhere
+   // but `init()` fails it.
+   function Unopened() {}
+   Unopened.prototype = Object.create(Class.prototype, {
+      init: { value: () => Promise.resolve() },
+   });
+   const connection = Reflect.construct(
+      Class,
+      args,
+      Unopened,
+   ) as DuckDBConnection;
+   return connection.getDigest();
+}
+
+/**
+ * Whether Malloy builds `entry` with its `duckdb` factory: plain, motherduck,
+ * Azure-attached and DuckLake entries, each served through
+ * {@link buildDuckDBConnection}.
+ */
+function buildsWithMalloyDuckDB(entry: unknown): boolean {
+   return (entry as { is?: unknown } | undefined)?.is === "duckdb";
 }
 
 function getMetadataForLookup(
@@ -1797,6 +1855,12 @@ export function buildEnvironmentMalloyConfig(
       // gcp_impersonation.ts); consulted only when a connection carries one.
       gcpImpersonation: gcpImpersonationOverlay(),
    });
+   // Which connections may share a digest, and so an address (see
+   // connection_digest_peers.ts).
+   recordDigestConnections(
+      malloyConfig,
+      connectionDigestReaders(assembled, environmentPath, malloyConfig),
+   );
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
    if (origin === "storage-destination") {
@@ -2472,7 +2536,8 @@ export function buildEnvironmentMalloyConfig(
    // Every entry Malloy builds with its `duckdb` factory: plain, motherduck and
    // Azure-attached DuckDB, and a `ducklake` one too, so its branch comes first.
    const isMalloyDuckDB = (name: string | undefined): boolean =>
-      name !== undefined && assembled.pojo.connections[name]?.is === "duckdb";
+      name !== undefined &&
+      buildsWithMalloyDuckDB(assembled.pojo.connections[name]);
 
    // A DuckDB default is looked up by name, so it gets the wrapper a named lookup gets.
    const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
@@ -3156,4 +3221,114 @@ export async function testConnectionConfig(
          }
       }
    }
+}
+
+/**
+ * `connections` with no session a driver opens as it is constructed: a pool
+ * that keeps a minimum of sessions (Snowflake's, `poolMin`) starts them at
+ * once, which for a digest read would be a login. Its minimum is zero, so
+ * constructing it opens nothing; the digest never reads the pool.
+ */
+function withoutStandingSessions(
+   connections: CoreConnectionsPojo["connections"],
+): CoreConnectionsPojo["connections"] {
+   return Object.fromEntries(
+      Object.entries(connections).map(([name, entry]) => [
+         name,
+         entry && typeof entry === "object" && "poolMin" in entry
+            ? { ...entry, poolMin: 0 }
+            : entry,
+      ]),
+   ) as CoreConnectionsPojo["connections"];
+}
+
+/**
+ * How each of an environment's connections' digests is read for
+ * connection_digest_peers.ts, without opening it: its `fingerprint` from
+ * config; a DuckDB-backed one's (plain, MotherDuck, Azure-attached, DuckLake)
+ * from the class it is served through, constructed with its open skipped
+ * ({@link duckDBDigestUnopened}); any other from the driver's own
+ * `getDigest()` on a connection constructed from its config by an unwrapped
+ * lookup, which never attaches, tunnels or connects.
+ * Only a connection reached through a proxy tunnel is read through
+ * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
+ * out.
+ */
+export function connectionDigestReaders(
+   assembled: ReturnType<typeof assembleEnvironmentConnections>,
+   environmentPath: string,
+   malloyConfig: MalloyConfig,
+): DigestConnection[] {
+   let unwrapped: MalloyConfig | undefined;
+   const constructed = () =>
+      (unwrapped ??= new MalloyConfig(
+         { connections: withoutStandingSessions(assembled.pojo.connections) },
+         {
+            config: contextOverlay({ rootDirectory: environmentPath }),
+            gcpImpersonation: gcpImpersonationOverlay(),
+         },
+      ));
+   return [...assembled.metadata.values()].flatMap((m) => {
+      const name = m.apiConnection.name;
+      if (!name) return [];
+      const fingerprint = m.apiConnection.fingerprint;
+      if (fingerprint) {
+         return [
+            {
+               name,
+               family: FINGERPRINT_FAMILY,
+               digest: async () => fingerprint,
+            },
+         ];
+      }
+      // The driver its config builds, which its digest names first: two
+      // drivers' digests never collide.
+      const family = String(
+         (assembled.pojo.connections[name] as { is?: unknown } | undefined)
+            ?.is ?? "unknown",
+      );
+      if (buildsWithMalloyDuckDB(assembled.pojo.connections[name])) {
+         // DuckLake, Azure-attached, plain and MotherDuck: the class it is
+         // served through, constructed with its open skipped, so no file is
+         // locked and MotherDuck is never logged in to.
+         return [
+            {
+               name,
+               family,
+               digest: async () =>
+                  duckDBDigestUnopened(
+                     m,
+                     assembled.pojo.connections[name] as CoreConnectionEntry,
+                  ),
+            },
+         ];
+      }
+      if (m.proxy) {
+         return [
+            {
+               name,
+               family,
+               digest: async () =>
+                  (
+                     await malloyConfig.connections.lookupConnection(name)
+                  ).getDigest(),
+            },
+         ];
+      }
+      return [
+         {
+            name,
+            family,
+            digest: async () => {
+               const connection =
+                  await constructed().connections.lookupConnection(name);
+               try {
+                  return await connection.getDigest();
+               } finally {
+                  await connection.close().catch(() => undefined);
+               }
+            },
+         },
+      ];
+   });
 }
