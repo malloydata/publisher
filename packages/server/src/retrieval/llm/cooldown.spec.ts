@@ -3,6 +3,9 @@
 
 import { describe, expect, it } from "bun:test";
 import { FailureCooldown, ProviderCooldownError } from "./cooldown";
+import { createChatModel } from "./registry";
+import type { LlmSettings } from "./types";
+import { instantRetry } from "../../test_helpers/fetch_stub";
 
 function cooldown(threshold = 3, windowMs = 60_000) {
    const clock = { now: 1_000 };
@@ -62,5 +65,61 @@ describe("FailureCooldown", () => {
       clock.now += 1_000;
       gate.failure();
       expect(() => gate.check()).not.toThrow();
+   });
+});
+
+describe("the chat model's cooldown", () => {
+   const settings = (timeoutMs: number): LlmSettings => ({
+      provider: "openai-compatible",
+      model: "m-1",
+      apiKey: "key",
+      baseUrl: "https://llm.example.com/v1",
+      timeoutMs,
+      concurrency: 4,
+      maxCallsPerSync: 10,
+      maxCallsPerRequest: 20,
+   });
+   /** A vendor that never answers: each request ends only when aborted. */
+   const silent = (async (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+         const signal = init?.signal;
+         signal?.addEventListener("abort", () => reject(signal.reason));
+      })) as unknown as typeof fetch;
+   const once = { ...instantRetry(), maxAttempts: 1 };
+
+   it("does not count calls the caller's own signal ended", async () => {
+      const chat = createChatModel(settings(30_000), {
+         fetchFn: silent,
+         retry: once,
+      });
+      for (let i = 0; i < 5; i++) {
+         await expect(
+            chat.complete({ prompt: "x", signal: AbortSignal.timeout(5) }),
+         ).rejects.toThrow();
+      }
+      const controller = new AbortController();
+      const cancelled = chat.complete({
+         prompt: "x",
+         signal: controller.signal,
+      });
+      controller.abort(new Error("client went away"));
+      await expect(cancelled).rejects.toThrow();
+      // Still open: the next call reaches the vendor rather than the cooldown.
+      await expect(
+         chat.complete({ prompt: "x", signal: AbortSignal.timeout(5) }),
+      ).rejects.not.toBeInstanceOf(ProviderCooldownError);
+   });
+
+   it("still counts the model's own timeout as an outage", async () => {
+      const chat = createChatModel(settings(5), {
+         fetchFn: silent,
+         retry: once,
+      });
+      for (let i = 0; i < 3; i++) {
+         await expect(chat.complete({ prompt: "x" })).rejects.toThrow();
+      }
+      await expect(chat.complete({ prompt: "x" })).rejects.toBeInstanceOf(
+         ProviderCooldownError,
+      );
    });
 });

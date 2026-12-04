@@ -26,10 +26,11 @@ export interface HeldResult {
     */
    retrieval: "semantic" | "lexical";
    /**
-    * `search` when the final ranking step was configured but did not run
-    * for any source (every call failed, or the client could not be built):
-    * the order is search's, and every field is marked unchecked. Absent
-    * otherwise, which the response sends as `ranking: "relevance"`.
+    * `search` when a ranking call that was due did not answer: every pick
+    * call failed, the client could not be built, or only the ordering call
+    * failed. The order is then search's; a field is marked unchecked only
+    * when its own pick call did not answer. Absent otherwise, which the
+    * response sends as `ranking: "relevance"`.
     */
    ranking?: "search";
    clusters: unknown[];

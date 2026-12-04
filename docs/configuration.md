@@ -586,7 +586,9 @@ abbreviation, a synonym).
 (never less than 6 seconds, never more than `timeoutMs` itself: 6 seconds at the default `30000`), and
 the whole step gets two attempts' worth (12 seconds at the default, at most 60). A slow self-hosted
 model is given more by raising `timeoutMs`: at `120000` an attempt may take 24 seconds. The ordering
-call gets one attempt, waited for until the step's deadline. A source with more than eight targets is
+call gets one attempt, with one pick attempt's time once it is sent. A call that runs out of this time
+does not count toward the chat model's outage cooldown, so a slow model does not stop other requests'
+LLM steps. A source with more than eight targets is
 asked in several pick calls, eight targets each.
 
 **A search has 90 seconds.** One that runs out of time answers every target in `unresolved_targets`, with a
@@ -594,13 +596,13 @@ warning that names a narrower scope to retry with (`scopes[].source`, and for a 
 `scopes[].entity_name`). It does not fall back to a cheaper search.
 
 `retrieval.llm.maxCallsPerRequest` (default 20) bounds the chat requests one `get_context` call sends.
-It counts HTTP requests to the vendor: a retry after a 429 and the re-ask that repairs a JSON reply each
-count. The check runs before each request, so the one that would pass the limit is not sent. Chat
-requests made while a person waits retry once, after at most one second (a longer `Retry-After` fails
-the call at once); the index build keeps the full retry ladder.
+It counts HTTP requests to the vendor, and the re-ask that repairs a JSON reply counts as one. The check
+runs before each request, so the one that would pass the limit is not sent. A pick or ordering request
+is not retried on its own: a 429 or a timeout fails that attempt, and a failed pick call is asked again
+only in the second round below. The index build keeps the full retry ladder.
 
 The limit is spent before a pick call is sent, not as it goes: a pick call is sent only while two requests
-are left for it, its own and room for one more (a retry, or the re-ask that repairs its JSON). When the
+are left for it, its own and room for the re-ask that repairs its JSON. When the
 request has more than one source to order, one request is kept for the ordering call first. So a limit
 of `n` sends at most `floor((n - 1) / 2)` pick calls in the first round when there is an ordering call,
 and `floor(n / 2)` when there is not: with a limit of 3, one pick call and the ordering call are sent,
