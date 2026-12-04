@@ -36,6 +36,14 @@ export const admin = [
       defaultText: "`600000` (10 min)",
       notes: "How long the admin listener lets a request run before closing its connection. A table PUT or a load answers only when the table is written, so a large table needs longer than the main API's ten minutes; raise this for the caller's largest write, and keep the caller's own timeout above it. Applies to the admin listener alone: the main API and MCP listeners keep ten minutes.",
    }),
+   setting({
+      key: "admin.loadSlots",
+      type: integer({ min: 1 }),
+      default: 1,
+      description:
+         "How many admin table loads, table PUTs and compactions this process runs at once; each is a DuckDB session capped at admin.memoryLimit.",
+      notes: "How many admin table loads, table copies (`PUT` of a `source`) and compactions this process runs at once. Each is its own DuckDB session capped at `PUBLISHER_ADMIN_MEMORY_LIMIT` and `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE`, so size the pod for this many of them together. One that finds every slot busy waits up to 60 seconds for one, then answers `503 LOAD_BUSY` with `detail.cause` `slot`.",
+   }),
    // Strings because DuckDB parses them; assertDuckDBResourceConfig checks them at boot.
    setting({
       key: "admin.memoryLimit",

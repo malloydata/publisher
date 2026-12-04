@@ -8,6 +8,12 @@ import {
    resetInstrumentsForTesting,
 } from "./telemetry";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
+import {
+   E_TIMEOUT,
+   Semaphore,
+   type SemaphoreInterface,
+   withTimeout,
+} from "async-mutex";
 
 import { getMaxConcurrentQueries } from "./config";
 import { ServiceUnavailableError } from "./errors";
@@ -212,38 +218,51 @@ export class QuerySlots {
    );
 }
 
+/** How long a heavy admin write waits for a slot before it is refused. */
+export const LOAD_SLOT_WAIT_MILLIS = 60_000;
+
 /**
- * A fixed-capacity pool for the heavy admin loads (a DuckDB session each, sized
- * to the pod's memory and spill budget), independent of the query cap. Fails
- * fast like {@link QuerySlots}: a busy pool returns undefined, never queues.
+ * A fixed-capacity pool for the heavy admin writes (a DuckDB session each, sized
+ * to the pod's memory and spill budget), independent of the query cap. A write
+ * waits up to `waitMillis` for a slot, in arrival order, then is refused:
+ * its caller answers 503 `LOAD_BUSY`, so a retry can land on another replica.
  */
 export class LoadSlots {
-   #active = 0;
+   readonly #semaphore: Semaphore;
+   readonly #bounded: SemaphoreInterface;
 
-   constructor(readonly capacity: number) {}
+   constructor(
+      readonly capacity: number,
+      readonly waitMillis = LOAD_SLOT_WAIT_MILLIS,
+   ) {
+      this.#semaphore = new Semaphore(capacity);
+      this.#bounded = withTimeout(this.#semaphore, waitMillis);
+   }
 
    /** Slots currently held. */
    get active(): number {
-      return this.#active;
+      return this.capacity - this.#semaphore.getValue();
    }
 
-   /** A handle to release when the load is done, or undefined when every slot is held. */
-   tryAcquire(): QuerySlotHandle | undefined {
-      if (this.#active >= this.capacity) return undefined;
-      this.#active += 1;
+   /** A handle to release when the write is done, or undefined when no slot freed within the wait. */
+   async acquire(): Promise<QuerySlotHandle | undefined> {
+      let release: () => void;
+      try {
+         [, release] = await this.#bounded.acquire();
+      } catch (error) {
+         if (error === E_TIMEOUT) return undefined;
+         throw error;
+      }
       let released = false;
       return {
          release: () => {
             if (released) return;
             released = true;
-            this.#active -= 1;
+            release();
          },
       };
    }
 }
-
-/** One heavy load per process: each holds a DuckDB session sized to most of the pod's memory. */
-export const loadSlots = new LoadSlots(1);
 
 /** Whether `handle` is a QuerySlots middleware, i.e. the route is admission-controlled. */
 export function isQuerySlotMiddleware(handle: unknown): boolean {

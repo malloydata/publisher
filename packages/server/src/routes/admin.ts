@@ -58,6 +58,7 @@ function adminRoute(
       } catch (error) {
          if (error instanceof CatalogAdminError) {
             logRefusal(req, error)(error.status);
+            if (error.headers) res.set(error.headers);
             res.status(error.status).json({
                code: error.status,
                message: error.message,

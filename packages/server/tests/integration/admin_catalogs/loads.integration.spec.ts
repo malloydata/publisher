@@ -23,9 +23,10 @@ import { dirname, join } from "path";
 import type { components } from "../../../src/api";
 import { ConflictError } from "../../../src/errors";
 import { logger } from "../../../src/logger";
-import { loadSlots } from "../../../src/query_concurrency";
+import { LoadSlots } from "../../../src/query_concurrency";
 import { resetInstrumentsForTesting } from "../../../src/telemetry";
 import { startMetricsHarness } from "../../../src/test_helpers/metrics_harness";
+import { pollUntil } from "../../../src/test_helpers/poll";
 import {
    CatalogAdmin,
    CatalogAdminError,
@@ -94,6 +95,8 @@ describe.skipIf(!SUPERUSER)("loads", () => {
    const dataPath = join(root, "data");
    const conninfo = `${SUPERUSER} dbname=${DB}`;
    const disposers: (() => Promise<void>)[] = [];
+   // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
+   const slots = new LoadSlots(1, 300);
    let admin: CatalogAdmin;
    let fixtures: DuckDBConnection;
    let reader: DuckDBConnection;
@@ -246,7 +249,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
    beforeAll(async () => {
       await superuser(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
       await superuser(`CREATE DATABASE ${DB}`);
-      admin = new CatalogAdmin({ catalogDatabase: conninfo });
+      admin = new CatalogAdmin({
+         catalogDatabase: conninfo,
+         loadSlots: slots,
+      });
       await admin.createCatalog({
          name: CATALOG,
          dataPath,
@@ -2649,7 +2655,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
       ): Promise<T> {
          const lock = spyOn(admin, "withTableLock");
          lock.mockImplementation(
-            (catalog, schema, table, fn) =>
+            (catalog, schema, table, fn, arrival) =>
                CatalogAdmin.prototype.withTableLock.call(
                   admin,
                   catalog,
@@ -2663,6 +2669,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                            await held.assertLockHeld();
                         },
                      }),
+                  arrival,
                ) as ReturnType<typeof fn>,
          );
          try {
@@ -2681,24 +2688,21 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const first = await beforeCommit(
             async () => {
                // Another replica has a load slot of its own: only the table's lock refuses it.
-               const slot = spyOn(loadSlots, "tryAcquire").mockReturnValue({
-                  release: () => undefined,
-               });
-               try {
-                  busy = await refusal(
-                     other.loadTable(CATALOG, "s", "overlap", {
-                        mode: "merge",
-                        key: ["id"],
-                        objects: [object],
-                     }),
-                  );
-               } finally {
-                  slot.mockRestore();
-               }
+               busy = await refusal(
+                  other.loadTable(CATALOG, "s", "overlap", {
+                     mode: "merge",
+                     key: ["id"],
+                     objects: [object],
+                  }),
+               );
             },
             () => merge("overlap", [object]),
          );
-         expect([busy?.status, busy?.reason]).toEqual([503, "LOAD_BUSY"]);
+         expect([busy?.status, busy?.reason, busy?.detail]).toEqual([
+            503,
+            "LOAD_BUSY",
+            { cause: "lock" },
+         ]);
          expect(busy?.message).toContain("is already running");
          expect(first.rowsInserted).toBe(3);
          expect(
@@ -2933,17 +2937,203 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ]);
       });
 
-      it("refuses a load while this process's load slot is held, and releases the table's lock", async () => {
+      it("waits for this process's load slot and runs when it frees", async () => {
          const object = await parquet("SELECT 1 AS id, 'x' AS v");
-         const slot = loadSlots.tryAcquire()!;
+         const held = (await slots.acquire())!;
+         const waiting = merge("slot_wait", [object]);
+         setTimeout(() => held.release(), 50);
+         expect((await waiting).rowsInserted).toBe(1);
+         expect(slots.active).toBe(0);
+      });
+
+      it("refuses a load with 503 LOAD_BUSY slot once no slot frees within the wait, and releases the table's lock", async () => {
+         const object = await parquet("SELECT 1 AS id, 'x' AS v");
+         const held = (await slots.acquire())!;
          try {
             const error = await refusal(merge("slot", [object]));
-            expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+            expect([error.status, error.reason, error.detail]).toEqual([
+               503,
+               "LOAD_BUSY",
+               { cause: "slot" },
+            ]);
          } finally {
-            slot.release();
+            held.release();
          }
          expect((await merge("slot", [object])).rowsInserted).toBe(1);
-         expect(loadSlots.active).toBe(0);
+         expect(slots.active).toBe(0);
+      });
+
+      describe("a keyed load's arrival", () => {
+         const keyed = (
+            via: CatalogAdmin,
+            table: string,
+            objects: string[],
+            key: string,
+            extra: Record<string, unknown> = {},
+         ) =>
+            via.loadTable(
+               CATALOG,
+               "s",
+               table,
+               { mode: "merge", key: ["id"], objects, ...extra },
+               key,
+            );
+
+         /** Resolves true once `n` backends wait on an advisory lock. */
+         const waitingOnArrival = (n: number) =>
+            pollUntil(
+               async () =>
+                  Number(
+                     (
+                        await superuser(
+                           "select count(*)::int as n from pg_locks l join pg_database d on d.oid = l.database " +
+                              `where l.locktype = 'advisory' and not l.granted and d.datname = '${DB}'`,
+                        )
+                     )[0].n,
+                  ) >= n,
+               5_000,
+               10,
+            );
+
+         it("makes a duplicate key wait for the first send and replay it, and refuses a changed body after the wait", async () => {
+            const object = await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+            );
+            const other = new CatalogAdmin({ catalogDatabase: conninfo });
+            let same: ReturnType<typeof keyed> | undefined;
+            let changed: Promise<CatalogAdminError> | undefined;
+            let once = false;
+            const first = await beforeCommit(
+               async () => {
+                  if (once) return;
+                  once = true;
+                  same = keyed(other, "arrive", [object], "dup");
+                  changed = refusal(
+                     keyed(other, "arrive", [object], "dup", {
+                        maxReplacedRows: 0,
+                     }),
+                  );
+                  // Both are blocked on the key's arrival lock, not refused.
+                  expect(await waitingOnArrival(2)).toBe(true);
+               },
+               () => keyed(admin, "arrive", [object], "dup"),
+            );
+            if (!first.created) throw new Error("the load committed nothing");
+            expect(await same!).toStrictEqual(first);
+            const reused = await changed!;
+            expect([reused.status, reused.reason]).toEqual([
+               409,
+               "IDEMPOTENCY_KEY_REUSED",
+            ]);
+            // Neither waiter wrote: the first send's snapshot is still the newest.
+            expect(await snapshotId()).toBe(first.load.snapshotId);
+            expect(await rowsOf("arrive")).toHaveLength(3);
+         });
+
+         it("answers 409 LOAD_IN_PROGRESS with Retry-After once the running send outlasts the wait", async () => {
+            const object = await parquet("SELECT 1 AS id, 'x' AS v");
+            const impatient = new CatalogAdmin({
+               catalogDatabase: conninfo,
+               arrivalWaitMillis: 300,
+            });
+            let busy: CatalogAdminError | undefined;
+            const first = await beforeCommit(
+               async () => {
+                  busy = await refusal(
+                     keyed(impatient, "impatient", [object], "slow"),
+                  );
+               },
+               () => keyed(admin, "impatient", [object], "slow"),
+            );
+            expect([busy?.status, busy?.reason, busy?.headers]).toEqual([
+               409,
+               "LOAD_IN_PROGRESS",
+               { "Retry-After": "10" },
+            ]);
+            // The refused wait left the table's lock and the key alone: the resend replays.
+            expect(
+               await keyed(impatient, "impatient", [object], "slow"),
+            ).toStrictEqual(first);
+         });
+
+         it("replays a committed key with no slot, even while every slot is held", async () => {
+            const object = await parquet("SELECT 1 AS id, 'x' AS v");
+            const first = await keyed(admin, "fast", [object], "k");
+            const held = (await slots.acquire())!;
+            try {
+               const before = await snapshotId();
+               expect(await keyed(admin, "fast", [object], "k")).toStrictEqual(
+                  first,
+               );
+               expect(await snapshotId()).toBe(before);
+               // A changed body is refused by the same early read, with no slot either.
+               const reused = await refusal(
+                  keyed(admin, "fast", [object], "k", { maxReplacedRows: 0 }),
+               );
+               expect(reused.reason).toBe("IDEMPOTENCY_KEY_REUSED");
+               // A new key still needs one.
+               const busy = await refusal(
+                  keyed(admin, "fast", [object], "other-key"),
+               );
+               expect(busy.detail).toEqual({ cause: "slot" });
+            } finally {
+               held.release();
+            }
+         });
+
+         it("replays what an in-doubt first send committed after the early read, instead of running again", async () => {
+            const object = await parquet(
+               "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+            );
+            // The first send commits with the key outside the arrival lock this request holds.
+            const lone = new CatalogAdmin({ catalogDatabase: conninfo });
+            const unlocked = spyOn(lone, "withTableLock");
+            unlocked.mockImplementation(
+               (catalog, schema, table, fn) =>
+                  CatalogAdmin.prototype.withTableLock.call(
+                     lone,
+                     catalog,
+                     schema,
+                     table,
+                     fn,
+                  ) as ReturnType<typeof fn>,
+            );
+            let committed: Awaited<ReturnType<typeof keyed>> | undefined;
+            const lock = spyOn(admin, "withTableLock");
+            lock.mockImplementation(
+               (catalog, schema, table, fn, arrival) =>
+                  CatalogAdmin.prototype.withTableLock.call(
+                     admin,
+                     catalog,
+                     schema,
+                     table,
+                     fn,
+                     arrival && {
+                        ...arrival,
+                        find: async (pg) => {
+                           const found = await arrival.find(pg);
+                           // The key is not there when the early read looks, and is by the fence.
+                           committed = await keyed(
+                              lone,
+                              "raced_key",
+                              [object],
+                              "doubt",
+                           );
+                           return found;
+                        },
+                     },
+                  ) as ReturnType<typeof fn>,
+            );
+            let second: Awaited<ReturnType<typeof keyed>>;
+            try {
+               second = await keyed(admin, "raced_key", [object], "doubt");
+            } finally {
+               lock.mockRestore();
+               unlocked.mockRestore();
+            }
+            expect(committed?.created).toBe(true);
+            expect(second).toStrictEqual(committed!);
+         });
       });
    });
 
@@ -4758,7 +4948,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const error = await refusal(define("busy", [a]));
             expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
          });
-         const held = loadSlots.tryAcquire()!;
+         const held = (await slots.acquire())!;
          try {
             expect((await define("busy", [a])).created).toBe(true);
          } finally {

@@ -7,10 +7,11 @@
  * environment as the admin integration spec; skipped without it.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { createHash } from "crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { loadSlots } from "../../../src/query_concurrency";
+import { LoadSlots } from "../../../src/query_concurrency";
 import {
    CatalogAdmin,
    CatalogAdminError,
@@ -33,6 +34,8 @@ async function refusal(p: Promise<unknown>): Promise<CatalogAdminError> {
 
 describe.skipIf(!SUPERUSER)("table load admission", () => {
    const root = mkdtempSync(join(tmpdir(), "table-lock-"));
+   // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
+   const slots = new LoadSlots(1, 300);
    let admin: CatalogAdmin;
 
    beforeAll(async () => {
@@ -40,6 +43,7 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       await superuser(`CREATE DATABASE ${DB}`);
       admin = new CatalogAdmin({
          catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+         loadSlots: slots,
       });
    });
 
@@ -138,14 +142,14 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       await pollFor(advisoryLocks, (n) => n === 0, 15_000, 10);
    });
 
-   it("refuses by the process's load slot before it asks for the table's lock", async () => {
+   it("waits for the process's load slot before it asks for the table's lock, and refuses once none frees", async () => {
       const harness = await startMetricsHarness();
       resetInstrumentsForTesting();
       try {
          await admin.withTableLock("c", "s", "t", async () => {
-            const slot = loadSlots.tryAcquire()!;
+            const slot = (await slots.acquire())!;
             try {
-               // Both are held; the slot answers first.
+               // Both are held; the slot answers first, after its wait.
                const error = await refusal(
                   admin.loadTable("c", "s", "t", {
                      mode: "merge",
@@ -153,7 +157,11 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
                      objects: ["o"],
                   }),
                );
-               expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+               expect([error.status, error.reason, error.detail]).toEqual([
+                  503,
+                  "LOAD_BUSY",
+                  { cause: "slot" },
+               ]);
             } finally {
                slot.release();
             }
@@ -172,6 +180,39 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
          resetInstrumentsForTesting();
          await harness.shutdown();
       }
+   });
+
+   it("holds one Postgres connection across a keyed write's arrival lock and table lock", async () => {
+      const lockBackends = async () =>
+         Number(
+            (
+               await superuser(
+                  `SELECT count(DISTINCT l.pid) AS n FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                   WHERE l.locktype = 'advisory' AND l.granted AND d.datname = '${DB}'`,
+               )
+            )[0].n,
+         );
+      const locks = async () =>
+         Number(
+            (
+               await superuser(
+                  `SELECT count(*) AS n FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                   WHERE l.locktype = 'advisory' AND l.granted AND d.datname = '${DB}'`,
+               )
+            )[0].n,
+         );
+      await admin.withTableLock(
+         "c",
+         "s",
+         "keyed",
+         async () => {
+            expect(await locks()).toBe(2);
+            expect(await lockBackends()).toBe(1);
+         },
+         { keyDigest: "k", find: async () => ({ scanned: 0 }) },
+      );
+      // Both went with the call.
+      expect(await locks()).toBe(0);
    });
 
    it("counts a refusal by the table's lock, and one by a lost lock", async () => {
@@ -204,29 +245,172 @@ describe.skipIf(!SUPERUSER)("table load admission", () => {
       }
    });
 
-   it("refuses a PUT load while the process's load slot is held", async () => {
-      mkdirSync(join(root, "ds"), { recursive: true });
-      writeFileSync(join(root, "ds", "x.csv"), "id\n1\n");
-      await admin.createCatalog({
-         name: "ds",
-         dataPath: join(root, "ds"),
-         encrypted: false,
-         schemas: ["s"],
-      });
+   describe("a table PUT", () => {
       const request = {
          source: { uri: join(root, "ds", "x.csv"), format: "csv" },
       };
-      const slot = loadSlots.tryAcquire()!;
-      try {
-         const error = await refusal(
-            admin.putTable("ds", "s", "t", request, false),
+
+      it("waits for the process's load slot and runs when it frees, and refuses once none frees", async () => {
+         mkdirSync(join(root, "ds"), { recursive: true });
+         writeFileSync(join(root, "ds", "x.csv"), "id\n1\n");
+         await admin.createCatalog({
+            name: "ds",
+            dataPath: join(root, "ds"),
+            encrypted: false,
+            schemas: ["s"],
+         });
+         const slot = (await slots.acquire())!;
+         try {
+            const error = await refusal(
+               admin.putTable("ds", "s", "t", request, false),
+            );
+            expect([error.status, error.reason, error.detail]).toEqual([
+               503,
+               "LOAD_BUSY",
+               { cause: "slot" },
+            ]);
+         } finally {
+            slot.release();
+         }
+         const held = (await slots.acquire())!;
+         const waiting = admin.putTable("ds", "s", "t", request, false);
+         setTimeout(() => held.release(), 50);
+         const { created } = await waiting;
+         expect(created).toBe(true);
+         expect(slots.active).toBe(0);
+      });
+
+      it("refuses a PUT of a table another write holds the lock of, as LOAD_BUSY lock", async () => {
+         await admin.withTableLock("ds", "s", "locked", async () => {
+            const error = await refusal(
+               admin.putTable("ds", "s", "locked", request, false),
+            );
+            expect([error.status, error.reason, error.detail]).toEqual([
+               503,
+               "LOAD_BUSY",
+               { cause: "lock" },
+            ]);
+            expect(error.message).not.toContain("A load of");
+         });
+      });
+
+      it("replays a keyed PUT with its first status, before If-None-Match is checked", async () => {
+         const first = await admin.putTable(
+            "ds",
+            "s",
+            "keyed",
+            request,
+            true,
+            "put-1",
          );
-         expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
-      } finally {
-         slot.release();
-      }
-      const { created } = await admin.putTable("ds", "s", "t", request, false);
-      expect(created).toBe(true);
-      expect(loadSlots.active).toBe(0);
+         expect(first.created).toBe(true);
+         // A create-only resend of a committed create is the same 201, not a 412.
+         expect(
+            (await admin.putTable("ds", "s", "keyed", request, true, "put-1"))
+               .created,
+         ).toBe(true);
+         // The same key with another body is refused.
+         const reused = await refusal(
+            admin.putTable(
+               "ds",
+               "s",
+               "keyed",
+               { source: { ...request.source, options: { header: false } } },
+               true,
+               "put-1",
+            ),
+         );
+         expect([reused.status, reused.reason]).toEqual([
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+         ]);
+         // A replace answers 200, and its resend answers 200 again.
+         const replaced = await admin.putTable(
+            "ds",
+            "s",
+            "keyed",
+            request,
+            false,
+            "put-2",
+         );
+         expect(replaced.created).toBe(false);
+         expect(
+            (await admin.putTable("ds", "s", "keyed", request, false, "put-2"))
+               .created,
+         ).toBe(false);
+         // The key put-1 ended with the table it created.
+         const again = await refusal(
+            admin.putTable("ds", "s", "keyed", request, true, "put-1"),
+         );
+         expect([again.status, again.reason]).toEqual([412, "TABLE_EXISTS"]);
+      });
+
+      it("records the key's digest in the copy's snapshot, and never the key", async () => {
+         await admin.putTable("ds", "s", "recorded", request, true, "put-rec");
+         const [row] = await superuser(
+            `SELECT commit_extra_info AS info FROM ds.ducklake_snapshot_changes WHERE commit_extra_info LIKE '{"publisherTable":1,"kind":"copy"%' ORDER BY snapshot_id DESC LIMIT 1`,
+            DB,
+         );
+         const record = JSON.parse(String(row.info));
+         expect(record).toEqual({
+            publisherTable: 1,
+            kind: "copy",
+            keyDigest: createHash("sha256").update("put-rec").digest("hex"),
+            requestDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+            created: true,
+         });
+         expect(String(row.info)).not.toContain("put-rec");
+      });
+
+      it("replays a keyed PUT with no slot, and answers a key that is still running with 409 LOAD_IN_PROGRESS", async () => {
+         await admin.putTable("ds", "s", "slotless", request, true, "put-3");
+         const held = (await slots.acquire())!;
+         try {
+            expect(
+               (
+                  await admin.putTable(
+                     "ds",
+                     "s",
+                     "slotless",
+                     request,
+                     true,
+                     "put-3",
+                  )
+               ).created,
+            ).toBe(true);
+         } finally {
+            held.release();
+         }
+         const impatient = new CatalogAdmin({
+            catalogDatabase: `${SUPERUSER} dbname=${DB}`,
+            arrivalWaitMillis: 300,
+         });
+         await admin.withTableLock(
+            "ds",
+            "s",
+            "running",
+            async () => {
+               const error = await refusal(
+                  impatient.putTable(
+                     "ds",
+                     "s",
+                     "running",
+                     request,
+                     true,
+                     "put-4",
+                  ),
+               );
+               expect([error.status, error.reason, error.headers]).toEqual([
+                  409,
+                  "LOAD_IN_PROGRESS",
+                  { "Retry-After": "10" },
+               ]);
+            },
+            {
+               keyDigest: createHash("sha256").update("put-4").digest("hex"),
+               find: async () => ({ scanned: 0 }),
+            },
+         );
+      });
    });
 });

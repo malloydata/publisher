@@ -24,9 +24,25 @@ const adminPort = (env: Record<string, string>) =>
 const adminHost = (env: Record<string, string>) =>
    withSettings({ env }, () => settings.get("admin.host"));
 
-/** The catalog configuration the variables `env` give a server. */
+/** The catalog configuration the variables `env` give a server, without its load slots. */
 const catalogConfigFrom = (env: Record<string, string>) =>
-   withSettings({ env }, () => catalogAdminConfig());
+   withSettings({ env }, () => {
+      const config = catalogAdminConfig();
+      if (config) delete config.loadSlots;
+      return config;
+   });
+
+/** The load slots the variables `env` give a server, with a catalog database set. */
+const loadSlotsFrom = (env: Record<string, string>) =>
+   withSettings(
+      {
+         env: {
+            PUBLISHER_ADMIN_CATALOG_DATABASE: "host=h dbname=d user=a",
+            ...env,
+         },
+      },
+      () => catalogAdminConfig()!.loadSlots!,
+   );
 
 const catalogs = (over: Partial<CatalogAdmin>): CatalogAdmin =>
    over as unknown as CatalogAdmin;
@@ -281,6 +297,42 @@ describe("the admin listener", () => {
       });
    });
 
+   it("sends an admin refusal's headers: Retry-After on LOAD_IN_PROGRESS, and none on one that has none", async () => {
+      let refuse: CatalogAdminError;
+      const app = createAdminApp(
+         catalogs({
+            loadTable: async () => {
+               throw refuse;
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t/loads";
+      const body = { mode: "merge", key: ["id"], objects: ["o"] };
+      refuse = new CatalogAdminError(
+         409,
+         "LOAD_IN_PROGRESS",
+         "still running",
+         undefined,
+         { "Retry-After": "10" },
+      );
+      const running = await request(app).post(path).send(body);
+      expect(running.status).toBe(409);
+      expect(running.headers["retry-after"]).toBe("10");
+      expect(running.body).toEqual({
+         code: 409,
+         message: "still running",
+         reason: "LOAD_IN_PROGRESS",
+      });
+      refuse = new CatalogAdminError(503, "LOAD_BUSY", "busy", {
+         cause: "slot",
+      });
+      const busy = await request(app).post(path).send(body);
+      expect(busy.status).toBe(503);
+      expect(busy.headers["retry-after"]).toBeUndefined();
+      expect(busy.body.detail).toEqual({ cause: "slot" });
+   });
+
    it("routes a load's reads: one by id, and a list with its limit and cursor, refusing a limit outside 1 to 1000", async () => {
       const seen: unknown[] = [];
       const read = { id: "abc", mode: "merge", author: "publisher-admin" };
@@ -477,6 +529,16 @@ describe("the admin listener", () => {
 });
 
 describe("the admin listener's configuration", () => {
+   it("sizes the load slots from admin.loadSlots, with a 60 s wait", () => {
+      expect(loadSlotsFrom({})).toMatchObject({
+         capacity: 1,
+         waitMillis: 60_000,
+      });
+      expect(loadSlotsFrom({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }).capacity).toBe(
+         3,
+      );
+   });
+
    it("is null without a catalog database, and reads each storage provider", () => {
       expect(catalogConfigFrom({})).toBeNull();
       const db = "host=h dbname=ducklake user=a password=p";

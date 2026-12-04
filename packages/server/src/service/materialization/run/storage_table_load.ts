@@ -512,10 +512,15 @@ export const TABLE_RECORD_PREFIX = '{"publisherTable":1,';
 /** The start of a `define` record: what marks a table a define made. */
 export const DEFINE_RECORD_PREFIX = `${TABLE_RECORD_PREFIX}"kind":"define"`;
 
+/** The start of a `copy` record: what a keyed copy's replay reads. */
+export const COPY_RECORD_PREFIX = `${TABLE_RECORD_PREFIX}"kind":"copy"`;
+
 /** The record of a `{source}` copy, on the snapshot that writes the table. */
 export interface CopyRecord {
    publisherTable: 1;
    kind: "copy";
+   /** The SHA-256 of the `Idempotency-Key`, which is all the record keeps of it. */
+   keyDigest?: string;
    requestDigest: string;
    /** Whether the table was new, not replaced. */
    created: boolean;

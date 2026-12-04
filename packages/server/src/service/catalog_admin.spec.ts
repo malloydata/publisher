@@ -8,7 +8,7 @@ import { join, resolve } from "path";
 import { parse } from "yaml";
 import { BadRequestError, ConflictError } from "../errors";
 import { logger } from "../logger";
-import { loadSlots } from "../query_concurrency";
+import { LoadSlots } from "../query_concurrency";
 import { resetInstrumentsForTesting } from "../telemetry";
 import {
    startMetricsHarness,
@@ -19,7 +19,6 @@ import {
    CatalogAdmin,
    CatalogAdminError,
    readFilesSince,
-   withLoadSlot,
 } from "./catalog_admin";
 import { metadataCatalogRef } from "./dialects/ducklake_catalog";
 import {
@@ -83,6 +82,27 @@ describe("a schema name", () => {
             (error as CatalogAdminError).status,
             (error as CatalogAdminError).reason,
          ]).toEqual([400, "SCHEMA_RESERVED"]);
+      }
+   });
+});
+
+describe("a catalog's dataInliningRowLimit", () => {
+   it("answers 400 for a number past the safe integers, on a create and on a PATCH, before any Postgres lookup", async () => {
+      for (const attempt of [
+         () =>
+            admin.createCatalog({
+               name: "c",
+               dataPath: "/tmp/lake",
+               dataInliningRowLimit: 2 ** 53,
+            }),
+         () => admin.updateCatalog("c", { dataInliningRowLimit: 2 ** 53 }),
+      ]) {
+         const error = await attempt().then(
+            () => undefined,
+            (e) => e,
+         );
+         expect(error).toBeInstanceOf(CatalogAdminError);
+         expect([error.status, error.reason]).toEqual([400, "INVALID_REQUEST"]);
       }
    });
 });
@@ -1093,11 +1113,26 @@ describe("a table PUT that outgrows its write session", () => {
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
       });
       const internals = target as unknown as Record<string, unknown>;
+      const pg = async (sql: string) =>
+         sql.includes("ducklake_schema") ? [{}] : [];
       const spies = [
-         spyOn(internals, "withCatalogDatabase" as never).mockResolvedValue(
+         spyOn(target, "withTableLock").mockImplementation(((
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+         ) =>
+            fn({
+               pg,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => ({ ended: 0, stuck: [] }),
+            })) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
             "o" as never,
          ),
-         spyOn(internals, "listTables" as never).mockResolvedValue([] as never),
          spyOn(tableLoad, "loadStorageTable").mockRejectedValue(failure),
       ];
       try {
@@ -1182,14 +1217,40 @@ describe("a load refused as busy", () => {
       await harness.shutdown();
    });
 
-   it("answers 503 LOAD_BUSY while this process's slot is held, and counts the refusal", async () => {
-      const held = loadSlots.tryAcquire()!;
+   const withSlots = (pool: LoadSlots) =>
+      new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         loadSlots: pool,
+      });
+
+   it("waits while this process's slots are held and runs when one frees", async () => {
+      const pool = new LoadSlots(1, 1_000);
+      const target = withSlots(pool);
+      const held = (await pool.acquire())!;
+      const waiting = target.withLoadSlot(async () => "ran");
+      setTimeout(() => held.release(), 20);
+      expect(await waiting).toBe("ran");
+      expect(
+         await harness.collectCounter("publisher_load_rejections_total"),
+      ).toBe(0);
+   });
+
+   it("answers 503 LOAD_BUSY slot once no slot frees within the wait, and counts the refusal", async () => {
+      const pool = new LoadSlots(1, 30);
+      const target = withSlots(pool);
+      const held = (await pool.acquire())!;
       try {
-         const error = await withLoadSlot(async () => "ran").then(
-            () => undefined,
-            (e) => e,
-         );
-         expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+         const error = await target
+            .withLoadSlot(async () => "ran")
+            .then(
+               () => undefined,
+               (e) => e,
+            );
+         expect([error.status, error.reason, error.detail]).toEqual([
+            503,
+            "LOAD_BUSY",
+            { cause: "slot" },
+         ]);
       } finally {
          held.release();
       }
@@ -1198,10 +1259,20 @@ describe("a load refused as busy", () => {
             cause: "slot",
          }),
       ).toBe(1);
-      expect(await withLoadSlot(async () => "ran")).toBe("ran");
+      expect(await target.withLoadSlot(async () => "ran")).toBe("ran");
       expect(
          await harness.collectCounter("publisher_load_rejections_total"),
       ).toBe(1);
+   });
+
+   it("releases the slot when the write fails", async () => {
+      const pool = new LoadSlots(1, 30);
+      await withSlots(pool)
+         .withLoadSlot(async () => {
+            throw new Error("boom");
+         })
+         .catch(() => undefined);
+      expect(pool.active).toBe(0);
    });
 });
 
@@ -1233,6 +1304,7 @@ describe("the admin API's documented reasons", () => {
             "CATALOG_NOT_FOUND",
             "LOAD_BUSY",
             "LOAD_NOT_FOUND",
+            "LOAD_IN_PROGRESS",
             "IDEMPOTENCY_KEY_REUSED",
             "LOAD_CONFLICT",
             "LOAD_COLUMN_MISMATCH",
@@ -1300,6 +1372,19 @@ describe("the admin API's documented reasons", () => {
             [...limit![1].matchAll(/^\s*(\w+)/gm)].map((m) => m[1]).sort(),
          ).toEqual([...schema.required].sort());
       }
+   });
+
+   it("lists every LOAD_BUSY cause the code gives in LoadBusyDetail, and no other", () => {
+      const causes = [
+         ...read(resolve(SERVER_SRC, "service/catalog_admin.ts")).matchAll(
+            /loadBusy\(\s*"([a-z]+)"/g,
+         ),
+      ].map((m) => m[1]);
+      // A pattern that matched nothing would pass the comparison vacuously.
+      expect(causes.length).toBeGreaterThan(3);
+      expect([...new Set(causes)].sort()).toEqual(
+         [...schemas.LoadBusyDetail.properties.cause.enum].sort(),
+      );
    });
 
    it("lists every reason the code throws in the spec", () => {
@@ -2011,12 +2096,16 @@ describe("a load's fence", () => {
       );
    });
 
-   it("refuses with 503 LOAD_BUSY when an earlier load's backend would not end, counted once, and reads nothing", async () => {
+   it("refuses a load with no key as 503 LOAD_BUSY predecessor when an earlier load's backend would not end, counted once, and reads nothing", async () => {
       const { outcome, order } = await load(async () => ({
          ended: 0,
          stuck: [12],
       }));
-      expect([outcome.status, outcome.reason]).toEqual([503, "LOAD_BUSY"]);
+      expect([outcome.status, outcome.reason, outcome.detail]).toEqual([
+         503,
+         "LOAD_BUSY",
+         { cause: "predecessor" },
+      ]);
       expect(outcome.message).toContain(
          "An earlier load of this table has not ended",
       );
@@ -2029,6 +2118,23 @@ describe("a load's fence", () => {
       expect(
          await harness.collectCounter("publisher_load_rejections_total"),
       ).toBe(1);
+   });
+
+   it("answers a keyed load 409 LOAD_IN_PROGRESS with Retry-After, not LOAD_BUSY, since the backend may be its own first send's", async () => {
+      const { outcome, order } = await load(
+         async () => ({ ended: 0, stuck: [12] }),
+         "run-1",
+      );
+      expect([
+         outcome.status,
+         outcome.reason,
+         outcome.detail,
+         outcome.headers,
+      ]).toEqual([409, "LOAD_IN_PROGRESS", undefined, { "Retry-After": "10" }]);
+      expect(order).toEqual(["fence"]);
+      expect(
+         await harness.collectCounter("publisher_load_rejections_total"),
+      ).toBe(0);
    });
 
    it("does not refuse for a backend that ended", async () => {
@@ -2087,10 +2193,17 @@ describe("a load whose commit or flush outcome is unknown", () => {
       defined?: boolean;
       /** The request body; {@link valid} by default. */
       body?: Record<string, unknown>;
+      /** Reads the key as the lock does before any slot or fence: a hit replays, a miss goes on. */
+      early?: boolean;
    }
 
    /** What a load answers, and the order of what it ran, with the lock, the merge and the file checks doubled. */
-   async function run(s: Scenario, digest = "") {
+   async function run(
+      s: Scenario,
+      digest = "",
+      /** Whether the earlier load is visible to this read of the key. */
+      visible: () => boolean = () => true,
+   ) {
       const target = new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
       });
@@ -2118,7 +2231,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
             if (sql.includes('"kind":"define"')) return s.defined ? [{}] : [];
             if (sql.includes('"keyDigest"')) {
                order.push("earlier");
-               return s.earlier
+               return s.earlier && visible()
                   ? [
                        stored(9, {
                           id: EARLIER,
@@ -2149,13 +2262,19 @@ describe("a load whose commit or flush outcome is unknown", () => {
       };
       const checked: unknown[] = [];
       const spies = [
-         spyOn(target, "withTableLock").mockImplementation(((
+         spyOn(target, "withTableLock").mockImplementation((async (
             _name: string,
             _schema: string,
             _table: string,
             fn: (lock: unknown) => unknown,
-         ) =>
-            fn({
+            arrival?: {
+               find: (pg: unknown) => Promise<{
+                  replay?: (lock: unknown) => unknown;
+                  scanned?: number;
+               }>;
+            },
+         ) => {
+            const lock = {
                pg,
                pgAfterCommit: pg,
                assertLockHeld: async () => {
@@ -2175,7 +2294,13 @@ describe("a load whose commit or flush outcome is unknown", () => {
                   if (answer instanceof Error) throw answer;
                   return answer ?? { ended: 0, stuck: [] };
                },
-            })) as never),
+            };
+            if (!arrival || !s.early) return fn(lock);
+            const found = await arrival.find(pg);
+            return found.replay
+               ? found.replay(lock)
+               : fn({ ...lock, scanned: found.scanned });
+         }) as never),
          spyOn(internals, "requireCatalog" as never).mockResolvedValue(
             undefined as never,
          ),
@@ -2263,24 +2388,48 @@ describe("a load whose commit or flush outcome is unknown", () => {
       );
    });
 
-   it("refuses a key's resend that adds a field, and replays one that repeats the body", async () => {
+   it.each([
+      ["after the fence", false],
+      ["before any slot or fence, as the arrival's early read does", true],
+   ])(
+      "refuses a key's resend that adds a field, and replays one that repeats the body, %s",
+      async (_, early) => {
+         const digest = await requestDigest();
+         const added = await run(
+            {
+               key: "k1",
+               earlier: true,
+               early,
+               body: { ...valid, maxReplacedRows: 0 },
+            },
+            digest,
+         );
+         expect([added.outcome.status, added.outcome.reason]).toEqual([
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+         ]);
+         expect(added.order).not.toContain("merge");
+         const same = await run({ key: "k1", earlier: true, early }, digest);
+         expect(same.outcome.load.id).toBe(EARLIER);
+         expect(same.order).not.toContain("merge");
+         // The early read answers with no fence: nothing is ended for a replay.
+         if (early) expect(same.order).not.toContain("fence");
+      },
+   );
+
+   it("goes on past a miss at the early read, and replays what the read after the fence finds", async () => {
       const digest = await requestDigest();
-      const added = await run(
-         {
-            key: "k1",
-            earlier: true,
-            body: { ...valid, maxReplacedRows: 0 },
-         },
+      let reads = 0;
+      const { outcome, order } = await run(
+         { key: "k1", early: true, earlier: true },
          digest,
+         // The key is not there at the early read, and is by the fence.
+         () => reads++ > 0,
       );
-      expect([added.outcome.status, added.outcome.reason]).toEqual([
-         409,
-         "IDEMPOTENCY_KEY_REUSED",
-      ]);
-      expect(added.order).not.toContain("merge");
-      const same = await run({ key: "k1", earlier: true }, digest);
-      expect(same.outcome.load.id).toBe(EARLIER);
-      expect(same.order).not.toContain("merge");
+      expect(outcome.load.id).toBe(EARLIER);
+      expect(order).not.toContain("merge");
+      // After the fence, the read of the key is the first thing it does.
+      expect(order[0]).toBe("earlier");
    });
 
    it("hands the load whether the live table was made by a define", async () => {
@@ -2700,12 +2849,14 @@ describe("a define (PUT … columnsFrom)", () => {
       lock?: () => Promise<never>;
       define?: () => Promise<void>;
       table?: string;
+      loadSlots?: LoadSlots;
    }
 
    /** The define, with the lock, the catalog database and the write doubled. */
    async function run(s: Scenario = {}) {
       const target = new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+         loadSlots: s.loadSlots,
       });
       const internals = target as unknown as Record<string, unknown>;
       const queries: string[] = [];
@@ -2781,9 +2932,10 @@ describe("a define (PUT … columnsFrom)", () => {
    });
 
    it("takes no load slot: it runs while this process's slot is held", async () => {
-      const held = loadSlots.tryAcquire()!;
+      const pool = new LoadSlots(1, 30);
+      const held = (await pool.acquire())!;
       try {
-         const { outcome, defined } = await run();
+         const { outcome, defined } = await run({ loadSlots: pool });
          expect(outcome).toEqual({ table: TABLE, created: true });
          expect(defined).toHaveLength(1);
       } finally {
@@ -2795,7 +2947,7 @@ describe("a define (PUT … columnsFrom)", () => {
       const busy = new CatalogAdminError(
          503,
          "LOAD_BUSY",
-         "A load of 'c.s.t' is already running.",
+         "A write to 'c.s.t' is already running.",
       );
       const { outcome, defined } = await run({
          lock: () => Promise.reject(busy),
@@ -2867,64 +3019,271 @@ describe("a define (PUT … columnsFrom)", () => {
 });
 
 describe("a {source} PUT", () => {
+   const SNAPSHOT = 9;
+
+   interface Scenario {
+      /** Whether the table is live. */
+      exists?: boolean;
+      key?: string;
+      /** The copy a key committed, at snapshot 9 (`created` is what it answered). */
+      earlier?: { requestDigest?: string; created: boolean };
+      /** Reads the key as the lock does before any slot or fence. */
+      early?: boolean;
+      /** Whether the earlier copy is visible to this read of the key. */
+      visible?: () => boolean;
+      fence?: { ended: number; stuck: number[] };
+      body?: unknown;
+   }
+
    const put = async (
-      existing: { name: string }[],
       ifAbsent: boolean,
+      s: Scenario = {},
       table = "t",
-   ) => {
+   ): Promise<{
+      outcome: {
+         status: number;
+         reason: string;
+         detail?: unknown;
+         headers?: unknown;
+         created?: boolean;
+      };
+      written: Record<string, unknown>[];
+      order: string[];
+      queries: string[];
+   }> => {
       const target = new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
       });
       const internals = target as unknown as Record<string, unknown>;
       const written: Record<string, unknown>[] = [];
+      const order: string[] = [];
+      const queries: string[] = [];
+      const pg = async (sql: string) => {
+         queries.push(sql);
+         if (sql.includes("ducklake_snapshot_changes")) {
+            order.push("earlier");
+            return s.earlier && (s.visible?.() ?? true)
+               ? [
+                    {
+                       snapshot_id: SNAPSHOT,
+                       commit_extra_info: JSON.stringify({
+                          publisherTable: 1,
+                          kind: "copy",
+                          keyDigest: sql.match(/"keyDigest":"([0-9a-f]+)"/)![1],
+                          requestDigest:
+                             s.earlier.requestDigest ??
+                             canonicalSha({ ...source, options: {} }),
+                          created: s.earlier.created,
+                       }),
+                    },
+                 ]
+               : [];
+         }
+         if (sql.includes("ducklake_table")) return s.exists ? [{}] : [];
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
       const spies = [
-         spyOn(internals, "withCatalogDatabase" as never).mockResolvedValue(
+         spyOn(target, "withTableLock").mockImplementation((async (
+            _name: string,
+            _schema: string,
+            _table: string,
+            fn: (lock: unknown) => unknown,
+            arrival?: {
+               find: (pg: unknown) => Promise<{
+                  replay?: (lock: unknown) => unknown;
+                  scanned?: number;
+               }>;
+            },
+         ) => {
+            const lock = {
+               pg,
+               pgAfterCommit: pg,
+               assertLockHeld: async () => undefined,
+               tag: "publisher-load:00ff00ff00ff00ff",
+               fence: async () => {
+                  order.push("fence");
+                  return s.fence ?? { ended: 0, stuck: [] };
+               },
+            };
+            if (!arrival || !s.early) return fn(lock);
+            const found = await arrival.find(pg);
+            return found.replay
+               ? found.replay(lock)
+               : fn({ ...lock, scanned: found.scanned });
+         }) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
             "o" as never,
          ),
-         spyOn(internals, "listTables" as never).mockResolvedValue(
-            existing as never,
-         ),
+         spyOn(internals, "confirmReplay" as never).mockImplementation(((
+            _lock: unknown,
+            _name: string,
+            _schema: string,
+            _table: string,
+            snapshotId: number,
+         ) => {
+            order.push(`confirm(${snapshotId})`);
+            return Promise.resolve();
+         }) as never),
          spyOn(target, "getTable").mockResolvedValue({} as never),
          spyOn(tableLoad, "loadStorageTable").mockImplementation(((
             params: Record<string, unknown>,
          ) => {
             written.push(params);
+            order.push("write");
             return Promise.resolve({ rowCount: 1, columns: [] });
          }) as never),
       ];
       try {
          const outcome = await target
-            .putTable("c", "s", table, { source }, ifAbsent)
+            .putTable("c", "s", table, s.body ?? { source }, ifAbsent, s.key)
             .catch((e) => e);
-         return { outcome, written };
+         return { outcome, written, order, queries };
       } finally {
          for (const spy of spies) spy.mockRestore();
       }
    };
 
    it("finds an existing table in any case for its If-None-Match, as a load does", async () => {
-      const { outcome, written } = await put(
-         [{ name: "Orders" }],
+      const { outcome, written, queries } = await put(
          true,
-         "orders",
+         { exists: true },
+         "Orders",
       );
       expect([outcome.status, outcome.reason]).toEqual([412, "TABLE_EXISTS"]);
       expect(written).toEqual([]);
+      expect(
+         queries.some((q) => q.includes("lower(t.table_name) = 'orders'")),
+      ).toBe(true);
    });
 
    it("commits a copy record that says whether the table is new, with the digest of its source", async () => {
-      const fresh = await put([], true);
+      const fresh = await put(true);
       expect(fresh.written[0].record).toEqual({
          publisherTable: 1,
          kind: "copy",
          requestDigest: canonicalSha({ ...source, options: {} }),
          created: true,
       });
-      const replaced = await put([{ name: "T" }], false);
+      const replaced = await put(false, { exists: true });
       expect(replaced.written[0].record).toMatchObject({
          kind: "copy",
          created: false,
       });
+   });
+
+   it("puts the key's digest, never the key, in the record, ahead of the request's", async () => {
+      const { written } = await put(true, { key: "put-1" });
+      const record = written[0].record as Record<string, unknown>;
+      expect(Object.keys(record)).toEqual([
+         "publisherTable",
+         "kind",
+         "keyDigest",
+         "requestDigest",
+         "created",
+      ]);
+      expect(record.keyDigest).toBe(
+         createHash("sha256").update("put-1").digest("hex"),
+      );
+      expect(JSON.stringify(record)).not.toContain("put-1");
+   });
+
+   it.each([
+      ["a create", true],
+      ["a replace", false],
+   ])(
+      "replays a committed key's first status for %s, before If-None-Match is checked, with no write",
+      async (_, created) => {
+         const { outcome, written, order } = await put(created, {
+            key: "k",
+            early: true,
+            // The table exists, so a create-only PUT run again would be a 412.
+            exists: true,
+            earlier: { created },
+         });
+         expect(outcome.created).toBe(created);
+         expect(written).toEqual([]);
+         expect(order).toEqual(["earlier", `confirm(${SNAPSHOT})`]);
+         expect(order).not.toContain("fence");
+      },
+   );
+
+   it("replays the status of the copy that committed, not the resend's own If-None-Match", async () => {
+      const { outcome } = await put(false, {
+         key: "k",
+         early: true,
+         exists: true,
+         earlier: { created: true },
+      });
+      expect(outcome.created).toBe(true);
+   });
+
+   it.each([true, false])(
+      "refuses a key reused with another source as 409 IDEMPOTENCY_KEY_REUSED, and writes nothing (early read %p)",
+      async (early) => {
+         const { outcome, written } = await put(true, {
+            key: "k",
+            early,
+            earlier: { requestDigest: "0".repeat(64), created: true },
+         });
+         expect([outcome.status, outcome.reason]).toEqual([
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+         ]);
+         expect(written).toEqual([]);
+      },
+   );
+
+   it("goes on past a miss at the early read, and replays what the read after the fence finds", async () => {
+      let reads = 0;
+      const { outcome, written, order } = await put(true, {
+         key: "k",
+         early: true,
+         earlier: { created: true },
+         visible: () => reads++ > 0,
+      });
+      expect(outcome.created).toBe(true);
+      expect(written).toEqual([]);
+      expect(order).toEqual([
+         "earlier",
+         "fence",
+         "earlier",
+         `confirm(${SNAPSHOT})`,
+      ]);
+   });
+
+   it("answers 409 LOAD_IN_PROGRESS for a keyed PUT, and 503 LOAD_BUSY predecessor for one with no key, when an earlier backend would not end", async () => {
+      const stuck = { ended: 0, stuck: [12] };
+      const keyed = await put(true, { key: "k", fence: stuck });
+      expect([
+         keyed.outcome.status,
+         keyed.outcome.reason,
+         keyed.outcome.headers,
+      ]).toEqual([409, "LOAD_IN_PROGRESS", { "Retry-After": "10" }]);
+      const unkeyed = await put(true, { fence: stuck });
+      expect([
+         unkeyed.outcome.status,
+         unkeyed.outcome.reason,
+         unkeyed.outcome.detail,
+      ]).toEqual([503, "LOAD_BUSY", { cause: "predecessor" }]);
+      expect(keyed.written).toEqual([]);
+      expect(unkeyed.written).toEqual([]);
+   });
+
+   it("ends an earlier backend before it reads the table, and hands the write its session's tag", async () => {
+      const { written, order } = await put(true);
+      expect(order).toEqual(["fence", "write"]);
+      expect(
+         (
+            written[0].destinationConnection as {
+               ducklakeConnection: {
+                  catalog: { postgresConnection: { connectionString: string } };
+               };
+            }
+         ).ducklakeConnection.catalog.postgresConnection.connectionString,
+      ).toContain("application_name=publisher-load:00ff00ff00ff00ff");
    });
 });
 

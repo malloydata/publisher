@@ -369,6 +369,23 @@ paths:
         (`{"publisherTable":1,"kind":"copy",…}`), which is no load and which
         the Load resource never lists.
 
+        A copy takes this server's load slot (the one a load takes, waited on
+        for up to 60 seconds before `503 LOAD_BUSY` with `detail.cause` `slot`)
+        and the table's lock (`503 LOAD_BUSY` with `detail.cause` `lock` when
+        another write holds it).
+
+        A copy takes an **`Idempotency-Key`**, with the rules a load's has
+        (the key's own section, under the loads operation): the copy record
+        carries the key's SHA-256 and the request's, so a resend of a copy that
+        committed answers its first status (`201`, or `200` for a replace) and
+        the table again, **before** `If-None-Match` is checked: a create-only
+        resend of a committed create is `201`, not `412`. The same key with a
+        different `source` is `409 IDEMPOTENCY_KEY_REUSED`. A resend that
+        arrives while the first is still running waits for it, then replays it;
+        past 30 seconds it answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
+        A key ends with the table its copy wrote: a DELETE or a later replace
+        of the table drops it.
+
         **A define** (`columnsFrom`) creates the table empty, with the columns a
         first load of `columnsFrom.objects` would give it, so that a package
         that names the table compiles before its first load succeeds. The
@@ -381,12 +398,12 @@ paths:
         the data path is `400 OBJECT_OUTSIDE_DATA_PATH` and one that cannot be
         read is `422 OBJECT_UNREADABLE`. A define needs `If-None-Match: *`
         (a define never replaces a table) and refuses an `Idempotency-Key`
-        (a resend answers `412 TABLE_EXISTS`). It is refused in `main`
+        (`400`; a resend answers `412 TABLE_EXISTS`). It is refused in `main`
         (`400 SCHEMA_RESERVED`), as a load is, and answers `201` with the table
         and `rowCount` 0. It takes the table's lock, as a load does, and
-        answers `503 LOAD_BUSY` when it is held; it takes no load slot, since
-        it writes no data. The snapshot carries a define record
-        (`{"publisherTable":1,"kind":"define"}`).
+        answers `503 LOAD_BUSY` with `detail.cause` `lock` when any other write
+        holds it; it takes no load slot, since it writes no data. The snapshot
+        carries a define record (`{"publisherTable":1,"kind":"define"}`).
 
         A table a define made is no contract until a load writes it: while it
         holds no row, a load takes the objects' own layout (a changed type, a
@@ -404,6 +421,7 @@ paths:
           schema:
             type: string
             enum: ["*"]
+        - $ref: "#/components/parameters/idempotencyKey"
       requestBody:
         required: true
         content:
@@ -429,7 +447,12 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different `source` (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write
+          headers:
+            Retry-After:
+              description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -447,7 +470,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or table write, or the table's lock is held (`LOAD_BUSY`); the write was refused, not queued, so retry
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the write was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a request with no key) an earlier write's catalog connection has not ended. Nothing was written, so retry"
           content:
             application/json:
               schema:
@@ -549,14 +572,17 @@ paths:
         the column and why.
 
         One table loads at a time, across every replica of this server (a
-        Postgres advisory lock in the catalog database), and one load runs at a
-        time on this server (the same slot a table PUT takes). A
-        load that finds either busy is refused with `503 LOAD_BUSY` and nothing
-        written, never queued: retry it. A load whose lock is lost before it
-        commits rolls back and answers the same. A load first ends any
-        connection an earlier load of the table left open on the catalog
+        Postgres advisory lock in the catalog database), and this server runs
+        `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once (one by default; the same
+        slots a table PUT takes). A load waits up to 60 seconds for a slot, then
+        is refused with `503 LOAD_BUSY` (`detail.cause` `slot`) and nothing
+        written: retry it, possibly on another replica. A load that finds the
+        table's lock held is refused at once (`lock`), and one whose lock is
+        lost before it commits rolls back and answers `lost`. A load first ends
+        any connection an earlier load of the table left open on the catalog
         database (a commit it had in doubt is then final), and one that will
-        not end is refused the same way. The lock is checked just
+        not end is refused `predecessor`, or, for a load with an
+        `Idempotency-Key`, `409 LOAD_IN_PROGRESS`. The lock is checked just
         before the commit, which narrows the window in which a lost lock goes
         unnoticed but does not close it. The load reads the table inside
         the transaction that writes it, so one that races a table PUT or DELETE
@@ -610,7 +636,8 @@ paths:
         nothing and answers that load's `201`, `Location` and `Load` again
         (after checking that the files the load wrote are still in storage,
         and flushing any rows its table holds inlined in the catalog database,
-        so a retry still heals a load that failed after its commit). If the
+        so a retry still heals a load that failed after its commit), before it
+        takes a load slot or ends any connection. If the
         files are gone the retry answers `424 LOAD_FILES_LOST` instead, as it
         does until the table is rebuilt.
         The same key with a different body is `409 IDEMPOTENCY_KEY_REUSED`. A key
@@ -628,8 +655,14 @@ paths:
         snapshot, which may be shorter or longer than 24 hours (`DELETE
         …/snapshots?olderThan` expires snapshots, and the key with them, as does
         a storage destination's cleanup on the caller's `snapshotsOlderThan`);
-        and a duplicate that arrives while the first is running is refused `503
-        LOAD_BUSY`, not made to wait, and its retry replays.
+        and a duplicate that arrives while the first is running waits for it,
+        up to 30 seconds, then replays it. Past that wait it answers `409
+        LOAD_IN_PROGRESS` with `Retry-After: 10`: resend the same request. A
+        keyed request that finds an earlier write's catalog connection that
+        will not end answers the same, since that connection may be its own
+        first send's. `LOAD_BUSY` therefore never means that the key is
+        running; its `detail.cause` says what was busy, and only `slot` is the
+        whole server.
       parameters:
         - $ref: "#/components/parameters/idempotencyKey"
       requestBody:
@@ -662,7 +695,12 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+          headers:
+            Retry-After:
+              description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -687,7 +725,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running, or an earlier load's catalog connection has not ended (`LOAD_BUSY`); the load was refused, not queued, so retry
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the load was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a load with no key) an earlier load's catalog connection has not ended. Nothing was written, so retry"
           content:
             application/json:
               schema:
@@ -950,15 +988,18 @@ components:
       in: header
       required: false
       description: |
-        Makes the retry of a load that committed safe: a load of this table
-        that repeats a key an earlier committed load was sent under, with the
-        same body, answers that load again and writes nothing; the same key with
-        another body is `409 IDEMPOTENCY_KEY_REUSED`. A load that changed
-        nothing, or whose snapshot has expired, has no record, so it runs again.
-        Use a fresh UUID per logical load. Unlike `Idempotency-Key` in the v1
+        Makes the retry of a load, or of a `{source}` table PUT, that committed
+        safe: a request to this table that repeats a key an earlier committed
+        one was sent under, with the same body, answers that write again and
+        writes nothing; the same key with another body is `409
+        IDEMPOTENCY_KEY_REUSED`. A load that changed nothing, or whose snapshot
+        has expired, has no record, so it runs again. A `columnsFrom` define
+        refuses the header (`400`).
+        Use a fresh UUID per request. Unlike `Idempotency-Key` in the v1
         API, a record lasts as long as its snapshot, which may be shorter or
         longer than 24 hours, and a duplicate that arrives while the first runs
-        is `503 LOAD_BUSY` (not made to wait).
+        waits for it (30 seconds), then replays it, or answers `409
+        LOAD_IN_PROGRESS` with `Retry-After: 10`.
       schema:
         type: string
         minLength: 1
@@ -1530,7 +1571,7 @@ components:
             CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
             TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
-            SCHEMA_IS_DESTINATION, LOAD_BUSY,
+            SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
             LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
@@ -1553,8 +1594,12 @@ components:
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
-            environment that failed to load refuse nothing. `LOAD_BUSY` (503): another load of the table, or another
-            load on this server, is running, or an earlier load's catalog connection has not ended; nothing was written, retry.
+            environment that failed to load refuse nothing. `LOAD_BUSY` (503): the write was refused as busy and nothing
+            was written, so retry; `detail` is a `LoadBusyDetail` whose `cause` says what was busy.
+            `LOAD_IN_PROGRESS` (409, with `Retry-After: 10`): the request's `Idempotency-Key`
+            is held by a write that has not ended, past the 30-second wait, or an earlier write of the
+            table has a catalog connection that will not end (which may be this key's own first send's);
+            resend the same request and it replays that write.
             `LOAD_CONFLICT` (409): DuckLake refused the commit because
             another request (a table PUT or DELETE, a schema drop) changed
             the table while the load ran; nothing was written, retry. A schema
@@ -1601,6 +1646,24 @@ components:
             - $ref: "#/components/schemas/ReplaceLimitDetail"
             - $ref: "#/components/schemas/ObjectUnreadableDetail"
             - $ref: "#/components/schemas/FilesLostDetail"
+            - $ref: "#/components/schemas/LoadBusyDetail"
+
+    LoadBusyDetail:
+      type: object
+      description: The `detail` of `LOAD_BUSY`, saying what was busy
+      required: [cause]
+      properties:
+        cause:
+          type: string
+          enum: [slot, lock, lost, predecessor]
+          description: |
+            `slot`: no load slot freed within 60 seconds (this server runs `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once); the only cause that
+            concerns the whole server, so a caller draining a queue stops its pass on it.
+            `lock`: another write of the table, on this or another replica, holds its lock.
+            `lost`: the write's connection to the catalog database was lost or could not be opened.
+            `predecessor`: an earlier write's catalog connection has not ended; only for a request with no `Idempotency-Key`,
+            since a keyed one answers `409 LOAD_IN_PROGRESS`.
+            Treat an unrecognized value as busy.
 
     ColumnMismatchDetail:
       type: object
