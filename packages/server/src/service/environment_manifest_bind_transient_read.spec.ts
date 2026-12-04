@@ -417,9 +417,14 @@ describe("a manifest bind whose read of its tables fails", () => {
          // A host rewriting the manifest while every read fails: each retry
          // binds other entries, and the window still runs out.
          let flip = false;
+         const writes: Promise<unknown>[] = [];
          const rewriting = setInterval(() => {
             flip = !flip;
-            void writeManifest(flip ? "summary_c" : "summary_b");
+            // On Windows a rename can lose to a retry reading the manifest
+            // (EPERM); the next rewrite lands, which is all this needs.
+            writes.push(
+               writeManifest(flip ? "summary_c" : "summary_b").catch(() => {}),
+            );
          }, 40);
          try {
             await eventually(
@@ -428,6 +433,9 @@ describe("a manifest bind whose read of its tables fails", () => {
             );
          } finally {
             clearInterval(rewriting);
+            // Settled before afterEach removes the directory they write into:
+            // one still writing would fail in whichever test runs next.
+            await Promise.all(writes);
          }
          expect(problems()[0]).toMatchObject({ transient: true });
          expect(await total(pkg)).toBe(42);

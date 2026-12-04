@@ -124,9 +124,14 @@ describe("parseDuckdbType", () => {
    });
 });
 
+// With forward slashes, which DuckDB reads on Windows too: a Malloy string
+// takes a backslash as an escape, so a Windows path would lose its separators.
+const rowsFile = (dir: string) =>
+   path.join(dir, "rows.parquet").replaceAll("\\", "/");
+
 const MODEL = (dir: string) => `
 source: t is duckdb.table('main.t')
-source: f is duckdb.table('${path.join(dir, "rows.parquet")}')
+source: f is duckdb.table('${rowsFile(dir)}')
 query: kept is t -> {
   select: id, big, amount, ts, tsn, tags, rec, arr3, name, note
 }
@@ -136,7 +141,7 @@ query: from_file is f -> { select: id, label }
 `;
 
 const FILE_MODEL = (dir: string) => `
-source: f is duckdb.table('${path.join(dir, "rows.parquet")}')
+source: f is duckdb.table('${rowsFile(dir)}')
 query: from_file is f -> { select: id, label }
 `;
 
@@ -175,7 +180,7 @@ describe("describeExtractColumns on DuckDB", () => {
          name VARCHAR COLLATE NOCASE, note VARCHAR,
          m MAP(VARCHAR, INTEGER), u UNION(i INTEGER, s VARCHAR), e mood, bl BLOB, iv INTERVAL)`);
       await duck.runSQL(
-         `COPY (SELECT 1 AS id, 'a' AS label) TO '${path.join(dir, "rows.parquet")}' (FORMAT parquet)`,
+         `COPY (SELECT 1 AS id, 'a' AS label) TO '${rowsFile(dir)}' (FORMAT parquet)`,
       );
    });
 
