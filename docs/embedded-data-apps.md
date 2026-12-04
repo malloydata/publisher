@@ -83,7 +83,8 @@ function DataApp({ src, mintToken }: { src: string; mintToken: () => Promise<str
 ```
 
 Options are `src` (or `origin`; it must have an http(s) origin, since every post names that exact
-origin, and a blank one is refused), `getToken` and `nonce`.
+origin, and a blank one is refused), `getToken` and `nonce` (a blank or non-string one throws a
+`TypeError`, since a same-origin document in the frame could match it without ever seeing the real one).
 
 `getToken` returns the page's bearer token, or a promise of it. It goes to the page in the reply
 that binds it and in the reply to the page's `auth.token.request`, in place of an `embed_token` in

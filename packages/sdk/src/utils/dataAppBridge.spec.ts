@@ -209,6 +209,16 @@ describe("the nonce", () => {
       expect(mount({ src: SRC, nonce: "fixed" }).bridge.nonce).toBe("fixed");
    });
 
+   it("refuses a blank or non-string nonce at creation, which a same-origin document could match without ever seeing the real one", () => {
+      const iframe = document.createElement("iframe");
+      for (const nonce of ["", "   ", "\n", null, 0, 5, {}, ["n"]]) {
+         expect(() =>
+            createDataAppBridge(iframe, { src: SRC, nonce } as never),
+         ).toThrow(TypeError);
+      }
+      expect(live).toEqual([]);
+   });
+
    it("createDataAppNonce is random hex", () => {
       expect(createDataAppNonce()).toMatch(/^[0-9a-f]{32}$/);
       expect(createDataAppNonce()).not.toBe(createDataAppNonce());

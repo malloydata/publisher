@@ -136,7 +136,8 @@ export interface DataAppBridgeOptions {
    /**
     * Defaults to a fresh random value. Pass the nonce the iframe's `src` already carries
     * when the bridge is created again for the same iframe (a React effect that re-runs):
-    * the page reads its nonce once, so a new random one would never match it.
+    * the page reads its nonce once, so a new random one would never match it. A blank or
+    * non-string value throws a TypeError.
     */
    nonce?: string;
 }
@@ -323,7 +324,11 @@ export function createDataAppBridge(
          "createDataAppBridge: the page needs an http(s) origin",
       );
    }
-   const nonce = opts.nonce ?? createDataAppNonce();
+   const nonce = opts.nonce === undefined ? createDataAppNonce() : opts.nonce;
+   // A blank nonce is one a same-origin document in the frame could send without ever having seen the real one.
+   if (typeof nonce !== "string" || nonce.trim() === "") {
+      throw new TypeError("createDataAppBridge: opts.nonce must not be blank");
+   }
 
    const pending = new Map<
       string,

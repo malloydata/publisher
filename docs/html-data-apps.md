@@ -792,7 +792,7 @@ after it was made rejects.
 **React hosts.** `createDataAppBridge` in `@malloy-publisher/sdk` is the same
 host side for an `<iframe>` you render yourself:
 `createDataAppBridge(iframe, { src, getToken, nonce? })` (`origin` may replace
-`src`; a blank one is refused) returns `{ nonce, send, on, ready, handles(),
+`src`; a blank one is refused, and so is a blank or non-string `nonce`) returns `{ nonce, send, on, ready, handles(),
 destroy() }`. The page proves the nonce that is in the URL it loaded, so make the
 nonce first (`createDataAppNonce()`), build the iframe's `src` with
 `withDataAppNonce(src, nonce)`, and pass the same `nonce` to the bridge; see
