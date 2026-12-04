@@ -24,11 +24,16 @@
  *    headers), `PhysicalOperator` (one row per Parquet row group read, with
  *    its file) and `FileSystem` (one row per file operation, temp-file writes
  *    included, at `trace`).
- * 2. After the query, {@link readStorageRead} runs one statement on the
- *    session the query held, selecting that session's rows inside the hold.
- * 3. Whenever no read on the destination is in flight, the log is emptied
- *    (`truncate_duckdb_logs`), so it holds only the rows of reads still to be
- *    measured.
+ * 2. As each statement of the query ends, while the gate still holds its
+ *    session ({@link StatementTiming.beforeRelease}), one statement on that
+ *    session selects its rows inside the hold. A read after the gate is
+ *    released would queue behind the next statement on the session.
+ * 3. When the query is the destination's only read in flight, the log is
+ *    emptied there too (`truncate_duckdb_logs`), so it holds only the rows of
+ *    reads still to be measured.
+ *
+ * The HTTP rows carry each request's headers, credentials included; they are
+ * read for counts only and never leave the instance.
  *
  * A field that is sometimes unmeasurable is null and named in `notMeasured`,
  * never reported as 0. Two numbers are left out entirely because DuckDB 1.5
@@ -48,6 +53,7 @@ import { logger } from "../logger";
 import { settings } from "../settings";
 import { duckDBInstanceOf, runInternalSQL } from "./duckdb_lockdown";
 import {
+   currentStatementTiming,
    type SessionHold,
    type StatementTiming,
    wallClockMs,
@@ -159,7 +165,7 @@ export function isStorageReadLogged(connection: object): boolean {
    return instance !== undefined && loggedInstances.has(instance);
 }
 
-// --- Emptying the log ------------------------------------------------------
+// --- Measuring a run --------------------------------------------------------
 
 /**
  * Reads in flight per destination, and the truncation running on it. Keyed by
@@ -172,19 +178,49 @@ const destinations = new Map<
    { inFlight: number; truncation?: Promise<void> }
 >();
 
-/** A read in flight on a destination, ended once its log has been read. */
+/** Whether `key`'s log is being emptied right now; for tests. */
+export function isStorageReadLogEmptyingForTesting(key: string): boolean {
+   return destinations.get(key)?.truncation !== undefined;
+}
+
+/** What the holds of one run read, summed as each ends. */
+interface Measured {
+   httpRequests: number;
+   gets: number;
+   getsWithLength: number;
+   bytesFetched: number;
+   rowGroupsRead: number;
+   files: Set<string>;
+   instanceSpillBytes: number;
+   fileCache: boolean;
+   /** Holds of a logged session read, and holds whose read failed. */
+   read: Set<SessionHold>;
+   failed: boolean;
+}
+
+/** A read in flight on a destination. */
 export interface StorageReadTicket {
    /**
-    * End the read. When it was the last one in flight, empty the log on
-    * `session` (one of the destination's), without waiting.
+    * Measure each hold of the calling run as it ends. Call inside the run's
+    * body, where its statement timing is current.
     */
-   end(session: object | undefined): void;
+   watch(): void;
+   /** The run's block, or why there is none, once its statements settled. */
+   outcome(timing: StatementTiming): StorageReadOutcome;
+   /** End the read. */
+   end(): void;
 }
 
 /**
  * Count a read in flight on `key`. A truncation in progress is waited out
- * first: it would delete the rows the read is about to write. It runs on the
- * session the last read just released, so the wait is that one statement.
+ * first: it would delete the rows the read is about to write. A truncation
+ * runs inside the hold of the read that started it, so the wait is that one
+ * statement.
+ *
+ * Each hold of the run is read inside the gate, as it ends: a read after the
+ * gate is released would queue behind whatever statement the session runs
+ * next. When the run is the destination's only read in flight, the log is
+ * emptied there too.
  */
 export async function beginStorageRead(
    key: string,
@@ -202,33 +238,87 @@ export async function beginStorageRead(
    // Counted in the same turn the wait ended in, so no truncation starts
    // between the two.
    state.inFlight++;
+   const measured: Measured = {
+      httpRequests: 0,
+      gets: 0,
+      getsWithLength: 0,
+      bytesFetched: 0,
+      rowGroupsRead: 0,
+      files: new Set(),
+      instanceSpillBytes: 0,
+      fileCache: true,
+      read: new Set(),
+      failed: false,
+   };
+   const beforeRelease = async (
+      hold: SessionHold,
+      inHold: <T>(fn: () => Promise<T>) => Promise<T>,
+   ): Promise<void> => {
+      if (!isStorageReadLogged(hold.connection)) return;
+      const session = hold.connection as RunsSql;
+      try {
+         const row = firstRow(
+            await inHold(() =>
+               runInternalSQL(
+                  session,
+                  storageReadSql(hold.grantedAt, wallClockMs()),
+               ),
+            ),
+         );
+         if (!row) throw new Error("the log read returned no row");
+         measured.httpRequests += count(row.http_requests);
+         measured.gets += count(row.gets);
+         measured.getsWithLength += count(row.gets_with_length);
+         measured.bytesFetched += count(row.bytes_fetched);
+         measured.rowGroupsRead += count(row.row_groups);
+         for (const file of filesOf(row.files)) measured.files.add(file);
+         measured.instanceSpillBytes += count(row.spill_bytes);
+         measured.fileCache = isTrue(row.file_cache);
+         measured.read.add(hold);
+      } catch (error) {
+         measured.failed = true;
+         logger.debug("Could not read a storage destination's read log", {
+            error: error instanceof Error ? error.message : String(error),
+         });
+         return;
+      }
+      // This run alone is in flight: every row in the log is read, so empty
+      // it now, while the hold keeps the session from anything else.
+      if (state.inFlight !== 1 || state.truncation) return;
+      state.truncation = inHold(() =>
+         runInternalSQL(session, "CALL truncate_duckdb_logs()"),
+      ).then(
+         () => {},
+         (error: unknown) => {
+            logger.warn(
+               "Could not empty a storage destination's read log; it is emptied at its next lone read",
+               {
+                  error: error instanceof Error ? error.message : String(error),
+               },
+            );
+         },
+      );
+      await state.truncation;
+      state.truncation = undefined;
+   };
    let ended = false;
    return {
-      end(session) {
+      watch() {
+         const timing = currentStatementTiming();
+         if (timing) timing.beforeRelease = beforeRelease;
+      },
+      outcome: (timing) => outcomeOf(timing, measured),
+      end() {
          if (ended) return;
          ended = true;
          state.inFlight = Math.max(0, state.inFlight - 1);
-         if (state.inFlight > 0 || state.truncation) return;
-         if (!session || !isStorageReadLogged(session)) {
-            if (destinations.get(key) === state) destinations.delete(key);
-            return;
+         if (
+            state.inFlight === 0 &&
+            !state.truncation &&
+            destinations.get(key) === state
+         ) {
+            destinations.delete(key);
          }
-         // Internal: the locked instance refuses logging statements from
-         // caller or author SQL.
-         state.truncation = runInternalSQL(
-            session as RunsSql,
-            "CALL truncate_duckdb_logs()",
-         )
-            .then(
-               () => {},
-               () => {},
-            )
-            .finally(() => {
-               state.truncation = undefined;
-               if (state.inFlight === 0 && destinations.get(key) === state) {
-                  destinations.delete(key);
-               }
-            });
       },
    };
 }
@@ -254,31 +344,20 @@ function withinSpan(from: number, to: number): string {
    return `(epoch_us("timestamp") >= ${us(from)} AND epoch_us("timestamp") < ${us(to)})`;
 }
 
-/** `timestamp` inside one of `holds`. */
-function withinHolds(holds: readonly SessionHold[], now: number): string {
-   return holds
-      .map((h) => withinSpan(h.grantedAt, h.releasedAt ?? now))
-      .join(" OR ");
-}
-
 /**
- * The statement reading one session's rows inside `holds`, and the
- * instance's temp-file writes inside `span`. Run on that session, so
- * `current_connection_id()` names it.
+ * The statement reading one session's rows in [from, to), and the
+ * instance's temp-file writes in it. Run on that session, inside the hold,
+ * so `current_connection_id()` names it.
  */
-export function storageReadSql(
-   holds: readonly SessionHold[],
-   span: { from: number; to: number },
-   now: number,
-): string {
-   const mine = `connection_id = current_connection_id() AND (${withinHolds(holds, now)})`;
+export function storageReadSql(from: number, to: number): string {
+   const mine = `connection_id = current_connection_id() AND ${withinSpan(from, to)}`;
    const http = `type = 'HTTP' AND ${mine}`;
    const get = `${http} AND contains(message, ${lit(HTTP_GET_OK)}) AND regexp_matches(message, ${lit(HTTP_OK_STATUS)})`;
    const length = `try_cast(regexp_extract(message, ${lit("(?i)'response':.*content-length=(\\d+)")}, 1) AS BIGINT)`;
    const rowGroup = `type = 'PhysicalOperator' AND ${mine} AND contains(message, ${lit("'event': ReadRowGroup")})`;
    const file = `regexp_extract(message, ${lit("'info': \\{file=(.*), row_group_id=")}, 1)`;
    const spill =
-      `type = 'FileSystem' AND ${withinSpan(span.from, span.to)} ` +
+      `type = 'FileSystem' AND ${withinSpan(from, to)} ` +
       `AND json_extract_string(message, '$.op') = 'WRITE' ` +
       `AND contains(json_extract_string(message, '$.path'), 'duckdb_temp_')`;
    return (
@@ -288,7 +367,7 @@ export function storageReadSql(
       `(SELECT count(${length}) FROM duckdb_logs WHERE ${get}) AS gets_with_length, ` +
       `(SELECT coalesce(sum(${length}), 0) FROM duckdb_logs WHERE ${get}) AS bytes_fetched, ` +
       `(SELECT count(*) FROM duckdb_logs WHERE ${rowGroup}) AS row_groups, ` +
-      `(SELECT count(DISTINCT ${file}) FROM duckdb_logs WHERE ${rowGroup}) AS files, ` +
+      `(SELECT to_json(coalesce(list(DISTINCT ${file}), [])) FROM duckdb_logs WHERE ${rowGroup}) AS files, ` +
       `(SELECT coalesce(sum(try_cast(json_extract_string(message, '$.bytes') AS BIGINT)), 0) FROM duckdb_logs WHERE ${spill}) AS spill_bytes, ` +
       "current_setting('enable_external_file_cache') AS file_cache"
    );
@@ -313,98 +392,46 @@ function firstRow(result: unknown): Record<string, unknown> | undefined {
       : undefined;
 }
 
-/**
- * The block for a run on a storage destination, read from the log of the
- * session its statements held, or why there is none. Only for a run on a
- * destination: the caller decides that.
- */
-export async function readStorageRead(
-   timing: StatementTiming,
-): Promise<{ outcome: StorageReadOutcome; session?: object }> {
-   const held = timing.holds ?? [];
-   if (held.length === 0) {
-      return { outcome: { storageReadUnavailable: "no_session_hold" } };
-   }
-   const holds = held.filter((h) => isStorageReadLogged(h.connection));
-   if (holds.length === 0) {
-      return {
-         outcome: { storageReadUnavailable: "not_logged" },
-         session: held[0].connection,
-      };
-   }
-   const session = holds[0].connection;
-   const now = wallClockMs();
-   const span = {
-      from: Math.min(...holds.map((h) => h.grantedAt)),
-      to: Math.max(...holds.map((h) => h.releasedAt ?? now)),
-   };
-   const bySession = new Map<object, SessionHold[]>();
-   for (const hold of holds) {
-      const list = bySession.get(hold.connection) ?? [];
-      list.push(hold);
-      bySession.set(hold.connection, list);
-   }
-   let httpRequests = 0;
-   let bytesFetched: number | null = 0;
-   let rowGroupsRead = 0;
-   let filesRead = 0;
-   let instanceSpillBytes = 0;
-   let fileCache = true;
-   let first = true;
+/** The distinct files a log read listed, as JSON. */
+function filesOf(value: unknown): string[] {
    try {
-      for (const [connection, own] of bySession) {
-         const row = firstRow(
-            await runInternalSQL(
-               connection as RunsSql,
-               storageReadSql(own, span, now),
-            ),
-         );
-         if (!row) throw new Error("the log read returned no row");
-         httpRequests += count(row.http_requests);
-         if (bytesFetched !== null) {
-            bytesFetched =
-               count(row.gets_with_length) === count(row.gets)
-                  ? bytesFetched + count(row.bytes_fetched)
-                  : null;
-         }
-         rowGroupsRead += count(row.row_groups);
-         // A file two sessions of one run both read counts twice: rare (one
-         // run is one statement on one session) and named in the docs.
-         filesRead += count(row.files);
-         if (first) {
-            // Instance-wide: read once, over the run's whole span.
-            instanceSpillBytes = count(row.spill_bytes);
-            fileCache = isTrue(row.file_cache);
-            first = false;
-         }
-      }
-   } catch (error) {
-      logger.debug("Could not read a storage destination's read log", {
-         error: error instanceof Error ? error.message : String(error),
-      });
-      return {
-         outcome: { storageReadUnavailable: "log_read_failed" },
-         session,
-      };
+      const parsed: unknown =
+         typeof value === "string" ? JSON.parse(value) : value;
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+   } catch {
+      return [];
    }
+}
+
+/** The block for a run from what its holds read, or why there is none. */
+function outcomeOf(
+   timing: StatementTiming,
+   measured: Measured,
+): StorageReadOutcome {
+   const held = timing.holds ?? [];
+   if (held.length === 0) return { storageReadUnavailable: "no_session_hold" };
+   const logged = held.filter((h) => isStorageReadLogged(h.connection));
+   if (logged.length === 0) return { storageReadUnavailable: "not_logged" };
+   if (measured.failed || logged.some((h) => !measured.read.has(h))) {
+      return { storageReadUnavailable: "log_read_failed" };
+   }
+   const bytesFetched =
+      measured.getsWithLength === measured.gets ? measured.bytesFetched : null;
    const notMeasured: StorageReadField[] = [];
    if (bytesFetched === null) notMeasured.push("bytesFetched", "coldRead");
-   const cacheBytesMissed = fileCache ? bytesFetched : null;
+   const cacheBytesMissed = measured.fileCache ? bytesFetched : null;
    if (cacheBytesMissed === null) notMeasured.push("cacheBytesMissed");
    return {
-      session,
-      outcome: {
-         storageRead: {
-            httpRequests,
-            bytesFetched,
-            cacheBytesMissed,
-            rowGroupsRead,
-            filesRead,
-            instanceSpillBytes,
-            queueWaitMs: Math.max(0, Math.round(timing.queuedMs)),
-            coldRead: bytesFetched === null ? null : bytesFetched > 0,
-            notMeasured,
-         },
+      storageRead: {
+         httpRequests: measured.httpRequests,
+         bytesFetched,
+         cacheBytesMissed,
+         rowGroupsRead: measured.rowGroupsRead,
+         filesRead: measured.files.size,
+         instanceSpillBytes: measured.instanceSpillBytes,
+         queueWaitMs: Math.max(0, Math.round(timing.queuedMs)),
+         coldRead: bytesFetched === null ? null : bytesFetched > 0,
+         notMeasured,
       },
    };
 }

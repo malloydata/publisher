@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -14,7 +14,11 @@ import {
 import { readStoredTableFactsOn, storedTableName } from "./stored_table_facts";
 
 const owner = {};
-afterAll(() => hardCloseOwnedDuckDBConnections(owner));
+const dirs: string[] = [];
+afterAll(async () => {
+   await hardCloseOwnedDuckDBConnections(owner);
+   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
 
 /** Every Parquet file under `dir`, recursively. */
 function parquetFiles(dir: string): string[] {
@@ -26,6 +30,7 @@ function parquetFiles(dir: string): string[] {
 
 async function lake(): Promise<{ session: DuckDBConnection; data: string }> {
    const dir = path.join(tmpdir(), `stored-facts-${randomUUID()}`);
+   dirs.push(dir);
    const data = path.join(dir, "data");
    mkdirSync(data, { recursive: true });
    const session = new DuckDBConnection({

@@ -185,14 +185,15 @@ let active = false;
 async function acquireUnlessAborted(
    connection: object,
    signal: AbortSignal | undefined,
-): Promise<(() => void) | undefined> {
+): Promise<((succeeded: boolean) => Promise<void>) | undefined> {
    if (signal?.aborted) return undefined;
    const ticket = gateRequested(connection);
    const acquired = gateOf(connection)
       .acquire()
       .then((release) => {
          ticket.granted();
-         return () => {
+         return async (succeeded: boolean) => {
+            if (succeeded) await ticket.finishing(inHoldOf(connection));
             ticket.released();
             release();
          };
@@ -208,7 +209,7 @@ async function acquireUnlessAborted(
       if (!release) {
          ticket.abandoned();
          void acquired.then(
-            (handOn) => handOn(),
+            (handOn) => handOn(false),
             () => {},
          );
       }
@@ -236,11 +237,18 @@ async function exclusive<T>(
    }
    ticket.granted();
    try {
-      return await fn();
+      const result = await fn();
+      await ticket.finishing(inHoldOf(connection));
+      return result;
    } finally {
       ticket.released();
       release();
    }
+}
+
+/** Runs its argument as part of a hold of `connection`'s gate: a statement it runs there passes straight through. */
+function inHoldOf(connection: object): <T>(fn: () => Promise<T>) => Promise<T> {
+   return (fn) => holding.run({ connection, held: true }, fn);
 }
 
 function gateOf(connection: object): Mutex {
@@ -314,6 +322,7 @@ export function installDuckDBStatementGate(): void {
       // A signal that fired while waiting: end without running the statement.
       if (!release) return;
       const hold = { connection: this, held: true, stream: true };
+      let succeeded = false;
       try {
          // The abort can win the same tick as the gate.
          if (signal?.aborted) return;
@@ -327,7 +336,10 @@ export function installDuckDBStatementGate(): void {
                const step = await holding.run(hold, () =>
                   nativeCall(() => inner.next()),
                );
-               if (step.done) return;
+               if (step.done) {
+                  succeeded = true;
+                  return;
+               }
                yield step.value;
             }
          } finally {
@@ -335,7 +347,7 @@ export function installDuckDBStatementGate(): void {
          }
       } finally {
          hold.held = false;
-         release();
+         await release(succeeded);
       }
    };
    active = true;

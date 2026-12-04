@@ -52,7 +52,6 @@ import {
 import { withStatementTiming, type StatementTiming } from "./statement_timing";
 import {
    beginStorageRead,
-   readStorageRead,
    storageReadStatsEnabled,
    type StorageRead,
    type StorageReadUnavailable,
@@ -178,13 +177,6 @@ async function prepareAndRunUntraced(
    const source = usage
       ? (destination ?? safeSource(usage.source, prepared.connectionName))
       : undefined;
-   const execute = () =>
-      runnable.run({
-         rowLimit,
-         ...options,
-         abortSignal: run.abortSignal,
-         queryMetadata,
-      });
    // Keyed by environment and destination name, not catalog: the
    // generations of one destination share its DuckDB instance (and so its
    // log), and an environment's instances are its own.
@@ -194,7 +186,16 @@ async function prepareAndRunUntraced(
               `${usage?.environment ?? ""}\u0000${destination.connection}`,
            )
          : undefined;
-   let session: object | undefined;
+   const execute = () => {
+      // Inside the run's timing, so each hold it takes is measured as it ends.
+      ticket?.watch();
+      return runnable.run({
+         rowLimit,
+         ...options,
+         abortSignal: run.abortSignal,
+         queryMetadata,
+      });
+   };
    try {
       let result: Result;
       let pending: PendingStatementUsage | undefined;
@@ -221,18 +222,17 @@ async function prepareAndRunUntraced(
       } else {
          result = await execute();
       }
-      const read = ticket && timing ? await readStorageRead(timing) : undefined;
-      session = read?.session;
+      const read = ticket && timing ? ticket.outcome(timing) : undefined;
       return {
          result,
          rowLimit,
          rowLimitSource,
          queryMetadata,
          ...(pending ? { usage: pending } : {}),
-         ...(read ? read.outcome : {}),
+         ...(read ?? {}),
       };
    } finally {
-      ticket?.end(session);
+      ticket?.end();
    }
 }
 

@@ -52,6 +52,17 @@ export interface StatementTiming {
     * (storage_read.ts).
     */
    holds?: SessionHold[];
+   /**
+    * Run as each of this run's holds ends, while the gate is still held and
+    * before the next statement queued on the session is granted it, so work
+    * on the session here waits for nothing. `inHold` runs its argument as
+    * part of the hold: a statement it runs on the session passes the gate.
+    * Only after a statement that succeeded. Must not throw.
+    */
+   beforeRelease?: (
+      hold: SessionHold,
+      inHold: <T>(fn: () => Promise<T>) => Promise<T>,
+   ) => Promise<void>;
 }
 
 /** `Date.now()` minus `performance.now()`, found at a tick of `Date.now()`. */
@@ -60,32 +71,47 @@ let clockOffset: number | undefined;
 /**
  * The offset at the moment `Date.now()` next ticks, so it is exact to the
  * loop's few microseconds rather than to a whole millisecond. Spins for at
- * most a millisecond: once per process, and again only after the wall clock
- * is stepped.
+ * most a millisecond (two, against a frozen clock), once a minute.
  */
 function syncClock(): number {
    const start = Date.now();
+   const deadline = performance.now() + 2;
    for (;;) {
       const p = performance.now();
       const wall = Date.now();
       if (wall !== start) return wall - p;
+      // A frozen Date.now() (a test's fake clock) never ticks: settle for
+      // the whole millisecond rather than spin forever.
+      if (p > deadline) return wall + 0.5 - p;
    }
 }
+
+/** When the offset was last synced, in `performance.now()` time. */
+let clockSyncedAt = 0;
+
+/** Synced again this often, so a slow drift between the two clocks stays small. */
+const CLOCK_RESYNC_MS = 60_000;
 
 /**
  * The wall-clock time in milliseconds with a microsecond fraction: the clock
  * DuckDB stamps its log with, which `Date.now()` gives only to the whole
- * millisecond. Monotonic between wall-clock steps; a step (the estimate
- * leaving the millisecond `Date.now()` reports) syncs it again.
+ * millisecond. Synced to a tick of `Date.now()` on first use, after a step
+ * (the estimate leaving the millisecond `Date.now()` reports), and each
+ * minute.
  */
 export function wallClockMs(): number {
    const wall = Date.now();
-   clockOffset ??= syncClock();
-   let now = clockOffset + performance.now();
-   // The tolerance covers a tick between the two reads.
-   if (now < wall - 0.05 || now >= wall + 1.05) {
+   const p = performance.now();
+   let now = clockOffset === undefined ? NaN : clockOffset + p;
+   // The tolerance covers a tick between the two reads. A drift inside the
+   // millisecond passes the check, so the offset is also synced each minute.
+   if (
+      !(now >= wall - 0.05 && now < wall + 1.05) ||
+      p - clockSyncedAt > CLOCK_RESYNC_MS
+   ) {
       clockOffset = syncClock();
-      now = clockOffset + performance.now();
+      clockSyncedAt = performance.now();
+      now = clockOffset + clockSyncedAt;
    }
    return now;
 }
@@ -190,6 +216,8 @@ function maxOf(a: number | undefined, b: number): number {
 /** One gate acquire, from its request: the gate calls exactly one of `granted` or `abandoned`, then `released` after a grant. */
 export interface GateTicket {
    granted(): void;
+   /** The run's {@link StatementTiming.beforeRelease}, for this hold. Never throws. */
+   finishing(inHold: <T>(fn: () => Promise<T>) => Promise<T>): Promise<void>;
    abandoned(): void;
    released(): void;
 }
@@ -233,9 +261,22 @@ export function gateRequested(connection: object): GateTicket {
          hold = { connection, grantedAt: wallClockMs() };
          (timing.holds ??= []).push(hold);
       },
+      async finishing(inHold) {
+         if (done || !hold || !timing?.beforeRelease) return;
+         try {
+            await timing.beforeRelease(hold, inHold);
+         } catch {
+            // Its own failure is its own to record; the statement stands.
+         }
+      },
       abandoned: leave,
       released: leave,
    };
+}
+
+/** The timing of the metered run the calling context is part of, if any. */
+export function currentStatementTiming(): StatementTiming | undefined {
+   return current.getStore();
 }
 
 function instanceOf(connection: object): number | undefined {

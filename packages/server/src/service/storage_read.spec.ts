@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -18,7 +18,7 @@ import { wallClockMs, withStatementTiming } from "./statement_timing";
 import {
    beginStorageRead,
    enableStorageReadLogging,
-   readStorageRead,
+   isStorageReadLogEmptyingForTesting,
    type StorageRead,
 } from "./storage_read";
 
@@ -36,7 +36,6 @@ installDuckDBHardClose();
  */
 
 const owner = {};
-afterAll(() => hardCloseOwnedDuckDBConnections(owner));
 
 const dir = path.join(tmpdir(), `storage-read-${randomUUID()}`);
 mkdirSync(dir, { recursive: true });
@@ -95,7 +94,11 @@ beforeAll(async () => {
    }
 });
 
-afterAll(() => server?.stop(true));
+afterAll(async () => {
+   server?.stop(true);
+   await hardCloseOwnedDuckDBConnections(owner);
+   rmSync(dir, { recursive: true, force: true });
+});
 
 /**
  * A DuckDB connection; connections built with one `instance` tag share one
@@ -147,18 +150,21 @@ async function measured(
    sql: string,
 ): Promise<StorageRead> {
    const ticket = await beginStorageRead(key);
-   let read: Awaited<ReturnType<typeof readStorageRead>>;
+   let outcome: ReturnType<typeof ticket.outcome>;
    try {
-      const { timing, result } = withStatementTiming(() => session.runSQL(sql));
+      const { timing, result } = withStatementTiming(() => {
+         ticket.watch();
+         return session.runSQL(sql);
+      });
       await result;
-      read = await readStorageRead(timing);
+      outcome = ticket.outcome(timing);
    } finally {
-      ticket.end(session);
+      ticket.end();
    }
-   if (!("storageRead" in read.outcome)) {
-      throw new Error(`no storageRead: ${JSON.stringify(read?.outcome)}`);
+   if (!("storageRead" in outcome)) {
+      throw new Error(`no storageRead: ${JSON.stringify(outcome)}`);
    }
-   return read.outcome.storageRead;
+   return outcome.storageRead;
 }
 
 /** Counts of `file` over `act`, as the server saw them. */
@@ -295,21 +301,66 @@ describe("a storage read's numbers", () => {
 
    it("say not_logged for a session whose instance does not log", async () => {
       const plain = ownDuckDB("plain", randomUUID());
-      const { timing, result } = withStatementTiming(() =>
-         plain.runSQL("SELECT 1"),
-      );
+      const ticket = await beginStorageRead(`plain\u0000${randomUUID()}`);
+      const { timing, result } = withStatementTiming(() => {
+         ticket.watch();
+         return plain.runSQL("SELECT 1");
+      });
       await result;
-      expect((await readStorageRead(timing)).outcome).toEqual({
+      ticket.end();
+      expect(ticket.outcome(timing)).toEqual({
          storageReadUnavailable: "not_logged",
       });
    });
 
+   it("are read before the session runs the next statement queued on it", async () => {
+      const { key, sessions } = await destination(1);
+      const ticket = await beginStorageRead(key);
+      // The read's statement takes the session first; the next one queues on
+      // it at once, so a log read after the gate is released would wait for
+      // all of the next statement.
+      const { timing, result } = withStatementTiming(() => {
+         ticket.watch();
+         return sessions[0].runSQL(
+            `SELECT sum(i) FROM '${url("b.parquet")}?q=${randomUUID()}'`,
+         );
+      });
+      let nextDone = false;
+      const next = sessions[0]
+         .runSQL("SELECT count(DISTINCT hash(i)) FROM range(20000000) t(i)")
+         .then(() => (nextDone = true));
+      await result;
+      // The read's rows were read inside its hold, before the next statement
+      // was granted the session.
+      expect(nextDone).toBe(false);
+      const outcome = ticket.outcome(timing);
+      ticket.end();
+      expect(outcome).toMatchObject({
+         storageRead: { rowGroupsRead: 20, filesRead: 1 },
+      });
+      await next;
+   });
+
    it("are whole for a read that begins while the log is being emptied", async () => {
       const { key, sessions } = await destination(2);
-      // A read ends and starts emptying the log on its session; the next
-      // read, on the other session, waits for it rather than lose rows to it.
-      const first = await beginStorageRead(key);
-      first.end(sessions[0]);
+      // A lone read empties the log inside its hold, as it ends. Catch that
+      // moment and begin the next read in it: the next read must wait for the
+      // truncation to finish, or the truncation could delete its rows.
+      const first = measured(
+         key,
+         sessions[0],
+         `SELECT count(*) FROM '${url("a.parquet")}?run=${randomUUID()}'`,
+      );
+      let settled = false;
+      void first.then(() => (settled = true));
+      while (!isStorageReadLogEmptyingForTesting(key)) {
+         if (settled) throw new Error("never saw the log being emptied");
+         await new Promise((resolve) => setImmediate(resolve));
+      }
+      const next = await beginStorageRead(key);
+      expect(isStorageReadLogEmptyingForTesting(key)).toBe(false);
+      next.end();
+      await first;
       const file = `${url("b.parquet")}?run=${randomUUID()}`;
       const seen = await serverSaw("b.parquet", () =>
          measured(key, sessions[1], `SELECT sum(i) FROM '${file}'`),

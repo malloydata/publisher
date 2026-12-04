@@ -8,4 +8,4 @@ Each stored read records what it read from storage
 
 **[feature] A `storage=` build's `materialization.build.finished` now carries `storedTable`:** the table's live Parquet `files`, their `bytes` and their `rowGroups`, so a query's `rowGroupsRead` can be read against how many there were.
 
-Both are on by default. `duckdb.storageReadStats` (`PUBLISHER_DUCKDB_STORAGE_READ_STATS`, `--no-duckdb-storage-read-stats`) turns them off. The measurement uses DuckDB's own log on each destination's instance and costs 5 to 12 ms per stored query to read back, plus 2 to 8 ms after the response to empty the log; the build facts cost one read-only session per `storage=` build.
+Both are on by default. `duckdb.storageReadStats` (`PUBLISHER_DUCKDB_STORAGE_READ_STATS`, `--no-duckdb-storage-read-stats`) turns them off. The measurement uses DuckDB's own log on each destination's instance and costs 5 to 12 ms per stored query to read back, plus 2 to 8 ms to empty the log when the query is the destination's only read; the build facts cost one read-only session per `storage=` build.
