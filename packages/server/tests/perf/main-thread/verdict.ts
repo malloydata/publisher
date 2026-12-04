@@ -31,6 +31,13 @@ export interface Limits {
     * (ms2data/service#7641).
     */
    indexedLoadQueryModelBuilds: number;
+   /**
+    * Candidate event-loop time in blocks of 50 ms or more, per quiet load of
+    * the largest indexed fixture, over the baseline's, at most...
+    */
+   largeIndexedBlockedRatio: number;
+   /** ...once the candidate's is above this (ms per load). */
+   largeIndexedBlockedFloorMs: number;
 }
 
 /** What `run.ts` knows about the machine, for the runner check. */
@@ -66,6 +73,11 @@ export interface RunEnv {
 //    package), so it only guards against a gross stall, like 0.12.5's 47 s.
 //  - indexed load: 0.12.0, 0.12.6, 0.13.1 and main build 4 QueryModels on
 //    the main thread; 0.12.1 and 0.12.5 build 256 (252 fingerprints).
+//  - large indexed load (gen-index-large, 576 #(index) dimensions), blocked
+//    ms per load in blocks >= 50 ms, measured on a 4-core-idle laptop, not
+//    yet on the runner: 0.18.10 276-321, 0.18.11 487-522 (#2190's
+//    main-thread reach walk), main with the walk moved to the load worker
+//    279-295. Hence 1.4x, above a 200 ms floor.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
    statusP90Ratio: 1.6,
@@ -75,6 +87,8 @@ export const DEFAULT_LIMITS: Limits = {
    rebindCompiles: 0,
    statusLoads: 0,
    indexedLoadQueryModelBuilds: 20,
+   largeIndexedBlockedRatio: 1.4,
+   largeIndexedBlockedFloorMs: 200,
 };
 
 export type Outcome = "pass" | "fail" | "invalid";
@@ -186,6 +200,11 @@ export function judge(
          if (!r.indexedLoad?.ok) {
             problems.push(
                "the quiet load of the indexed package did not succeed",
+            );
+         }
+         if (r.largeIndexedLoad?.fixture && !r.largeIndexedLoad.ok) {
+            problems.push(
+               `the quiet loads of ${r.largeIndexedLoad.fixture} did not succeed`,
             );
          }
          if (problems.length) {
@@ -348,6 +367,35 @@ export function judge(
          : undefined,
    });
 
+   const withLarge = (rs: StormResult[]) =>
+      rs.filter((r) => r.largeIndexedLoad?.ok);
+   const bLarge = withLarge(baseline);
+   const cLarge = withLarge(candidate);
+   if (bLarge.length > 0 && cLarge.length > 0) {
+      const bBlocked = med(
+         bLarge,
+         (r) => r.largeIndexedLoad.blockedMsOver50PerLoad,
+      );
+      const cBlocked = med(
+         cLarge,
+         (r) => r.largeIndexedLoad.blockedMsOver50PerLoad,
+      );
+      const blockedRatio = cBlocked / Math.max(1, bBlocked);
+      const large = cLarge[0].largeIndexedLoad;
+      checks.push({
+         name: "event-loop blocking per large indexed load vs baseline",
+         kind: "relative",
+         outcome:
+            blockedRatio > limits.largeIndexedBlockedRatio &&
+            cBlocked > limits.largeIndexedBlockedFloorMs
+               ? "fail"
+               : "pass",
+         value: `${x(blockedRatio)} (${ms(cBlocked)} vs ${ms(bBlocked)} per load)`,
+         limit: `<= ${x(limits.largeIndexedBlockedRatio)} (above ${ms(limits.largeIndexedBlockedFloorMs)})`,
+         detail: `time in blocks >= 50 ms over ${large.loads} quiet loads of ${large.fixture} (${large.indexedDimensions} #(index) dimensions)`,
+      });
+   }
+
    const outcome: Outcome = checks.some((c) => c.outcome === "invalid")
       ? "invalid"
       : checks.some((c) => c.outcome === "fail")
@@ -436,6 +484,11 @@ export function summarize(
    row(
       "indexed-load QueryModel builds",
       (r) => `${r.indexedLoad.builds} (${r.indexedLoad.ms} ms)`,
+   );
+   row("large indexed load, blocked per load", (r) =>
+      r.largeIndexedLoad?.ok
+         ? `${r.largeIndexedLoad.blockedMsOver50PerLoad} ms (CPU ${r.largeIndexedLoad.mainThreadCpuMsPerLoad} ms)`
+         : "n/a",
    );
    row(
       "storm QueryModel builds",

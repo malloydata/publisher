@@ -153,6 +153,23 @@ export interface StormResult {
       entitiesBuilds: number;
       entitiesMs: number;
    };
+   /**
+    * Quiet loads of the fixture with the most `#(index)` dimensions, from
+    * unloaded, in one probe window: the event-loop time spent in blocks of
+    * 50 ms or more, per load. 0.18.11 walked each indexed source on the main
+    * thread after every load (#2190), hundreds of ms in a block for a
+    * fleet-sized indexed package, which the storm's own figures, mixed over
+    * every package, did not separate.
+    */
+   largeIndexedLoad: {
+      ok: boolean;
+      fixture: string;
+      indexedDimensions: number;
+      loads: number;
+      blockedMsOver50PerLoad: number;
+      mainThreadCpuMsPerLoad: number;
+      maxBlockMs: number;
+   };
    maxRssBytes: number;
 }
 
@@ -569,6 +586,9 @@ async function getContext(s: Server, p: Placed): Promise<Answer> {
       : a;
 }
 
+/** Quiet loads of the largest indexed fixture (`largeIndexedLoad`). */
+const LARGE_INDEXED_LOADS = 3;
+
 async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
    const fixtures = set.fixtures.filter(
       (f) => !o.only || o.only.includes(f.name),
@@ -733,6 +753,57 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             byCaller: loaded.queryModelByCaller,
             entitiesBuilds: read.queryModelBuilds,
             entitiesMs: read.queryModelMs,
+         };
+      }
+
+      // Quiet check: loads of the largest indexed package, each from
+      // unloaded, in one window.
+      const largest = fixtures
+         .filter((f) => (f.indexedDimensions ?? 0) > 0)
+         .sort(
+            (a, b) => (b.indexedDimensions ?? 0) - (a.indexedDimensions ?? 0),
+         )[0];
+      const lp = largest
+         ? placement.find((x) => x.pkg === largest.name)
+         : undefined;
+      let largeIndexedLoad: StormResult["largeIndexedLoad"] = {
+         ok: false,
+         fixture: largest?.name ?? "",
+         indexedDimensions: largest?.indexedDimensions ?? 0,
+         loads: 0,
+         blockedMsOver50PerLoad: 0,
+         mainThreadCpuMsPerLoad: 0,
+         maxBlockMs: 0,
+      };
+      if (lp) {
+         await call("DELETE", `${pkgUrl(lp)}/versions/${lp.version}`);
+         quietMs.push(await waitQuiet(s));
+         const opened = await readProbe(s, true);
+         let ok = true;
+         for (let i = 0; i < LARGE_INDEXED_LOADS; i++) {
+            if (i > 0) {
+               await call("DELETE", `${pkgUrl(lp)}/versions/${lp.version}`);
+            }
+            const a = await call(
+               "POST",
+               `${s.api}/environments/${lp.env}/packages`,
+               { name: lp.pkg, location: lp.dir },
+            );
+            ok &&= a.status >= 200 && a.status < 300;
+         }
+         const loaded = await settle(s);
+         largeIndexedLoad = {
+            ...largeIndexedLoad,
+            ok,
+            loads: LARGE_INDEXED_LOADS,
+            blockedMsOver50PerLoad: Math.round(
+               loaded.blockedMsOver50 / LARGE_INDEXED_LOADS,
+            ),
+            mainThreadCpuMsPerLoad: Math.round(
+               (loaded.mainThreadCpuMs - opened.mainThreadCpuMs) /
+                  LARGE_INDEXED_LOADS,
+            ),
+            maxBlockMs: loaded.maxBlockMs,
          };
       }
 
@@ -931,6 +1002,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             byCaller: after.queryModelByCaller,
          },
          indexedLoad,
+         largeIndexedLoad,
          maxRssBytes: maxRss,
       };
       writeFileSync(o.out, JSON.stringify(result, null, 2));
@@ -941,7 +1013,8 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
             `longest block ${result.maxBlockMs} ms, re-bind compiles ${rebind.compiles}, ` +
             `status-started loads ${result.statusLoads.loadDispatches}, ` +
             `main-thread QueryModel builds ${after.queryModelBuilds} (${after.queryModelMs} ms), ` +
-            `indexed load ${indexedLoad.builds} builds for ${indexedLoad.indexedDimensions} #(index)`,
+            `indexed load ${indexedLoad.builds} builds for ${indexedLoad.indexedDimensions} #(index), ` +
+            `${largeIndexedLoad.fixture} blocked ${largeIndexedLoad.blockedMsOver50PerLoad} ms/load in blocks >= 50 ms`,
       );
    } finally {
       await stopServer(s);

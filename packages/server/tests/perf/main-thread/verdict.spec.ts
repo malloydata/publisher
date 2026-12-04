@@ -66,6 +66,15 @@ function run(over: Partial<StormResult> = {}): StormResult {
          entitiesBuilds: 0,
          entitiesMs: 0,
       },
+      largeIndexedLoad: {
+         ok: true,
+         fixture: "gen-index-large",
+         indexedDimensions: 576,
+         loads: 3,
+         blockedMsOver50PerLoad: 300,
+         mainThreadCpuMsPerLoad: 1300,
+         maxBlockMs: 250,
+      },
       maxRssBytes: 1e9,
       ...over,
    };
@@ -199,7 +208,47 @@ describe("judge at the limits", () => {
          rebindCompiles: 0,
          statusLoads: 0,
          indexedLoadQueryModelBuilds: 20,
+         largeIndexedBlockedRatio: 1.4,
+         largeIndexedBlockedFloorMs: 200,
       });
+   });
+
+   it("fails a large indexed load that blocks more than 1.4x the baseline's, above 200 ms", () => {
+      const name = "event-loop blocking per large indexed load vs baseline";
+      const blocked = (ms: number) =>
+         run({
+            largeIndexedLoad: {
+               ...run().largeIndexedLoad,
+               blockedMsOver50PerLoad: ms,
+            },
+         });
+      // 0.18.11's main-thread reach walk: about 500 ms against 0.18.10's 300.
+      expect(outcomeOf(judge([run()], [blocked(500)]), name)).toBe("fail");
+      expect(outcomeOf(judge([run()], [blocked(420)]), name)).toBe("pass");
+      // Below the floor, any ratio passes.
+      expect(outcomeOf(judge([blocked(50)], [blocked(200)]), name)).toBe(
+         "pass",
+      );
+      // A side that did not load it is judged on the other checks alone.
+      const none = run({
+         largeIndexedLoad: {
+            ...run().largeIndexedLoad,
+            ok: false,
+            fixture: "",
+         },
+      });
+      expect(outcomeOf(judge([none], [blocked(900)]), name)).toBeUndefined();
+      // A failed quiet load of the fixture is an invalid run.
+      expect(
+         judge(
+            [run()],
+            [
+               run({
+                  largeIndexedLoad: { ...run().largeIndexedLoad, ok: false },
+               }),
+            ],
+         ).outcome,
+      ).toBe("invalid");
    });
 
    it("passes exactly 1.3x CPU and fails just over", () => {

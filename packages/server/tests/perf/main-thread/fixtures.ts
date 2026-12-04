@@ -139,7 +139,7 @@ async function matMiniData(pkgDir: string): Promise<string[]> {
    return ["data/by_category.parquet", "data/by_region.parquet"];
 }
 
-function matModel(): string {
+function matModel(indexReports = false): string {
    const imports = ROLLUPS.map(
       (r) =>
          `import { ${r.over} } from "model_${r.over.split("_")[1].padStart(2, "0")}.malloy"`,
@@ -153,7 +153,14 @@ source: ${r.name} is ${r.over} -> {
     units is quantity.sum()
 }
 
-source: ${r.name}_report is ${r.name} extend {
+source: ${r.name}_report is ${r.name} extend {${
+         indexReports
+            ? `
+  dimension:
+    #(index)
+    ${r.keys.split(",")[0]}_ix is ${r.keys.split(",")[0]}`
+            : ""
+      }
   view: top is { group_by: ${r.keys.split(",")[0]}; aggregate: total is units.sum(); limit: 5 }
 }`,
    );
@@ -388,6 +395,51 @@ export async function buildFixtures(
       kind: "indexed",
       versions: versionsOf(out, "gen-index", indexDir, versions),
       indexedDimensions,
+   });
+
+   // A fleet-sized indexed package, as Credible's storm generates them: the
+   // large preset, four indexed string dimensions on each of its 144 fact
+   // sources (576), nothing persisted. 0.18.11 walked each indexed source's
+   // struct on the main thread after every load (#2190), hundreds of ms in
+   // one block per load of this package.
+   const indexLargeDir = path.join(src, "gen-index-large");
+   await generatePackage({
+      dir: indexLargeDir,
+      preset: "large",
+      rows: 2000,
+      seed: 17,
+      name: "gen-index-large",
+   });
+   // Tagged before the versions are copied from it.
+   const indexLargeDimensions = tagIndexed(indexLargeDir);
+   fixtures.push({
+      name: "gen-index-large",
+      kind: "indexed",
+      versions: versionsOf(out, "gen-index-large", indexLargeDir, versions),
+      indexedDimensions: indexLargeDimensions,
+   });
+
+   // Indexed dimensions over persisted sources: the `mat` package with its
+   // fact sources' four string dimensions indexed and one indexed dimension
+   // on each persisted rollup's report source, so an index reaches a stored
+   // table and its build ID is computed on every load.
+   const matIndexDir = path.join(src, "mat-index");
+   await generatePackage({
+      dir: matIndexDir,
+      preset: "medium",
+      rows: 2000,
+      seed: 19,
+      name: "mat-index",
+   });
+   writeFileSync(path.join(matIndexDir, "mat.malloy"), matModel(true));
+   const matIndexTables = await materializingTables(matIndexDir);
+   const matIndexDimensions = tagIndexed(matIndexDir) + ROLLUPS.length;
+   fixtures.push({
+      name: "mat-index",
+      kind: "materializing",
+      versions: versionsOf(out, "mat-index", matIndexDir, versions),
+      tables: matIndexTables,
+      indexedDimensions: matIndexDimensions,
    });
 
    const govDir = path.join(src, "gov-arrays");
