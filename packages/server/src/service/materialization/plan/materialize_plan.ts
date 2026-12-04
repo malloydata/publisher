@@ -580,13 +580,21 @@ function caseFoldedInheritedDecline(
    const renames =
       persist.storage === undefined &&
       capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
-   for (const c of columns) {
+   // A private field a base declares is never stored: no source extending
+   // the base can select it, so its build copy drops it. It clashes with
+   // nothing in the table.
+   const stored = columns.filter((c) => {
+      if (c.access !== "private") return true;
+      const field = fieldOf.get(c.dimension);
+      return field !== undefined && writesOwn(field);
+   });
+   for (const c of stored) {
       // An inlined join's columns are the joined source's, not inherited.
       if (!c.computed || c.join !== undefined) continue;
       const field = fieldOf.get(c.dimension);
       if (field === undefined || writesOwn(field)) continue;
       const folded = c.column.toLowerCase();
-      const other = columns.find(
+      const other = stored.find(
          (d) => d !== c && d.column.toLowerCase() === folded,
       );
       if (!other) continue;
@@ -2037,10 +2045,6 @@ function planSource(
    const placed = placedPersistOf(name, def, declaration);
    if (placed instanceof Declined) return declined(placed);
    const { persist } = placed;
-   const folded = foldsCase
-      ? caseFoldedInheritedDecline(def, columns, persist)
-      : undefined;
-   if (folded) return declined(folded);
    const layout = pairLayoutOf(def, ctx.map, {
       paths: inlined.paths,
       columns,
@@ -2051,6 +2055,12 @@ function planSource(
    });
    if (layout instanceof Declined) return declined(layout);
    if (free) return free;
+   // Last: a source another stage refuses is answered live, so it does not
+   // fail the publish for a clash its table would never meet.
+   const folded = foldsCase
+      ? caseFoldedInheritedDecline(def, columns, persist)
+      : undefined;
+   if (folded) return folded;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [

@@ -150,6 +150,11 @@ source: twins_in_duckdb is twins extend { primary_key: id }
 
 #(materialize) storage="lake"
 source: twins_in_lake is twins extend { primary_key: id }
+
+source: hidden_base is orders_raw extend { private dimension: REGION is upper(region) }
+
+#(materialize) storage="lake"
+source: hidden_in_lake is hidden_base extend { primary_key: id }
 `);
          const columnsOf = (name: string) =>
             generatedPlans(c)
@@ -184,6 +189,9 @@ source: twins_in_lake is twins extend { primary_key: id }
             "LOUD",
             "loud",
          ]);
+         // A base's private dimension is never stored (no extension can
+         // select it), so it clashes with nothing and the source plans.
+         expect(columnsOf("hidden_in_lake")).toBeDefined();
          // The other name is a dimension, so `rename:` is no advice.
          const twins = findings.find((f) => f.subject === "twins_in_lake");
          expect(twins?.message).toContain('would also hold dimension "loud"');
