@@ -4063,8 +4063,11 @@ export class Model {
     * generated query: each table as its target, each generated query as the
     * view it re-roots, and no generated definition of its own.
     */
-   private withoutExtractInternals(json: string): string {
-      if (!json.includes("__x") && !json.includes(GENERATED_PREFIX)) {
+   private withoutExtractInternals<T extends string | undefined>(json: T): T {
+      if (
+         json === undefined ||
+         (!json.includes("__x") && !json.includes(GENERATED_PREFIX))
+      ) {
          return json;
       }
       const parsed = JSON.parse(json) as {
@@ -4093,7 +4096,7 @@ export class Model {
       return out.replace(
          /(?:[A-Za-z0-9_]+\.){0,2}([A-Za-z0-9_]+)__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]+)?/g,
          "$1",
-      );
+      ) as T;
    }
 
    private publishedModelDef(
@@ -4505,7 +4508,9 @@ function isGeneratedExtractName(name: string | undefined): boolean {
 function withoutGeneratedEntries(
    info: Malloy.ModelInfo | undefined,
 ): Malloy.ModelInfo | undefined {
-   if (!info) return info;
+   if (!info?.entries?.some((e) => isGeneratedExtractName(e.name))) {
+      return info;
+   }
    return {
       ...info,
       entries: info.entries.filter((e) => !isGeneratedExtractName(e.name)),
