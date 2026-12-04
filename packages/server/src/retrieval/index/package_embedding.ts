@@ -60,6 +60,19 @@ export async function getPackageEmbeddingStatus(
       embeddedEntities: 0,
    };
    if (!embeddingConfigured()) return { status: "lexical", ...empty };
+   let provider: EmbeddingModel | null;
+   try {
+      provider = getEmbeddingProvider();
+   } catch (error) {
+      return {
+         status: "error",
+         lastError: {
+            message: error instanceof Error ? error.message : String(error),
+         },
+         ...empty,
+      };
+   }
+   if (!provider) return { status: "lexical", ...empty };
    const pkgIndex = loaded
       ? await packageIndexOf(registry.packageIndexes, loaded, packageName)
       : await getPackageIndex(
@@ -115,19 +128,6 @@ export async function getPackageEmbeddingStatus(
    ) {
       return { status: "lexical", ...empty };
    }
-   let provider: EmbeddingModel | null;
-   try {
-      provider = getEmbeddingProvider();
-   } catch (error) {
-      return {
-         status: "error",
-         lastError: {
-            message: error instanceof Error ? error.message : String(error),
-         },
-         ...empty,
-      };
-   }
-   if (!provider) return { status: "lexical", ...empty };
    const fcj = fcjStatusOf(registry, pkgIndex.pkg);
    const lastSyncedAt = fcjLastSyncedAtOf(registry, pkgIndex.pkg);
    const state = fcjStateOf(registry, pkgIndex.pkg);

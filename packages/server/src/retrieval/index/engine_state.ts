@@ -336,17 +336,56 @@ function rebuildBehind(
          states.delete(pkg);
          return;
       }
-      // What this rebuild runs without, so a failure is not held against a
-      // key that arrives after it (rebuildDue).
+      /**
+       * Put the old index back, marked as lacking `kind`'s key, so that key
+       * arriving starts the rebuild. No cool-down and no failure counted:
+       * a missing key is not a provider failure.
+       */
+      const keepWaitingFor = (kind: "embedding" | "llm") => {
+         logger.info(
+            "[get_context fcj] A credential file holds no key for this rebuild; the earlier index keeps serving until the key is back",
+            { environmentName, packageName, credential: kind },
+         );
+         const restored: Extract<FcjState, { status: "ready" }> = {
+            ...state,
+            lacked: {
+               embedding:
+                  (state.lacked?.embedding ?? false) || kind === "embedding",
+               llm: (state.lacked?.llm ?? false) || kind === "llm",
+            },
+         };
+         delete restored.rebuilding;
+         delete restored.rebuildProgress;
+         // What made this rebuild due is spent: only a cool-down for
+         // unread values still ahead is kept.
+         if (
+            restored.rebuildAt !== undefined &&
+            restored.rebuildAt <= Date.now()
+         ) {
+            delete restored.rebuildAt;
+         }
+         delete restored.rebuildError;
+         delete restored.failedWithout;
+         states.set(pkg, restored);
+      };
+      // What this rebuild runs without, read once and handed to the build,
+      // so the check below and the build agree. A failure is then not held
+      // against a key that arrives after it (rebuildDue).
       const lackedAtStart = credentialLack(registry);
-      let lastWrite: number | undefined;
+      // The key may have left the file since this was queued, possibly
+      // minutes ago behind other packages' builds. An index with vectors is
+      // never traded for one without.
+      if (state.index.vectors.size > 0 && lackedAtStart.embedding) {
+         keepWaitingFor("embedding");
+         return;
+      }
       try {
          const { index, lacked } = await buildFor(
             args,
-            (progress, lastWrittenAt) => {
+            (progress) => {
                rebuilding.rebuildProgress = progress;
-               lastWrite = lastWrittenAt;
             },
+            lackedAtStart,
          );
          if (await droppedDuringBuild(args, states)) return;
          states.set(
@@ -356,42 +395,14 @@ function rebuildBehind(
                environmentName,
                packageName,
                state.valueFailures ?? 0,
-               lastWrite,
+               undefined,
                lacked,
             ),
          );
       } catch (error) {
          const noKey = noCredentialIn(error);
          if (noKey) {
-            // A key that left its file mid-rebuild is not a provider failure:
-            // no cool-down and no failure counted. The old index serves on,
-            // marked as lacking that key, so its return starts the rebuild.
-            logger.info(
-               "[get_context fcj] A credential file lost its key during a rebuild; the earlier index keeps serving until the key is back",
-               { environmentName, packageName },
-            );
-            const restored: Extract<FcjState, { status: "ready" }> = {
-               ...state,
-               lacked: {
-                  embedding:
-                     (state.lacked?.embedding ?? false) ||
-                     noKey.label === "embedding",
-                  llm: (state.lacked?.llm ?? false) || noKey.label === "llm",
-               },
-            };
-            delete restored.rebuilding;
-            delete restored.rebuildProgress;
-            // What made this rebuild due is spent: only a cool-down for
-            // unread values still ahead is kept.
-            if (
-               restored.rebuildAt !== undefined &&
-               restored.rebuildAt <= Date.now()
-            ) {
-               delete restored.rebuildAt;
-            }
-            delete restored.rebuildError;
-            delete restored.failedWithout;
-            states.set(pkg, restored);
+            keepWaitingFor(noKey.label === "llm" ? "llm" : "embedding");
             return;
          }
          const valueFailures = (state.valueFailures ?? 0) + 1;
@@ -433,6 +444,8 @@ async function buildFor(
       progress: VectorProgress,
       lastWrittenAt?: number,
    ) => void,
+   /** What the credential files lack, when the caller already read it. */
+   lackedNow?: CredentialLack,
 ): Promise<{ index: FcjIndex; lacked: CredentialLack }> {
    const { registry, environmentStore, environmentName, packageName, pkg } =
       args;
@@ -447,7 +460,7 @@ async function buildFor(
    const settings = fcjSettingsOf(retrieval);
    // A credential file with no key now: build without what it serves, and
    // build again when the key arrives (keyArrived).
-   const lacked = credentialLack(registry);
+   const lacked = lackedNow ?? credentialLack(registry);
    // A step that swallows its failures (the stored values' vectors) would
    // hide a key that left the file mid-build; the call itself notices it.
    let embeddingKeyLost = false;
@@ -467,11 +480,16 @@ async function buildFor(
    const noticeNoKey = () => {
       llmKeyLost = true;
    };
-   const baseChat = llmSettings && !lacked.llm ? fcjChat(registry) : null;
+   // With no LLM key now the chat is still handed to the steps, with a
+   // budget of no calls: they reuse what is stored (questions, doc parts)
+   // and ask for nothing, rather than dropping what the index had.
+   const baseChat = llmSettings ? fcjChat(registry) : null;
    const chat = baseChat ? noticingNoKey(baseChat, noticeNoKey) : null;
    // One retrieval.llm.maxCallsPerSync for the whole build: summaries, doc
    // parts and questions all draw on it.
-   const budget = new SyncRequestBudget(llmSettings?.maxCallsPerSync ?? 0);
+   const budget = new SyncRequestBudget(
+      lacked.llm ? 0 : (llmSettings?.maxCallsPerSync ?? 0),
+   );
    const shouldStop = () => !stillServed(args);
    const fetcher =
       registry.valueFetcherOverride ?? indexValueFetcherFor(registry);

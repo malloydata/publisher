@@ -65,6 +65,8 @@ let chatCalls = 0;
 let onChat: (() => void) | undefined;
 /** What a chat request answers: 500 is retried, 400 is not. */
 let chatStatus = 500;
+/** When set, a questions prompt gets a valid reply (one question per field). */
+let answerQuestions = false;
 /** Called at each embedding request, before it is answered (a spec's hook). */
 let onEmbed: (() => void) | undefined;
 
@@ -77,6 +79,29 @@ beforeAll(async () => {
          if (req.url?.endsWith("/chat/completions")) {
             chatCalls++;
             onChat?.();
+            if (
+               answerQuestions &&
+               !refused.has(key) &&
+               body.includes("<fields>")
+            ) {
+               const count = new Set(
+                  [...body.matchAll(/\[(\d+)\] /g)].map((m) => m[1]),
+               ).size;
+               const results = Array.from({ length: count }, (_, i) => ({
+                  index: i + 1,
+                  questions: [`what is field ${i + 1}`],
+               }));
+               res.writeHead(200, { "content-type": "application/json" });
+               res.end(
+                  JSON.stringify({
+                     choices: [
+                        { message: { content: JSON.stringify({ results }) } },
+                     ],
+                     usage: { prompt_tokens: 1, completion_tokens: 1 },
+                  }),
+               );
+               return;
+            }
             const status = refused.has(key) ? 401 : chatStatus;
             res.writeHead(status, { "content-type": "application/json" });
             res.end(
@@ -211,6 +236,7 @@ beforeEach(async () => {
    onChat = undefined;
    onEmbed = undefined;
    chatStatus = 500;
+   answerQuestions = false;
    _clearCredentialFileCacheForTests();
    _clearEmbeddingProviderForTests();
    setRetrievalConfig({
@@ -681,6 +707,98 @@ describe("get_context with the embedding key in a credential file", () => {
          (await callPayload(handler, params("failed-without"))).payload
             .retrieval_reason,
       ).toBe("vectors-rebuilding");
+   });
+
+   it("a rebuild queued before the key is withheld keeps the vectors", async () => {
+      writeCredential(live("key-one"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      expect((await untilBuilt(handler, "queued-lost")).payload.retrieval).toBe(
+         "semantic",
+      );
+      const state = harness.registry.engineStates.get(pkg);
+      if (state?.status !== "ready") throw new Error("not ready");
+      // A rebuild for unread values is due, and waits in the queue.
+      state.rebuildAt = 0;
+      let release: () => void = () => undefined;
+      void harness.registry.embeddingSyncQueue.enqueue(
+         () => new Promise<void>((resolve) => (release = resolve)),
+      );
+      await callPayload(handler, params("queued-lost"));
+      const queued = harness.registry.engineStates.get(pkg);
+      expect(queued?.status === "ready" && queued.rebuilding).toBe(true);
+      // The key goes before the rebuild starts.
+      writeCredential({ apiKey: null, reason: "rotating" });
+      release();
+      expect(
+         await pollUntil(() => {
+            const now = harness.registry.engineStates.get(pkg);
+            return now?.status === "ready" && !now.rebuilding;
+         }, 10_000),
+      ).toBe(true);
+      const kept = harness.registry.engineStates.get(pkg);
+      expect(kept?.status === "ready" && kept.index).toBe(state.index);
+      // The key is back: the vectors answer at once.
+      writeCredential(live("key-one"));
+      expect(
+         (await callPayload(handler, params("queued-lost"))).payload.retrieval,
+      ).toBe("semantic");
+   });
+
+   it("a rebuild while the LLM file has no key keeps the stored questions", async () => {
+      writeCredential(live("key-one"));
+      const llmFile = path.join(dir, "llm.json");
+      const writeLlm = (content: unknown) => {
+         fs.writeFileSync(`${llmFile}.tmp`, JSON.stringify(content));
+         fs.renameSync(`${llmFile}.tmp`, llmFile);
+      };
+      writeLlm({ baseUrl: base, apiKey: "llm-key" });
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 1_000,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      chatStatus = 400;
+      answerQuestions = true;
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      await untilBuilt(handler, "keep-questions");
+      const first = harness.registry.engineStates.get(pkg);
+      if (first?.status !== "ready") throw new Error("not ready");
+      expect(first.index.report.questions.written).toBeGreaterThan(0);
+      // The LLM key goes; a rebuild for unread values runs meanwhile.
+      writeLlm({ apiKey: null, reason: "rotating" });
+      first.rebuildAt = 0;
+      const calls = chatCalls;
+      await callPayload(handler, params("keep-questions"));
+      expect(
+         await pollUntil(() => {
+            const now = harness.registry.engineStates.get(pkg);
+            return now?.status === "ready" && now.index !== first.index;
+         }, 10_000),
+      ).toBe(true);
+      const rebuilt = harness.registry.engineStates.get(pkg);
+      if (rebuilt?.status !== "ready") throw new Error("not ready");
+      expect(rebuilt.index.report.questions.reused).toBe(
+         first.index.report.questions.written,
+      );
+      expect(rebuilt.index.questions.size).toBe(first.index.questions.size);
+      expect(rebuilt.lacked).toEqual({ embedding: false, llm: true });
+      expect(chatCalls).toBe(calls);
    });
 
    it("a rotated key embeds nothing again: the rows and the build's calls are unchanged", async () => {
