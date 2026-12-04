@@ -2281,6 +2281,16 @@ describe("the extracts contract", () => {
       expect(d).toContain(
          "never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
       );
+      // The bytewise string rule on the wire, in both specs.
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            "A string watermark is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load (`extract-watermark-unsupported`).",
+         );
+      }
    });
 
    it("docs/extracts.md words every finding code with its class", () => {
