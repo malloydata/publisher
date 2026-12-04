@@ -8,6 +8,12 @@ Before step 1, your host's setup has pulled the set into `<set>` with its
 `eval.toml` (`pull_set.py`), and `R` defined. After `sample-logs`, pull it
 again: the new questions are in this run's rows.
 
+**Were the keys written in this session?** If this session wrote, imported
+or derived the set's keys (`eval-import`, `sample-logs`, `derive_keys.py`),
+or you cannot tell, say so in the reply: measuring is fine, but an
+`improve-quality` run on this set must start in a fresh session, because
+its conductor must never have seen a key (the blind rule in `concepts.md`).
+
 1. Unless the instruction says to use the set as it is, run `sample-logs`
    first, inside this workflow run. It adds the questions people asked since
    the last sample.
