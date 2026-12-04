@@ -1876,7 +1876,11 @@ export class ExtractBinder {
     * re-rooted on (extract_reroot_query.ts). Empty before a scan is served.
     */
    viewTargets(): ViewTarget[] {
-      return (this.adopted?.declarations ?? [])
+      // Under a compile's what-if, the targets its own text declares.
+      const scoped = whatIf.getStore();
+      const scan =
+         (scoped?.binder === this ? scoped.scan : undefined) ?? this.adopted;
+      return (scan?.declarations ?? [])
          .filter(
             (d) =>
                d.targetKind === "view" &&
@@ -1898,6 +1902,7 @@ export class ExtractBinder {
                generatedQuery: d.generatedQuery!,
                sourceAt: { ...d.sourceAt!, url },
                viewAt: { ...d.viewAt!, url },
+               modelPath: d.modelPath,
             };
          });
    }

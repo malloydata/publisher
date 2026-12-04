@@ -470,6 +470,27 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
          served: { "served.malloy": SERVED },
+         // A served copy whose model reaches a re-rooted file only through
+         // an import of an import: b imports m, m imports a, a declares.
+         served2: {
+            "a.malloy": `#(extract) into="credible.q2" freshness.window="1h"
+query: q2 is pg.table('public.orders') -> { select: id, account_id, name }
+`,
+            "m.malloy": `import "a.malloy"
+source: mid is q2 extend { measure: cnt is count() }
+`,
+            "b.malloy": `##! experimental.persistence
+import { mid } from "m.malloy"
+
+#(materialize) storage="credible"
+source: kept2 is credible.table('customers') extend { primary_key: id }
+
+source: kept2_x is kept2 extend {
+  join_many: o is credible.table('q2') on id = o.account_id
+  measure: n is o.count()
+}
+`,
+         },
          shapes: {
             "shapes.malloy": SHAPES,
             "far.malloy": `source: pfar is pg.table('public.orders') extend {
@@ -477,14 +498,14 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 }
 `,
          },
-         // Astral characters before a view target, before its source's
-         // name, and in a compact named query on the line before it.
          // A view on the line a named query target's re-root rewrites.
          codes: {
             "codes.malloy": `#(extract) into="credible.cq"
 query: cq is pg.table('public.orders') -> { group_by: name } source: cs is pg.table('public.orders') extend { view: by_acct_code is { group_by: account_id } }
 `,
          },
+         // Astral characters before a view target, before its source's
+         // name, and in a compact named query on the line before it.
          astral: {
             "astral.malloy": `#(extract) into="credible.aq"
 query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
@@ -532,6 +553,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "shapes",
                "astral",
                "codes",
+               "served2",
             ],
             { PUBLISHER_WATCH: ENV },
          );
@@ -737,6 +759,47 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "served",
                "served.malloy",
                "run: kept_x -> { group_by: o.name; aggregate: n }",
+            ),
+         );
+      });
+
+      it("never answers live for a stored-source model that reads a re-rooted file through an import of an import", async () => {
+         await asHost([
+            "CREATE OR REPLACE TABLE credible.main.q2 AS SELECT 1::BIGINT AS id, 1::BIGINT AS account_id, 'DECOY' AS name",
+         ]);
+         const started = await fetch(
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served2/materializations`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: "{}",
+            },
+         );
+         const run0 = (await started.json()) as { id?: string };
+         expect(started.status).toBeLessThan(300);
+         let status = "";
+         await pollUntil(async () => {
+            const res = await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served2/materializations/${run0.id}`,
+            );
+            status = ((await res.json()) as { status?: string }).status ?? "";
+            return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
+               status,
+            );
+         }, 120_000);
+         expect(status).toBe("MANIFEST_FILE_READY");
+         // b reads a's re-rooted file only through m: answered from the
+         // bound model, so a read of the extract through m fails closed
+         // while it is unbuilt, never live from the origin, and the join to
+         // its reader never reads the decoy in main.
+         expectNotBuilt(
+            await run("served2", "b.malloy", "run: mid -> { aggregate: cnt }"),
+         );
+         expectNotBuilt(
+            await run(
+               "served2",
+               "b.malloy",
+               "run: kept2_x -> { group_by: o.name; aggregate: n }",
             ),
          );
       });
@@ -1026,6 +1089,53 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          ]);
          const named = await run("astral", "astral.malloy", "run: aq");
          expect([named.status, rows(named)]).toEqual([200, [{ name: "COPY" }]]);
+      });
+
+      it("reports a view target call's SQL as the query route runs it, at append and file scope", async () => {
+         const saved = fs.readFileSync(
+            path.join(dirs.astral, "astral.malloy"),
+            "utf8",
+         );
+         for (const [scope, source] of [
+            ["append", "run: abase -> a_acct"],
+            ["file", `${saved}run: abase -> a_acct\n`],
+         ] as const) {
+            const answer = await compile("astral", "astral.malloy", {
+               source,
+               scope,
+               includeSql: true,
+            });
+            expect([scope, answer.status]).toEqual([scope, 200]);
+            const sql = String(answer.body.sql);
+            expect([
+               scope,
+               /credible\.extracts\.a_acct__x[0-9a-f]{16}/.test(sql),
+            ]).toEqual([scope, true]);
+            expect([scope, sql.includes("public.orders")]).toEqual([
+               scope,
+               false,
+            ]);
+         }
+         // What the query route refuses, compile_model refuses alike.
+         for (const [scope, source] of [
+            ["append", "source: x is abase extend {}\nrun: x -> a_acct"],
+            [
+               "file",
+               `${saved}source: x is abase extend {}\nrun: x -> a_acct\n`,
+            ],
+            ["append", "run: abase -> a_acct + { group_by: name }"],
+         ] as const) {
+            const answer = await compile("astral", "astral.malloy", {
+               source,
+               scope,
+               includeSql: true,
+            });
+            expect([source, answer.status, answer.body.reason]).toEqual([
+               source,
+               400,
+               "EXTRACT_REFINEMENT_REFUSED",
+            ]);
+         }
       });
 
       it("indexes no generated name, and slices a view's code from the text the IR was built from", async () => {

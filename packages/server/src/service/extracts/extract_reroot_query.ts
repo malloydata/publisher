@@ -45,6 +45,8 @@ export interface ViewTarget {
    generatedQuery: string;
    sourceAt: NameAt;
    viewAt: NameAt;
+   /** The package-relative path of the file that declares it. */
+   modelPath?: string;
 }
 
 /** What a model says of its sources: the compiled `contents`. */
@@ -128,6 +130,22 @@ function targetCalled(
 function nameRe(name: string): string {
    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
    return `(?:\`${escaped}\`|(?<![\\w\`])${escaped}(?![\\w\`]))`;
+}
+
+/**
+ * A refined call of view target `target` that does not compile against its
+ * stored copy, in the target's model names: never the re-root or a table.
+ */
+export function refinementRefused(
+   target: ViewTarget,
+   error: Error,
+): ExtractRefinementRefusedError {
+   const needs = error.message
+      .split("\n")[0]
+      .replaceAll(target.generatedQuery, target.viewName);
+   return new ExtractRefinementRefusedError(
+      `A refinement of ${target.sourceName} -> ${target.viewName}, an extract's target, does not compile against its stored copy: ${needs}`,
+   );
 }
 
 function refused(message: string): ExtractRefinementRefusedError {

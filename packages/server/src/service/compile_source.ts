@@ -85,6 +85,12 @@ import {
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
 import { extractBinderOf } from "./extracts/extract_binding";
+import { lastRunStatementText } from "./query_text";
+import {
+   refinementRefused,
+   rerootViewCall,
+   type ViewTarget,
+} from "./extracts/extract_reroot_query";
 import { explainUnresolvedTables } from "./unresolved_table_problem";
 import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
@@ -252,6 +258,12 @@ interface CompileContext extends CompileRequest {
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
    tagProblems: (problems: LogMessage[]) => TaggedLogMessage[];
+   /**
+    * The extracts' view targets this compile's text reaches, each at the
+    * URL this compile names its file by (the virtual file, for the model's
+    * own at "append").
+    */
+   viewTargets: ViewTarget[];
 }
 
 export async function compileSource(
@@ -641,6 +653,20 @@ async function openCompileContext(
       pkg,
       gateModel,
       hasExactGateModel,
+      viewTargets: (binder?.viewTargets() ?? []).map((t) => {
+         // Named by this compile's URL for the file that declares it.
+         const url =
+            scope === "append" && t.modelPath === modelName
+               ? virtualUri
+               : t.modelPath !== undefined
+                 ? pathToFileURL(path.join(packagePath, t.modelPath)).href
+                 : t.viewAt.url;
+         return {
+            ...t,
+            sourceAt: { ...t.sourceAt, url },
+            viewAt: { ...t.viewAt, url },
+         };
+      }),
       boundManifestEntries,
       runtime,
       readText: async (url: string) => {
@@ -1193,6 +1219,46 @@ async function compileAppendDocument(
  * Compile the virtual file ("append" and "file" scope): the compiled
  * authorize backstop, the optional SQL, and the diagnostics.
  */
+/**
+ * The compile's final query as the query route would run it, when it calls
+ * an extract's view target: its last `run:` re-rooted on the target's
+ * stored copy. Throws the query route's refusal for any other use of a view
+ * target, or a generated name. Undefined when it reaches none.
+ */
+function viewCallAsServed(
+   ctx: CompileContext,
+   modelMaterializer: ModelMaterializer,
+   modelDef: ModelDef,
+):
+   | { materializer: QueryMaterializer; target: ViewTarget; refined: boolean }
+   | undefined {
+   // The caller's own text: at "append" all of it, as the query route reads
+   // an ad-hoc query; otherwise the file's last `run:`, since the rest of
+   // the file is the model that declares the view.
+   const text =
+      ctx.source === undefined
+         ? undefined
+         : ctx.scope === "append"
+           ? ctx.source
+           : lastRunStatementText(ctx.source);
+   if (text === undefined) return undefined;
+   const rerooted = rerootViewCall(
+      { query: text },
+      modelDef.contents as Parameters<typeof rerootViewCall>[1],
+      ctx.viewTargets,
+   );
+   const run =
+      rerooted?.request.query !== undefined
+         ? lastRunStatementText(rerooted.request.query)
+         : undefined;
+   if (!rerooted || run === undefined) return undefined;
+   return {
+      materializer: modelMaterializer.loadQuery(run),
+      target: rerooted.target,
+      refined: rerooted.refined,
+   };
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
 ): Promise<CompileSourceResult> {
@@ -1240,6 +1306,14 @@ async function compileVirtualFile(
       }
 
       let sql: string | undefined;
+      // The SQL the query route would run: a call of an extract's view
+      // target re-rooted on its stored copy, and any use of one the query
+      // route refuses refused alike, never the live view's SQL.
+      const rerooted =
+         includeSql && queryMaterializer
+            ? viewCallAsServed(ctx, modelMaterializer, model._modelDef)
+            : undefined;
+      if (rerooted) queryMaterializer = rerooted.materializer;
       if (includeSql && queryMaterializer) {
          // A given value the compiled text's own filter types cannot read is
          // a 400, as on the query route; checked against the submitted text's
@@ -1265,6 +1339,9 @@ async function compileVirtualFile(
                throw new BadRequestError(
                   error instanceof Error ? error.message : String(error),
                );
+            }
+            if (rerooted?.refined && error instanceof MalloyError) {
+               throw refinementRefused(rerooted.target, error);
             }
             if (error instanceof MalloyError) {
                throw error;

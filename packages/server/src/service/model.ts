@@ -45,7 +45,6 @@ import {
    ModelNotFoundError,
    NotQueryableError,
    OffSurfaceError,
-   ExtractRefinementRefusedError,
 } from "../errors";
 import {
    renderTagFindingsCache,
@@ -222,8 +221,8 @@ import { withExtractTargetsDenied } from "./extracts/extract_target_denial";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
+   refinementRefused,
    rerootViewCall,
-   type ViewTarget,
 } from "./extracts/extract_reroot_query";
 import {
    type ColumnContract,
@@ -4511,22 +4510,6 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
-}
-
-/**
- * A refined call of view target `target` that does not compile against its
- * stored copy, in the target's model names: never the re-root or a table.
- */
-function refinementRefused(
-   target: ViewTarget,
-   error: MalloyError,
-): ExtractRefinementRefusedError {
-   const needs = error.message
-      .split("\n")[0]
-      .replaceAll(target.generatedQuery, target.viewName);
-   return new ExtractRefinementRefusedError(
-      `A refinement of ${target.sourceName} -> ${target.viewName}, an extract's target, does not compile against its stored copy: ${needs}`,
-   );
 }
 
 /** Whether `name` is one the extracts compile generates (never discovered). */
