@@ -41,6 +41,7 @@ import { Annotations, MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
+import { MalloySQLStatementType } from "@malloydata/malloy-sql";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
 import {
    ImportOutsidePackageError,
@@ -48,6 +49,7 @@ import {
    readPackageURL,
 } from "../../utils";
 import { EXTRACT_KEYS } from "../annotation_reader";
+import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
    FRESHNESS_WINDOW_PROBLEM,
@@ -230,6 +232,15 @@ export const NO_EXTRACTS: ExtractScan = Object.freeze({
 /** Cheap: whether a file's text could hold an extract note at all. */
 const MAY_DECLARE = /\(\s*extract\s*\)/;
 
+/**
+ * Cheap: whether text could hold an extract note, in every spelling Malloy
+ * routes to `extract` (`#`, `##`, either opening a `|` block, then the route
+ * in `()`, `[]`, `{}` or `<>`, then whitespace). Also matches one in a
+ * comment or a string, which {@link declaresExtract} rules out.
+ */
+const EXTRACT_NOTE =
+   /##?\|?(?:\(extract\)|\[extract\]|\{extract\}|<extract>)(?=\s|$)/;
+
 // ---------------------------------------------------------------------------
 // Malloy's parse, read by accessor (a minifying bundler renames classes) and
 // by the lexer's symbolic token names (stable across Malloy releases).
@@ -319,6 +330,34 @@ function parseFile(
 }
 
 /**
+ * Whether Malloy text holds an extract note: a note token Malloy routes to
+ * `extract`, never text in a comment or a string. Text that does not parse
+ * is read as holding one.
+ */
+export function declaresExtract(text: string): boolean {
+   if (!EXTRACT_NOTE.test(text)) return false;
+   const file = parseFile("internal://extract.malloy", "extract.malloy", text);
+   if (!file) return true;
+   const at = {
+      url: file.url,
+      range: {
+         start: { line: 0, character: 0 },
+         end: { line: 0, character: 0 },
+      },
+   };
+   const notes = file.tokens
+      .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
+      .map((token) => ({ text: token.text ?? "", at }));
+   return (
+      new Annotations({
+         notes,
+      } as unknown as ConstructorParameters<typeof Annotations>[0]).forRoute(
+         EXTRACT_ROUTE,
+      ).length > 0
+   );
+}
+
+/**
  * The UTF-16 spans of `text`'s `#@` notes, as Malloy's lexer reads them
  * (ANNOTATION tokens; never a `#@` inside a string), each up to its line's
  * end; undefined when `text` does not parse.
@@ -373,6 +412,14 @@ function stringValue(text: string): string {
    }
    return text;
 }
+
+/** The tokens that open a note, which carry its route. */
+const NOTE_OPENERS = new Set([
+   "ANNOTATION",
+   "DOC_ANNOTATION",
+   "BLOCK_ANNOTATION_BEGIN",
+   "DOC_BLOCK_ANNOTATION_BEGIN",
+]);
 
 /** Tokens that are notes, not definition. */
 const NOTE_TOKENS = new Set([
@@ -831,6 +878,22 @@ function extractTag(
 // The scan.
 // ---------------------------------------------------------------------------
 
+/**
+ * Whether a notebook's code cells hold an extract note. A notebook that does
+ * not parse is read whole.
+ */
+function notebookDeclaresExtract(text: string, file: string): boolean {
+   let cells: string[];
+   try {
+      cells = parseMalloynb(text, file)
+         .statements.filter((s) => s.type === MalloySQLStatementType.MALLOY)
+         .map((s) => s.text);
+   } catch {
+      cells = [text];
+   }
+   return cells.some(declaresExtract);
+}
+
 /** What the scan reads: the package's files, with any in-memory replacements. */
 export interface ExtractScanInput {
    packagePath: string;
@@ -882,7 +945,7 @@ export async function scanExtracts(
    const notebooks: ExtractFinding[] = [];
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
-      if (text !== undefined && MAY_DECLARE.test(text)) {
+      if (text !== undefined && notebookDeclaresExtract(text, file)) {
          notebooks.push({
             code: "extract-in-notebook",
             modelPath: path.relative(root, file).replace(/\\/g, "/"),

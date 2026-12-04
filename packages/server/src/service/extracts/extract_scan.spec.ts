@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { persistNoteSpans, scanExtracts } from "./extract_scan";
+import { NO_EXTRACTS, persistNoteSpans, scanExtracts } from "./extract_scan";
 
 const dirs: string[] = [];
 
@@ -1142,6 +1142,35 @@ query: a_extract is open -> { select: id }
       expect(scan.findings.map((f) => [f.code, f.modelPath])).toEqual([
          ["extract-in-notebook", "n.malloynb"],
       ]);
+   });
+
+   it("refuses a notebook only for an extract note in a code cell, never for its text in prose, a comment or a string", async () => {
+      const refused = await scanExtracts({
+         packagePath: pkg({
+            "a.malloynb": `>>>markdown\nNo extract here.\n>>>malloy\n#[extract] into="credible.a"\nquery: a is pg.table('t') -> { select: * }\n`,
+            "b.malloynb": `>>>malloy\nsource: s is pg.table('t')\n>>>malloy\n##|(extract)\n  into="credible.b"\n|##\nquery: b is s -> { select: * }\n`,
+         }),
+      });
+      expect(refused.findings.map((f) => [f.code, f.modelPath])).toEqual([
+         ["extract-in-notebook", "a.malloynb"],
+         ["extract-in-notebook", "b.malloynb"],
+      ]);
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "n.malloynb": [
+               ">>>markdown",
+               'The (extract) step, declared as #(extract) into="credible.x".',
+               ">>>malloy",
+               '// #(extract) into="credible.x"',
+               "-- (extract)",
+               "source: s is pg.sql(\"select '#(extract) ' as a\")",
+               "#(extract-later)",
+               "query: q is s -> { select: * }",
+               "",
+            ].join("\n"),
+         }),
+      });
+      expect(scan).toBe(NO_EXTRACTS);
    });
 
    it("declares nothing from a file that does not parse", async () => {
