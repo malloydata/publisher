@@ -219,9 +219,9 @@ describe("page context", () => {
       expect(JSON.parse(failing.fetched[3].init.body).versionId).toBe("2.0.0");
    });
 
-   it("asks about the ?versionId= once when the answer is a 4xx other than 401, however many calls follow", async () => {
+   it("asks about the ?versionId= once when the answer is that the package cannot serve it (400, 404, 410), however many calls follow", async () => {
       const url = `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0`;
-      for (const status of [400, 403, 404, 410]) {
+      for (const status of [400, 404, 410]) {
          const page = bootPlain({
             url,
             context: null,
@@ -241,9 +241,9 @@ describe("page context", () => {
       }
    });
 
-   it("asks again after a 401, a 408, a 429 or a 5xx, which a later token, a retry or a recovered server can answer", async () => {
+   it("asks again after any other answer (a 401 or 403 that a token can change, a 408, a 429, a 5xx), and pins once one succeeds", async () => {
       const url = `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0`;
-      for (const status of [401, 408, 429, 500, 503]) {
+      for (const status of [401, 403, 408, 409, 429, 500, 503]) {
          const page = bootPlain({
             url,
             context: null,
@@ -1089,6 +1089,7 @@ describe("requests and handlers", () => {
          expect(String(logged.mock.calls[0][0])).toBe(
             "Publisher: the reply to 'app.fn' failed",
          );
+         expect((logged.mock.calls[0][1] as Error).name).toBe("DataCloneError");
       } finally {
          logged.mockRestore();
       }
@@ -2424,6 +2425,26 @@ describe("request options", () => {
       });
    }
 
+   it("keep a key set to undefined in opts.givens, which hides the held given for that query and is left out of the request", async () => {
+      for (const [name, make] of [
+         ["no bus to wait for", () => bootPlain()],
+         ["a bus whose bind has not come", () => boot()],
+      ] as const) {
+         const page = make();
+         const h = name.startsWith("a bus") ? page.hello() : null;
+         page.Publisher.setGivens({ region: "EMEA", year: 2024 });
+         const done = page.Publisher.query("m.malloy", "run: x", {
+            givens: { region: undefined },
+         });
+         if (h) await page.bind(h);
+         await done;
+         expect([
+            name,
+            JSON.parse(page.fetched.at(-1)!.init.body).givens,
+         ]).toEqual([name, { year: 2024 }]);
+      }
+   });
+
    it("are read when a package read is made too: the version and the limit of model() and packageResource()", async () => {
       const page = boot();
       const h = page.hello();
@@ -3028,7 +3049,7 @@ describe("version.unavailable", () => {
       expect(page.postedOfType("version.unavailable")).toHaveLength(1);
    });
 
-   it("sends the once again when the queued one was dropped with the link's wait, and a later bind brings a query that hits it", async () => {
+   it("sends version.unavailable once again when the queued one was dropped with the link's wait, and a later bind brings a query that hits it", async () => {
       const page = boot();
       const gone = {
          status: 404,
@@ -3184,6 +3205,23 @@ describe("Publisher.embed (host side)", () => {
       ).toThrow("http(s) origin");
    });
 
+   it("refuses a src whose origin is not http or https (ftp, ws), and takes a blob URL of one that is", () => {
+      const page = bootHost();
+      for (const src of [
+         "ftp://files.example.com/p",
+         "ws://app.example.com/p",
+      ]) {
+         expect(() => page.Publisher.embed("#slot", { src })).toThrow(
+            "http(s) origin",
+         );
+      }
+      expect(() =>
+         page.Publisher.embed("#slot", {
+            src: "blob:https://app.example.com/0d5c1d2e",
+         }).destroy(),
+      ).not.toThrow();
+   });
+
    it("resolves a relative src against the document's base URI, for the origin it posts to", () => {
       const page = bootHost();
       const base = page.win.document.createElement("base");
@@ -3248,6 +3286,29 @@ describe("Publisher.embed (host side)", () => {
       ]);
       expect((logged[0][1] as Error).message).toContain("secret-42");
       expect((logged[1][1] as Error).message).toContain("secret-42");
+   });
+
+   it("treats a token that is empty or not a string as a failed getToken: logged at the bind and at the request", async () => {
+      for (const token of ["", 5, null]) {
+         const page = bootHost();
+         const spy = spyOn(page.win.console, "error").mockImplementation(
+            () => {},
+         );
+         const m = mount(page, { getToken: (() => token) as never });
+         m.load();
+         m.proof();
+         await settle();
+         m.fromPage(undefined, envelope("auth.token.request", { id: "t1" }));
+         await settle();
+         expect(JSON.stringify(m.transcript)).toContain("getToken failed");
+         const logged = spy.mock.calls.filter((c) =>
+            String(c[0]).startsWith("Publisher:"),
+         );
+         expect(logged.map((c) => [token, String(c[0])])).toEqual([
+            [token, "Publisher: getToken failed"],
+            [token, "Publisher: getToken failed"],
+         ]);
+      }
    });
 
    it("never sends the nonce, an auth.token push or a ready, and targets the page's exact origin for every window post", async () => {
@@ -3765,10 +3826,14 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             await settleTasks();
          }
       }
+      // The SDK host logs a getToken that hangs or fails on the global console, on purpose here.
+      let logged: ReturnType<typeof spyOn>;
       beforeEach(() => {
          jest.useFakeTimers();
+         logged = spyOn(console, "error").mockImplementation(() => {});
       });
       afterEach(() => {
+         logged.mockRestore();
          jest.useRealTimers();
       });
 

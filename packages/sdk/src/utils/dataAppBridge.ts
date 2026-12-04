@@ -147,10 +147,12 @@ export interface DataAppBridge {
    /**
     * A request to the page, taking `app.*` and `givens.set`; any other type throws a
     * TypeError before a request exists. Queued until a proved page has seen the latest
-    * hello; rejected after 5 s. A `givens.set` carries only strings, finite numbers, booleans,
-    * `null`, and arrays and plain objects of them: `undefined` (the page's own `setGivens`
-    * drops it), a `Date`, `NaN`, a bigint, a function or a cycle rejects with a TypeError at
-    * once, and the bridge holds nothing of it.
+    * hello; rejected after 5 s. A `givens.set`'s `givens` is an object carrying only
+    * strings, finite numbers, booleans, `null`, and dense arrays and plain objects of them:
+    * `undefined` (the page's own `setGivens` drops it), a `Date`, `Map` or class instance, a
+    * sparse array, `NaN`, a bigint, a function, a cycle, or `givens` as an array or a scalar
+    * rejects with a TypeError at once, and the bridge holds nothing of it. The patch is
+    * copied at the call.
     */
    send<T extends "givens.set" | `app.${string}`>(
       type: T,
@@ -223,7 +225,13 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
    return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-// What JSON carries as it is. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
+// A plain object: no prototype, or one whose own prototype is none. Not a test against this realm's Object.prototype, which an iframe's objects do not share.
+function hasPlainPrototype(v: object): boolean {
+   const proto = Object.getPrototypeOf(v);
+   return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+// What JSON carries as it is: strings, finite numbers, booleans, null, and dense arrays and plain objects of them. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
 function isJson(v: unknown, parents: unknown[] = []): boolean {
    if (v === null || typeof v === "string" || typeof v === "boolean") {
       return true;
@@ -231,11 +239,20 @@ function isJson(v: unknown, parents: unknown[] = []): boolean {
    if (typeof v === "number") return Number.isFinite(v);
    if (typeof v !== "object" || parents.includes(v)) return false;
    const within = [...parents, v];
-   if (Array.isArray(v)) return v.every((x) => isJson(x, within));
+   if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+         if (!(i in v) || !isJson(v[i], within)) return false;
+      }
+      return true;
+   }
    return (
-      Object.prototype.toString.call(v) === "[object Object]" &&
-      Object.values(v).every((x) => isJson(x, within))
+      hasPlainPrototype(v) && Object.values(v).every((x) => isJson(x, within))
    );
+}
+
+// A givens.set's `givens`: a JSON object, not an array or a scalar.
+function isJsonObject(v: unknown): v is Record<string, unknown> {
+   return typeof v === "object" && v !== null && !Array.isArray(v) && isJson(v);
 }
 
 function isEnvelope(m: unknown): m is PublisherEnvelope & {
@@ -326,7 +343,8 @@ export function createDataAppBridge(
    }
    const pageOrigin = new URL(opts.origin ?? src!, iframe.ownerDocument.baseURI)
       .origin;
-   if (pageOrigin === "null") {
+   // The origin, not the URL's scheme: a blob: URL of an https page has an https origin.
+   if (!/^https?:/.test(pageOrigin)) {
       throw new TypeError(
          "createDataAppBridge: the page needs an http(s) origin",
       );
@@ -459,7 +477,10 @@ export function createDataAppBridge(
                   .then(
                      (token) => {
                         clearTimeout(timer);
-                        resolve(token);
+                        // A token that is empty or not a string is a getToken that failed, not a token.
+                        if (typeof token !== "string" || token === "") {
+                           reject(new Error("getToken returned no token"));
+                        } else resolve(token);
                      },
                      (err) => {
                         clearTimeout(timer);
@@ -480,10 +501,7 @@ export function createDataAppBridge(
    // generic, since the page is not the host's to tell what the token service said.
    function answerTokenRequest() {
       return fetchToken().then(
-         (token) => {
-            if (!token) throw new Error("no token");
-            return { token: String(token) };
-         },
+         (token) => ({ token }),
          (err) => {
             console.error("Publisher: getToken failed", err);
             throw new Error("getToken failed");
@@ -502,7 +520,7 @@ export function createDataAppBridge(
       ).then((token) => {
          if (gone || link !== forLink) return;
          const state: Partial<PublisherHelloReply> = { kind: "bind" };
-         if (token) state.token = String(token);
+         if (token) state.token = token as string;
          state.givens = { ...heldGivens };
          hostPost(forLink.port, "hello", state, { id, reply: true });
       });
@@ -727,17 +745,28 @@ export function createDataAppBridge(
                reject(new PublisherBridgeError("Publisher bridge: destroyed"));
                return;
             }
-            const patch = type === "givens.set" ? givensOf(payload) : undefined;
-            if (patch && !isJson(patch)) {
+            const given =
+               type === "givens.set"
+                  ? (payload as { givens?: unknown } | null | undefined)?.givens
+                  : undefined;
+            if (given !== undefined && !isJsonObject(given)) {
                reject(
                   new TypeError(
-                     "DataAppBridge.send: givens.set givens must be JSON",
+                     "DataAppBridge.send: givens.set givens must be a JSON object",
                   ),
                );
                return;
             }
+            // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
+            const copy = given && JSON.parse(JSON.stringify(given));
+            if (copy) {
+               payload = {
+                  ...(payload as object),
+                  givens: copy,
+               } as typeof payload;
+               holdGivens(copy);
+            }
             const id = `h${++seq}`;
-            if (patch) holdGivens(patch);
             const timer = setTimeout(() => {
                pending.delete(id);
                const at = queued.indexOf(go);

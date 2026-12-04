@@ -475,7 +475,7 @@ same origin as the REST API. The consequences follow from that and are all inten
 - **`trustPageContextHeader` needs a gateway that strips the header.** With the setting on
   (default off), the request header `x-publisher-page-context` overrides a page's environment,
   package and API base; `hostOrigins` is never overridden, since it comes from `frameAncestors`
-  alone. Publisher validates the values (a name a URL could carry; an API base that is a plain
+  alone. Publisher validates the values (a name that is a bounded string with no control character and is neither `.` nor `..`; an API base that is a plain
   path, with no `?`, `#` or `..` segment) and ignores a bad header
   whole, and marks responses that read it `Vary: x-publisher-page-context`, but it cannot tell
   a client's header from the gateway's: a gateway that forwards client headers lets a client

@@ -127,7 +127,12 @@
    function isPlainObject(v) {
       return !!v && typeof v === "object" && !Array.isArray(v);
    }
-   // What JSON carries as it is. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
+   // A plain object: no prototype, or one whose own prototype is none. Not a test against this realm's Object.prototype, which an iframe's objects do not share.
+   function hasPlainPrototype(v) {
+      var proto = Object.getPrototypeOf(v);
+      return proto === null || Object.getPrototypeOf(proto) === null;
+   }
+   // What JSON carries as it is: strings, finite numbers, booleans, null, and dense arrays and plain objects of them. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
    function isJson(v, parents) {
       if (v === null || typeof v === "string" || typeof v === "boolean") {
          return true;
@@ -138,12 +143,26 @@
       var inner = function (x) {
          return isJson(x, within);
       };
-      if (Array.isArray(v)) return v.every(inner);
+      if (Array.isArray(v)) {
+         for (var i = 0; i < v.length; i++) {
+            if (!(i in v) || !inner(v[i])) return false;
+         }
+         return true;
+      }
       return (
-         Object.prototype.toString.call(v) === "[object Object]" &&
+         hasPlainPrototype(v) &&
          Object.keys(v).every(function (k) {
             return inner(v[k]);
          })
+      );
+   }
+   // A givens.set's `givens`: a JSON object, not an array or a scalar.
+   function isJsonObject(v) {
+      return (
+         typeof v === "object" &&
+         v !== null &&
+         !Array.isArray(v) &&
+         isJson(v, [])
       );
    }
    // The server-injected context; null when the page predates it or it is malformed.
@@ -240,13 +259,11 @@
                encodeURIComponent(pageVersion),
          )
             .then(function (res) {
-               // A 4xx other than 401, 408 and 429 is an answer (the page's version is not one the package has), remembered as one.
+               // Only a refusal that the package cannot serve this version (malformed 400, unknown 404, archived 410) is an answer; a 401, 403 or 429 can change.
                if (
-                  res.status >= 400 &&
-                  res.status < 500 &&
-                  res.status !== 401 &&
-                  res.status !== 408 &&
-                  res.status !== 429
+                  res.status === 400 ||
+                  res.status === 404 ||
+                  res.status === 410
                ) {
                   return null;
                }
@@ -258,7 +275,7 @@
                   ? pageVersion
                   : undefined;
             }));
-         // A check that failed (a 401, 408, 429 or 5xx, no answer) is not remembered: this query runs unpinned and the next one asks again.
+         // A check that failed (any other status, no answer) is not remembered: this query runs unpinned and the next one asks again.
          probe.catch(function () {
             if (pagePin === probe) pagePin = null;
          });
@@ -527,12 +544,13 @@
       );
    }
 
-   // false when the post threw: a payload that cannot be cloned throws DataCloneError.
-   function portPost(port, type, payload, extra) {
+   // false when the post threw: a payload that cannot be cloned throws DataCloneError, which `onError` gets.
+   function portPost(port, type, payload, extra, onError) {
       try {
          port.postMessage(makeEnvelope(type, payload, extra));
          return true;
-      } catch (_e) {
+      } catch (err) {
+         if (onError) onError(err);
          return false;
       }
    }
@@ -640,6 +658,15 @@
    // --- Givens store ------------------------------------------------------
    function cloneGivens(g) {
       return JSON.parse(JSON.stringify(g));
+   }
+   // A copy per key that keeps a key set to undefined (or a function), which hides a held given for one query.
+   function copyOwnGivens(g) {
+      var out = {};
+      Object.keys(g).forEach(function (k) {
+         var json = JSON.stringify(g[k]);
+         out[k] = json === undefined ? undefined : JSON.parse(json);
+      });
+      return out;
    }
    function sameValue(a, b) {
       if (a === b) return true;
@@ -1012,16 +1039,20 @@
          { type: m.type, origin: link.origin, id: m.id },
          function (payload, extra) {
             var carried = Object.assign({ id: m.id, reply: true }, extra);
-            if (portPost(port, m.type, payload, carried)) return;
-            // A reply the port cannot carry is answered as an error, not left for the host to wait out.
-            console.error("Publisher: the reply to '" + m.type + "' failed");
-            portPost(port, m.type, undefined, {
-               id: m.id,
-               reply: true,
-               error: {
-                  code: "handler_error",
-                  message: "The page's reply could not be sent",
-               },
+            portPost(port, m.type, payload, carried, function (err) {
+               // A reply the port cannot carry is answered as an error, not left for the host to wait out.
+               console.error(
+                  "Publisher: the reply to '" + m.type + "' failed",
+                  err,
+               );
+               portPost(port, m.type, undefined, {
+                  id: m.id,
+                  reply: true,
+                  error: {
+                     code: "handler_error",
+                     message: "The page's reply could not be sent",
+                  },
+               });
             });
          },
       );
@@ -1096,7 +1127,7 @@
       if (opts.queryName) body.queryName = opts.queryName;
       if (opts.filterParams) body.filterParams = cloneGivens(opts.filterParams);
       if (opts.bypassFilters) body.bypassFilters = true;
-      var ownGivens = opts.givens && cloneGivens(opts.givens);
+      var ownGivens = opts.givens && copyOwnGivens(opts.givens);
       var requestedVersion = opts.versionId;
       var meta = opts.meta;
       // The host's token, and its givens when the page takes them by now, ride this query, not a 401 and a retry.
@@ -1378,7 +1409,8 @@
       }
       var nonce = randomId();
       var pageOrigin = new URL(src, document.baseURI).origin;
-      if (pageOrigin === "null") {
+      // The origin, not the URL's scheme: a blob: URL of an https page has an https origin.
+      if (!/^https?:/.test(pageOrigin)) {
          throw new Error("Publisher.embed: opts.src needs an http(s) origin");
       }
       var iframe = document.createElement("iframe");
@@ -1429,17 +1461,6 @@
       var heldGivens = {};
       var tokenFlight = null;
       var gone = false;
-
-      // false when nothing was posted; a payload that cannot be cloned throws DataCloneError, which `onError` gets.
-      function hostPost(port, type, payload, extra, onError) {
-         try {
-            port.postMessage(makeEnvelope(type, payload, extra));
-            return true;
-         } catch (err) {
-            if (onError) onError(err);
-            return false;
-         }
-      }
 
       // A fresh channel per hello: the page's end rides the message, ours is a candidate until it proves the nonce.
       function sayHello() {
@@ -1508,7 +1529,10 @@
                   .then(
                      function (token) {
                         clearTimeout(timer);
-                        resolve(token);
+                        // A token that is empty or not a string is a getToken that failed, not a token.
+                        if (typeof token !== "string" || token === "") {
+                           reject(new Error("getToken returned no token"));
+                        } else resolve(token);
                      },
                      function (err) {
                         clearTimeout(timer);
@@ -1529,8 +1553,7 @@
       function answerTokenRequest() {
          return fetchToken().then(
             function (token) {
-               if (!token) throw new Error("no token");
-               return { token: String(token) };
+               return { token: token };
             },
             function (err) {
                console.error("Publisher: getToken failed", err);
@@ -1550,9 +1573,9 @@
          ).then(function (token) {
             if (gone || link !== forLink) return;
             var state = { kind: "bind" };
-            if (token) state.token = String(token);
+            if (token) state.token = token;
             state.givens = Object.assign({}, heldGivens);
-            hostPost(forLink.port, "hello", state, { id: id, reply: true });
+            portPost(forLink.port, "hello", state, { id: id, reply: true });
          });
       }
 
@@ -1656,7 +1679,7 @@
             function (payload, extra) {
                // A newer proof may have closed this port while the handler ran.
                if (!gone && link && port === link.port) {
-                  hostPost(
+                  portPost(
                      port,
                      m.type,
                      payload,
@@ -1667,7 +1690,7 @@
                            "Publisher: the reply to '" + m.type + "' failed",
                            err,
                         );
-                        hostPost(port, m.type, undefined, {
+                        portPost(port, m.type, undefined, {
                            id: m.id,
                            reply: true,
                            error: {
@@ -1739,17 +1762,23 @@
                   reject(new Error("Publisher.embed: destroyed"));
                   return;
                }
-               var patch = type === "givens.set" && payload && payload.givens;
-               if (isPlainObject(patch) && !isJson(patch, [])) {
+               var given =
+                  type === "givens.set" && payload ? payload.givens : undefined;
+               if (given !== undefined && !isJsonObject(given)) {
                   reject(
                      new TypeError(
-                        "Publisher.embed send: givens.set givens must be JSON",
+                        "Publisher.embed send: givens.set givens must be a JSON object",
                      ),
                   );
                   return;
                }
+               // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
+               if (given) {
+                  var copy = cloneGivens(given);
+                  payload = Object.assign({}, payload, { givens: copy });
+                  holdGivens(copy);
+               }
                var id = "h" + ++seq;
-               if (isPlainObject(patch)) holdGivens(patch);
                var timer = setTimeout(function () {
                   pending.delete(id);
                   var at = queued.indexOf(go);
@@ -1767,7 +1796,7 @@
                });
                function go() {
                   if (!pending.has(id)) return;
-                  hostPost(
+                  portPost(
                      link.port,
                      type,
                      payload,

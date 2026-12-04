@@ -309,23 +309,25 @@ const fill = (v: unknown, subs: Record<string, string>): unknown => {
    }
    return v;
 };
-// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY" and "$CYCLE" (an object holding itself), whatever its depth.
-const unclonable = (v: unknown): unknown => {
+// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY", "$SPARSE", "$INSTANCE" and "$CYCLE" (an object holding itself), whatever its depth: values a host's givens.set refuses, though most can be cloned.
+const nonJson = (v: unknown): unknown => {
    if (v === "$UNCLONEABLE") return () => {};
    if (v === "$BIGINT") return 1n;
    if (v === "$UNDEFINED") return undefined;
    if (v === "$DATE") return new Date(0);
    if (v === "$NAN") return NaN;
    if (v === "$INFINITY") return Infinity;
+   if (v === "$SPARSE") return new Array(2);
+   if (v === "$INSTANCE") return new (class Given {})();
    if (v === "$CYCLE") {
       const loop: Json = {};
       loop.self = loop;
       return loop;
    }
-   if (Array.isArray(v)) return v.map(unclonable);
+   if (Array.isArray(v)) return v.map(nonJson);
    if (v && typeof v === "object") {
       return Object.fromEntries(
-         Object.entries(v).map(([k, x]) => [k, unclonable(x)]),
+         Object.entries(v).map(([k, x]) => [k, nonJson(x)]),
       );
    }
    return v;
@@ -423,6 +425,8 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
                     if (c.getToken === "throws") {
                        throw new Error("token endpoint said 500 for secret-42");
                     }
+                    if (c.getToken === "empty") return "";
+                    if (c.getToken === "number") return 5 as never;
                     if (c.getToken === "deferred") {
                        return new Promise<string>((resolve, reject) =>
                           deferred.push({ resolve, reject }),
@@ -435,10 +439,10 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
          for (const type of c.on ?? []) {
             seen[type] = [];
             m.on(type, (p: unknown) => {
-               const count = seen[type].push(plain(p));
+               seen[type].push(plain(p));
                return type in (c.returns ?? {})
-                  ? unclonable(c.returns[type])
-                  : count;
+                  ? nonJson(c.returns[type])
+                  : undefined;
             });
          }
          type Outcome = { value: unknown } | { error: Json };
@@ -476,7 +480,14 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
             } else if (step.send) {
                const state: { done: Outcome | null } = { done: null };
                sends[step.as] = state;
-               const payload = unclonable(step.send.payload);
+               const payload = nonJson(step.send.payload);
+               const apply = () => {
+                  for (const { path, to } of step.send.afterSend ?? []) {
+                     let at = payload as Json;
+                     for (const key of path.slice(0, -1)) at = at[key];
+                     at[path[path.length - 1]] = nonJson(to);
+                  }
+               };
                try {
                   m.send(step.send.type, payload).then(
                      (value: unknown) => (state.done = { value }),
@@ -485,6 +496,7 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
                } catch (error) {
                   state.done = { error: error as Json };
                }
+               apply();
             } else if (step.advance !== undefined) {
                await env.advance(step.advance);
             } else if (step.destroy) m.destroy();

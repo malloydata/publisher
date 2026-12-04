@@ -93,7 +93,8 @@ the URL; without it that request is answered `unhandled` and the page's 401 fail
 query runs without one, and a 401 then asks for one), and a late result is ignored. A `getToken`
 that throws or rejects answers the page's token request with `handler_error` and the message
 `getToken failed`: the cause is logged on the host with `console.error` and never sent. One that fails
-or does not settle in 10 s at the bind is logged the same way, and the bind goes without a token. **The
+or does not settle in 10 s at the bind is logged the same way, and the bind goes without a token.
+A `getToken` that resolves to an empty string or to anything but a string counts as failed too. **The
 host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
 time its token expires. Size token lifetimes for that.
 
@@ -108,9 +109,10 @@ meanwhile queue, and post to the new bridge at its bind. It returns `{ nonce, se
 exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
 `PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
 `givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and
-`givens.set`; any other type throws a `TypeError`. A `givens.set` carries only strings, finite numbers, booleans, `null`, and arrays and plain
-objects of them; `undefined` (where the page's own `setGivens` would drop the key), a `Date`, `NaN`, a
-bigint, a function or a cycle rejects with a `TypeError` at once and the bridge holds nothing of it. `query.ran`
+`givens.set`; any other type throws a `TypeError`. A `givens.set`'s `givens` is an object carrying only strings, finite numbers, booleans, `null`, and dense arrays and plain
+objects of them; `undefined` (where the page's own `setGivens` would drop the key), a `Date`, `Map` or class instance, a sparse
+array, `NaN`, a bigint, a function, a cycle, or `givens` as an array or a scalar rejects with a `TypeError` at once and the
+bridge holds nothing of it. The patch is copied at the `send`. `query.ran`
 carries each query's text and givens to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
 the bridge's newest hello, so a send made after the iframe's load goes to the document that load
 made: queued sends flush once the link has seen that hello, at the proof when the proof names it,

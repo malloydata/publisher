@@ -9,8 +9,6 @@
  * none (a gateway may rename paths, so the URL's names win).
  */
 
-import { isSafePackageName } from "../path_safety";
-
 /** The request header a gateway sets to override the context, when trusted. */
 export const PAGE_CONTEXT_HEADER = "x-publisher-page-context";
 
@@ -35,6 +33,7 @@ export type PageContextHeader =
    | { override: PageContextOverride }
    | { invalid: string };
 
+const MAX_NAME_CHARS = 256;
 const MAX_API_BASE_CHARS = 1024;
 // A dot segment, however it is spelled: the page's fetch would resolve it out of the base.
 const DOT_DOT_SEGMENT = /(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i;
@@ -64,8 +63,15 @@ export function parsePageContextHeader(
    for (const key of ["environment", "package"] as const) {
       const value = fields[key];
       if (value === undefined) continue;
-      // The names the routes accept for the page's own URL: an override renames the page, not what a name may be.
-      if (!isSafePackageName(value)) {
+      // A gateway may serve Publisher under names of its own (spaces and accents included); only `.` and `..` would climb out of the path the runtime builds.
+      if (
+         typeof value !== "string" ||
+         value === "" ||
+         value === "." ||
+         value === ".." ||
+         value.length > MAX_NAME_CHARS ||
+         CONTROL_CHARS.test(value)
+      ) {
          return { invalid: `${key} is not a name` };
       }
       override[key] = value;

@@ -1,12 +1,12 @@
 {
    "comment": [
       "One protocol, two hosts: read by dataAppBridge.spec.ts (SDK) and publisher.spec.ts (the vanilla Publisher.embed). The host is driven from the page's side of its channel, so every case is a list of steps.",
-      "The host says hello by window message, with the payload {host, n}, and transfers a MessagePort; the runner labels the page's end of the Nth hello \"pN\". \"$NONCE\" is the host's nonce, \"$HOST\" the host id its first hello carries, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function, \"$BIGINT\" a bigint, \"$CYCLE\" an object that holds itself, \"$UNDEFINED\" undefined, \"$DATE\" a Date, \"$NAN\" NaN and \"$INFINITY\" Infinity, each wherever it sits in a send's payload. Window messages come from the frame at appOrigin unless a step says otherwise.",
+      "The host says hello by window message, with the payload {host, n}, and transfers a MessagePort; the runner labels the page's end of the Nth hello \"pN\". \"$NONCE\" is the host's nonce, \"$HOST\" the host id its first hello carries, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function, \"$BIGINT\" a bigint, \"$CYCLE\" an object that holds itself, \"$UNDEFINED\" undefined, \"$DATE\" a Date, \"$NAN\" NaN and \"$INFINITY\" Infinity, \"$SPARSE\" an array with a hole and \"$INSTANCE\" an instance of a class, each wherever it sits in a send's payload; a send's \"afterSend\" lists {path, to} changes made in place to its payload once the call returns. Window messages come from the frame at appOrigin unless a step says otherwise.",
       "Steps: load (the frame's load event); offer {origin?, source?: iframe|other, message?} (a window message, by default the page's offer); proof {port?, handles?, n?, nonce?: \"$NONCE\" by default, null omits it, id?} (the page's hello request, whose payload is {nonce, handles, n}, on a port, by default the latest; n is the newest hello the page has seen, by default the latest's, null omits it); fromPage {port?, message} (anything else the page posts on a port); send {type, payload?} as a name (host.send); result NAME is {pending | resolves | rejectsWithCode | rejectsWithName | rejectsWith (a message substring)}; advance ms; destroy; resolveToken / rejectToken (answer every getToken still pending, when getToken is \"deferred\"); tokenCalls N (getToken has been called N times in all); seen {type, equals} (the payloads host.on(type) has received, in order); portsClosed / portsOpen [labels] (the host's end of each); forget (drop what the host has posted so far); expect [...] (what the host posted since the last expect or forget, in order, or in any order with \"unordered\": true).",
       "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?, targetOrigin?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, ports counts the ports a window post transfers, errorMessage must equal the error's message (every expected error post names it), and a window post must target targetOrigin, which is appOrigin unless the step names another.",
       "The one reply to a proof is the bind { kind: \"bind\", token?, givens }, on the port the proof came on and only while that port is still the host's link. The page's event hello.seen {n} on the link's port tells the host it has seen hello n; sends wait for the newest.",
       "The bind's givens are what the host holds, whatever the proof's handles say: its givens.set sends merged (null removes a key), replaced whole by a givens.changed from a link that takes givens, one whose handles have ever listed givens.set. What a link reported before that stays apart from held until its handles first list givens.set, when it becomes held. The host never posts givens.set because handles changed; held goes on to the next document.",
-      "A scenario's getToken is a token string, \"throws\", \"deferred\", or absent (the host has none); \"on\" lists the types it listens for with host.on, and \"returns\" maps a type to what its handler returns (a send's payload specials apply; a type not listed returns the count of payloads it has seen).",
+      "A scenario's getToken is a token string, \"throws\", \"deferred\", \"empty\" (resolves to an empty string), \"number\" (resolves to 5), or absent (the host has none); \"on\" lists the types it listens for with host.on, and \"returns\" maps a type to what its handler returns (a send's payload specials apply; a type not listed returns nothing).",
       "offers: a window message from an origin and source, and whether the host answers it with a hello. names: the types host.send and host.on accept, and the ones they refuse with a TypeError thrown at once, before any promise exists."
    ],
    "appOrigin": "https://app.example.com",
@@ -1796,6 +1796,90 @@
          ]
       },
       {
+         "name": "a getToken that returns an empty string is a failed getToken: the bind carries no token and the token request is answered with handler_error",
+         "getToken": "empty",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "kind": "bind", "givens": {} }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "error": "handler_error",
+                     "errorMessage": "getToken failed"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a getToken that returns a number, not a string is a failed getToken: the bind carries no token and the token request is answered with handler_error",
+         "getToken": "number",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "kind": "bind", "givens": {} }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "error": "handler_error",
+                     "errorMessage": "getToken failed"
+                  }
+               ]
+            }
+         ]
+      },
+      {
          "name": "the event form of a token request is not answered",
          "getToken": "tok-1",
          "steps": [
@@ -2460,6 +2544,57 @@
                "as": "infinity"
             },
             { "result": "infinity", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "list": [1, "$SPARSE"] } }
+               },
+               "as": "sparse"
+            },
+            { "result": "sparse", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "who": "$INSTANCE" } }
+               },
+               "as": "instance"
+            },
+            { "result": "instance", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": [1, 2] }
+               },
+               "as": "array"
+            },
+            { "result": "array", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": ["$BIGINT"] }
+               },
+               "as": "arrayofbigint"
+            },
+            {
+               "result": "arrayofbigint",
+               "is": { "rejectsWithName": "TypeError" }
+            },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": "x" }
+               },
+               "as": "string"
+            },
+            { "result": "string", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": null }
+               },
+               "as": "null"
+            },
+            { "result": "null", "is": { "rejectsWithName": "TypeError" } },
             { "load": true },
             { "forget": true },
             { "proof": {} },
@@ -2474,6 +2609,48 @@
                         "kind": "bind",
                         "token": "tok-1",
                         "givens": { "a": 1 }
+                     }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a givens.set patch changed in place after the send is held and posted as it was at the send, so a later value that is not JSON cannot poison the bind",
+         "getToken": "tok-1",
+         "steps": [
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "a": 1, "nested": { "n": 1 } } },
+                  "afterSend": [
+                     { "path": ["givens", "nested", "n"], "to": "$BIGINT" },
+                     { "path": ["givens", "a"], "to": 99 },
+                     { "path": ["givens", "late"], "to": "added" }
+                  ]
+               },
+               "as": "s1"
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "givens.set",
+                     "id": "h1",
+                     "payload": { "givens": { "a": 1, "nested": { "n": 1 } } }
+                  },
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {
+                        "kind": "bind",
+                        "token": "tok-1",
+                        "givens": { "a": 1, "nested": { "n": 1 } }
                      }
                   }
                ]
@@ -2529,7 +2706,7 @@
                      "type": "app.ok",
                      "id": "r2",
                      "reply": true,
-                     "payload": 1
+                     "payload": null
                   }
                ]
             }

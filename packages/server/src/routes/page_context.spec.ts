@@ -111,34 +111,28 @@ describe("parsePageContextHeader", () => {
       invalid({ environment: "ok", apiBase: "//evil.example" });
    });
 
-   it("refuses names the route itself would refuse, the same rule as a URL's", () => {
+   it("refuses names that are not short plain strings, and the two that become a climbing path segment", () => {
       invalid({ environment: 5 });
       invalid({ package: "" });
-      invalid({ package: "x".repeat(256) });
+      invalid({ package: "x".repeat(257) });
       invalid({ environment: "a\nb" });
       invalid({ environment: "a\u007fb" });
-      for (const name of [
-         ".",
-         "..",
-         ".hidden",
-         "a b",
-         "a/b",
-         "a\\b",
-         "a?b",
-         "a#b",
-         "a%20b",
-         "caf\u00e9",
-         "<b>",
-      ]) {
+      for (const name of [".", ".."]) {
          invalid({ environment: name });
          invalid({ package: name });
       }
-      expect(override({ package: "x".repeat(255) })).toEqual({
-         package: "x".repeat(255),
+      expect(override({ package: "x".repeat(256) })).toEqual({
+         package: "x".repeat(256),
       });
-      expect(override({ environment: "acme-prod_2.v1" })).toEqual({
-         environment: "acme-prod_2.v1",
-      });
+   });
+
+   it("serves the names a gateway's own registry allows, which the routes' name rule does not: spaces, accents, a leading dot", () => {
+      for (const name of ["a b", "caf\u00e9", ".hidden", "a/b", "<b>"]) {
+         expect(override({ environment: name, package: name })).toEqual({
+            environment: name,
+            package: name,
+         });
+      }
    });
 
    it("refuses an apiBase that is not a plain absolute path", () => {

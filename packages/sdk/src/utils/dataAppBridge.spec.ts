@@ -120,6 +120,19 @@ describe("createDataAppBridge", () => {
       expect(() =>
          createDataAppBridge(iframe, { src: "data:text/html,hi" }),
       ).toThrow("http(s) origin");
+      for (const src of [
+         "ftp://files.example.com/p",
+         "ws://app.example.com/p",
+      ]) {
+         expect(() => createDataAppBridge(iframe, { src })).toThrow(
+            "http(s) origin",
+         );
+      }
+      expect(() =>
+         createDataAppBridge(iframe, {
+            src: "blob:https://app.example.com/0d5c1d2e",
+         }).destroy(),
+      ).not.toThrow();
       // there is no isolate option: it neither relaxes the origin nor makes a post go to "*"
       expect(() =>
          createDataAppBridge(iframe, { isolate: true } as DataAppBridgeOptions),
@@ -614,6 +627,29 @@ describe("what the host tells the page and keeps for itself", () => {
          expect((spy.mock.calls[1][1] as Error).message).toContain("secret-42");
       } finally {
          spy.mockRestore();
+      }
+   });
+});
+
+describe("a token that is not a string or is empty", () => {
+   it("is a failed getToken: logged at the bind and at the request, answered generically", async () => {
+      for (const token of ["", 5, null]) {
+         const spy = spyOn(console, "error").mockImplementation(() => {});
+         try {
+            const m = mount({ src: SRC, getToken: (() => token) as never });
+            m.load();
+            m.proof();
+            await settle();
+            m.fromPage("p1", envelope("auth.token.request", { id: "t1" }));
+            await settle();
+            expect(JSON.stringify(m.transcript)).toContain("getToken failed");
+            expect(spy.mock.calls.map((c) => [token, String(c[0])])).toEqual([
+               [token, "Publisher: getToken failed"],
+               [token, "Publisher: getToken failed"],
+            ]);
+         } finally {
+            spy.mockRestore();
+         }
       }
    });
 });
