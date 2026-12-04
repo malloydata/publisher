@@ -91,11 +91,13 @@ function drop(
       repository: () =>
          ({
             listMaterializations: async () => runs,
+            // 1.0.0 and 2.0.0 are listed (archived when named so); any
+            // other version is deleted.
             listVersionsByEnvironment: async () =>
-               (options.archived ?? []).map((v) => ({
+               ["1.0.0", "2.0.0"].map((v) => ({
                   packageName: PKG,
                   versionId: v,
-                  archivedAt: new Date(),
+                  archivedAt: options.archived?.includes(v) ? new Date() : null,
                })),
          }) as never,
       host: {} as never,
@@ -160,6 +162,13 @@ describe("drop-storage-materialized-table's guards", () => {
          }),
       );
       // Past every guard, to the drop this harness cannot reach.
+      expect(error.message).toContain("could not be dropped");
+   });
+
+   it("does not count the runs of a deleted version", async () => {
+      const error = await refusal(
+         drop([run("1", "MANIFEST_FILE_READY", [entry(TABLE)], "0.9.0")]),
+      );
       expect(error.message).toContain("could not be dropped");
    });
 

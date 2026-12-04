@@ -1562,18 +1562,19 @@ export class Reclaimer {
             "TABLE_IN_USE",
             `Table ${where} is not dropped (TABLE_IN_USE): ${why}. Delete or replace that run first.`,
          );
-      // A run of an archived version does not hold the table: the runs of
-      // an archived version's incremental chain do not block its drop.
-      const archived = new Set(
+      // Only a run of a loaded version holds the table: an archived or
+      // deleted version's runs (its incremental chain) do not block its
+      // drop. A run of no version is the package's own, and holds.
+      const loaded = new Set(
          (await this.repository.listVersionsByEnvironment(environmentId))
-            .filter((v) => v.packageName === packageName && v.archivedAt)
+            .filter((v) => v.packageName === packageName && !v.archivedAt)
             .map((v) => v.versionId),
       );
       const holding = runs.find(
          (m) =>
             m.id !== materializationId &&
             m.status === "MANIFEST_FILE_READY" &&
-            !(m.version !== null && archived.has(m.version)) &&
+            (m.version === null || loaded.has(m.version)) &&
             entriesOf(m).some(here),
       );
       if (holding) {

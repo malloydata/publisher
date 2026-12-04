@@ -2279,6 +2279,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
         }
       | undefined;
    private extractStatusRefresh: Promise<void> | undefined;
+   /** A statuses read abandoned at its bound, while it still runs. */
+   private abandonedStatusRead: Promise<unknown> | undefined;
 
    /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
    public getExtractPlan(): readonly PlannedExtract[] {
@@ -2310,16 +2312,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
       if (this.extractStatusRefresh) return this.extractStatusRefresh;
+      // A read abandoned at its bound may still be running: none starts
+      // beside it.
+      if (this.abandonedStatusRead) return;
       // Bounded: a read that hangs (an unreachable catalog) must not hold
       // every later refresh behind it.
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const read = binder.statuses();
       const timedOut = new Promise<never>((_, reject) => {
-         timer = setTimeout(
-            () => reject(new Error("extract status read timed out")),
-            EXTRACT_STATUS_TIMEOUT_MS,
-         );
+         timer = setTimeout(() => {
+            this.abandonedStatusRead = read
+               .catch(() => undefined)
+               .finally(() => {
+                  this.abandonedStatusRead = undefined;
+               });
+            reject(new Error("extract status read timed out"));
+         }, EXTRACT_STATUS_TIMEOUT_MS);
       });
-      this.extractStatusRefresh = Promise.race([binder.statuses(), timedOut])
+      this.extractStatusRefresh = Promise.race([read, timedOut])
          .then(
             (statuses) => {
                this.extractStatusCache = {
@@ -2371,19 +2381,40 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!cache || cache.statuses.length === 0) return undefined;
       if (cache.bound === bound) return cache.statuses;
       // Read under other bound entries: a generation it reports may no
-      // longer be the one bound, so none is reported until the read again
-      // lands.
+      // longer be the one bound. Until the read again lands, each reports
+      // the generation the bound entries name now, as not yet verified here.
+      const named = new Map(
+         this.mz
+            .boundTables()
+            .boundExtractEntries()
+            .flatMap((e) =>
+               e.extract ? [[e.extract.address, e.extract.generation]] : [],
+            ),
+      );
       return cache.statuses.map((s) => {
-         if (s.state !== "bound" && s.state !== "expired") return s;
+         if (s.state === "refused") return s;
          const {
             physicalTableName: _t,
             storageDestinationName: _d,
             generation: _g,
             dataAsOf: _a,
             snapshot: _s,
+            manifestGeneration: _m,
+            problem: _p,
+            expiresAt: _e,
             ...rest
          } = s;
-         return { ...rest, state: "not_built" as const };
+         const generation = named.get(s.address);
+         return {
+            ...rest,
+            state: "not_built" as const,
+            ...(generation !== undefined
+               ? {
+                    manifestGeneration: generation,
+                    problem: `the bound manifest names generation ${generation}, not yet verified on this replica`,
+                 }
+               : {}),
+         };
       });
    }
 

@@ -636,6 +636,7 @@ async function buildFromOrigin(
    };
    const checks = new Set(read.checks);
    if (order.mode === "full") {
+      let claimed = false;
       const built = await buildSourceIntoStorage({
          ...common,
          declaredColumns: planned.columns,
@@ -656,8 +657,17 @@ async function buildFromOrigin(
                   planned.address,
                   order.generation,
                );
+               claimed = true;
             },
          },
+      }).catch(async (error: unknown) => {
+         // A step after the commit failed: a generation that landed is
+         // reported, never failed as retryable.
+         if (claimed && (await generationLanded(order, site, context))) {
+            afterCommitFailed(order, error);
+            return undefined;
+         }
+         throw error;
       });
       const snapshot = await withDestinationSession(
          site,
@@ -680,12 +690,12 @@ async function buildFromOrigin(
       });
       return {
          snapshot,
-         schema: built.schema.flatMap((c) =>
+         schema: (built?.schema ?? []).flatMap((c) =>
             c.name && c.type && !checks.has(c.name)
                ? [{ name: c.name, type: c.type }]
                : [],
          ),
-         rowCount: built.rowCount,
+         rowCount: built?.rowCount ?? null,
       };
    }
    let applied: Written1 | undefined;
@@ -711,8 +721,43 @@ async function buildFromOrigin(
          },
          afterSeed: async () => undefined,
       },
+   }).catch((error: unknown) => {
+      // The delta committed and was confirmed; a step after it failed.
+      if (applied === undefined) throw error;
+      afterCommitFailed(order, error);
    });
    return applied!;
+}
+
+/** Whether a tagged snapshot of `order`'s generation exists: its commit landed. */
+async function generationLanded(
+   order: ExtractBuildOrder,
+   site: Site,
+   context: ExtractBuildContext,
+): Promise<boolean> {
+   return withDestinationSession(
+      site,
+      { purpose: "extract_check", readOnly: true, signal: context.signal },
+      async (session) =>
+         (
+            await taggedSnapshots(
+               (sql) => rowsOf(session, sql),
+               site.destinationName,
+               [order.planned.address],
+            )
+         ).some((t) => t.generation === order.generation),
+   ).catch(() => true);
+}
+
+/** Log a failure after a generation's commit, which the generation outlives. */
+function afterCommitFailed(order: ExtractBuildOrder, error: unknown): void {
+   logger.warn("An extract generation committed, but a step after it failed", {
+      target: order.planned.target,
+      address: order.planned.address,
+      generation: order.generation,
+      // The class only: a driver's text can echo SQL or values.
+      error: error instanceof Error ? error.name : typeof error,
+   });
 }
 
 /**
@@ -998,6 +1043,9 @@ async function commitDelta(
          order.generation,
       );
    });
+   // Committed: whatever fails from here never reports the generation as a
+   // retryable failure. Its snapshot unconfirmed is ExtractUnconfirmedError;
+   // what it reached and its columns are best-effort.
    const snapshot = await committedSnapshot(
       session,
       alias,
@@ -1005,11 +1053,19 @@ async function commitDelta(
       order.table,
       planned.address,
       order.generation,
-   );
+   ).catch((error: unknown) => {
+      throw error instanceof ExtractUnconfirmedError
+         ? error
+         : new ExtractUnconfirmedError(
+              unconfirmedMessage(planned.address, order.generation),
+           );
+   });
    const [reached] = await run(
       `SELECT max(${watermark})::VARCHAR AS hwm, count(*) AS n FROM ${target} AT (VERSION => ${snapshot})`,
+   ).catch(() => [] as Record<string, unknown>[]);
+   const described = await run(`DESCRIBE ${target}`).catch(
+      () => [] as Record<string, unknown>[],
    );
-   const described = await run(`DESCRIBE ${target}`);
    return {
       snapshot,
       ...(reached?.hwm !== null && reached?.hwm !== undefined

@@ -121,7 +121,10 @@ import { connectionIdentityOf } from "./extract_connection_identity";
 import { originStateVerdict } from "./extract_origin_state";
 import { extractPhysicalName } from "./extract_name";
 import { identifier } from "../malloy_text";
-import { taggedSnapshots } from "../materialization/domain/extract_snapshots";
+import {
+   snapshotsChanging,
+   taggedSnapshots,
+} from "../materialization/domain/extract_snapshots";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -1718,19 +1721,31 @@ export class ExtractBoundConnection implements Connection {
    ): Promise<ReadonlySet<string>> {
       if (generations.length === 0) return new Set();
       const d = this.args.destination!;
-      const tagged = await taggedSnapshots(
-         async (sql) =>
-            (await runInternalSQL(destination, sql)).rows as Record<
-               string,
-               unknown
-            >[],
-         d.name,
-         [...new Set(generations.map((g) => g.address))],
-      ).catch(() => undefined);
+      const run = async (sql: string) =>
+         (await runInternalSQL(destination, sql)).rows as Record<
+            string,
+            unknown
+         >[];
+      const tagged = await taggedSnapshots(run, d.name, [
+         ...new Set(generations.map((g) => g.address)),
+      ]).catch(() => undefined);
+      // The snapshot must also be one that changed the table the entry
+      // names: a tag alone could be another table's commit.
+      const changing = new Map<string, ReadonlySet<number>>();
+      for (const table of new Set(generations.map((g) => g.served.table))) {
+         const ids = await snapshotsChanging(
+            run,
+            d.name,
+            d.schema,
+            table,
+         ).catch(() => undefined);
+         changing.set(table, new Set(ids ?? []));
+      }
       return new Set(
          generations
             .filter(
                ({ address, served }) =>
+                  !changing.get(served.table)?.has(served.snapshot) ||
                   !tagged?.some(
                      (t) =>
                         t.address === address &&
