@@ -84,8 +84,8 @@ export interface RunEnv {
 //    yet on the runner: 0.18.10 276-321, 0.18.11 487-522 (#2190's
 //    main-thread reach walk), main with the walk moved to the load worker
 //    279-295. Hence 1.4x, above a 200 ms floor.
-//  - persisted indexed load (mat-index): 0.18.11 compiles two persisted
-//    structs per indexed source on the main thread (buildIdOf); 0.18.10,
+//  - persisted indexed load (mat-index): 0.18.11 compiles persisted
+//    structs on the main thread (buildIdOf, one per model file); 0.18.10,
 //    which has no reach, and the worker-side reach compile none.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
@@ -415,6 +415,13 @@ export function judge(
          limit: `<= ${x(limits.largeIndexedBlockedRatio)} (above ${ms(limits.largeIndexedBlockedFloorMs)})`,
          detail: `time in blocks >= 50 ms over ${large.loads} quiet loads of ${large.fixture} (${large.indexedDimensions} #(index) dimensions)`,
       });
+   } else if (env.baselineRange) {
+      checks.push(
+         notAgainstAnchor(
+            "event-loop blocking per large indexed load vs baseline",
+            "relative",
+         ),
+      );
    }
 
    const persisted = candidate.filter((r) => r.persistedIndexLoad?.ok);
@@ -434,6 +441,13 @@ export function judge(
                ? "the index reach was walked on the main thread (buildIdOf), not in the load worker"
                : undefined,
       });
+   } else if (env.baselineRange) {
+      checks.push(
+         notAgainstAnchor(
+            "main-thread index-reach compiles on a persisted indexed load",
+            "absolute",
+         ),
+      );
    }
 
    const outcome: Outcome = checks.some((c) => c.outcome === "invalid")
@@ -442,6 +456,22 @@ export function judge(
         ? "fail"
         : "pass";
    return { outcome, checks };
+}
+
+/**
+ * A check whose fixture stays out of a storm against the anchor release
+ * (`Fixture.notWithAnchor`): not applicable there, so it passes, saying so.
+ */
+function notAgainstAnchor(name: string, kind: "relative" | "absolute"): Check {
+   return {
+      name,
+      kind,
+      outcome: "pass",
+      value: "not run against the anchor release",
+      limit: "n/a",
+      detail:
+         "its fixture is left out of the anchor's storm, which was calibrated without it; it runs on pull requests (merge-base baseline)",
+   };
 }
 
 function mergeCounts(maps: Record<string, number>[]): Record<string, number> {

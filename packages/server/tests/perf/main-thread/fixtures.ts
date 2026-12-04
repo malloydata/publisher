@@ -60,6 +60,21 @@ export interface Fixture {
     * thread except a served copy that should not have been invalidated.
     */
    rebindProbe?: boolean;
+   /**
+    * The package the quiet blocking check loads (`largeIndexedLoad`, the
+    * most `#(index)` dimensions), or the one the persisted-index check loads
+    * (`persistedIndexLoad`, indexes over persisted sources).
+    */
+   indexProbe?: "blocking" | "persisted";
+   /**
+    * Left out when the baseline is the anchor release (anchor.json): the
+    * anchor's storm was calibrated without it, and 0.12.6 takes tens of
+    * seconds of main-thread time per load of it, which would push the
+    * anchor's /status p90 past its calibrated range and void every nightly
+    * and release verdict. Its checks run on pull requests (merge-base
+    * baseline) and on dispatches that name a baseline.
+    */
+   notWithAnchor?: boolean;
 }
 
 export interface FixtureSet {
@@ -417,6 +432,8 @@ export async function buildFixtures(
       kind: "indexed",
       versions: versionsOf(out, "gen-index-large", indexLargeDir, versions),
       indexedDimensions: indexLargeDimensions,
+      indexProbe: "blocking",
+      notWithAnchor: true,
    });
 
    // Indexed dimensions over persisted sources: the `mat` package with its
@@ -440,6 +457,8 @@ export async function buildFixtures(
       versions: versionsOf(out, "mat-index", matIndexDir, versions),
       tables: matIndexTables,
       indexedDimensions: matIndexDimensions,
+      indexProbe: "persisted",
+      notWithAnchor: true,
    });
 
    const govDir = path.join(src, "gov-arrays");

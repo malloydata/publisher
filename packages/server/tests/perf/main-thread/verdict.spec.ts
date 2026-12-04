@@ -220,6 +220,38 @@ describe("judge at the limits", () => {
       });
    });
 
+   it("passes both index checks as not applicable against the anchor, whose storm leaves their fixtures out", () => {
+      const without = run({
+         largeIndexedLoad: {
+            ...run().largeIndexedLoad,
+            ok: false,
+            fixture: "",
+         },
+         persistedIndexLoad: {
+            ok: false,
+            fixture: "",
+            builds: 0,
+            byCaller: {},
+         },
+      });
+      const range = {
+         baselineRange: {
+            statusP90Ms: [100, 400] as [number, number],
+            maxBlockMs: [100, 800] as [number, number],
+         },
+      };
+      const v = judge([without], [without], DEFAULT_LIMITS, range);
+      for (const name of [
+         "event-loop blocking per large indexed load vs baseline",
+         "main-thread index-reach compiles on a persisted indexed load",
+      ]) {
+         const c = v.checks.find((k) => k.name === name);
+         expect(c?.outcome).toBe("pass");
+         expect(c?.value).toBe("not run against the anchor release");
+      }
+      expect(v.outcome).toBe("pass");
+   });
+
    it("fails a persisted indexed load whose index reach compiled on the main thread", () => {
       const name =
          "main-thread index-reach compiles on a persisted indexed load";

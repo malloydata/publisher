@@ -772,11 +772,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
 
       // Quiet check: loads of the largest indexed package, each from
       // unloaded, in one window.
-      const largest = fixtures
-         .filter((f) => (f.indexedDimensions ?? 0) > 0)
-         .sort(
-            (a, b) => (b.indexedDimensions ?? 0) - (a.indexedDimensions ?? 0),
-         )[0];
+      const largest = fixtures.find((f) => f.indexProbe === "blocking");
       const lp = largest
          ? placement.find((x) => x.pkg === largest.name)
          : undefined;
@@ -824,7 +820,7 @@ async function storm(o: StormOptions, set: FixtureSet): Promise<void> {
       // Quiet check: one load of the indexed package whose indexes reach
       // persisted sources, from unloaded.
       const persistedIndexed = fixtures.find(
-         (f) => f.kind === "materializing" && (f.indexedDimensions ?? 0) > 0,
+         (f) => f.indexProbe === "persisted",
       );
       const pp = persistedIndexed
          ? placement.find((x) => x.pkg === persistedIndexed.name)
