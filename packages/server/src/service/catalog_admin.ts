@@ -157,7 +157,7 @@ const loadInProgress = (
    });
 };
 
-/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it, or for a copy that created the table, deleting it. `takesKey` is whether the write has an `Idempotency-Key` to retry with; `lastGood` is a snapshot known good when the commit that lost them is not known. */
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it, or for a copy that created the table, deleting it. `takesKey` is whether the write has an `Idempotency-Key` to retry with; `lastGood` is a snapshot known good when the commit that lost them is not known, which the restore then names. */
 const loadFilesLost = (
    lost?: { id?: string; snapshotId: number; what?: "copy"; created?: boolean },
    cause?: unknown,
@@ -178,7 +178,9 @@ const loadFilesLost = (
         : `; a ${lost.what ?? "compaction"} committed snapshot ${lost.snapshotId}`;
    const restore = lost
       ? `snapshot ${lost.snapshotId - 1}, the last known good`
-      : "the snapshot before the one that lost its files";
+      : lastGood === undefined
+        ? "the snapshot before the one that lost its files"
+        : `snapshot ${lastGood}, the last known good`;
    // The table did not exist before a copy that created it, so there is no snapshot to restore from.
    const rebuild = lost?.created
       ? "Delete the table, then send the copy again"
@@ -1172,14 +1174,16 @@ export class CatalogAdmin {
             ),
          );
          try {
-            // lock_timeout is session state: the same statement text resets it, and a failed wait rolls it back.
+            // Both timeouts are session state: statement_timeout is lifted so a role's own cannot cut the wait, and the implicit transaction rolls both back on a failed wait.
             await query(
-               `SET lock_timeout = ${wait}; SELECT pg_advisory_lock((${lockId})::bigint); RESET lock_timeout`,
+               `SET lock_timeout = ${wait}; SET statement_timeout = 0; SELECT pg_advisory_lock((${lockId})::bigint); RESET lock_timeout; RESET statement_timeout`,
                undefined,
                wait + ARRIVAL_READ_MARGIN_MILLIS,
             );
          } catch (error) {
-            if ((error as { code?: string }).code === "55P03") {
+            // A cancelled statement (57014) is the wait ending as lock_timeout does (55P03); it leaves the session usable, so the connection is not marked lost.
+            const code = (error as { code?: string }).code;
+            if (code === "55P03" || code === "57014") {
                throw loadInProgress(
                   "in_progress",
                   `Another send of this Idempotency-Key to '${schema}.${table}' is still running; resend it shortly and it replays that write.`,
@@ -1485,7 +1489,12 @@ export class CatalogAdmin {
                         : await readBack(error.outcome.committedAfter).catch(
                              () => [],
                           );
-                  throw loadFilesLost(found?.load, error);
+                  throw loadFilesLost(
+                     found?.load,
+                     error,
+                     true,
+                     error.fromSnapshot,
+                  );
                }
                throw error;
             };
@@ -1953,8 +1962,8 @@ export class CatalogAdmin {
             ends.length > 0 ? Math.min(...ends) - 1 : undefined,
          );
          if (files === "missing") throw loadFilesLost(committed);
-         // No file of the write is live, so a later write ended them; a later compaction's missing files still mean a broken table, named by the compaction.
-         if (files === "none" && compaction !== undefined) {
+         // A compaction takes some or all of a write's files into its own, which are checked from its snapshot to the next load's.
+         if (compaction !== undefined) {
             const [after] =
                next && compaction < next.load.snapshotId
                   ? [next]

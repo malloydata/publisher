@@ -535,7 +535,8 @@ only what remains. The files it replaced stay readable at an earlier snapshot un
 reclaims them. If a commit's reply is lost and DuckLake then deletes the files it wrote (DuckLake issue
 1985), or the table's files were already missing, it answers `424 LOAD_FILES_LOST`. A compaction has no
 load to name, so the answer carries no `detail`; when one of its own commits lost the files, its message
-names that snapshot, and the table is restored from the snapshot before it, as for a load.
+names that snapshot, and the table is restored from the snapshot before it, as for a load. When its flush
+lost them, the message names the last known good snapshot, which is the one to restore from.
 
 **Ownership.** When the admin API's configured role is not a catalog schema's owner, every admin-API
 session on that catalog acts as the owner (libpq `options=-crole=<owner>`), so a catalog an orchestrator

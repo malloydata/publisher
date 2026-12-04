@@ -1886,6 +1886,80 @@ describe("the table lock's fence", () => {
       expect(new Set(tags).size).toBe(3);
    });
 
+   describe("a keyed write's arrival wait", () => {
+      const ARRIVAL = /pg_advisory_lock\(\(/;
+      const arrival = {
+         keyDigest: "d",
+         find: async () => ({ scanned: 0 }),
+      };
+      const arrive = (ended: { n: number }) => {
+         connect?.mockRestore();
+         connect = spyOn(pgConninfo, "connectPgClient").mockImplementation(
+            (async () => ({
+               // The arrival wait is sent as a config with a read timeout.
+               query: async (
+                  sent: string | { text: string },
+                  values?: unknown[],
+               ) => {
+                  const sql = typeof sent === "string" ? sent : sent.text;
+                  queries.push({ sql, values });
+                  const rows = answer(sql, values);
+                  if (rows instanceof Error) throw rows;
+                  return { rows };
+               },
+               end: async () => {
+                  ended.n++;
+               },
+            })) as never,
+         );
+         return target.withTableLock(
+            "c",
+            "s",
+            "t",
+            async () => "ran",
+            arrival as never,
+         );
+      };
+
+      it("lifts a role's statement_timeout for the wait and resets both timeouts after it", async () => {
+         const ended = { n: 0 };
+         await arrive(ended);
+         const wait = queries.find((q) => ARRIVAL.test(q.sql))!;
+         expect(wait.sql).toMatch(
+            /^SET lock_timeout = 30000; SET statement_timeout = 0; SELECT pg_advisory_lock\(.*\); RESET lock_timeout; RESET statement_timeout$/,
+         );
+      });
+
+      it("answers 409 LOAD_IN_PROGRESS for a wait a statement_timeout cancelled, and ends the connection as usual", async () => {
+         answer = (sql) =>
+            ARRIVAL.test(sql)
+               ? Object.assign(new Error("canceling statement"), {
+                    code: "57014",
+                 })
+               : [];
+         const ended = { n: 0 };
+         const error = await arrive(ended).catch((e) => e);
+         expect([error.status, error.reason, error.headers]).toEqual([
+            409,
+            "LOAD_IN_PROGRESS",
+            { "Retry-After": "10" },
+         ]);
+         // Not marked lost: the client is ended, not destroyed.
+         expect(ended.n).toBe(1);
+      });
+
+      it("keeps a wait that failed some other way lost, answering 503 and destroying the connection", async () => {
+         answer = (sql) =>
+            ARRIVAL.test(sql)
+               ? Object.assign(new Error("boom"), { code: "XX000" })
+               : [];
+         const ended = { n: 0 };
+         const error = await arrive(ended).catch((e) => e);
+         expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+         expect(ended.n).toBe(0);
+      });
+   });
+
    it("ends the backends carrying its tag in this database, other than its own, and waits 3 s for each", async () => {
       answer = (sql) =>
          sql.includes("pg_try_advisory_lock")
@@ -2694,6 +2768,9 @@ describe("a load whose commit or flush outcome is unknown", () => {
          "LOAD_FILES_LOST",
       ]);
       expect(lost.outcome.detail).toBeUndefined();
+      // No commit is known, so the restore names the snapshot the flush started from.
+      expect(lost.outcome.message).toContain("snapshot 5, the last known good");
+      expect(lost.outcome.message).not.toContain("before the one that lost");
       expect(lost.order).toContain("files(5)");
       const present = await run({
          merge: async () => {
@@ -3083,8 +3160,9 @@ describe("a table compaction", () => {
             ]);
             expect(outcome.detail).toBeUndefined();
             expect(outcome.message).toContain(
-               "the snapshot before the one that lost its files",
+               `snapshot ${EARLIER_SNAPSHOT}, the last known good`,
             );
+            expect(outcome.message).not.toContain("before the one that lost");
             expect(outcome.message).not.toContain("Idempotency-Key");
             expect(errors).toContain(
                "A table's files are missing from storage",
@@ -3837,8 +3915,10 @@ describe("confirming a replay of a committed write", () => {
          compaction?: number;
          /** A compaction ended every file the write left live, so its own window holds none. */
          ended?: boolean;
-         /** Whether storage still holds the files that are checked. */
+         /** Whether storage still holds the compaction's files, and with `own` unset, every file that is checked. */
          present?: boolean;
+         /** Whether storage still holds the write's own files, where `present` does not say. */
+         own?: boolean;
       } = {},
    ) {
       const target = new CatalogAdmin({
@@ -3874,8 +3954,16 @@ describe("confirming a replay of a committed write", () => {
          spyOn(internals, "schemaOwner" as never).mockResolvedValue(
             "o" as never,
          ),
-         spyOn(tableLoad, "checkFilesPresent").mockImplementation((async () =>
-            later.present ? "present" : "missing") as never),
+         spyOn(tableLoad, "checkFilesPresent").mockImplementation((async (p: {
+            files: { path: string }[];
+         }) =>
+            (
+               p.files[0].path === "own.parquet"
+                  ? (later.own ?? later.present)
+                  : later.present
+            )
+               ? "present"
+               : "missing") as never),
          spyOn(tableLoad, "flushCommittedLoad").mockResolvedValue(
             undefined as never,
          ),
@@ -3890,7 +3978,9 @@ describe("confirming a replay of a committed write", () => {
             const own = query.includes(
                `snapshot_id <= ${committed.snapshotId - 1})`,
             );
-            return later.ended && own ? [] : [{ id: 1, path: "f.parquet" }];
+            return later.ended && own
+               ? []
+               : [{ id: 1, path: own ? "own.parquet" : "later.parquet" }];
          },
          assertLockHeld: async () => undefined,
          tag: "publisher-load:00ff00ff00ff00ff",
@@ -3947,6 +4037,26 @@ describe("confirming a replay of a committed write", () => {
       const present = await confirm(
          { id: "L", snapshotId: 9 },
          { compaction: 12, ended: true, present: true },
+      );
+      expect(present.error).toBeUndefined();
+   });
+
+   it("checks a compaction's files even when some of the write's own are live, and names the compaction when they are gone", async () => {
+      const gone = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 12, own: true },
+      );
+      expect([gone.error.status, gone.error.reason]).toEqual([
+         424,
+         "LOAD_FILES_LOST",
+      ]);
+      expect(gone.error.detail).toBeUndefined();
+      expect(gone.error.message).toContain(
+         "a compaction committed snapshot 12",
+      );
+      const present = await confirm(
+         { id: "L", snapshotId: 9 },
+         { compaction: 12, own: true, present: true },
       );
       expect(present.error).toBeUndefined();
    });

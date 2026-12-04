@@ -392,7 +392,9 @@ paths:
         the table again, **before** `If-None-Match` is checked: a create-only
         resend of a committed create is `201`, not `412`. The same key with a
         different `source`, or a key a load used, is `409
-        IDEMPOTENCY_KEY_REUSED`. A resend that arrives while the first is
+        IDEMPOTENCY_KEY_REUSED`. A replay takes no load slot, but takes the
+        table's lock and ends an earlier write's lingering connection first,
+        as a load's does. A resend that arrives while the first is
         still running waits for it, then replays it
         if it committed (and otherwise runs as a new write); past 30 seconds it
         answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
@@ -670,7 +672,9 @@ paths:
         (after checking that the files the load wrote are still in storage,
         and flushing any rows its table holds inlined in the catalog database,
         so a retry still heals a load that failed after its commit), before it
-        takes a load slot or ends any connection. If the
+        takes a load slot. It first takes the table's lock and ends an earlier
+        write's lingering connection, so it can answer `503 LOAD_BUSY` (`lock`)
+        or `409 LOAD_IN_PROGRESS` before it replays. If the
         files are gone the retry answers `424 LOAD_FILES_LOST` instead, as it
         does until the table is rebuilt.
         The same key with a different body is `409 IDEMPOTENCY_KEY_REUSED`. A key
@@ -868,7 +872,7 @@ paths:
         alone is bounded, to a number of new files a call, so a table with more
         to merge answers non-zero again until it answers zeros; the rewrite has
         no per-call bound. It changes no row. It takes no
-        body and no query parameter (`400` otherwise), and no
+        body and no query parameter (`400` otherwise), and ignores an
         `Idempotency-Key`, as a repeat is safe: the second compaction of a
         table that needs no more answers zeros and commits nothing.
 
@@ -923,7 +927,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's flush or commit was in doubt and DuckLake then deleted its files, or the table's files were already missing when the compaction read them. A commit's message names the snapshot that lost its files; have the table exported from the snapshot before it, then rebuild it from that export. When the message names none, export from the snapshot before the one that lost its files
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's flush or commit was in doubt and DuckLake then deleted its files, or the table's files were already missing when the compaction read them. A commit's message names the snapshot that lost its files; have the table exported from the snapshot before it, then rebuild it from that export. A flush's message names the last known good snapshot itself, which is the one to export from. When the message names none, export from the snapshot before the one that lost its files
           content:
             application/json:
               schema:

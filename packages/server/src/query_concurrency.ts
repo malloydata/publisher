@@ -220,7 +220,7 @@ export class QuerySlots {
 }
 
 /** How long a heavy admin write waits for a slot before it is refused. */
-export const LOAD_SLOT_WAIT_MILLIS = 60_000;
+const LOAD_SLOT_WAIT_MILLIS = 60_000;
 
 /**
  * A fixed-capacity pool for the heavy admin writes (a DuckDB session each, sized
