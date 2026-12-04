@@ -139,7 +139,7 @@ describe("duckdbReadIdentity", () => {
          ["s3://bucket/./x.parquet", "url_unnormalized"],
          ["gs://bucket/a%2Fb.parquet", "url_unnormalized"],
          ["hf://datasets/x/%2e%2e/y.parquet", "url_unnormalized"],
-      ]) {
+      ] as const) {
          const r = await duckdbReadIdentity(url, root);
          expect((r as DuckdbReadRefusal).refused, url).toBe(refused);
          expect(
