@@ -20,6 +20,7 @@
  */
 
 import { duckdbIdent } from "./duckdb_sql";
+import { freshnessWindowSeconds } from "./freshness";
 
 /** The temporal Malloy types a watermark may be. */
 const TEMPORAL = new Set(["date", "timestamp", "timestamptz"]);
@@ -54,18 +55,17 @@ export type Lookback = { seconds?: number; number?: string };
  *   declared `compare="exact"` (`exact`), so the origin and the copy order
  *   it alike; any other type is refused;
  * - `lookback`: a duration on a temporal watermark (`seconds`, read by
- *   `durationSeconds`), a number in the column's own units on a numeric
+ *   `freshnessWindowSeconds`), a number in the column's own units on a numeric
  *   one, and none on a string; one that does not fit is refused.
  */
 export function watermarkLookback(
    type: string,
    exact: boolean,
    lookback: string | undefined,
-   durationSeconds: (text: string) => number | undefined,
 ): { problem: "type" | "lookback" } | { lookback: Lookback } {
    if (TEMPORAL.has(type)) {
       if (lookback === undefined) return { lookback: {} };
-      const seconds = durationSeconds(lookback);
+      const seconds = freshnessWindowSeconds(lookback);
       return seconds === undefined
          ? { problem: "lookback" }
          : { lookback: { seconds } };
@@ -85,6 +85,20 @@ export function watermarkLookback(
 }
 
 /**
+ * `max(column)` (`column` quoted, DuckDB) over the values a watermark of
+ * Malloy type `type` can be bounded by: never NaN or ±Infinity.
+ */
+export function finiteMaxSql(column: string, type: string): string {
+   const finite =
+      type === "number"
+         ? `isfinite(${column}::DOUBLE)`
+         : TEMPORAL.has(type)
+           ? `isfinite(${column})`
+           : undefined;
+   return finite ? `max(${column}) FILTER (WHERE ${finite})` : `max(${column})`;
+}
+
+/**
  * The DuckDB statement answering one row, `mark`, the high-water mark of
  * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
  * text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff` (a
@@ -98,30 +112,28 @@ export function markSql(
    type: string,
    lookback: Lookback,
 ): string {
-   const c = duckdbIdent(column);
+   const max = finiteMaxSql(duckdbIdent(column), type);
    const back = lookback.seconds ?? 0;
    let expr: string;
    switch (type) {
       case "date":
-         expr = `strftime(max(${c}) FILTER (WHERE isfinite(${c})) - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
+         expr = `strftime(${max} - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
          break;
       case "timestamp":
-         expr = `strftime(max(${c}) FILTER (WHERE isfinite(${c})) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(${max} - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "timestamptz":
-         expr = `strftime(timezone('UTC', max(${c}) FILTER (WHERE isfinite(${c}))) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(timezone('UTC', ${max}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
-      case "number": {
-         const finiteMax = `max(${c}) FILTER (WHERE isfinite(${c}::DOUBLE))`;
+      case "number":
          expr =
             lookback.number !== undefined &&
             NUMERIC_LOOKBACK.test(lookback.number)
-               ? `(${finiteMax} - ${lookback.number})::VARCHAR`
-               : `${finiteMax}::VARCHAR`;
+               ? `(${max} - ${lookback.number})::VARCHAR`
+               : `${max}::VARCHAR`;
          break;
-      }
       default:
-         expr = `max(${c})::VARCHAR`;
+         expr = `${max}::VARCHAR`;
    }
    return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
 }

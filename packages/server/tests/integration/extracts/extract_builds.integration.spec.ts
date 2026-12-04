@@ -40,8 +40,8 @@ import {
    claimHeadSql,
    headTableName,
    headTableSql,
-   isBuildConflict,
-} from "../../../src/service/materialization/domain/extract_snapshots";
+} from "../../../src/service/materialization/run/extract_catalog";
+import { isBuildConflict } from "../../../src/service/materialization/run/extract_build_errors";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
 import {
    buildExtracts,

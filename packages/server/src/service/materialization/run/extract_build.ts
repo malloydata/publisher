@@ -27,6 +27,7 @@
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
 
+import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
 import { renameIdentifiers } from "../../extracts/extract_binding";
 import { boundCatalogReads } from "../../managed_catalog_scope";
@@ -41,7 +42,7 @@ import {
    type ExtractBuildOrder,
    type ExtractBuildOutcome,
 } from "../domain/extract_generation";
-import { isBuildConflict, taggedSnapshots } from "../domain/extract_snapshots";
+import { taggedSnapshots } from "../domain/extract_snapshots";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
@@ -52,11 +53,10 @@ import {
 } from "./extract_build_errors";
 import {
    afterCommitFailed,
-   buildNonce,
    claimGeneration,
    confirmedSnapshot,
    ensureAddressHead,
-   landedWithoutReply,
+   settleCommit,
    quoted,
    refuseWrittenGeneration,
    rowsOf,
@@ -209,7 +209,7 @@ async function buildOne(
    const started = Date.now();
    const now = context.now ?? (() => new Date());
    const site = siteOf(order.planned.destination!.name, context.environment);
-   const nonce = buildNonce();
+   const nonce = randomUUID();
    const chained = order.planned.upstreams.length > 0;
    const upstreams = chained ? upstreamsOf(order, written, context) : [];
    await refuseWrittenGeneration(order, site, context.signal);
@@ -360,19 +360,8 @@ async function buildFromOrigin(
          },
       },
    }).catch(async (error: unknown) => {
-      // A lost race is a conflict, whatever else landed.
-      if (isBuildConflict(error)) throw error;
-      // A step after this build's own COMMIT returned, or a COMMIT whose
-      // reply was lost but that landed: its generation is reported, never
-      // failed as retryable.
-      if (
-         committed ||
-         (claimed && (await landedWithoutReply(order, site, nonce)))
-      ) {
-         afterCommitFailed(order, error);
-         return undefined;
-      }
-      throw error;
+      await settleCommit(error, order, site, nonce, { claimed, committed });
+      return undefined;
    });
    const checks = new Set(read.checks);
    const snapshot = await withDestinationSession(

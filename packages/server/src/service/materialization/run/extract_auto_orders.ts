@@ -20,7 +20,8 @@ import { readEchoedGeneration } from "../domain/extract_instructions";
 import { taggedSnapshots } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import type { BuildEnvironment } from "./build_upstreams";
-import { rowsOf, siteOf, sqlText, tableHead } from "./extract_catalog";
+import { duckdbString } from "../domain/duckdb_sql";
+import { rowsOf, siteOf, tableHead } from "./extract_catalog";
 import { withDestinationSession } from "./materialization_build_session";
 
 /** What a standalone run's orders read of its environment and request. */
@@ -88,7 +89,7 @@ export async function autoExtractOrders(
             listed: (
                await rowsOf(
                   session,
-                  `SELECT lower(table_name) AS t FROM duckdb_tables() WHERE lower(database_name) = lower(${sqlText(site.destinationName)}) AND lower(schema_name) = lower(${sqlText(site.schema)}) AND starts_with(lower(table_name), ${sqlText(`${p.address}__g`)})`,
+                  `SELECT lower(table_name) AS t FROM duckdb_tables() WHERE lower(database_name) = lower(${duckdbString(site.destinationName)}) AND lower(schema_name) = lower(${duckdbString(site.schema)}) AND starts_with(lower(table_name), ${duckdbString(`${p.address}__g`)})`,
                )
             ).map((r) => String(r.t)),
             tagged: await taggedSnapshots(

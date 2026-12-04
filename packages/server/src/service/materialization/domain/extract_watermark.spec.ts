@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { freshnessWindowSeconds } from "./freshness";
 import {
    deltaPredicate,
    markSql,
@@ -21,7 +20,7 @@ const naiveTimestampExact = (d: string) =>
    capabilitiesOf(d).naiveWatermarkExact;
 
 const look = (type: string, exact: boolean, lookback?: string) =>
-   watermarkLookback(type, exact, lookback, freshnessWindowSeconds);
+   watermarkLookback(type, exact, lookback);
 
 describe("watermark types and lookback", () => {
    it("takes a duration on a temporal watermark", () => {

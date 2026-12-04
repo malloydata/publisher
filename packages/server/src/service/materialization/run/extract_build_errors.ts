@@ -10,7 +10,6 @@
 
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
-import { isBuildConflict } from "../domain/extract_snapshots";
 import type { ExtractBuildOrder } from "../domain/extract_generation";
 import type { SourceFailure } from "../domain/types";
 import { classifyBuildError } from "./build_failure_class";
@@ -75,6 +74,20 @@ export class ExtractBuildFindingError extends ExtractBuildRefusedError {
 export class ExtractBuildConflictError extends Error {}
 
 /**
+ * Whether `error` is a lost race (`extract-build-conflict`), which may simply
+ * be tried again: a {@link ExtractBuildConflictError}, or DuckLake refusing a
+ * commit for a concurrent writer's change to the same table (its
+ * `Transaction conflict`). An origin's own error that mentions a conflict
+ * is not one.
+ */
+export function isBuildConflict(error: unknown): boolean {
+   if (error instanceof ExtractBuildConflictError) return true;
+   if (error instanceof ExtractBuildRefusedError) return false;
+   const text = error instanceof Error ? error.message : String(error ?? "");
+   return /\bTransaction conflict\b/i.test(text);
+}
+
+/**
  * The `SourceFailure` `error` fails `order` with. A finding reports its
  * code, message and itself; a failure the contract words (unconfirmed, a
  * merge key, a lost race) its code and text; any other its text. It is
@@ -89,9 +102,7 @@ export function extractFailureOf(
    const { planned } = order;
    const finding =
       error instanceof ExtractBuildFindingError ? error.finding : undefined;
-   const conflict =
-      !(error instanceof ExtractBuildRefusedError) &&
-      (isBuildConflict(error) || error instanceof ExtractBuildConflictError);
+   const conflict = isBuildConflict(error);
    const code =
       finding?.code ??
       (conflict

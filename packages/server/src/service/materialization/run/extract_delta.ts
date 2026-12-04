@@ -12,12 +12,13 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { logger } from "../../../logger";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { duckdbString } from "../domain/duckdb_sql";
 import type { ExtractBuildOrder } from "../domain/extract_generation";
 import {
    deltaPredicate,
+   finiteMaxSql,
    markSql,
    watermarkType,
    type DeltaBound,
@@ -26,10 +27,9 @@ import { fromSubselect } from "../subselect";
 import {
    claimGeneration,
    confirmedSnapshot,
-   landedWithoutReply,
+   settleCommit,
    quoted,
    rowsOf,
-   sqlText,
    tableHead,
    type Site,
 } from "./extract_catalog";
@@ -37,7 +37,6 @@ import {
    ExtractBuildRefusedError,
    ExtractReseedError,
 } from "./extract_build_errors";
-import { isBuildConflict } from "../domain/extract_snapshots";
 import {
    refuseOnFindings,
    type ExtractOriginRead,
@@ -95,7 +94,7 @@ async function baseSnapshotOf(
    const baseSnapshot = base.snapshot;
    const exists = await rowsOf(
       session,
-      `SELECT 1 FROM ducklake_snapshots(${sqlText(site.destinationName)}) WHERE snapshot_id = ${baseSnapshot}`,
+      `SELECT 1 FROM ducklake_snapshots(${duckdbString(site.destinationName)}) WHERE snapshot_id = ${baseSnapshot}`,
    );
    if (exists.length === 0) {
       throw new ExtractReseedError(
@@ -220,7 +219,7 @@ export async function commitDelta(
       // be empty: its snapshot is then one that changed that table, which
       // confirmation and binding require. Nothing reads the comment.
       await session.runSQL(
-         `COMMENT ON TABLE ${target} IS ${sqlText(`extract ${planned.address} g${order.generation}`)}`,
+         `COMMENT ON TABLE ${target} IS ${duckdbString(`extract ${planned.address} g${order.generation}`)}`,
       );
       await claimGeneration(
          session,
@@ -230,17 +229,9 @@ export async function commitDelta(
          nonce,
       );
       claimed = true;
-   }).catch(async (error: unknown) => {
-      // A lost race is a conflict; a claimed commit whose reply was lost
-      // may have landed, and is then this build's generation.
-      if (isBuildConflict(error) || !claimed) throw error;
-      if (!(await landedWithoutReply(order, site, nonce))) throw error;
-      logger.warn("An extract generation committed with no reply", {
-         target: planned.target,
-         address: planned.address,
-         generation: order.generation,
-      });
-   });
+   }).catch((error: unknown) =>
+      settleCommit(error, order, site, nonce, { claimed, committed: false }),
+   );
    // Committed: whatever fails from here never reports the generation as a
    // retryable failure.
    const snapshot = await confirmedSnapshot(session, site, order);
@@ -263,10 +254,9 @@ async function reachedAt(
    kind: string,
    snapshot: number,
 ): Promise<Omit<GenerationWritten, "snapshot">> {
-   const finite = nonFiniteWatermarkSql(kind, watermark, STORAGE_DIALECT);
    const [reached] = await rowsOf(
       session,
-      `SELECT max(${watermark})${finite ? ` FILTER (WHERE NOT (${finite}))` : ""}::VARCHAR AS hwm, count(*) AS n FROM ${target} AT (VERSION => ${snapshot})`,
+      `SELECT ${finiteMaxSql(watermark, kind)}::VARCHAR AS hwm, count(*) AS n FROM ${target} AT (VERSION => ${snapshot})`,
    ).catch(() => [] as Record<string, unknown>[]);
    const described = await rowsOf(session, `DESCRIBE ${target}`).catch(
       () => [] as Record<string, unknown>[],

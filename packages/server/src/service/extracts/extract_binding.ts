@@ -273,12 +273,7 @@ export function incrementalRefusal(
    const kind = watermarkType(watermark.type, watermark.originType);
    const why =
       "each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy";
-   const read = watermarkLookback(
-      kind,
-      exact,
-      inc.lookback,
-      freshnessWindowSeconds,
-   );
+   const read = watermarkLookback(kind, exact, inc.lookback);
    if ("problem" in read && read.problem === "type") {
       const stringFix = watermark.type === "string" && !exact;
       return {

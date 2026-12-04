@@ -15,14 +15,13 @@ import * as os from "os";
 import * as path from "path";
 import {
    commitNonce,
-   expirableSnapshots,
-   expireSnapshotsSql,
-   isBuildConflict,
    readSnapshotTag,
    snapshotTag,
    tagCommitSql,
    taggedSnapshots,
 } from "./extract_snapshots";
+import { isBuildConflict } from "../run/extract_build_errors";
+import { expirableSnapshots, expireSnapshotsSql } from "../run/storage_admin";
 
 describe("a snapshot's tag", () => {
    it("reads back the address and generation it names, and nothing else", () => {

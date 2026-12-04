@@ -1433,7 +1433,7 @@ export class Reclaimer {
     * here is bound to it (a `storage=` binding, or an extract generation
     * on it); 400 for a build's staging or backup copy; and
     * `TableNotFoundError` when no run record of the package records it in
-    * this destination. "absent" when it was already gone.
+    * this destination.
     */
    async dropDestinationTable(request: {
       environment: MaterializationEnvironment;
@@ -1442,7 +1442,7 @@ export class Reclaimer {
       destinationName: string;
       physicalTableName: string;
       materializationId?: string;
-   }): Promise<"dropped" | "absent"> {
+   }): Promise<void> {
       refuseUnderSimulation("dropping a materialized table");
       const { environment, environmentId, packageName, physicalTableName } =
          request;
@@ -1465,57 +1465,51 @@ export class Reclaimer {
          undefined,
          () =>
             withTableLock(environmentId, packageName, () =>
-               withOwnedNameLock(
-                  physicalTableName,
-                  async (): Promise<"dropped"> => {
-                     const runs =
-                        (await this.repository.listMaterializations(
-                           environmentId,
-                           packageName,
-                        )) ?? [];
-                     const recorded = await this.assertDestinationDroppable(
-                        request,
-                        runs,
-                     );
-                     const where = `'${physicalTableName}' in destination '${request.destinationName}'`;
-                     const bound = (
-                        await this.loadedCopies(
-                           environment,
-                           environmentId,
-                           (pkg) =>
-                              pkg.boundStorageTableNames?.(
-                                 request.destinationName,
-                              ) ?? [],
-                        )
-                     ).find((c) =>
-                        c.names.some((n) =>
-                           mayBeSameTable(n, physicalTableName),
-                        ),
-                     );
-                     if (bound) {
-                        throw new MaterializedTableDropRefusedError(
-                           "TABLE_IN_USE",
-                           `Table ${where} is not dropped (TABLE_IN_USE): ${bound.label} is bound to it and may be serving it. Rebind it (build again, or delete the run it serves) first.`,
-                        );
-                     }
-                     const dropped = await dropStorageTable(
+               withOwnedNameLock(physicalTableName, async (): Promise<void> => {
+                  const runs =
+                     (await this.repository.listMaterializations(
+                        environmentId,
+                        packageName,
+                     )) ?? [];
+                  const recorded = await this.assertDestinationDroppable(
+                     request,
+                     runs,
+                  );
+                  const where = `'${physicalTableName}' in destination '${request.destinationName}'`;
+                  const bound = (
+                     await this.loadedCopies(
                         environment,
-                        request.destinationName,
-                        {
-                           physicalTableName,
-                           leftoversOf: recorded.sourceEntityId,
-                        },
-                        "caller",
-                        request.materializationId,
+                        environmentId,
+                        (pkg) =>
+                           pkg.boundStorageTableNames?.(
+                              request.destinationName,
+                           ) ?? [],
+                     )
+                  ).find((c) =>
+                     c.names.some((n) => mayBeSameTable(n, physicalTableName)),
+                  );
+                  if (bound) {
+                     throw new MaterializedTableDropRefusedError(
+                        "TABLE_IN_USE",
+                        `Table ${where} is not dropped (TABLE_IN_USE): ${bound.label} is bound to it and may be serving it. Rebind it (build again, or delete the run it serves) first.`,
                      );
-                     if (!dropped) {
-                        throw new Error(
-                           `Table ${where} could not be dropped; retry the drop.`,
-                        );
-                     }
-                     return "dropped";
-                  },
-               ),
+                  }
+                  const dropped = await dropStorageTable(
+                     environment,
+                     request.destinationName,
+                     {
+                        physicalTableName,
+                        leftoversOf: recorded.sourceEntityId,
+                     },
+                     "caller",
+                     request.materializationId,
+                  );
+                  if (!dropped) {
+                     throw new Error(
+                        `Table ${where} could not be dropped; retry the drop.`,
+                     );
+                  }
+               }),
             ),
       );
    }

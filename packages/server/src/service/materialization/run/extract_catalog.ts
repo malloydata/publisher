@@ -11,19 +11,16 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import { randomUUID } from "node:crypto";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
 import { quoteManifestTablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { duckdbString } from "../domain/duckdb_sql";
 import {
    generationTable,
    type ExtractBuildOrder,
 } from "../domain/extract_generation";
 import {
-   claimHeadSql,
-   headTableName,
-   headTableSql,
    snapshotIdsOf,
    snapshotsChangingSql,
    tagCommitSql,
@@ -41,9 +38,9 @@ import {
    ExtractBuildConflictError,
    ExtractBuildRefusedError,
    ExtractUnconfirmedError,
+   isBuildConflict,
 } from "./extract_build_errors";
 import { withDestinationSession } from "./materialization_build_session";
-import { sqlString } from "./warehouse_sql";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -86,12 +83,34 @@ export const rowsOf = async (
 ): Promise<Record<string, unknown>[]> =>
    resultRows(await session.runSQL(sql, { rowLimit: 1_000_000 }));
 
-/** `value` as a DuckDB string literal. */
-export const sqlText = (value: string) => sqlString(value, STORAGE_DIALECT);
+/**
+ * The per-address conflict object (docs/extracts.md, "Building a
+ * generation"): a one-row table `<address>__head` in the destination schema
+ * (`generation`). Every build of the address updates that row to the
+ * generation it writes, inside its transaction, so of two transactions that
+ * build one address (whatever tables they write), DuckLake refuses the
+ * second commit. DuckLake conflicts per table, not per row, so each address
+ * has its own table: builds of two addresses never refuse each other
+ * (tests/integration/extracts pins this on the engine). Its name and shape
+ * are the contract's: it shows in the destination's table listing beside
+ * the generation tables, and garbage collection never drops it.
+ */
+export function headTableName(address: string): string {
+   return `${address}__head`;
+}
 
-/** A build's nonce, which its commit message names (domain/extract_snapshots.ts, `tagCommitSql`). */
-export function buildNonce(): string {
-   return randomUUID();
+/**
+ * The statement that makes the head table `head` (quoted) with its one row,
+ * when it is not there: one statement, so two first builds that both make
+ * it conflict, and the loser finds it made.
+ */
+export function headTableSql(head: string): string {
+   return `CREATE TABLE IF NOT EXISTS ${head} AS SELECT 0::BIGINT AS generation`;
+}
+
+/** The statement a build of `generation` runs on its address's head table, in its transaction. */
+export function claimHeadSql(head: string, generation: number): string {
+   return `UPDATE ${head} SET generation = ${generation}`;
 }
 
 /**
@@ -185,7 +204,7 @@ export async function refuseWrittenGeneration(
       async (session) => {
          const tables = await rowsOf(
             session,
-            `SELECT lower(table_name) AS t FROM duckdb_tables() WHERE lower(database_name) = lower(${sqlText(site.destinationName)}) AND lower(schema_name) = lower(${sqlText(site.schema)}) AND lower(table_name) = ${sqlText(generationTable(address, order.generation))}`,
+            `SELECT lower(table_name) AS t FROM duckdb_tables() WHERE lower(database_name) = lower(${duckdbString(site.destinationName)}) AND lower(schema_name) = lower(${duckdbString(site.schema)}) AND lower(table_name) = ${duckdbString(generationTable(address, order.generation))}`,
          );
          const tagged = await taggedSnapshots(
             (sql) => rowsOf(session, sql),
@@ -305,7 +324,7 @@ const LANDED_PROBE_TIMEOUT_MS = 30_000;
  * committed, and the error stands. It runs on its own bound, never the
  * run's cancel signal: a cancel must not burn a generation that landed.
  */
-export async function landedWithoutReply(
+async function landedWithoutReply(
    order: ExtractBuildOrder,
    site: Site,
    nonce: string,
@@ -349,6 +368,31 @@ export async function landedWithoutReply(
       );
    }
    return verdict === "own";
+}
+
+/**
+ * Settle a build whose commit step failed with `error`. A lost race is
+ * rethrown. When this build's own COMMIT returned (`committed`), or it
+ * claimed its generation (`claimed`) and the commit landed though its reply
+ * was lost, the generation stands: the failure is logged and the build goes
+ * on to confirm it, never reported as retryable. Otherwise `error` stands.
+ */
+export async function settleCommit(
+   error: unknown,
+   order: ExtractBuildOrder,
+   site: Site,
+   nonce: string,
+   state: { claimed: boolean; committed: boolean },
+): Promise<void> {
+   if (isBuildConflict(error)) throw error;
+   if (
+      state.committed ||
+      (state.claimed && (await landedWithoutReply(order, site, nonce)))
+   ) {
+      afterCommitFailed(order, error);
+      return;
+   }
+   throw error;
 }
 
 /** Log a failure after a generation's commit, which the generation outlives. */

@@ -1183,7 +1183,7 @@ export async function buildSourceIntoStorage(params: {
     * holds the destination's catalog attached as `alias`.
     */
    extract?: {
-      beforeCommit: (session: DuckDBConnection, alias: string) => Promise<void>;
+      beforeCommit: (session: DuckDBConnection) => Promise<void>;
       /** Called once the transaction's COMMIT has returned. */
       afterCommit?: () => void;
    };
@@ -1375,8 +1375,7 @@ async function buildOnFederatedSession(
             ...(params.extract
                ? {
                     writeOnce: true,
-                    beforeCommit: () =>
-                       params.extract!.beforeCommit(session, destinationName),
+                    beforeCommit: () => params.extract!.beforeCommit(session),
                     ...(params.extract.afterCommit
                        ? { afterCommit: params.extract.afterCommit }
                        : {}),
