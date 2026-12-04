@@ -120,6 +120,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
+import { DUCKDB } from "./dialects/duckdb";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
@@ -3201,7 +3202,7 @@ export function duckDBDigestOf(options: {
    setupSQL?: unknown;
 }): string {
    return makeDigest(
-      "duckdb",
+      DUCKDB.attributes!.dialectName,
       options.databasePath ?? ":memory:",
       options.workingDirectory,
       typeof options.setupSQL === "string" ? options.setupSQL : undefined,
@@ -3272,8 +3273,11 @@ export function connectionDigestReaders(
             },
          ];
       }
-      const type = m.apiConnection.type;
-      if (!m.proxy && (type === "duckdb" || type === "motherduck")) {
+      if (
+         !m.proxy &&
+         connectionDialectOf(m.apiConnection.type)?.attributes?.dialectName ===
+            DUCKDB.attributes!.dialectName
+      ) {
          // Spelled from the options its live builder takes, never
          // constructed: a DuckDB connection opens its file in its constructor
          // (MotherDuck logs in), and that open, outside the scope of the

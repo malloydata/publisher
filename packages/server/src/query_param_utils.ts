@@ -74,6 +74,18 @@ export function parseBooleanParam(value: unknown): BooleanParam {
  * modern and legacy routes. Names the caller's own method and path so the
  * suggested fix can be pasted.
  */
+/** The 400 for a `limit` the API spec does not allow, naming the route. */
+export function invalidLimitMessage(
+   value: unknown,
+   method: string,
+   routePath: string,
+): string {
+   return (
+      `Invalid limit value ${JSON.stringify(value)}: expected an integer of ` +
+      `at least 1. Fix: ${method} ${routePath}?limit=100.`
+   );
+}
+
 export function invalidBooleanMessage(
    name: string,
    value: unknown,

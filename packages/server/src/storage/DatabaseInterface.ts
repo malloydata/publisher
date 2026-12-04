@@ -204,6 +204,11 @@ export interface ResourceRepository {
        */
       removePackageIfLast?: {
          within?: (tx: TransactionQueries) => Promise<void>;
+         /**
+          * Asked right before the package's rows are deleted, inside the
+          * transaction: false leaves them (a publish of the package started).
+          */
+         allowed?: () => boolean;
       },
    ): Promise<{ version: Version; wasLast: boolean; packageRemoved?: boolean }>;
    /**

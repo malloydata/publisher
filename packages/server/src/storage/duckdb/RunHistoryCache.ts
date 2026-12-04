@@ -41,7 +41,10 @@ export class RunHistoryCache {
 
    /**
     * The slot's runs, filtered as `options` say (its `limit` and `offset` are
-    * not served here: a bounded read goes to the store).
+    * not served here: a bounded read goes to the store). The array is a copy,
+    * but the run records in it are the cached ones, shared by every reader of
+    * the slot until its next write: a caller copies a record (or its
+    * `metadata` or `manifest`) before changing it, as the reclaimer does.
     */
    async read(
       environmentId: string,

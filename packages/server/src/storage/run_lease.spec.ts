@@ -25,7 +25,6 @@ function policyAt(
       pid: 100,
       bootId: "boot-1",
       now: () => clock.ms,
-      isPidAlive: () => true,
       ...overrides,
    });
 }
@@ -182,21 +181,30 @@ describe("a run's lease", () => {
             ?.status;
       }
 
-      it("spares a fresh lease held by a live process of this host, or by another host", async () => {
-         const live = await leave({ pid: 200, bootId: "other" });
-         expect(await statusAfterReopen(live.runId, {})).toBe("PENDING");
+      it("fails a fresh lease held by another process of this host, or by another host: one process opens a store", async () => {
+         const other = await leave({ pid: 200, bootId: "other" });
+         expect(await statusAfterReopen(other.runId, {})).toBe("FAILED");
          await managers.pop()!.close();
-         // Another host's.
+         // Another host's, as when the store comes back in a replaced
+         // container or pod with a new hostname.
          fs.rmSync(dbPath);
          const away = await leave({ hostname: "host-b", pid: 100 });
-         expect(await statusAfterReopen(away.runId, {})).toBe("PENDING");
+         expect(await statusAfterReopen(away.runId, {})).toBe("FAILED");
       });
 
-      it("fails a fresh lease whose owner is this host's dead pid", async () => {
-         const dead = await leave({ pid: 200, bootId: "other" });
-         expect(
-            await statusAfterReopen(dead.runId, { isPidAlive: () => false }),
-         ).toBe("FAILED");
+      it("leaves this boot's own run when the sweep is retried after the process started it", async () => {
+         const { manager } = await open(policyAt({ ms: Date.now() }));
+         const envId = await newEnvironment(manager);
+         const repository = manager.getRepository();
+         const run = await repository.createMaterialization(envId, "pkg");
+         const settled = await new MaterializationRepository(
+            manager.getDuckDbConnection(),
+            policyAt({ ms: Date.now() }),
+         ).failInterrupted("Interrupted");
+         expect(settled.map((r) => r.id)).not.toContain(run.id);
+         expect((await repository.getMaterializationById(run.id))?.status).toBe(
+            "PENDING",
+         );
       });
 
       it("fails a fresh lease from an earlier boot of this pid", async () => {

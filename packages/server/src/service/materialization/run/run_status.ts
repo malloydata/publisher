@@ -32,9 +32,3 @@ export const VALID_TRANSITIONS: Record<
    FAILED: [],
    CANCELLED: [],
 };
-
-/** The statuses of a run that has not settled: it holds its slot and a lease. */
-export const ACTIVE_RUN_STATUSES: readonly MaterializationStatus[] = [
-   "PENDING",
-   "MANIFEST_ROWS_READY",
-];

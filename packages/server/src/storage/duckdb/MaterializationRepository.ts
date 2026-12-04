@@ -268,11 +268,9 @@ export class MaterializationRepository {
    /**
     * Settle, as FAILED with `error`, the runs a previous process left
     * unsettled, freeing the slots they hold (`active_key`). Called when the
-    * store opens, before this process starts any run, so a run found then
-    * belongs to a process that is gone unless its lease says otherwise:
-    * {@link isAbandonedAtOpen} spares a run whose unexpired lease is held by
-    * another host or by a live process. A run without a lease (written by a
-    * release that had none) is settled, as that release did. One statement,
+    * store opens, and retried by the periodic sweep while that first sweep
+    * has not succeeded: {@link isAbandonedAtOpen} settles every run but this
+    * boot's own, and a run this process tracks is left too. One statement,
     * so no row is left half-settled. Returns the runs it settled.
     */
    async failInterrupted(error: string): Promise<Materialization[]> {
@@ -282,17 +280,23 @@ export class MaterializationRepository {
          [...ACTIVE_STATUSES],
       );
       const ids = active
-         .filter((row) => isAbandonedAtOpen(leaseOf(row), this.lease))
+         .filter(
+            (row) =>
+               !trackedRunIds.has(row.id as string) &&
+               isAbandonedAtOpen(leaseOf(row), this.lease),
+         )
          .map((row) => row.id as string);
       return this.failRuns(ids, error);
    }
 
    /**
-    * Settle as FAILED the runs whose lease has lapsed: their owner stopped
-    * renewing, so it hung or is gone. Runs without a lease are left, since
-    * nothing says they are abandoned (only the store-open sweep settles
-    * those). Called periodically, so a hung run frees its slot without a
-    * restart. Returns the runs it settled.
+    * Settle as FAILED the runs whose lease has lapsed: their owner's process
+    * stopped renewing (it is gone, or could not reach the store for a whole
+    * validity). A run hung in an await inside a live process keeps renewing,
+    * so it is not settled here. Runs without a lease are left, since nothing
+    * says they are abandoned (only the store-open sweep settles those), and so
+    * are runs this process tracks. Called periodically. Returns the runs it
+    * settled.
     */
    async failExpired(error: string): Promise<Materialization[]> {
       const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");

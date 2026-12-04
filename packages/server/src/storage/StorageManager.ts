@@ -178,7 +178,9 @@ export class StorageManager {
 
    /**
     * Fail, every `LEASE_SWEEP_INTERVAL_MS`, the runs whose lease lapsed, so a
-    * run that hung or whose owner is gone frees its slot without a restart.
+    * run whose owner stopped renewing (gone, or unable to reach the store for a
+    * whole validity) frees its slot without a restart. A run hung in an await
+    * inside this live process keeps renewing and keeps its slot.
     * Until the open-time sweep has succeeded once, each tick retries it
     * instead, which also settles the runs written without a lease. A failed
     * tick is counted, logged and retried at the next.
@@ -189,6 +191,7 @@ export class StorageManager {
       openSweepDone: () => boolean,
       markOpenSweepDone: () => void,
    ): void {
+      this.closing = false;
       this.stopLeaseSweep?.();
       const every =
          this.leases.every ??
@@ -218,6 +221,8 @@ export class StorageManager {
               });
          tick
             .catch((error: unknown) => {
+               // A tick the store's close overtook is no failed sweep.
+               if (this.closing) return;
                interruptedRunSweepFailureCounter().add(1);
                logger.error("Could not sweep the materialization runs", {
                   error: error instanceof Error ? error.message : String(error),
@@ -247,7 +252,11 @@ export class StorageManager {
       return this.repository;
    }
 
+   /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */
+   private closing = false;
+
    async close(): Promise<void> {
+      this.closing = true;
       this.stopLeaseSweep?.();
       this.stopLeaseSweep = null;
       if (this.connection) {

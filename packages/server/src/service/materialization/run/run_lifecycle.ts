@@ -198,6 +198,8 @@ export class RunLifecycle {
       const abortController = this.runningAbortControllers.get(id);
       if (abortController) {
          abortController.abort();
+         // A second stop of the same run arms no second warning.
+         if (this.stopWatches.has(id)) return undefined;
          // The run records CANCELLED itself as it unwinds, and only then
          // frees its slot. Recording it here instead would free the slot
          // while the run may still write: a second build of the package
@@ -245,18 +247,28 @@ export class RunLifecycle {
          () => {
             if (renewing) return;
             renewing = true;
-            this.repository()
-               .renewMaterializationLease(id)
-               .then((held) => {
+            // Through a promise from the start: the repository getter throws
+            // once storage has closed, and a throw out of a timer callback
+            // is uncaught.
+            Promise.resolve()
+               .then(() => this.repository().renewMaterializationLease(id))
+               .then(async (held) => {
                   if (held) {
                      lastRenewedAt = this.timers.now();
-                  } else {
-                     logger.warn(
-                        "A materialization run no longer holds its lease; aborting it",
-                        { runId: id },
-                     );
-                     abortController.abort();
+                     return;
                   }
+                  // A run that committed (MANIFEST_FILE_READY) is no longer
+                  // renewed but still owns what it is finishing: its rebind
+                  // and reclaim. Only a run settled by someone else (a sweep
+                  // or a stop) or gone has lost its slot.
+                  const run =
+                     await this.repository().getMaterializationById(id);
+                  if (run?.status === "MANIFEST_FILE_READY") return;
+                  logger.warn(
+                     "A materialization run no longer holds its lease; aborting it",
+                     { runId: id },
+                  );
+                  abortController.abort();
                })
                .catch((err) => {
                   logger.warn("Could not renew a run's lease", {

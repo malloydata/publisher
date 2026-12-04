@@ -8,7 +8,12 @@
 
 import type { Request } from "express";
 import { BadRequestError, PackageVersionError } from "./errors";
-import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
+import {
+   invalidBooleanMessage,
+   invalidLimitMessage,
+   parseBooleanParam,
+   parseLimitParam,
+} from "./query_param_utils";
 import { VersionRef } from "./service/identity";
 import { LATEST_VERSION_ALIAS } from "./service/versions/version_service";
 
@@ -29,6 +34,23 @@ export function optionalBooleanParam(
       );
    }
    return raw === undefined ? undefined : parsed.value;
+}
+
+/**
+ * A list route's `limit`, or undefined when none was asked for. A value the
+ * API spec does not allow (an integer of at least 1) is a 400, never an
+ * unbounded list (`?limit=abc`) or an empty one (`?limit=0`).
+ */
+export function limitParam(
+   req: Pick<Request, "query" | "path" | "method">,
+): number | undefined {
+   const parsed = parseLimitParam(req.query.limit);
+   if (!parsed.ok) {
+      throw new BadRequestError(
+         invalidLimitMessage(req.query.limit, req.method, req.path),
+      );
+   }
+   return parsed.value;
 }
 
 /** Read a boolean query param (absent is `false`); throw a 400 for an unusable value. */

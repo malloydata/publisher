@@ -18,6 +18,7 @@ import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository
 import {
    createRunLeasePolicy,
    LEASE_RENEW_INTERVAL_MS,
+   trackedRunIds,
 } from "../../../storage/duckdb/run_lease";
 import { initializeSchema } from "../../../storage/duckdb/schema";
 import { RunLifecycle, RunTimers, STOP_UNWIND_WARN_MS } from "./run_lifecycle";
@@ -75,6 +76,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+   // Runs these specs start never settle: leave no id tracked for the next.
+   trackedRunIds.clear();
    await db.close();
 });
 
@@ -223,6 +226,51 @@ describe("a run's heartbeat", () => {
       finish();
       await settled;
       expect(timers.intervals.size).toBe(0);
+   });
+
+   it("leaves a committed run to finish, without a lease-loss warning", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      lifecycle.runInBackground(run.id, () => new Promise<void>(() => {}));
+      // Committed; its post-commit rebind and reclaim are still running.
+      await repository.updateMaterialization(run.id, {
+         status: "MANIFEST_ROWS_READY",
+      });
+      await repository.updateMaterialization(run.id, {
+         status: "MANIFEST_FILE_READY",
+      });
+      const warn = spyOn(logger, "warn");
+      try {
+         timers.fireIntervals();
+         await new Promise((r) => setTimeout(r, 50));
+         expect(
+            warn.mock.calls.some(([m]) =>
+               String(m).includes("no longer holds its lease"),
+            ),
+         ).toBe(false);
+      } finally {
+         warn.mockRestore();
+      }
+      expect(
+         lifecycle.runningAbortControllers.get(run.id)!.signal.aborted,
+      ).toBe(false);
+   });
+
+   it("survives a renewal after storage has closed: the getter's throw does not escape the timer", async () => {
+      const timers = new ManualTimers();
+      let closed = false;
+      const lifecycle = new RunLifecycle(() => {
+         if (closed) throw new Error("Storage not initialized");
+         return repository;
+      }, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      lifecycle.runInBackground(run.id, () => new Promise<void>(() => {}));
+      closed = true;
+      expect(() => timers.fireIntervals()).not.toThrow();
+      await new Promise((r) => setTimeout(r, 20));
+      // The next tick runs again: the in-flight flag was reset.
+      expect(() => timers.fireIntervals()).not.toThrow();
    });
 
    it("aborts the run when its lease was taken from it", async () => {

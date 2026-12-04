@@ -312,6 +312,7 @@ export class VersionRepository {
       versionId: string,
       removePackageIfLast?: {
          within?: (tx: TransactionQueries) => Promise<void>;
+         allowed?: () => boolean;
       },
    ): Promise<{
       version: Version;
@@ -346,7 +347,14 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
-         if (wasLast && removePackageIfLast) {
+         // `allowed` is asked last, after the version's row is gone and with
+         // no statement between it and the package's: a publish that started
+         // meanwhile keeps the package.
+         if (
+            wasLast &&
+            removePackageIfLast &&
+            (removePackageIfLast.allowed?.() ?? true)
+         ) {
             await deletePackageRows(tx, environmentId, packageName);
             await removePackageIfLast.within?.(tx);
             return { version: mapRow(target), wasLast, packageRemoved: true };

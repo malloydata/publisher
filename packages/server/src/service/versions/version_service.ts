@@ -1182,9 +1182,9 @@ export class VersionService<P = unknown> {
             // A package's last version takes the package's rows with it in
             // the same transaction, unless a publish of it is in flight (it
             // places its folder in the package's, so the package goes once
-            // the last of them finishes: removePackageIfEmpty).
-            const removeWithLast =
-               (this.publishesInFlight.get(packageName) ?? 0) === 0;
+            // the last of them finishes: removePackageIfEmpty). Asked inside
+            // the transaction, right before the package's rows go, so a
+            // publish that starts while the delete runs is seen.
             const purge = host.purgeWithPackageRow?.bind(host);
             const attempt = await this.deleteWithPurge(
                packageName,
@@ -1193,7 +1193,11 @@ export class VersionService<P = unknown> {
                      this.environmentId,
                      packageName,
                      versionId,
-                     removeWithLast ? { within } : undefined,
+                     {
+                        within,
+                        allowed: () =>
+                           (this.publishesInFlight.get(packageName) ?? 0) === 0,
+                     },
                   ),
                purge,
             );

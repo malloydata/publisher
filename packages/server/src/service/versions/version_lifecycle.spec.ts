@@ -534,6 +534,34 @@ describe("delete", () => {
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
    });
 
+   it("keeps the package when a publish of it starts while its last version's delete runs, and leaves its removal to that publish's end", async () => {
+      // A registry whose version delete sees a publish start just before its
+      // transaction: after any check the service makes before calling it.
+      let svc!: VersionService<Loaded>;
+      const publishStarting = Object.create(repo) as typeof repo;
+      publishStarting.deleteVersion = (envId, pkg, versionId, options) => {
+         (
+            svc as unknown as { publishesInFlight: Map<string, number> }
+         ).publishesInFlight.set(pkg, 1);
+         return repo.deleteVersion(envId, pkg, versionId, options);
+      };
+      svc = new VersionService<Loaded>(
+         publishStarting,
+         ENV_ID,
+         new VersionStore(envPath),
+         host(),
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(false);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+      expect(
+         (
+            svc as unknown as { packagesToRemove: Set<string> }
+         ).packagesToRemove.has(PKG),
+      ).toBe(true);
+   });
+
    it("deletes the package with its only version", async () => {
       const svc = service();
       await publish(svc, "1.0.0");

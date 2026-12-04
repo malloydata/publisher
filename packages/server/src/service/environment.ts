@@ -1647,8 +1647,9 @@ export class Environment {
     * boot does.
     *
     * A first-time load has nothing to describe and is listed (name and
-    * `status` only) only under `includeLoading`, for orchestrators; otherwise
-    * a listed package always means one that can serve here.
+    * `status` only) only under `includeLoading`, for orchestrators. A caller
+    * that needs a package it can serve now reads `status.serving`: a registered
+    * package not in memory is listed with it false, and loads on first use.
     */
    public async listPackages(
       options: PackageListingOptions = {},

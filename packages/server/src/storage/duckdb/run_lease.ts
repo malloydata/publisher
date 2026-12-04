@@ -29,8 +29,6 @@ export interface RunLeasePolicy {
    validityMs: number;
    /** Epoch millis. */
    now(): number;
-   /** Whether a process of this host with this pid is running. */
-   isPidAlive(pid: number): boolean;
 }
 
 export function ownerOf(policy: RunLeasePolicy): string {
@@ -54,16 +52,6 @@ export function parseOwner(
    };
 }
 
-function processIsAlive(pid: number): boolean {
-   try {
-      process.kill(pid, 0);
-      return true;
-   } catch (err) {
-      // EPERM: it exists, owned by another user.
-      return (err as NodeJS.ErrnoException).code === "EPERM";
-   }
-}
-
 export function createRunLeasePolicy(
    overrides: Partial<RunLeasePolicy> = {},
 ): RunLeasePolicy {
@@ -73,29 +61,30 @@ export function createRunLeasePolicy(
       bootId: PROCESS_BOOT_ID,
       validityMs: LEASE_VALIDITY_MS,
       now: () => Date.now(),
-      isPidAlive: processIsAlive,
       ...overrides,
    };
 }
 
 /**
- * Whether a run found at store open belongs to a process that is gone, so
- * nothing will settle it. A run without a lease was written by a release that
- * had none: it is settled here, as that release did. A run with a lease is
- * settled only when the lease expired, or its owner is this host's dead pid
- * or an earlier boot of this pid; another host's, or a live other process's,
- * unexpired lease is left alone.
+ * Whether a run found by the store-open sweep has no one to settle it. One
+ * process opens a store (DuckDB's file lock), so a run another process owns
+ * (another host, another pid, an earlier boot of this one) or that has no
+ * lease (written by a release without leases) belongs to a process that is
+ * gone, whatever its lease says. Only this boot's own runs are live: the
+ * sweep retried after a failed open runs once this process may have started
+ * some, and leaves those alone.
  */
 export function isAbandonedAtOpen(
-   run: { leaseOwner: string | null; leaseExpiresAt: Date | null },
+   run: { leaseOwner: string | null },
    policy: RunLeasePolicy,
 ): boolean {
-   if (run.leaseExpiresAt === null) return true;
-   if (run.leaseExpiresAt.getTime() < policy.now()) return true;
    const owner = parseOwner(run.leaseOwner);
-   if (owner === null || owner.hostname !== policy.hostname) return false;
-   if (owner.pid === policy.pid) return owner.bootId !== policy.bootId;
-   return !policy.isPidAlive(owner.pid);
+   return !(
+      owner !== null &&
+      owner.hostname === policy.hostname &&
+      owner.pid === policy.pid &&
+      owner.bootId === policy.bootId
+   );
 }
 
 /**
