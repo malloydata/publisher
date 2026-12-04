@@ -194,7 +194,9 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       expect(initialized).toEqual([1]);
       expect(statements.every((s) => s.session === 1)).toBe(true);
       const body = sql.replace(/[\s;]+$/, "");
-      expect(statements[0].sql).toBe(`SELECT * FROM (\n${body}\n) LIMIT 0`);
+      expect(statements[0].sql).toBe(
+         `SELECT * FROM (\n${body}\n) AS extract_describe LIMIT 0`,
+      );
       expect(statements[0].describeOnly).toBe(true);
       // Then only Publisher's own catalog reads: the table's collations, and
       // its DDL default for the columns that name none.
@@ -253,7 +255,7 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       expect(typesOf(d).EMAIL).toBe("VARCHAR");
    });
 
-   it("is extract-origin-unreachable when describe-only cannot describe the query, which is never run instead (review H-A)", async () => {
+   it("is extract-origin-unreachable when describe-only cannot describe the query, which is never run instead", async () => {
       const { d, statements, sql } = await describeRecorded(
          "projection",
          PROJECTION_ROW_TYPE,

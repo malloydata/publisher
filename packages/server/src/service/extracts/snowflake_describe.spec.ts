@@ -223,7 +223,7 @@ describe("snowflakeCollationComparison", () => {
       }
    });
 
-   it("refuses punctuation-insensitivity, which no compare= value acknowledges (design §7, Q-O)", () => {
+   it("refuses punctuation-insensitivity, which no compare= value acknowledges", () => {
       expect(snowflakeCollationComparison("en-pi")).toEqual({
          kind: "unsupported",
          collation: "en-pi",
@@ -284,7 +284,7 @@ describe("snowflakeOriginType", () => {
       });
    });
 
-   it("refuses a NUMBER whose precision and scale are not both reported, rather than assume a scale of 0 (review L1)", () => {
+   it("refuses a NUMBER whose precision and scale are not both reported, rather than assume a scale of 0", () => {
       for (const origin of ["NUMBER", "NUMBER(38)"]) {
          expect(snowflakeOriginType(origin, bytewise)).toEqual({
             kind: "unmapped",
@@ -378,14 +378,14 @@ describe("describeSnowflakeColumns", () => {
          deadline(),
       );
       expect(session.statements[0]).toMatchObject({
-         sql: `SELECT * FROM (\n${CALLER}\n) LIMIT 0`,
+         sql: `SELECT * FROM (\n${CALLER}\n) AS extract_describe LIMIT 0`,
          describeOnly: true,
       });
       // One catalog read for the table both projections read, and one read
       // of its DDL default, for NAME, whose catalog names no collation.
       expect(session.statements).toHaveLength(3);
       expect(session.statements[1].sql).toContain(
-         "FROM ANALYTICS.INFORMATION_SCHEMA.COLUMNS c JOIN ANALYTICS.INFORMATION_SCHEMA.TABLES t",
+         'FROM "ANALYTICS".INFORMATION_SCHEMA.COLUMNS c JOIN "ANALYTICS".INFORMATION_SCHEMA.TABLES t',
       );
       expect(session.statements[1].binds).toEqual(["PUBLIC", "CUSTOMERS"]);
       expect(session.statements[2].sql).toBe(
@@ -596,11 +596,11 @@ describe("describeSnowflakeColumns", () => {
 
    it("closes the query on its own line, so a trailing -- comment cannot swallow the wrapper", () => {
       expect(snowflakeDescribeSql("SELECT 1 AS a -- note;\n;")).toBe(
-         "SELECT * FROM (\nSELECT 1 AS a -- note\n) LIMIT 0",
+         "SELECT * FROM (\nSELECT 1 AS a -- note\n) AS extract_describe LIMIT 0",
       );
    });
 
-   it("refuses a query the describe-only statement cannot describe, and never runs it instead (review H-A)", async () => {
+   it("refuses a query the describe-only statement cannot describe, and never runs it instead", async () => {
       // The describe-only statement fails: no other statement follows.
       const failing = recorded({
          rowType: [],
@@ -642,7 +642,7 @@ describe("describeSnowflakeColumns", () => {
    });
 });
 
-describe("a locale that is also a specifier's name (review M1)", () => {
+describe("a locale that is also a specifier's name", () => {
    it.each(["cs", "as", "ps"])(
       "reads %s first as the locale, which orders, never as byte-wise",
       (locale) => {
@@ -665,7 +665,7 @@ describe("a locale that is also a specifier's name (review M1)", () => {
    });
 });
 
-describe("a column whose catalog names no collation is judged by its table's DEFAULT_DDL_COLLATION (review M1)", () => {
+describe("a column whose catalog names no collation is judged by its table's DEFAULT_DDL_COLLATION", () => {
    async function judged(ddlDefault: string | null | Error) {
       const session = recorded({
          rowType: [col("name", "text", 10), col("city", "text", 10)],

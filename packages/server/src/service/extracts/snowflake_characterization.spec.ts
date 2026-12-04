@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Characterization of the Snowflake describe's outputs, pinned before its
- * name parsing and quoting move onto `quoting.ts`: for each input, the
- * statements the describe sends (their text and binds) and what it
+ * Characterization of the Snowflake describe's outputs: for each input,
+ * the statements the describe sends (their text and binds) and what it
  * answers. A change to any row here is a behaviour change.
  */
 
@@ -79,19 +78,19 @@ describe("the catalog reads a projection makes, by table path (characterization)
    it.each([
       [
          "ANALYTICS.PUBLIC.CUSTOMERS",
-         "ANALYTICS",
+         '"ANALYTICS"',
          ["PUBLIC", "CUSTOMERS"],
          '"ANALYTICS"."PUBLIC"."CUSTOMERS"',
       ],
       [
          "analytics.public.customers",
-         "ANALYTICS",
+         '"ANALYTICS"',
          ["PUBLIC", "CUSTOMERS"],
          '"ANALYTICS"."PUBLIC"."CUSTOMERS"',
       ],
       [
          'analytics."Sales".orders',
-         "ANALYTICS",
+         '"ANALYTICS"',
          ["Sales", "ORDERS"],
          '"ANALYTICS"."Sales"."ORDERS"',
       ],
@@ -126,7 +125,7 @@ describe("the catalog reads a projection makes, by table path (characterization)
    );
 });
 
-describe("a projected column's name is matched exactly against the catalog (characterization, audit test 13)", () => {
+describe("a projected column's name is matched exactly against the catalog (characterization)", () => {
    it("finds a lower-case (quoted) column under its own spelling", async () => {
       const { text } = await describeOne("A.B.T", "name", {
          name: "en-ci",
@@ -155,7 +154,7 @@ describe("a projected column's name is matched exactly against the catalog (char
    });
 });
 
-describe("snowflakeNameParts and snowflakeTablePath (characterization, audit test 12)", () => {
+describe("snowflakeNameParts and snowflakeTablePath (characterization)", () => {
    it.each([
       ["db.sch.t", ["DB", "SCH", "T"]],
       [" db . sch . t ", ["DB", "SCH", "T"]],

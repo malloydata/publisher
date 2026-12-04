@@ -16,11 +16,11 @@ describe("snowflakeNameParts", () => {
          ),
       ).toEqual(["ANALYTICS", "My.Schema", "ORDERS"]);
       expect(
-         snowflakeNameParts('"a""b".s.t')?.map((p) => [p.literal, p.sql]),
+         snowflakeNameParts('"a""b".s.t')?.map((p) => [p.literal, p.quoted]),
       ).toEqual([
-         ['a"b', '"a""b"'],
-         ["S", "S"],
-         ["T", "T"],
+         ['a"b', true],
+         ["S", false],
+         ["T", false],
       ]);
       expect(snowflakeNameParts(" db . sch . t ")?.length).toBe(3);
    });
@@ -36,8 +36,8 @@ describe("snowflakeNameParts", () => {
 describe("snowflakeTablePath", () => {
    it("names a path's database, schema and table from the right", () => {
       expect(snowflakeTablePath("s.t")).toEqual({
-         schema: { literal: "S", sql: "S", quoted: false },
-         table: { literal: "T", sql: "T", quoted: false },
+         schema: { literal: "S", quoted: false },
+         table: { literal: "T", quoted: false },
       });
       expect(snowflakeTablePath("a.b.c.d")).toBeUndefined();
    });

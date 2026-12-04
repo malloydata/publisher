@@ -33,7 +33,7 @@
  * `TIMESTAMP_NTZ` is `TIMESTAMP`; `TIMESTAMP_LTZ` is `TIMESTAMP` too, its
  * UTC wall clock, so Malloy types the copy `timestamp` as it types the
  * origin; `TIMESTAMP_TZ` is `TIMESTAMP WITH TIME ZONE` (Malloy's
- * `timestamptz` either way), the offset not kept (design §7). Each is held
+ * `timestamptz` either way), the offset not kept. Each is held
  * to the microsecond at any declared precision: a value with a digit past
  * the microsecond fails the build (`extract-precision-lost`, a build
  * failure, never a load finding) rather than being stored rounded.
@@ -55,6 +55,8 @@ import type {
    OriginType,
    TextComparison,
 } from "./extract_types";
+import { fromSubselect, resultField as field } from "../materialization";
+import { quoteIdentifier } from "../quoting";
 import { withSnowflakeSession } from "./snowflake_session";
 import { snowflakeTablePath } from "./snowflake_table_path";
 
@@ -184,7 +186,7 @@ const AXIS_WORDS: Readonly<Record<TextAxis, string>> = {
  *  - none (empty) or `utf8` alone: byte-wise, as Snowflake compares UTF-8
  *    bytes;
  *  - `pi` (punctuation-insensitive): unsupported, since no `compare=` value
- *    declares it (design §7, Q-O): `extract-collation-unsupported`;
+ *    declares it: `extract-collation-unsupported`;
  *  - `ci`, `upper`, `lower` (case), `ai` (accent), `rtrim`, `ltrim`, `trim`
  *    (spaces): equality changes, naming each axis;
  *  - a locale with none of those (`en`, `en-cs`, `de-fu`): equality kept,
@@ -422,28 +424,9 @@ export function snowflakeOriginType(
    return { kind: "unmapped", origin, fix: fix ?? VARCHAR_CAST };
 }
 
-/** A row's value under `key`, whatever case Snowflake named the column in. */
-function field(row: Record<string, unknown>, key: string): unknown {
-   if (key in row) return row[key];
-   const lower = key.toLowerCase();
-   for (const [k, v] of Object.entries(row)) {
-      if (k.toLowerCase() === lower) return v;
-   }
-   return undefined;
-}
-
-/**
- * `sql` as the body of a subquery: trailing semicolons and space dropped,
- * and closed on a line of its own, so a trailing `--` comment ends before
- * the wrapper's `)`.
- */
-function bodyOf(sql: string): string {
-   return sql.replace(/[\s;]+$/, "");
-}
-
 /** The describe's statement for `sql`, compiled describe-only, never run. */
 export function snowflakeDescribeSql(sql: string): string {
-   return `SELECT * FROM (\n${bodyOf(sql)}\n) LIMIT 0`;
+   return `SELECT * ${fromSubselect(sql, "extract_describe")} LIMIT 0`;
 }
 
 /** Whether a row-type column reports `value` as a whole number. */
@@ -517,11 +500,6 @@ type TableCollations =
      }
    | { readonly unknown: string };
 
-/** A Snowflake identifier, always double-quoted, as the catalog stores the name. */
-function quotedName(literal: string): string {
-   return `"${literal.replace(/"/g, '""')}"`;
-}
-
 /**
  * How a column of the table `fqn` whose `COLLATION_NAME` is NULL compares:
  * it may still have taken a collation from `DEFAULT_DDL_COLLATION`, set on
@@ -584,7 +562,7 @@ async function tableCollations(
    if (!named?.database || !named.schema) {
       return { unknown: `its table ${tablePath} is not named in full` };
    }
-   const db = named.database.sql;
+   const db = quoteIdentifier(named.database.literal, "snowflake");
    let rows: Record<string, unknown>[];
    try {
       rows = (
@@ -620,7 +598,7 @@ async function tableCollations(
       );
    }
    const fqn = [named.database, named.schema, named.table]
-      .map((part) => quotedName(part.literal))
+      .map((part) => quoteIdentifier(part.literal, "snowflake"))
       .join(".");
    let unnamed: Promise<TextComparison> | undefined;
    return {

@@ -247,7 +247,7 @@ describe("executeOne's describe-only row type and its cancel backstop", () => {
       });
    });
 
-   it("rejects after the grace when Snowflake never confirms the cancel (review L-B)", async () => {
+   it("rejects after the grace when Snowflake never confirms the cancel", async () => {
       let cancels = 0;
       const silent = {
          execute() {
@@ -296,7 +296,7 @@ describe("executeOne's describe-only row type and its cancel backstop", () => {
    });
 });
 
-describe("generic-pool's use, which the describe relies on to destroy a session (review L-C)", () => {
+describe("generic-pool's use, which the describe relies on to destroy a session", () => {
    /** generic-pool, as snowflake-sdk resolves it. */
    const genericPool = createRequire(require.resolve("snowflake-sdk"))(
       "generic-pool",
@@ -346,7 +346,7 @@ describe("generic-pool's use, which the describe relies on to destroy a session 
    });
 });
 
-describe("a describe whose statement's cancel is never confirmed (review L2)", () => {
+describe("a describe whose statement's cancel is never confirmed", () => {
    it("answers a timeout at the deadline and destroys the session then, with the statement still in flight", async () => {
       let cancels = 0;
       let inFlight = 0;
