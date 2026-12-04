@@ -235,7 +235,9 @@ const PG_EXACT: Readonly<Record<string, string>> = {
 const PG_INTEGERS = new Set(["int2", "int4", "int8"]);
 
 /** The cast each unmapped `pg_catalog` type takes, when one other than text fits. */
-const PG_CASTS: Readonly<Record<string, { cast: string; note: string }>> = {
+export const PG_CASTS: Readonly<
+   Record<string, { cast: string; note: string }>
+> = {
    money: {
       cast: '::"numeric(38,2)"',
       note: "the extract holds the amount as a numeric, without its currency format",

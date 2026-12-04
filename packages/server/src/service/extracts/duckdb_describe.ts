@@ -183,7 +183,7 @@ export function parseDuckdbType(text: string): DuckdbType {
 }
 
 /** The cast an undeclarable DuckDB type takes. */
-const TO_VARCHAR = {
+export const TO_VARCHAR = {
    cast: '::"VARCHAR"',
    changesValues: true,
    note: "the extract holds the value's text, which a reader cannot compare or aggregate as the original type",

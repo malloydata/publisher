@@ -46,7 +46,9 @@ import {
    type DuckdbType,
    duckdbOriginType,
    parseDuckdbType,
+   TO_VARCHAR,
 } from "./duckdb_describe";
+import { PG_CASTS } from "./postgres_describe";
 import { castHead, duckdbTypeOf as serializedType } from "./extract_types";
 import { targetFields } from "./extract_findings";
 import type {
@@ -388,13 +390,75 @@ export function isServerCastType(type: string): boolean {
    return !!m && Number(m[1]) <= 38 && Number(m[2]) <= Number(m[1]);
 }
 
+type CastFamily = "text" | "numeric" | "float";
+
+/** The family of a cast type of {@link isServerCastType}'s set. */
+function castFamily(type: string): CastFamily | undefined {
+   if (!isServerCastType(type)) return undefined;
+   if (type === "text" || type === "STRING" || type === "VARCHAR") {
+      return "text";
+   }
+   return type === "float8" ? "float" : "numeric";
+}
+
+/**
+ * Whether a finding of `code` may carry a cast of `family`, for a column the
+ * remote describes as `originType`, as this server's own describe would
+ * offer one: an unmapped type a text or numeric cast (float8 only for a
+ * `real`/`float4` column), an unconstrained numeric a numeric cast, an
+ * unacknowledged collation a text cast; any other finding none.
+ */
+function castFits(
+   code: ExtractFindingCode,
+   family: CastFamily,
+   originType: string | undefined,
+): boolean {
+   switch (code) {
+      case "extract-type-unmapped":
+         return family !== "float" || /^(real|float4)$/i.test(originType ?? "");
+      case "extract-numeric-unconstrained":
+         return family === "numeric";
+      case "extract-collation-unacknowledged":
+         return family === "text";
+      default:
+         return false;
+   }
+}
+
+/**
+ * This server's own note for a relayed cast fix: the note its own describe
+ * writes for that cast where one cast has one note (`VARCHAR`, `float8`),
+ * else one by the cast's family.
+ */
+function castNote(
+   type: string,
+   family: CastFamily,
+   declaresExact: boolean,
+): string {
+   if (!declaresExact && type === "VARCHAR") return TO_VARCHAR.note;
+   if (!declaresExact && type === "float8") return PG_CASTS.float4.note;
+   if (declaresExact) {
+      return 'casts to text and declares the column compare="exact": the copy compares the stored values exactly, which can answer differently from the origin\'s comparison';
+   }
+   switch (family) {
+      case "text":
+         return "the extract holds the value's text, not the original type: a reader cannot compare or aggregate it as the original type";
+      case "numeric":
+         return "the extract holds the value at the cast's precision and scale: digits past the scale are rounded at the origin, and a value past the precision cannot be held";
+      case "float":
+         return "widens to float8: the extract holds the double nearest each value";
+   }
+}
+
 /**
  * `d`, when every column it describes is one this server asked about, every
  * location's column and notice's path is one of those or a path under one,
  * every edit names an asked column exactly, and every expression an edit
  * sets is exactly what this server writes to cast that column: its head
  * ({@link castHead} of the code it sent), `::`, and a quoted type of
- * {@link isServerCastType}'s closed set. Throws otherwise. A request with no
+ * {@link isServerCastType}'s closed set, of a family the finding's code
+ * admits ({@link castFits}). Throws otherwise. A cast fix's note is
+ * replaced by this server's own ({@link castNote}). A request with no
  * columns (a query whose shape this server could not read) admits none.
  */
 export function matchingRequest(
@@ -427,9 +491,11 @@ export function matchingRequest(
       }
    }
    for (const n of d.notices) askedPath(n.path, "a notice's path");
-   for (const f of d.findings) {
+   const originTypes = new Map(d.columns.map((c) => [c.name, c.originType]));
+   const findings = d.findings.map((f) => {
       askedPath(f.location.column, "a finding's column");
-      for (const x of f.fix) {
+      const fix = f.fix.map((x) => {
+         let cast: { type: string; family: CastFamily } | undefined;
          for (const e of x.edits) {
             const col = asked.get(e.column);
             if (!col) {
@@ -442,19 +508,34 @@ export function matchingRequest(
             const type = e.expression.startsWith(head)
                ? e.expression.slice(head.length, -1)
                : undefined;
-            if (
-               type === undefined ||
-               !e.expression.endsWith('"') ||
-               !isServerCastType(type)
-            ) {
+            const family =
+               type !== undefined && e.expression.endsWith('"')
+                  ? castFamily(type)
+                  : undefined;
+            if (family === undefined) {
                throw new BadAnswer(
                   `an edit's expression is not this server's cast of ${clipped(e.column)}`,
                );
             }
+            if (!castFits(f.code, family, originTypes.get(e.column))) {
+               throw new BadAnswer(
+                  `a ${family} cast of ${clipped(e.column)} is not one ${f.code} offers`,
+               );
+            }
+            cast = { type: type as string, family };
          }
-      }
-   }
-   return d;
+         if (cast === undefined) return x;
+         const declaresExact = x.edits.some(
+            (e) => e.kind === "set_column_compare",
+         );
+         return {
+            ...x,
+            note: castNote(cast.type, cast.family, declaresExact),
+         };
+      });
+      return { ...f, fix };
+   });
+   return { ...d, findings };
 }
 
 /**
@@ -619,9 +700,9 @@ export async function describeThroughProxy(
          response.status === 400 &&
          reasonOf(text) === "EXTRACT_DESCRIBE_ORIGIN_REFUSED"
       ) {
+         // The remote's text is not logged: it can echo the caller's SQL.
          failed("the remote refused its connection as an origin", url, {
             status: 400,
-            body: excerpt,
          });
          throw new ProxyOriginRefused(
             "the remote refused its connection as an origin",

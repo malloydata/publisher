@@ -513,7 +513,8 @@ describe("describeExtractColumns through a publisher proxy", () => {
       expect(admits("total", 'total::"text"')).toBe(false);
       expect(admits("f", 'lower(x)::"text"')).toBe(true);
       // The closed set of cast types, nothing smuggled into the quotes.
-      for (const t of ["text", "float8", "STRING", "NUMERIC", "VARCHAR"]) {
+      // (float8 is for a real column only: see the next spec.)
+      for (const t of ["text", "STRING", "NUMERIC", "VARCHAR"]) {
          expect(admits("m", `m::"${t}"`), t).toBe(true);
       }
       expect(admits("m", 'm::"DECIMAL(38,2)"')).toBe(true);
@@ -554,6 +555,101 @@ describe("describeExtractColumns through a publisher proxy", () => {
          ),
       ).toThrow(/not a column it was asked about/);
       expect(admits("m.a", 'm::"text"')).toBe(false);
+   });
+
+   it("ties a relayed cast's family to its finding's code, and writes its note itself", () => {
+      const finding = (
+         code: string,
+         expression: string,
+         extra: object[] = [],
+      ) => ({
+         code,
+         severity: "error",
+         location: { column: "m" },
+         message: "m",
+         why: "w",
+         fix: [
+            {
+               requiresConfirmation: true,
+               note: "the remote's own words",
+               edits: [
+                  { kind: "set_query_column", column: "m", expression },
+                  ...extra,
+               ],
+            },
+         ],
+      });
+      const request = { sql: "SELECT 1", columns: [{ name: "m", code: "m" }] };
+      const relay = (f: object, originType = "x") =>
+         matchingRequest(
+            relayedDescription({
+               columns: [{ name: "m", originType, strings: [] }],
+               findings: [f],
+               notices: [],
+            }),
+            request,
+         );
+      const admits = (f: object, originType?: string) => {
+         try {
+            relay(f, originType);
+            return true;
+         } catch {
+            return false;
+         }
+      };
+      // An unconstrained numeric relays only a numeric cast.
+      expect(
+         admits(finding("extract-numeric-unconstrained", 'm::"numeric(38,9)"')),
+      ).toBe(true);
+      expect(
+         admits(finding("extract-numeric-unconstrained", 'm::"NUMERIC"')),
+      ).toBe(true);
+      expect(
+         admits(finding("extract-numeric-unconstrained", 'm::"text"')),
+      ).toBe(false);
+      expect(
+         admits(finding("extract-numeric-unconstrained", 'm::"float8"')),
+      ).toBe(false);
+      // A collation finding relays only a text cast.
+      const exact = { kind: "set_column_compare", column: "m", value: "exact" };
+      expect(
+         admits(
+            finding("extract-collation-unacknowledged", 'm::"text"', [exact]),
+         ),
+      ).toBe(true);
+      expect(
+         admits(
+            finding("extract-collation-unacknowledged", 'm::"numeric(38,2)"', [
+               exact,
+            ]),
+         ),
+      ).toBe(false);
+      // An unmapped type: float8 only from a real column.
+      expect(
+         admits(finding("extract-type-unmapped", 'm::"float8"'), "real"),
+      ).toBe(true);
+      expect(
+         admits(finding("extract-type-unmapped", 'm::"float8"'), "numeric"),
+      ).toBe(false);
+      expect(admits(finding("extract-type-unmapped", 'm::"VARCHAR"'))).toBe(
+         true,
+      );
+      // Any other finding carries no cast.
+      expect(admits(finding("extract-origin-unreachable", 'm::"text"'))).toBe(
+         false,
+      );
+      // The note is this server's, never the remote's.
+      const noted = relay(
+         finding("extract-numeric-unconstrained", 'm::"numeric(38,9)"'),
+      );
+      expect(noted.findings[0].fix[0].note).toContain(
+         "the cast's precision and scale",
+      );
+      const both = relay(
+         finding("extract-collation-unacknowledged", 'm::"text"', [exact]),
+      );
+      expect(both.findings[0].fix[0].note).toContain('compare="exact"');
+      expect(JSON.stringify(both)).not.toContain("the remote's own words");
    });
 
    it("relays only a description's documented fields", () => {
