@@ -93,6 +93,18 @@ export {
    recordUpstreamReadUnchecked,
 } from "../../../materialization_metrics";
 
+/**
+ * `storedTable` on a build event: a stored table's live Parquet files, their
+ * bytes as the catalog records them, and their row groups (null when a
+ * file's footer could not be read). Read by stored_table_facts.ts; defined
+ * here, beside the event, so the event's module imports nothing of the read.
+ */
+export interface StoredTableFacts {
+   files: number;
+   bytes: number;
+   rowGroups: number | null;
+}
+
 /** What started a run, on `materialization.run.started`. */
 export const RUN_TRIGGERS = [
    "schedule",
@@ -358,6 +370,8 @@ export function reportSourceBuilt(
       | "refresh"
       | "storageDestinationName"
    >,
+   /** A stored table's files, bytes and row groups after the build. */
+   storedTable?: StoredTableFacts,
 ): void {
    const run = currentRun.getStore();
    if (run) {
@@ -394,6 +408,7 @@ export function reportSourceBuilt(
          ? { destinationName: entry.storageDestinationName }
          : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
+      ...(storedTable ? { storedTable } : {}),
    });
 }
 

@@ -185,14 +185,18 @@ let active = false;
 async function acquireUnlessAborted(
    connection: object,
    signal: AbortSignal | undefined,
-): Promise<(() => void) | undefined> {
+): Promise<((succeeded: boolean) => Promise<void>) | undefined> {
    if (signal?.aborted) return undefined;
    const ticket = gateRequested(connection);
    const acquired = gateOf(connection)
       .acquire()
       .then((release) => {
          ticket.granted();
-         return () => {
+         return async (succeeded: boolean) => {
+            const finishing = succeeded
+               ? ticket.finishing(inHoldOf(connection))
+               : undefined;
+            if (finishing) await finishing;
             ticket.released();
             release();
          };
@@ -208,7 +212,7 @@ async function acquireUnlessAborted(
       if (!release) {
          ticket.abandoned();
          void acquired.then(
-            (handOn) => handOn(),
+            (handOn) => handOn(false),
             () => {},
          );
       }
@@ -235,12 +239,34 @@ async function exclusive<T>(
       throw error;
    }
    ticket.granted();
+   let result: T;
    try {
-      return await fn();
-   } finally {
+      result = await fn();
+   } catch (error) {
       ticket.released();
       release();
+      throw error;
    }
+   // The result goes back now; the session is handed on only once the run's
+   // own work on it after the statement (statement_timing.ts's
+   // `beforeRelease`) is done, so that work delays the next statement on
+   // the session, never this one's caller. `finishing` never rejects.
+   const finishing = ticket.finishing(inHoldOf(connection));
+   if (!finishing) {
+      ticket.released();
+      release();
+      return result;
+   }
+   void finishing.then(() => {
+      ticket.released();
+      release();
+   });
+   return result;
+}
+
+/** Runs its argument as part of a hold of `connection`'s gate: a statement it runs there passes straight through. */
+function inHoldOf(connection: object): <T>(fn: () => Promise<T>) => Promise<T> {
+   return (fn) => holding.run({ connection, held: true }, fn);
 }
 
 function gateOf(connection: object): Mutex {
@@ -314,6 +340,7 @@ export function installDuckDBStatementGate(): void {
       // A signal that fired while waiting: end without running the statement.
       if (!release) return;
       const hold = { connection: this, held: true, stream: true };
+      let succeeded = false;
       try {
          // The abort can win the same tick as the gate.
          if (signal?.aborted) return;
@@ -327,7 +354,10 @@ export function installDuckDBStatementGate(): void {
                const step = await holding.run(hold, () =>
                   nativeCall(() => inner.next()),
                );
-               if (step.done) return;
+               if (step.done) {
+                  succeeded = true;
+                  return;
+               }
                yield step.value;
             }
          } finally {
@@ -335,7 +365,9 @@ export function installDuckDBStatementGate(): void {
          }
       } finally {
          hold.held = false;
-         release();
+         // Not awaited: the stream's caller does not wait for the work after
+         // it, which holds the session until it is done.
+         void release(succeeded);
       }
    };
    active = true;

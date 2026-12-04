@@ -49,6 +49,12 @@ import {
    type MeteredSource,
    type PendingStatementUsage,
 } from "./statement_usage";
+import { withStatementTiming, type StatementTiming } from "./statement_timing";
+import {
+   beginStorageRead,
+   storageReadStatsEnabled,
+   type StorageReadOutcome,
+} from "./storage_read";
 
 /**
  * How a run meters its statement: where a statement on a connection name is
@@ -80,6 +86,14 @@ export interface PreparedRun {
     * result, and on every path that does not get there.
     */
    usage?: PendingStatementUsage;
+   /**
+    * What the statement cost the storage destination it ran on
+    * (storage_read.ts), when it ran on one and `duckdb.storageReadStats` is
+    * on: the block, or why there is none. It settles after the run
+    * resolves, since the log is read once the result is handed back, while
+    * the run still holds its session; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /**
@@ -158,39 +172,71 @@ async function prepareAndRunUntraced(
    // generation its served copy was compiled against, which a cutover or a
    // removal after this point does not change, so neither may its record.
    const usage = run.usage;
+   // A served copy's statement runs on a storage destination.
+   const destination = boundSource(runnable, prepared.connectionName);
    const source = usage
-      ? (boundSource(runnable, prepared.connectionName) ??
-        safeSource(usage.source, prepared.connectionName))
+      ? (destination ?? safeSource(usage.source, prepared.connectionName))
       : undefined;
-   const execute = () =>
-      runnable.run({
+   const ticket =
+      destination && storageReadStatsEnabled()
+         ? await beginStorageRead()
+         : undefined;
+   const execute = () => {
+      // Inside the run's timing, so each hold it takes is measured as it ends.
+      ticket?.watch();
+      return runnable.run({
          rowLimit,
          ...options,
          abortSignal: run.abortSignal,
          queryMetadata,
       });
-   if (usage && source) {
-      const metered = await meterStatement(
-         {
-            environment: usage.environment,
-            connection: source.connection,
-            surface: "serve",
-            package: usage.package,
-            catalog: source.catalog,
-         },
-         execute,
-         (r) => r.data.rowCount,
-      );
+   };
+   try {
+      let result: Result;
+      let pending: PendingStatementUsage | undefined;
+      let timing: StatementTiming | undefined;
+      if (usage && source) {
+         const metered = await meterStatement(
+            {
+               environment: usage.environment,
+               connection: source.connection,
+               surface: "serve",
+               package: usage.package,
+               catalog: source.catalog,
+            },
+            execute,
+            (r) => r.data.rowCount,
+         );
+         result = metered.result;
+         pending = metered.usage;
+         timing = metered.timing;
+      } else if (ticket) {
+         const timed = withStatementTiming(execute);
+         result = await timed.result;
+         timing = timed.timing;
+      } else {
+         result = await execute();
+      }
+      const measured = timing;
       return {
-         result: metered.result,
+         result,
          rowLimit,
          rowLimitSource,
          queryMetadata,
-         usage: metered.usage,
+         ...(pending ? { usage: pending } : {}),
+         ...(ticket && measured
+            ? {
+                 storageRead: ticket
+                    .settled()
+                    .then(() => ticket.outcome(measured)),
+              }
+            : {}),
       };
+   } finally {
+      // In flight until the run's log reads are done, which may be after the
+      // run resolved: a truncation must not start while one is still to run.
+      void ticket?.settled().then(() => ticket.end());
    }
-   const result = await execute();
-   return { result, rowLimit, rowLimitSource, queryMetadata };
 }
 
 /**

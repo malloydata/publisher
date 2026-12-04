@@ -171,6 +171,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
+   "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
    "persist.addressIncludesDestination": () =>
       getPersistAddressIncludesDestination(),
    "materialize.simulate": () => settings.get("materialize.simulate"),

@@ -148,6 +148,11 @@ import { statementRunOptions } from "./build_query_tag";
 import { packageOwner } from "./table_mark_sql";
 import { atTableSite, type TableSiteContext } from "./table_site";
 import {
+   readStoredTableFacts,
+   type StoredTableFacts,
+} from "./stored_table_facts";
+import { storageReadStatsEnabled } from "../../storage_read";
+import {
    LockOrderError,
    withOwnedNameLock,
    assertTableOwnable,
@@ -909,6 +914,7 @@ export class InstructedBuild {
             physicalTableName: instruction.physicalTableName,
          },
          entry,
+         await storedTableFactsOf(run, entry),
       );
       run.entries[sourceEntityId] = entry;
       run.builtAddresses.add(sourceEntityId);
@@ -1373,6 +1379,34 @@ function packageOwnerOf(run: InstructedRun): string {
          "",
       run.buildMetadata?.context.package ?? run.owner?.packageName ?? "",
    );
+}
+
+/**
+ * A stored table's files, bytes and row groups after its build, for its build
+ * event, when it is in a storage destination and `duckdb.storageReadStats` is
+ * on. Undefined otherwise, or when they cannot be read.
+ */
+async function storedTableFactsOf(
+   run: Pick<InstructedRun, "environment" | "signal">,
+   entry: Pick<ManifestEntry, "storageDestinationName" | "physicalTableName">,
+): Promise<StoredTableFacts | undefined> {
+   const destinationName = entry.storageDestinationName;
+   if (!destinationName || !entry.physicalTableName) return undefined;
+   if (!storageReadStatsEnabled()) return undefined;
+   let destinationConnection;
+   try {
+      destinationConnection =
+         run.environment.getStorageDestination(destinationName);
+   } catch {
+      return undefined;
+   }
+   return readStoredTableFacts({
+      destinationName,
+      destinationConnection,
+      environmentPath: run.environment.getEnvironmentPath(),
+      physicalTableName: entry.physicalTableName,
+      ...(run.signal ? { signal: run.signal } : {}),
+   });
 }
 
 /**
