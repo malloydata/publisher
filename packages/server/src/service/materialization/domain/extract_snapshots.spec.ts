@@ -16,6 +16,7 @@ import * as path from "path";
 import {
    expirableSnapshots,
    expireSnapshotsSql,
+   isBuildConflict,
    readSnapshotTag,
    snapshotTag,
    tagCommitSql,
@@ -134,5 +135,29 @@ describe("generations as snapshots of a DuckLake catalog", () => {
       expect((await read(1)) as unknown[]).toEqual([0, 1, 2]);
       expect((await read(3)) as unknown[]).toEqual([1, 2, 10, 11, 99]);
       await expect(read(2)).rejects.toThrow(/No snapshot found/);
+   });
+});
+
+describe("a lost race", () => {
+   it("is DuckLake's Transaction conflict, never an origin's error that mentions a conflict", () => {
+      expect(
+         isBuildConflict(
+            new Error(
+               'Failed to commit DuckLake transaction: Transaction conflict - attempting to update table with index "5"',
+            ),
+         ),
+      ).toBe(true);
+      expect(
+         isBuildConflict(
+            new Error(
+               "could not serialize access due to read/write dependencies among transactions (conflict out)",
+            ),
+         ),
+      ).toBe(false);
+      expect(
+         isBuildConflict(
+            "ERROR: canceling statement due to conflict with recovery",
+         ),
+      ).toBe(false);
    });
 });

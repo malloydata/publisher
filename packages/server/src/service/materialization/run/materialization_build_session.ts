@@ -1184,6 +1184,8 @@ export async function buildSourceIntoStorage(params: {
     */
    extract?: {
       beforeCommit: (session: DuckDBConnection, alias: string) => Promise<void>;
+      /** Called once the transaction's COMMIT has returned. */
+      afterCommit?: () => void;
    };
    /** The run's cancel signal: interrupts the build's session on abort. */
    signal?: AbortSignal;
@@ -1375,6 +1377,9 @@ async function buildOnFederatedSession(
                     writeOnce: true,
                     beforeCommit: () =>
                        params.extract!.beforeCommit(session, destinationName),
+                    ...(params.extract.afterCommit
+                       ? { afterCommit: params.extract.afterCommit }
+                       : {}),
                  }
                : {}),
          },
@@ -2478,12 +2483,14 @@ export async function createTableAndDescribe(
        * build tags the commit with the generation it writes.
        */
       beforeCommit?: () => Promise<void>;
+      /** Run once its COMMIT has returned: what an extract's build knows landed. */
+      afterCommit?: () => void;
    } = {},
 ): Promise<WireColumn[]> {
    // In the transaction, not create-then-drop-on-failure: a DROP after the
    // CREATE OR REPLACE committed would delete the name the previous manifest
    // serves from.
-   return await inTransaction(session, quotedTablePath, async () => {
+   const described = await inTransaction(session, quotedTablePath, async () => {
       await options.beforeCreate?.();
       await session.runSQL(
          `${options.writeOnce ? "CREATE TABLE" : "CREATE OR REPLACE TABLE"} ${quotedTablePath} AS (${selectSQL})`,
@@ -2507,6 +2514,8 @@ export async function createTableAndDescribe(
       await options.beforeCommit?.();
       return described;
    });
+   options.afterCommit?.();
+   return described;
 }
 
 /** A COMMIT that failed with its outcome unknown: the catalog database may have committed it before the reply was lost. */

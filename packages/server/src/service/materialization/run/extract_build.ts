@@ -39,6 +39,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
+import { POSTGRES } from "../../dialects/postgres";
 import { errMessage } from "../../../utils";
 import { boundCatalogReads } from "../../managed_catalog_scope";
 import { renameIdentifiers } from "../../extracts/extract_binding";
@@ -200,8 +201,58 @@ export type ExtractOriginReads = ReadonlyMap<
    (planned: PlannedExtract) => ExtractOriginRead
 >;
 
-/** The origin reads production builds use: none yet; each origin stream adds its own. */
-const ORIGIN_READS: ExtractOriginReads = new Map();
+/**
+ * Postgres's read: the extract's SQL, plus a check column per numeric
+ * output column that is 0 on a row holding NaN in a Postgres `numeric`,
+ * which the copy's DECIMAL cannot hold (the passthrough would store it as
+ * 0): the build fails `extract-precision-lost` before it commits. A
+ * `double precision` NaN is held by the copy's DOUBLE, and passes.
+ */
+function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
+   const numbers = planned.columns.filter((c) => c.type === "number");
+   if (numbers.length === 0) {
+      return { sql: planned.sql, checks: [], findings: () => [] };
+   }
+   const checkOf = (column: string) => `__publisher_nan_${column}`;
+   const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
+   const checks = numbers.map((c) => checkOf(c.name));
+   const sql =
+      `SELECT __o.*, ${numbers
+         .map(
+            (c) =>
+               `CASE WHEN pg_typeof(__o.${q(c.name)}) = 'numeric'::regtype AND __o.${q(c.name)}::text = 'NaN' THEN 0 ELSE 1 END AS ${q(checkOf(c.name))}`,
+         )
+         .join(", ")} ` + `FROM (${planned.sql}) AS __o`;
+   const label = planned.label ?? planned.queryName;
+   return {
+      sql,
+      checks,
+      findings: (row) =>
+         numbers
+            // min() of an empty read is NULL: no row, no NaN.
+            .filter((c) => {
+               const v = row[checkOf(c.name)];
+               return v !== null && v !== undefined && Number(v) === 0;
+            })
+            .map((c) => ({
+               code: "extract-precision-lost",
+               severity: "error",
+               location: {
+                  file: planned.modelPath,
+                  line: planned.line,
+                  queryName: planned.queryName,
+               },
+               message: `${label}.${c.name} holds NaN on ${planned.originConnection}, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
+               why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
+               fix: [],
+            })),
+   };
+}
+
+/** The origin reads production builds use, by origin connection type; each origin stream adds its own. */
+const ORIGIN_READS: ExtractOriginReads = new Map([
+   [POSTGRES.type, postgresOriginRead],
+]);
 
 /** What an extract run needs of its environment. */
 export interface ExtractBuildContext {
@@ -636,7 +687,7 @@ async function buildFromOrigin(
    };
    const checks = new Set(read.checks);
    if (order.mode === "full") {
-      let claimed = false;
+      let committed = false;
       const built = await buildSourceIntoStorage({
          ...common,
          declaredColumns: planned.columns,
@@ -657,17 +708,19 @@ async function buildFromOrigin(
                   planned.address,
                   order.generation,
                );
-               claimed = true;
+            },
+            // Its own COMMIT returned: this build's generation landed.
+            afterCommit: () => {
+               committed = true;
             },
          },
-      }).catch(async (error: unknown) => {
-         // A step after the commit failed: a generation that landed is
+      }).catch((error: unknown) => {
+         // A lost race is a conflict, whatever else landed; only a step
+         // after this build's own COMMIT returned leaves its generation
          // reported, never failed as retryable.
-         if (claimed && (await generationLanded(order, site, context))) {
-            afterCommitFailed(order, error);
-            return undefined;
-         }
-         throw error;
+         if (isBuildConflict(error) || !committed) throw error;
+         afterCommitFailed(order, error);
+         return undefined;
       });
       const snapshot = await withDestinationSession(
          site,
@@ -727,26 +780,6 @@ async function buildFromOrigin(
       afterCommitFailed(order, error);
    });
    return applied!;
-}
-
-/** Whether a tagged snapshot of `order`'s generation exists: its commit landed. */
-async function generationLanded(
-   order: ExtractBuildOrder,
-   site: Site,
-   context: ExtractBuildContext,
-): Promise<boolean> {
-   return withDestinationSession(
-      site,
-      { purpose: "extract_check", readOnly: true, signal: context.signal },
-      async (session) =>
-         (
-            await taggedSnapshots(
-               (sql) => rowsOf(session, sql),
-               site.destinationName,
-               [order.planned.address],
-            )
-         ).some((t) => t.generation === order.generation),
-   ).catch(() => true);
 }
 
 /** Log a failure after a generation's commit, which the generation outlives. */
@@ -1035,6 +1068,12 @@ async function commitDelta(
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
       }
+      // The commit always changes the generation's table, though its delta
+      // be empty: its snapshot is then one that changed that table, which
+      // confirmation and binding require. Nothing reads the comment.
+      await session.runSQL(
+         `COMMENT ON TABLE ${target} IS ${sqlText(`extract ${planned.address} g${order.generation}`)}`,
+      );
       await claimGeneration(
          session,
          alias,
@@ -1060,8 +1099,15 @@ async function commitDelta(
               unconfirmedMessage(planned.address, order.generation),
            );
    });
+   // The echoed high-water mark is the mark a next build derives: over
+   // finite values only.
+   const finite = nonFiniteWatermarkSql(
+      watermarkType,
+      watermark,
+      STORAGE_DIALECT,
+   );
    const [reached] = await run(
-      `SELECT max(${watermark})::VARCHAR AS hwm, count(*) AS n FROM ${target} AT (VERSION => ${snapshot})`,
+      `SELECT max(${watermark})${finite ? ` FILTER (WHERE NOT (${finite}))` : ""}::VARCHAR AS hwm, count(*) AS n FROM ${target} AT (VERSION => ${snapshot})`,
    ).catch(() => [] as Record<string, unknown>[]);
    const described = await run(`DESCRIBE ${target}`).catch(
       () => [] as Record<string, unknown>[],

@@ -209,6 +209,24 @@ describe("an incremental extract's load refusals", () => {
       ).toBe(true);
    });
 
+   it("refuses a string watermark on a Postgres server whose encoding is not UTF8", () => {
+      const at = (encoding: string) =>
+         incrementalRefusal(
+            decl({
+               exactCompare: ["code"],
+               incrementalBuild: { watermark: "code" },
+            }),
+            columns,
+            "pg",
+            "postgres",
+            encoding,
+         );
+      expect(at("LATIN1")?.message).toBe(
+         'orders_x\'s watermark="code" is a string on pg, whose server_encoding is LATIN1, not UTF8, so COLLATE "C" does not order it as its copy\'s code points do and its bound would not select the rows its bytewise copy replaces',
+      );
+      expect(at("UTF8")).toBeUndefined();
+   });
+
    it("refuses a naive timestamp on a dialect whose zone is not pinned", () => {
       const r = incrementalRefusal(
          decl({ incrementalBuild: { watermark: "naive" } }),

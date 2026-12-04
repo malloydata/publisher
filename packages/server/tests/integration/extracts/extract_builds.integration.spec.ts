@@ -257,6 +257,7 @@ describe.skipIf(!url)("extract builds", () => {
          "up",
          "pair_a",
          "pair_b",
+         "full_race",
       ]) {
          await origin.runSQL(
             `CREATE TABLE public.${table} (id bigint primary key, updated_at timestamp, amount numeric(12,2))`,
@@ -635,6 +636,112 @@ describe.skipIf(!url)("extract builds", () => {
       const g2 = await build(p, 2, g1);
       expect(g2.failure).toBeUndefined();
       expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
+   });
+
+   it("commits exactly one of two concurrent full builds of one generation; the other is extract-build-conflict", async () => {
+      const p = planned("full_race");
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const read: typeof issuePassthroughRead = async (...args) => {
+         arrived += 1;
+         if (arrived === 2) release();
+         await both;
+         return issuePassthroughRead(...args);
+      };
+      const [a, b] = await Promise.all([
+         build(p, 1, undefined, { read }),
+         build(p, 1, undefined, { read }),
+      ]);
+      const won = [a, b].filter((r) => r.entry !== undefined);
+      const lost = [a, b].filter((r) => r.failure !== undefined);
+      expect([won.length, lost.length]).toEqual([1, 1]);
+      expect(lost[0].failure).toMatchObject({
+         code: "extract-build-conflict",
+         retryable: true,
+      });
+   });
+
+   it("fails a build whose Postgres numeric holds NaN, as a plain column or as the watermark, writing nothing", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.nan_plain (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_plain VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 'NaN')",
+      );
+      const plain = planned("nan_plain");
+      const failed = await build(plain, 1);
+      expect(failed.entry).toBeUndefined();
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "nan_plain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+      expect(failed.failure?.extractFinding?.fix).toEqual([]);
+      expect(
+         await lake([
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${plain.address}__g1'`,
+         ]),
+      ).toEqual([{ n: "0" }]);
+
+      await origin.runSQL(
+         "CREATE TABLE public.nan_wm (id bigint primary key, seq numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_wm VALUES (1, 1.00), (2, 2.00)",
+      );
+      const wm = planned("nan_wm", {
+         sql: `SELECT base."id" AS "id", base."seq" AS "seq" FROM "public"."nan_wm" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "seq", type: "number" },
+         ],
+         incremental: { watermark: "seq" },
+      });
+      const g1 = (await build(wm, 1)).entry;
+      await origin.runSQL("INSERT INTO public.nan_wm VALUES (3, 'NaN')");
+      const g2 = await build(wm, 2, g1);
+      expect(g2.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+      });
+      expect(await idsAt(`${wm.address}__g1`)).toEqual([1, 2]);
+   });
+
+   it("leaves an origin error that mentions a conflict uncoded", async () => {
+      const p = planned("full");
+      const failed = await build(p, 7, undefined, {
+         read: async () => {
+            throw new Error(
+               "could not serialize access due to read/write dependencies among transactions (conflict out)",
+            );
+         },
+      });
+      expect(failed.failure?.code).toBeUndefined();
+   });
+
+   it("confirms and binds an incremental generation whose delta is empty", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.shrink (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.shrink VALUES (1, '2026-01-01 00:00:00', 1.10), (2, '2026-01-02 00:00:00', 2.20)",
+      );
+      const p = planned("shrink", {
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      const g1 = (await build(p, 1)).entry;
+      // The row at the high-water mark goes: the next delta reads nothing.
+      await origin.runSQL("DELETE FROM public.shrink WHERE id = 2");
+      const g2 = await build(p, 2, g1);
+      expect(g2.failure).toBeUndefined();
+      const snapshot = g2.entry.extract!.snapshot!;
+      // Its snapshot changed the generation's table, so it is confirmed and
+      // read at.
+      expect(await idsAt(`${p.address}__g1`, snapshot)).toEqual([1, 2]);
    });
 
    it("commits both of two concurrent incremental builds of different extracts in one destination", async () => {

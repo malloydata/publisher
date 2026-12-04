@@ -241,6 +241,8 @@ export function incrementalRefusal(
    columns: readonly { name: string; type: string; originType?: string }[],
    originConnection: string,
    originDialect: string | undefined,
+   /** A Postgres origin's server_encoding, read for a string watermark. */
+   originEncoding?: string,
 ): ExtractRefusal | undefined {
    const inc = d.incrementalBuild;
    if (!inc) return undefined;
@@ -329,6 +331,18 @@ export function incrementalRefusal(
       return {
          code: "extract-watermark-unsupported",
          message: `${q}'s watermark="${inc.watermark}" is a string on ${originConnection}, whose comparison Publisher cannot make bytewise, so its bound would not select the rows its bytewise copy replaces`,
+         why,
+         fix: [],
+      };
+   }
+   if (
+      kind === "string" &&
+      originEncoding !== undefined &&
+      originEncoding.toUpperCase() !== "UTF8"
+   ) {
+      return {
+         code: "extract-watermark-unsupported",
+         message: `${q}'s watermark="${inc.watermark}" is a string on ${originConnection}, whose server_encoding is ${originEncoding}, not UTF8, so COLLATE "C" does not order it as its copy's code points do and its bound would not select the rows its bytewise copy replaces`,
          why,
          fix: [],
       };
@@ -960,6 +974,8 @@ export class ExtractBoundConnection implements Connection {
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
          /** The Malloy dialect of an origin connection, when it resolves. */
          originDialect: (connection: string) => Promise<string | undefined>;
+         /** A Postgres origin's server_encoding (undefined for any other origin). */
+         originEncoding: (connection: string) => Promise<string | undefined>;
          /** The bound manifest entries that name an extract's generation. */
          manifestEntries: () => readonly ExtractManifestEntry[];
          /** Report what the describe noticed of a declaration's columns. */
@@ -1434,11 +1450,24 @@ export class ExtractBoundConnection implements Connection {
       if ("refused" in prediction) {
          return { columns: prediction.standIn, refused: prediction.refused };
       }
+      const columns = fieldColumns(compiled.fields);
+      const watermark = target.declaration.incrementalBuild?.watermark;
+      // The origin's encoding, read only for a string watermark.
+      const stringWatermark =
+         watermark !== undefined &&
+         columns.some(
+            (c) =>
+               c.name.toLowerCase() === watermark.toLowerCase() &&
+               c.type === "string",
+         );
       const incremental = incrementalRefusal(
          target.declaration,
-         fieldColumns(compiled.fields),
+         columns,
          compiled.connectionName,
          await this.args.originDialect(compiled.connectionName),
+         stringWatermark
+            ? await this.args.originEncoding(compiled.connectionName)
+            : undefined,
       );
       return incremental
          ? { columns: prediction.columns, refused: incremental }
@@ -2542,6 +2571,17 @@ export class ExtractBinder {
          compile: (d) => this.compile(d, s),
          originDialect: async (connection) =>
             (await this.base(connection).catch(() => undefined))?.dialectName,
+         originEncoding: async (connection) => {
+            // Postgres's server_encoding: COLLATE "C" orders by code point
+            // only under UTF8. Unread, a string watermark is refused.
+            const base = await this.base(connection).catch(() => undefined);
+            if (!base || base.dialectName !== "postgres") return undefined;
+            const result = await base
+               .runSQL("SELECT current_setting('server_encoding') AS e")
+               .catch(() => undefined);
+            const e = (result?.rows?.[0] as { e?: unknown } | undefined)?.e;
+            return typeof e === "string" ? e : "unknown";
+         },
          manifestEntries: () => this.manifestEntries(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),

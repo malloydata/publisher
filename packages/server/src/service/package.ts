@@ -144,6 +144,8 @@ import type { PlannedExtract } from "./materialization/domain/extract_generation
 const EXTRACT_STATUS_STALE_MS = 1000;
 /** How long one read of the extract states may take before it is abandoned. */
 const EXTRACT_STATUS_TIMEOUT_MS = 10_000;
+/** How long an abandoned read of the extract states holds off the next one. */
+const EXTRACT_STATUS_ABANDON_MS = 60_000;
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
@@ -2321,11 +2323,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const read = binder.statuses();
       const timedOut = new Promise<never>((_, reject) => {
          timer = setTimeout(() => {
-            this.abandonedStatusRead = read
-               .catch(() => undefined)
-               .finally(() => {
+            // Waited on until it ends, or until a ceiling: a read that never
+            // returns must not stop refreshes for good.
+            let ceiling: ReturnType<typeof setTimeout> | undefined;
+            const abandoned: Promise<unknown> = Promise.race([
+               read.catch(() => undefined),
+               new Promise<void>((resolve) => {
+                  ceiling = setTimeout(resolve, EXTRACT_STATUS_ABANDON_MS);
+                  ceiling.unref?.();
+               }),
+            ]).finally(() => {
+               clearTimeout(ceiling);
+               if (this.abandonedStatusRead === abandoned) {
                   this.abandonedStatusRead = undefined;
-               });
+               }
+            });
+            this.abandonedStatusRead = abandoned;
             reject(new Error("extract status read timed out"));
          }, EXTRACT_STATUS_TIMEOUT_MS);
       });

@@ -143,9 +143,13 @@ export async function taggedSnapshots(
  * row, so each address has its own table: builds of two addresses never
  * refuse each other. Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a
  * Postgres catalog: two appends alone both commit; two updates of one table
- * commit once; updates of two tables both commit. Its name and shape are
- * the contract's, so builds from mixed releases conflict, and garbage
- * collection never drops it.
+ * commit once; updates of two tables both commit. A lost race fails
+ * `extract-build-conflict` ({@link isBuildConflict}). Its name and shape
+ * are the contract's: it shows in the destination's table listing beside
+ * the generation tables, and garbage collection never drops it. The head
+ * table is not what confirms a commit: every build's commit also changes
+ * its generation table (an incremental one with an empty delta through a
+ * table comment), and its snapshot is found by that table.
  */
 export function headTableName(address: string): string {
    return `${address}__head`;
@@ -167,12 +171,14 @@ export function claimHeadSql(head: string, generation: number): string {
 
 /**
  * Whether `error` (or its text) is DuckLake refusing a commit for a
- * concurrent writer's change to the same table: a build that lost a race,
- * which may simply be tried again (`extract-build-conflict`).
+ * concurrent writer's change to the same table (its `Transaction conflict`):
+ * a build that lost a race, which may simply be tried again
+ * (`extract-build-conflict`). An origin's own error that mentions a
+ * conflict is not one.
  */
 export function isBuildConflict(error: unknown): boolean {
    const text = error instanceof Error ? error.message : String(error ?? "");
-   return /conflict/i.test(text);
+   return /\bTransaction conflict\b/i.test(text);
 }
 
 /**
@@ -200,7 +206,10 @@ export async function tableHead(
  * Each snapshot of catalog `catalog` that changed `schema.table`, oldest
  * first; undefined when the catalog names no such table, or more than one.
  * What tells a build's own commit apart from another tagged the same: the
- * table it changed.
+ * table it changed. The table is found by name in the schema's id, read
+ * from the catalog's metadata database (`__ducklake_metadata_<catalog>`);
+ * where that cannot be read, by name alone, and a name in two schemas
+ * finds none.
  */
 export async function snapshotsChanging(
    run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
@@ -208,8 +217,19 @@ export async function snapshotsChanging(
    schema: string,
    table: string,
 ): Promise<number[] | undefined> {
-   const ids = await run(
-      `SELECT table_id FROM ducklake_table_info(${sqlString(catalog)}) WHERE table_name = ${sqlString(table)}`,
+   const schemaIds = await run(
+      `SELECT list(schema_id::VARCHAR) AS l FROM ${sqlIdent(`__ducklake_metadata_${catalog}`)}.ducklake_schema WHERE schema_name = ${sqlString(schema)} AND end_snapshot IS NULL`,
+   )
+      .then(([row]) =>
+         Array.isArray(row?.l) ? (row.l as unknown[]).map(String) : undefined,
+      )
+      .catch(() => undefined);
+   const ids = (
+      await run(
+         `SELECT table_id, schema_id::VARCHAR AS schema_id FROM ducklake_table_info(${sqlString(catalog)}) WHERE table_name = ${sqlString(table)}`,
+      )
+   ).filter(
+      (r) => schemaIds === undefined || schemaIds.includes(String(r.schema_id)),
    );
    if (ids.length !== 1) return undefined;
    const id = String(ids[0].table_id);
