@@ -900,6 +900,8 @@
       proved.timer = setTimeout(function () {
          proved.lost = true;
          outbox.length = 0;
+         // A token request carried over a replacement has no link left to answer it.
+         if (tokenSettle) tokenSettle(false);
          proved.settle(false);
       }, LINK_WAIT_MS);
    }
@@ -944,6 +946,8 @@
       if (link) {
          link.port.close();
          clearTimeout(link.timer);
+         // A request out on the old link waits for the new link's bind, which posts it again; a timer left running would end it first.
+         clearTimeout(tokenTimer);
          link.settle(true);
       }
       var settle;

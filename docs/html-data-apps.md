@@ -465,7 +465,9 @@ token. When a query gets a `401`:
   once;
 - otherwise it sends the request `auth.token.request` once, waits up to 10 seconds
   for the host's `{ token }`, and retries once; a request still out when its link
-  is replaced is posted again on the new link.
+  is replaced stops its 10 seconds, and is posted again at the new link's bind with
+  10 seconds from that post, or fails the query with its `401` if that link's 15
+  seconds from its proof run out first.
 
 A `getToken` that has not settled in 10 seconds is dropped: the bind goes
 without a token, a late result is ignored, and the next request asks again, so a

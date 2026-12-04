@@ -2138,6 +2138,51 @@ describe("the link", () => {
          expect(((await failed) as Json).status).toBe(401);
       });
 
+      it("is posted again on the new link when the first request's 10 s ran out before the remount bound, and the old timer cannot end it", async () => {
+         const page = await boundPage();
+         page.replies.push(unauthorized, rowsResult(1));
+         const query = page.Publisher.query("m.malloy", "run: x");
+         await flush();
+         expect(page.postedOfType("auth.token.request")).toHaveLength(1);
+         const second = page.hello({ hostId: "h2" });
+         await page.clock.advance(11000); // the old request's 10 s have passed
+         await page.bind(second, {});
+         const asks = page.postedOfType("auth.token.request");
+         expect(asks.map((p) => p.port)).toEqual([1, 2]);
+         await page.toPage(
+            envelope("auth.token.request", {
+               id: asks[1].msg.id,
+               reply: true,
+               payload: { token: "tok-2" },
+            }),
+            second,
+         );
+         await query;
+         expect(page.fetched).toHaveLength(2);
+         expect(page.fetched[1].init.headers.Authorization).toBe(
+            "Bearer tok-2",
+         );
+      });
+
+      it("gives up when the link that replaced the asked one is lost, 15 s from its proof, and not before", async () => {
+         const page = await boundPage();
+         page.replies.push(unauthorized);
+         const query = page.Publisher.query("m.malloy", "run: x");
+         const failed = query.then(
+            () => null,
+            (e: Json) => e,
+         );
+         await flush();
+         page.hello({ hostId: "h2" });
+         let settled = false;
+         void failed.then(() => (settled = true));
+         await page.clock.advance(14999);
+         expect(settled).toBe(false);
+         await page.clock.advance(1);
+         expect(((await failed) as Json).status).toBe(401);
+         expect(page.clock.pending()).toBe(0);
+      });
+
       it("is not asked when a 401 during a remount gets a newer token with the bind", async () => {
          const page = await boundPage();
          const second = page.hello({ hostId: "h2" });
