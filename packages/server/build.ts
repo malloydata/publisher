@@ -4,9 +4,14 @@
 import { build } from "bun";
 import fs from "fs";
 import path from "path";
-import { bundledPackages, cycloneDx, runtimeLoads } from "./bundle_contents";
+import {
+   bundledPackages,
+   consolePackages,
+   cycloneDx,
+   runtimeLoads,
+   unexpectedRuntimeLoads,
+} from "./bundle_contents";
 import { EXTERNALS } from "./externals";
-import { dependencyClosure } from "./scripts/prune-node-modules";
 
 fs.rmSync("./dist", { recursive: true, force: true });
 fs.mkdirSync("./dist");
@@ -126,52 +131,58 @@ for (const file of fs.readdirSync("./dist")) {
          `dist/${file} contains recordConnectionsAsForConformanceHarness, a test seam only the conformance harness may reach`,
       );
    }
-   const loads = runtimeLoads(code);
-   const unlisted = loads.filter((name) => !EXTERNALS.includes(name));
+   const unlisted = unexpectedRuntimeLoads(code, EXTERNALS);
    if (unlisted.length > 0) {
       throw new Error(
          `dist/${file} loads ${unlisted.join(", ")} at run time, but ${unlisted.length === 1 ? "it is" : "they are"} not external: bundle it, or add it to externals.ts (the image installs only externals)`,
       );
    }
-   if (file === "server.mjs" && !loads.includes("@malloydata/malloy")) {
+   // render is reached only through __require, so a renamed helper fails this.
+   const loads = runtimeLoads(code);
+   if (
+      file === "server.mjs" &&
+      !["@malloydata/malloy", "@malloydata/render"].every((name) =>
+         loads.includes(name),
+      )
+   ) {
       throw new Error(
-         "the runtime-load scan found none of the loads server.mjs is known to make; Bun's output format may have changed",
+         "the runtime-load scan missed loads server.mjs is known to make (malloy, render); Bun's output format may have changed",
       );
    }
 }
 
 // Scanners read only node_modules, so this file is how they see the code
-// compiled into server.mjs and the Console.
-const consolePackages = ["../app", "../sdk"]
-   .flatMap((from) => {
-      const manifest = JSON.parse(
-         fs.readFileSync(`${from}/package.json`, "utf8"),
-      ) as { dependencies: Record<string, string> };
-      return [
-         ...dependencyClosure({
-            from: path.resolve(from),
-            roots: Object.keys(manifest.dependencies),
-         }).values(),
-      ];
-   })
-   // Workspace packages (the sdk, reached through the app) are not npm packages.
-   .filter(({ dir }) => dir.replaceAll("\\", "/").includes("/node_modules/"))
-   .map(({ name, version }) => ({ name, version }));
-const serverPackages = bundledPackages(
-   Object.keys(result.metafile?.inputs ?? {}),
-   process.cwd(),
-);
-for (const [part, packages, name] of [
-   ["server bundle", serverPackages, "express"],
-   ["Console", consolePackages, "react"],
-] as const) {
-   if (!packages.some((pkg) => pkg.name === name)) {
-      throw new Error(
-         `the SBOM is missing ${name}, which ships in the ${part}; Bun's metafile or the Console's dependencies may have changed`,
-      );
+// compiled into server.mjs and the Console. A SKIP_APP_BUNDLE build has no Console.
+const sbomParts: [string, { name: string; version: string }[], string[]][] = [
+   [
+      "server bundle",
+      bundledPackages(
+         Object.keys(result.metafile?.inputs ?? {}),
+         process.cwd(),
+      ),
+      ["express"],
+   ],
+];
+if (fs.existsSync("./dist/app")) {
+   sbomParts.push([
+      "Console",
+      consolePackages({
+         appDir: path.resolve("../app"),
+         sdkDir: path.resolve("../sdk"),
+      }),
+      ["react", "shiki"],
+   ]);
+}
+for (const [part, packages, canaries] of sbomParts) {
+   for (const name of canaries) {
+      if (!packages.some((pkg) => pkg.name === name)) {
+         throw new Error(
+            `the SBOM is missing ${name}, which ships in the ${part}; Bun's metafile or the Console's dependencies may have changed`,
+         );
+      }
    }
 }
 fs.writeFileSync(
    "./dist/bundled-packages.cdx.json",
-   JSON.stringify(cycloneDx([...serverPackages, ...consolePackages])),
+   JSON.stringify(cycloneDx(sbomParts.flatMap(([, packages]) => packages))),
 );

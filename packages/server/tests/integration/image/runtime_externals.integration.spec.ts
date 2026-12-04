@@ -7,8 +7,10 @@ import os from "os";
 import path from "path";
 import {
    bundledPackages,
+   consolePackages,
    cycloneDx,
    runtimeLoads,
+   unexpectedRuntimeLoads,
 } from "../../../bundle_contents";
 import { EXTERNALS } from "../../../externals";
 import {
@@ -48,17 +50,81 @@ function pkg(
 const norm = (p: string): string => p.replaceAll("\\", "/");
 
 describe("runtimeLoads", () => {
-   it("names every package the bundle loads at run time, and nothing else", () => {
-      const code =
-         '__require("@malloydata/malloy"); createRequire(import.meta.url)("a-pkg/package.json"); createRequire3(import.meta.url)("@malloydata/render-validator/package.json"); createRequire4(import.meta.url).resolve("@malloydata/malloy"); createRequire2(entry)("./lang/x"); import.meta.resolve("b-pkg"); import("c-pkg"); __require("fs"); __require("node:path"); __require("./x"); __require("pg-native")';
-      expect(runtimeLoads(code)).toEqual([
-         "@malloydata/malloy",
-         "@malloydata/render-validator",
-         "a-pkg",
-         "b-pkg",
-         "c-pkg",
-         "pg-native",
+   it("names every package a real Bun bundle loads at run time", async () => {
+      const root = tmp();
+      pkg(root, "target-a");
+      pkg(root, "cjs-dep", { version: "1.0.0" });
+      fs.writeFileSync(
+         path.join(root, "node_modules/cjs-dep/index.js"),
+         'const fs = require("fs");\nexports.resolved = require.resolve("target-a");\nexports.data = fs.readFileSync(__dirname + "/data.txt");\nexports.ws = require("ws");\n',
+      );
+      pkg(root, "esm-dep", { version: "1.0.0", type: "module" });
+      fs.writeFileSync(
+         path.join(root, "node_modules/esm-dep/index.js"),
+         [
+            'import { createRequire } from "module";',
+            'import { fileURLToPath } from "url";',
+            "const require = createRequire(import.meta.url);",
+            'export const b = require("target-b");',
+            'export const c = require.resolve("target-c");',
+            'export const d = require("target-d/package.json");',
+            'export const e = createRequire(fileURLToPath(import.meta.url))("target-e");',
+            'export const f = import.meta.resolve("target-f");',
+         ].join("\n"),
+      );
+      fs.writeFileSync(
+         path.join(root, "entry.js"),
+         'import * as esm from "esm-dep";\nimport cjs from "cjs-dep";\nconsole.log(esm, cjs);\n',
+      );
+      const built = await Bun.build({
+         entrypoints: [path.join(root, "entry.js")],
+         target: "node",
+         format: "esm",
+         external: ["ws"],
+      });
+      expect(built.success).toBe(true);
+      expect(runtimeLoads(await built.outputs[0].text())).toEqual([
+         "cjs-dep",
+         "target-a",
+         "target-b",
+         "target-c",
+         "target-d",
+         "target-e",
+         "target-f",
+         "ws",
       ]);
+   });
+
+   it("skips builtins, URL schemes, member calls and relative paths", () => {
+      const code = [
+         'x.import("y")',
+         'import("data:text/javascript,1")',
+         '__require("node:path")',
+         '__require("fs")',
+         '__require("fs/promises")',
+         '__require("bun:sqlite")',
+         '__require("./x")',
+         'createRequire2(entry)("./lang/x")',
+         'import("c-pkg")',
+      ].join(";\n");
+      expect(runtimeLoads(code)).toEqual(["c-pkg"]);
+   });
+
+   it("reads an absolute path below node_modules as a load of the last package", () => {
+      const code =
+         '__require.resolve("/abs/node_modules/a/node_modules/@s/c/x.js"); var p = "C:\\\\app\\\\node_modules\\\\d\\\\x.js"; var q = "/abs/src/x.js";';
+      expect(runtimeLoads(code)).toEqual(["@s/c", "d"]);
+   });
+});
+
+describe("unexpectedRuntimeLoads", () => {
+   it("allows externals, and baked paths only to packages the image leaves out", () => {
+      const code =
+         '__require("@malloydata/malloy"); var p = "/abs/node_modules/ssh2/x.exe"; var q = "/abs/node_modules/other/x.js";';
+      expect(unexpectedRuntimeLoads(code, EXTERNALS)).toEqual(["other"]);
+      expect(
+         unexpectedRuntimeLoads(`${code} __require("ssh2");`, EXTERNALS),
+      ).toEqual(["other", "ssh2"]);
    });
 });
 
@@ -130,6 +196,70 @@ describe("bundledPackages and cycloneDx", () => {
       expect(bom.components).toHaveLength(4);
       expect(bom.components.map((c) => c.purl)).toContain(
          "pkg:npm/%40s/b@2.0.0",
+      );
+   });
+
+   it("lists a name@version given twice once, and encodes the version in the purl", () => {
+      const bom = cycloneDx([
+         { name: "a", version: "1.0.0+build" },
+         { name: "a", version: "1.0.0+build" },
+      ]) as { components: { purl: string }[] };
+      expect(bom.components.map((c) => c.purl)).toEqual([
+         "pkg:npm/a@1.0.0%2Bbuild",
+      ]);
+   });
+});
+
+describe("consolePackages", () => {
+   it("takes the app's and the sdk's dependencies and the inlined dev dependencies, not workspace packages", () => {
+      const root = tmp();
+      const sdk = path.join(root, "packages/sdk");
+      const app = path.join(root, "packages/app");
+      for (const dir of [sdk, app]) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+         path.join(sdk, "package.json"),
+         JSON.stringify({
+            name: "@ws/sdk",
+            version: "0.0.1",
+            dependencies: { "sdk-dep": "*" },
+            devDependencies: { shiki: "*", "dev-only": "*" },
+         }),
+      );
+      fs.writeFileSync(
+         path.join(app, "package.json"),
+         JSON.stringify({
+            name: "@ws/app",
+            version: "0.0.1",
+            dependencies: { "@ws/sdk": "workspace:*", "app-dep": "*" },
+         }),
+      );
+      pkg(root, "app-dep", { version: "1.0.0", dependencies: { leaf: "*" } });
+      pkg(root, "leaf", { version: "2.0.0" });
+      pkg(root, "sdk-dep", { version: "3.0.0" });
+      pkg(root, "shiki", { version: "4.0.0" });
+      pkg(root, "@shikijs/langs", { version: "4.1.0" });
+      pkg(root, "@shikijs/themes", { version: "4.2.0" });
+      pkg(root, "dev-only", { version: "5.0.0" });
+      fs.mkdirSync(path.join(root, "node_modules/@ws"), { recursive: true });
+      fs.symlinkSync(sdk, path.join(root, "node_modules/@ws/sdk"), "junction");
+      expect(consolePackages({ appDir: app, sdkDir: sdk })).toEqual([
+         { name: "@shikijs/langs", version: "4.1.0" },
+         { name: "@shikijs/themes", version: "4.2.0" },
+         { name: "app-dep", version: "1.0.0" },
+         { name: "leaf", version: "2.0.0" },
+         { name: "sdk-dep", version: "3.0.0" },
+         { name: "shiki", version: "4.0.0" },
+      ]);
+   });
+
+   it("names the Console when a root is missing", () => {
+      const root = tmp();
+      fs.writeFileSync(
+         path.join(root, "package.json"),
+         JSON.stringify({ dependencies: { absent: "*" } }),
+      );
+      expect(() => consolePackages({ appDir: root, sdkDir: root })).toThrow(
+         /absent, needed by the Console \(packages\/app\), is not installed/,
       );
    });
 });
@@ -248,11 +378,16 @@ describe("dependencyClosure", () => {
          ).toThrow(/bindings@1\.0\.0/);
       });
 
-      it("ignores libc off linux, and reads !x as an exclusion", () => {
+      it("follows npm's rule: !x excludes, a string is a list, any allows all, and off linux a libc is never allowed", () => {
          const root = tmp();
          pkg(root, "p", {
             version: "1.0.0",
-            optionalDependencies: { "not-win": "*", "mac-musl": "*" },
+            optionalDependencies: {
+               "not-win": "*",
+               "mac-musl": "*",
+               "mac-string": "*",
+               "any-os": "*",
+            },
          });
          pkg(root, "not-win", { version: "1.0.0", os: ["!win32"] });
          pkg(root, "mac-musl", {
@@ -260,6 +395,12 @@ describe("dependencyClosure", () => {
             os: ["darwin"],
             libc: ["musl"],
          });
+         pkg(root, "mac-string", {
+            version: "1.0.0",
+            os: "darwin",
+            cpu: "arm64",
+         });
+         pkg(root, "any-os", { version: "1.0.0", os: ["any"] });
          const mac: Platform = {
             platform: "darwin",
             arch: "arm64",
@@ -269,7 +410,12 @@ describe("dependencyClosure", () => {
             names(
                dependencyClosure({ from: root, roots: ["p"], platform: mac }),
             ),
-         ).toEqual(["mac-musl@1.0.0", "not-win@1.0.0", "p@1.0.0"]);
+         ).toEqual([
+            "any-os@1.0.0",
+            "mac-string@1.0.0",
+            "not-win@1.0.0",
+            "p@1.0.0",
+         ]);
          expect(
             names(
                dependencyClosure({
@@ -278,8 +424,36 @@ describe("dependencyClosure", () => {
                   platform: { platform: "win32", arch: "x64", libc: "glibc" },
                }),
             ),
-         ).toEqual(["p@1.0.0"]);
+         ).toEqual(["any-os@1.0.0", "p@1.0.0"]);
       });
+   });
+
+   it("skips a missing optional or peer dependency, and ends a cycle", () => {
+      const root = tmp();
+      pkg(root, "a", {
+         version: "1.0.0",
+         dependencies: { b: "*" },
+         optionalDependencies: { "no-such-optional": "*" },
+         peerDependencies: { "no-such-peer": "*" },
+      });
+      pkg(root, "b", { version: "1.0.0", dependencies: { a: "*" } });
+      expect(
+         names(
+            dependencyClosure({ from: root, roots: ["a"], platform: linuxX64 }),
+         ),
+      ).toEqual(["a@1.0.0", "b@1.0.0"]);
+   });
+
+   it("throws for an installed package with no version", () => {
+      const root = tmp();
+      pkg(root, "nover", {});
+      expect(() =>
+         dependencyClosure({
+            from: root,
+            roots: ["nover"],
+            platform: linuxX64,
+         }),
+      ).toThrow(/nover.*has no version/);
    });
 
    it("leaves out what is never shipped and @types", () => {

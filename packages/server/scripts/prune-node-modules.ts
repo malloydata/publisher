@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import fs from "fs";
+import { createRequire } from "module";
 import path from "path";
 
 export interface Platform {
@@ -31,15 +32,18 @@ interface Manifest {
    dependencies?: Record<string, string>;
    optionalDependencies?: Record<string, string>;
    peerDependencies?: Record<string, string>;
-   os?: string[];
-   cpu?: string[];
-   libc?: string[];
+   os?: string | string[];
+   cpu?: string | string[];
+   libc?: string | string[];
 }
 
 function defaultPlatform(): Platform {
    // The check @duckdb/node-bindings' loader makes, so this names the binding that loads.
+   const bindings = createRequire(import.meta.url).resolve(
+      "@duckdb/node-bindings/package.json",
+   );
    const family = (
-      require("detect-libc") as { familySync(): string | null }
+      createRequire(bindings)("detect-libc") as { familySync(): string | null }
    ).familySync();
    return {
       platform: process.platform,
@@ -48,20 +52,27 @@ function defaultPlatform(): Platform {
    };
 }
 
-/** npm's rule for an os, cpu or libc list: `!x` excludes x; otherwise the value must be listed. */
-function allows(list: string[] | undefined, value: string): boolean {
-   if (!list || list.length === 0) return true;
+const toList = (field: string | string[] | undefined): string[] =>
+   typeof field === "string" ? [field] : (field ?? []);
+
+/** npm-install-checks' rule for an os, cpu or libc list: `!x` excludes x, `any` allows all, else the value must be listed. */
+function allows(list: string[], value: string): boolean {
+   if (list.length === 0 || (list.length === 1 && list[0] === "any"))
+      return true;
    if (list.includes(`!${value}`)) return false;
    const positive = list.filter((entry) => !entry.startsWith("!"));
    return positive.length === 0 || positive.includes(value);
 }
 
 function matchesOsAndCpu(m: Manifest, p: Platform): boolean {
-   return allows(m.os, p.platform) && allows(m.cpu, p.arch);
+   return allows(toList(m.os), p.platform) && allows(toList(m.cpu), p.arch);
 }
 
+/** Off Linux there is no libc, so a package that names one is not allowed. */
 function matchesLibc(m: Manifest, p: Platform): boolean {
-   return p.platform !== "linux" || allows(m.libc, p.libc);
+   const list = toList(m.libc);
+   if (list.length === 0) return true;
+   return p.platform === "linux" && allows(list, p.libc);
 }
 
 /** The package `name` as Node resolves it from `fromDir`, or undefined. */
@@ -97,6 +108,8 @@ export function dependencyClosure(opts: {
    from: string;
    roots: readonly string[];
    platform?: Platform;
+   /** Names the roots' dependent in a missing-root error. */
+   rootLabel?: string;
 }): Map<string, InstalledPackage> {
    const platform = opts.platform ?? defaultPlatform();
    const closure = new Map<string, InstalledPackage>();
@@ -118,9 +131,11 @@ export function dependencyClosure(opts: {
       }
       if (closure.has(found.dir)) return;
       const { dir, manifest } = found;
+      if (typeof manifest.version !== "string")
+         throw new Error(`${dir}/package.json has no version`);
       const installed = {
          name: manifest.name ?? name,
-         version: manifest.version ?? "",
+         version: manifest.version,
          dir,
       };
       closure.set(dir, installed);
@@ -152,6 +167,7 @@ export function dependencyClosure(opts: {
       for (const { dep } of kept) visit(dep, dir, installed.name, false);
    };
 
-   for (const root of opts.roots) visit(root, opts.from, "the bundle", true);
+   for (const root of opts.roots)
+      visit(root, opts.from, opts.rootLabel ?? "the bundle", true);
    return closure;
 }
