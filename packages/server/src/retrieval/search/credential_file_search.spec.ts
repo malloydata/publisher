@@ -544,6 +544,145 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(harness.registry.engineStates.get(pkg)).toBe(before);
    });
 
+   it("a key lost during a retry after a failed rebuild leaves nothing due until the key is back", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const llmFile = path.join(dir, "llm.json");
+      fs.writeFileSync(
+         llmFile,
+         JSON.stringify({ baseUrl: base, apiKey: "llm-key" }),
+      );
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 1_000,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      chatStatus = 400;
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      await untilBuilt(handler, "retry-lost");
+      // A rebuild with the key fails on the provider.
+      failing.add("key-one");
+      writeCredential(live("key-one"));
+      await callPayload(handler, params("retry-lost"));
+      expect(
+         await pollUntil(() => {
+            const state = harness.registry.engineStates.get(pkg);
+            return (
+               state?.status === "ready" && state.rebuildError !== undefined
+            );
+         }, 10_000),
+      ).toBe(true);
+      // The cool-down ends; the retry loses the key before its vectors.
+      failing.clear();
+      const failed = harness.registry.engineStates.get(pkg);
+      if (failed?.status === "ready") failed.rebuildAt = 0;
+      onChat = () => {
+         onChat = undefined;
+         writeCredential({ apiKey: null, reason: "rotating" });
+      };
+      await callPayload(handler, params("retry-lost"));
+      expect(
+         await pollUntil(() => {
+            const state = harness.registry.engineStates.get(pkg);
+            return state?.status === "ready" && !state.rebuilding;
+         }, 10_000),
+      ).toBe(true);
+      const restored = harness.registry.engineStates.get(pkg);
+      expect(
+         restored?.status === "ready" && restored.rebuildAt,
+      ).toBeUndefined();
+      expect(
+         restored?.status === "ready" && restored.rebuildError,
+      ).toBeUndefined();
+      // Key still withheld: a search starts nothing.
+      const calls = chatCalls;
+      await callPayload(handler, params("retry-lost"));
+      expect(harness.registry.engineStates.get(pkg)).toBe(restored);
+      expect(chatCalls).toBe(calls);
+   });
+
+   it("an index with vectors is not rebuilt while the key is withheld, even when a rebuild is due", async () => {
+      writeCredential(live("key-one"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      expect(
+         (await untilBuilt(handler, "keep-vectors")).payload.retrieval,
+      ).toBe("semantic");
+      const state = harness.registry.engineStates.get(pkg);
+      if (state?.status !== "ready") throw new Error("not ready");
+      // A rebuild for unread values falls due while the key is withheld.
+      state.rebuildAt = 0;
+      writeCredential({ apiKey: null, reason: "rotating" });
+      await callPayload(handler, params("keep-vectors"));
+      expect(harness.registry.engineStates.get(pkg)).toBe(state);
+      expect(state.rebuilding).toBeUndefined();
+      // The key is back: the vectors answer at once, and the due rebuild runs.
+      writeCredential(live("key-one"));
+      expect(
+         (await callPayload(handler, params("keep-vectors"))).payload.retrieval,
+      ).toBe("semantic");
+   });
+
+   it("a status read starts no rebuild for unread values, only for a key that arrived", async () => {
+      writeCredential(live("key-one"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      await untilBuilt(harness.handlerFor(pkg), "status-values");
+      const state = harness.registry.engineStates.get(pkg);
+      if (state?.status !== "ready") throw new Error("not ready");
+      state.rebuildAt = 0;
+      await indexStatus(pkg, "status-values");
+      expect(harness.registry.engineStates.get(pkg)).toBe(state);
+      expect(state.rebuilding).toBeUndefined();
+   });
+
+   it("with the key withheld, the status of a failed first build is its error, as a search says", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      harness.registry.engineStates.set(pkg, {
+         status: "error",
+         message: "the build failed",
+         failedAt: Date.now(),
+      });
+      const search = await callPayload(
+         harness.handlerFor(pkg),
+         params("failed-first"),
+      );
+      expect(search.payload.retrieval).toBe("error");
+      expect((await indexStatus(pkg, "failed-first")).status).toBe("error");
+   });
+
+   it("a key that arrives after a rebuild that failed without it starts the rebuild at once", async () => {
+      writeCredential({ apiKey: null, reason: "rotating" });
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      await untilBuilt(handler, "failed-without");
+      const state = harness.registry.engineStates.get(pkg);
+      if (state?.status !== "ready") throw new Error("not ready");
+      // A rebuild for unread values failed while the key was withheld.
+      state.rebuildError = "a value read timed out";
+      state.rebuildAt = Date.now() + 60_000;
+      state.failedWithout = { embedding: true, llm: false };
+      writeCredential(live("key-one"));
+      expect(
+         (await callPayload(handler, params("failed-without"))).payload
+            .retrieval_reason,
+      ).toBe("vectors-rebuilding");
+   });
+
    it("a rotated key embeds nothing again: the rows and the build's calls are unchanged", async () => {
       writeCredential(live("key-one"));
       const pkg = (await compileFcjFixture()).pkg as Package;

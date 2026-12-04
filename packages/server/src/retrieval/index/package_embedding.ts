@@ -19,6 +19,7 @@ import {
    fcjStateOf,
    fcjStatusOf,
    fcjVectorProgressOf,
+   keyArrived,
    kickFcjBuild,
    stillServed,
 } from "./engine_state";
@@ -72,9 +73,14 @@ export async function getPackageEmbeddingStatus(
    // ready index is kicked: a pinned version nobody serves would have its
    // state dropped by the build, and a package with no state has a build
    // its load already queued.
+   // Only for a key that arrived: a rebuild for unread values is left to a
+   // search, as it was before credential files, so polling the status never
+   // starts warehouse reads.
+   const before = fcjStateOf(registry, pkgIndex.pkg);
    if (
       catalog &&
-      fcjStateOf(registry, pkgIndex.pkg)?.status === "ready" &&
+      before?.status === "ready" &&
+      keyArrived(registry, before) &&
       stillServed({
          environmentStore,
          environmentName,
@@ -101,11 +107,11 @@ export async function getPackageEmbeddingStatus(
          ...empty,
       };
    }
-   // A first build still running answers `indexing` to a search, withheld
-   // key or not, so it is reported as the build below.
+   // Lexical only from a ready index, as a search answers; a build still
+   // running, or one that failed, is reported as the build below.
    if (
       credential?.state === "withheld" &&
-      fcjStateOf(registry, pkgIndex.pkg)?.status !== "building"
+      fcjStateOf(registry, pkgIndex.pkg)?.status === "ready"
    ) {
       return { status: "lexical", ...empty };
    }

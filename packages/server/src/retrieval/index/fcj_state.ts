@@ -55,5 +55,11 @@ export type FcjState =
          * now builds again (engine_state.ts keyArrived).
          */
         lacked?: CredentialLack;
+        /**
+         * Set with `rebuildError` when the failed rebuild ran while a
+         * credential file held no key: which. That key arriving starts the
+         * rebuild without waiting out the cool-down.
+         */
+        failedWithout?: CredentialLack;
      }
    | { status: "error"; message: string; failedAt: number };

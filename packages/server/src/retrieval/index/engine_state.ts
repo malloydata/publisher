@@ -336,6 +336,9 @@ function rebuildBehind(
          states.delete(pkg);
          return;
       }
+      // What this rebuild runs without, so a failure is not held against a
+      // key that arrives after it (rebuildDue).
+      const lackedAtStart = credentialLack(registry);
       let lastWrite: number | undefined;
       try {
          const { index, lacked } = await buildFor(
@@ -378,6 +381,16 @@ function rebuildBehind(
             };
             delete restored.rebuilding;
             delete restored.rebuildProgress;
+            // What made this rebuild due is spent: only a cool-down for
+            // unread values still ahead is kept.
+            if (
+               restored.rebuildAt !== undefined &&
+               restored.rebuildAt <= Date.now()
+            ) {
+               delete restored.rebuildAt;
+            }
+            delete restored.rebuildError;
+            delete restored.failedWithout;
             states.set(pkg, restored);
             return;
          }
@@ -399,6 +412,9 @@ function rebuildBehind(
             rebuildAt: Date.now() + retryAfterMs,
             valueFailures,
             rebuildError: message,
+            ...(lackedAtStart.embedding || lackedAtStart.llm
+               ? { failedWithout: lackedAtStart }
+               : {}),
          });
       }
    });
@@ -633,28 +649,49 @@ export function keyArrived(
    registry: RetrievalRegistry,
    state: Extract<FcjState, { status: "ready" }>,
 ): boolean {
-   const { lacked } = state;
-   if (!lacked) return false;
-   const now = credentialLack(registry);
-   return (lacked.embedding && !now.embedding) || (lacked.llm && !now.llm);
+   return arrivedSince(state.lacked, () => credentialLack(registry));
+}
+
+/** Whether a key `lacked` names is in its file now. Reads `now` only when needed. */
+function arrivedSince(
+   lacked: CredentialLack | undefined,
+   now: () => CredentialLack,
+): boolean {
+   if (!lacked || (!lacked.embedding && !lacked.llm)) return false;
+   const current = now();
+   return (
+      (lacked.embedding && !current.embedding) || (lacked.llm && !current.llm)
+   );
 }
 
 /**
  * Whether a ready index is due to be built again behind itself: its
  * cool-down for unread values or a failed rebuild is over, or a key it was
  * built without has arrived. A key that arrives does not wait out a
- * cool-down for unread values, but does wait out one after a failed rebuild,
- * so a provider that keeps failing is not asked once a request.
+ * cool-down for unread values. It waits out one after a failed rebuild that
+ * had that key, so a provider that keeps failing is not asked once a
+ * request, but not one after a rebuild that ran without it.
+ *
+ * An index with vectors is never rebuilt while the embedding file holds no
+ * key: that build would have none, and answer lexically once the key is back
+ * until yet another build lands. It waits for the key.
  */
 function rebuildDue(
    registry: RetrievalRegistry,
    state: Extract<FcjState, { status: "ready" }>,
 ): boolean {
    if (state.rebuilding) return false;
-   if (state.rebuildAt !== undefined && Date.now() >= state.rebuildAt) {
-      return true;
-   }
-   return state.rebuildError === undefined && keyArrived(registry, state);
+   let now: CredentialLack | undefined;
+   const current = () => (now ??= credentialLack(registry));
+   const cooledDown =
+      state.rebuildAt !== undefined && Date.now() >= state.rebuildAt;
+   const arrived =
+      arrivedSince(state.lacked, current) &&
+      (state.rebuildError === undefined ||
+         arrivedSince(state.failedWithout, current));
+   if (!cooledDown && !arrived) return false;
+   if (state.index.vectors.size > 0 && current().embedding) return false;
+   return true;
 }
 
 /**
