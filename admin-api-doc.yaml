@@ -389,8 +389,9 @@ paths:
         committed answers its first status (`201`, or `200` for a replace) and
         the table again, **before** `If-None-Match` is checked: a create-only
         resend of a committed create is `201`, not `412`. The same key with a
-        different `source` is `409 IDEMPOTENCY_KEY_REUSED`. A resend that
-        arrives while the first is still running waits for it, then replays it
+        different `source`, or a key a load used, is `409
+        IDEMPOTENCY_KEY_REUSED`. A resend that arrives while the first is
+        still running waits for it, then replays it
         if it committed (and otherwise runs as a new write); past 30 seconds it
         answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
         A key ends with the table its copy wrote: a DELETE or a later replace
@@ -463,7 +464,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -597,8 +598,9 @@ paths:
         One table loads at a time, across every replica of this server (a
         Postgres advisory lock in the catalog database), and this server runs
         `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once (one by default; a `{source}`
-        table PUT and a compaction share the slots, and a define takes none). A load waits up to 60 seconds for a slot, then
-        is refused with `503 LOAD_BUSY` (`detail.cause` `slot`) and nothing
+        table PUT and a compaction share the slots, and a define takes none).
+        A load waits up to 60 seconds for a slot, then is refused with
+        `503 LOAD_BUSY` (`detail.cause` `slot`) and nothing
         written: retry it, possibly on another replica. A load that finds the
         table's lock held is refused at once (`lock`), and one whose lock is
         lost before it commits rolls back and answers `lost`. A load first ends
@@ -721,7 +723,7 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request, and it replays that write. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           headers:
             Retry-After:
               description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
@@ -1465,7 +1467,8 @@ components:
             The most stored rows the load may delete; more is refused with
             `LOAD_DELETE_LIMIT_EXCEEDED`. Absent is 0, for a merge as for a
             replace. A merge deletes only the extra copies of a key stored more
-            than once. For a keyless replace these are the stored rows with no
+            than once, so only a merge whose objects carry such a key is
+            refused for it. For a keyless replace these are the stored rows with no
             identical row in the objects, so an edited row counts as one
             deleted row
         maxReplacedRows:
@@ -1752,7 +1755,8 @@ components:
             `LOAD_IN_PROGRESS` (409, with `Retry-After: 10`): the request's `Idempotency-Key`
             is held by a write that has not ended, past the 30-second wait, or an earlier write of the
             table has a catalog connection that will not end (which may be this key's own first send's);
-            resend the same request and it replays that write.
+            resend the same request: it replays that write if the first send
+            committed, and otherwise runs.
             `LOAD_CONFLICT` (409): DuckLake refused the commit because
             another request (a table PUT or DELETE, a schema drop) changed
             the table while the load ran; nothing was written, retry. A schema

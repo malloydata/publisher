@@ -325,14 +325,15 @@ a stream in batches:
   key, as a whole; a replace that would delete more than `maxDeletedRows` rows writes nothing (`422
   LOAD_DELETE_LIMIT_EXCEEDED`), so an empty or truncated extract cannot empty a table. An absent
   `maxDeletedRows` is 0, for a merge and a replace alike (a merge deletes only the extra copies of a key
-  stored more than once, which a merge counts as deleted even when the copies are identical, so a merge
-  into a table that holds such a key is refused `LOAD_DELETE_LIMIT_EXCEEDED` unless `maxDeletedRows` covers
-  the extra copies). A merge may also take `maxReplacedRows`, the most stored rows it may rewrite because a
-  column differs, counting the identical copy of a key stored twice (`422 LOAD_REPLACE_LIMIT_EXCEEDED`, with
-  nothing written): 0 makes the merge append-only, and absent is no limit. A replace that names one is `400`;
+  stored more than once, which it counts as deleted even when the copies are identical, so a merge whose
+  objects carry such a key is refused `LOAD_DELETE_LIMIT_EXCEEDED` unless `maxDeletedRows` covers the
+  extra copies; a merge whose keys are each stored once is not affected). A merge may also take
+  `maxReplacedRows`, the most stored rows it may rewrite because a column differs, counting the identical
+  copy of a key stored twice (`422 LOAD_REPLACE_LIMIT_EXCEEDED`, with nothing written): 0 makes the merge
+  append-only, and absent is no limit. A replace that names one is `400`;
   its guard is `maxDeletedRows`. A keyless replace compares whole rows as a multiset: a stored row with no
-  identical row in the objects counts as deleted, an object row with no identical stored row as inserted (an edited row is one
-  of each, and `rowsReplaced` is 0), and `maxDeletedRows` guards the deleted count.
+  identical row in the objects counts as deleted, an object row with no identical stored row as inserted
+  (an edited row is one of each, and `rowsReplaced` is 0), and `maxDeletedRows` guards the deleted count.
 - A load that changes no row and adds or widens no column, keyed or keyless, writes nothing and takes no
   snapshot, so a load retried after it committed writes nothing. It reports the same `rowCount` and
   `cursorMax` as the first call, with every row counted in `rowsUnchanged` (or, for a row a `cursor` dropped
@@ -471,10 +472,12 @@ a stream in batches:
   snapshot before the load's (`detail.snapshotId - 1`, the last known good), then rebuild it from that
   export. The export happens outside Publisher: DuckLake reads a table as of a snapshot
   (`AT (VERSION => n)`), so attach the catalog with DuckDB and write that read to a Parquet file under the
-  catalog's data path. A `{source}` table PUT of that file then replaces the table. A retry does not cure
-  it. `GET …/loads/{id}` still shows that load as committed. Do not expire snapshots before its
-  `snapshotId` until the table is rebuilt. Any other failure after a commit that cannot
-  be confirmed is a plain `500`, which a retry handles.
+  catalog's data path. A `{source}` table PUT of that file then replaces the table. The export holds the
+  table's rows in plain Parquet, even in an encrypted catalog, so delete it once the PUT answers. The
+  rebuilt table is a plain one, with no partition spec. A retry does not cure it. `GET …/loads/{id}` still
+  shows that load as committed. Do not expire snapshots before its `snapshotId` until the table is
+  rebuilt. Any other failure after a commit that cannot be confirmed is a plain `500`, which a retry
+  handles.
 - The load reads the table inside the transaction that writes it, so a load that races a table PUT or
   DELETE of the same table (or a schema drop) on another replica is refused when it commits, `409
   LOAD_CONFLICT`: nothing is written, retry. A schema dropped before that transaction begins is a `404
