@@ -1017,6 +1017,16 @@ function referencesOf(
 export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
+/** `source` as a caller-dependent read names it: gated by a `kind` gate. */
+function gatedWhat(source: string, kind: string): string {
+   return `${source}, which is protected by an #(${kind}) gate (its own, a joined source's, or inherited from a source it derives from)`;
+}
+
+/** `extract-caller-dependent`'s message for `q`, which reads `what`. */
+function callerDependentMessage(q: string, what: string): string {
+   return `${q} reads ${what}, so its rows depend on the caller: put the gate or the given on ${q}'s source, in its extension, or on a source built on ${q}, outside the copied query part`;
+}
+
 function gateKindsOf(file: ParsedFile, def: Definition): string[] {
    return gateRoutesOf(file, def.blockNotes, def.notes);
 }
@@ -1373,6 +1383,14 @@ function declarationsOf(
    }
    /** What each declaration's query and ancestors read. */
    const readsOf = new Map<ExtractDeclaration, SourceRead[]>();
+   /**
+    * Why each declaration's rows depend on the caller, as a downstream
+    * extract reading its target through `.table()` sees them: its copied
+    * query's reason, else its target source's own gates and its extension's
+    * givens, which apply per caller over the copy the downstream would copy
+    * for no caller.
+    */
+   const callerWhatOf = new Map<ExtractDeclaration, string>();
 
    for (const file of files) {
       for (const def of file.definitions) {
@@ -1493,8 +1511,23 @@ function declarationsOf(
          const callerDependent = givens.size
             ? `the given $${[...givens].sort()[0]}`
             : gated.length
-              ? `${gated[0].source}, which is protected by an #(${gated[0].kind}) gate (its own, a joined source's, or inherited from a source it derives from)`
+              ? gatedWhat(gated[0].source, gated[0].kind)
               : undefined;
+         // A query-shaped source target's own gates and its extension's
+         // givens: enforced per caller over its copy, so never its refusal,
+         // but a downstream extract that copies its copy reads them.
+         let perCaller: string | undefined;
+         if (target.kind === "source") {
+            const kinds = [...gateKindsOf(file.file, def), ...file.modelGates];
+            const extensionGivens = [
+               ...referencesOf(file.file, def.node).givens,
+            ].sort();
+            perCaller = kinds.length
+               ? gatedWhat(def.name, kinds[0])
+               : extensionGivens.length
+                 ? `the given $${extensionGivens[0]}`
+                 : undefined;
+         }
          const declaration: ExtractDeclaration = {
             modelPath: file.file.modelPath,
             queryName: q,
@@ -1526,9 +1559,7 @@ function declarationsOf(
             ),
             readsConnections: [...connections].sort(),
             ...(callerDependent
-               ? {
-                    callerDependent: `${q} reads ${callerDependent}, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query`,
-                 }
+               ? { callerDependent: callerDependentMessage(q, callerDependent) }
                : {}),
             at: { url: file.file.url, line },
             ...rerootOf(file.file, def, target, declared, sourceOf(def)),
@@ -1554,6 +1585,8 @@ function declarationsOf(
          };
          declarations.push(declaration);
          readsOf.set(declaration, reads);
+         const what = callerDependent ?? perCaller;
+         if (what) callerWhatOf.set(declaration, what);
       }
    }
 
@@ -1588,6 +1621,40 @@ function declarationsOf(
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
+   }
+
+   // A chained extract copies its upstream's copy for no caller, so the
+   // upstream's per-caller gates and givens are in its copied query: one
+   // reading a gated upstream target through `.table()`, at any depth, is
+   // refused as caller-dependent.
+   const upstreamsOf = (d: ExtractDeclaration): ExtractDeclaration[] =>
+      (readsOf.get(d) ?? []).flatMap((r) => {
+         if (r.method !== "table" || !bound.has(r.connection)) return [];
+         const named = (r.path ?? "").toLowerCase();
+         return declarations.filter(
+            (u) =>
+               u !== d &&
+               u.connection === r.connection &&
+               (named === u.target.toLowerCase() ||
+                  named === `main.${u.target.toLowerCase()}`),
+         );
+      });
+   const chainedWhat = (
+      d: ExtractDeclaration,
+      seen: Set<ExtractDeclaration>,
+   ): string | undefined => {
+      for (const u of upstreamsOf(d)) {
+         if (seen.has(u)) continue;
+         seen.add(u);
+         const what = callerWhatOf.get(u) ?? chainedWhat(u, seen);
+         if (what) return what;
+      }
+      return undefined;
+   };
+   for (const d of declarations) {
+      if (d.callerDependent) continue;
+      const what = chainedWhat(d, new Set([d]));
+      if (what) d.callerDependent = callerDependentMessage(d.queryName, what);
    }
 
    // A view target is never run live. A definition that calls it at the head

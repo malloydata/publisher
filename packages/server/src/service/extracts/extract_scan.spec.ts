@@ -662,9 +662,9 @@ query: c_extract is accounts -> { select: id }
       );
       expect(why).toEqual({
          a_extract:
-            "a_extract reads the given $ORG, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+            "a_extract reads the given $ORG, so its rows depend on the caller: put the gate or the given on a_extract's source, in its extension, or on a source built on a_extract, outside the copied query part",
          b_extract:
-            "b_extract reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+            "b_extract reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: put the gate or the given on b_extract's source, in its extension, or on a source built on b_extract, outside the copied query part",
          c_extract: undefined,
       });
    });
@@ -698,7 +698,59 @@ source: reads is gated -> { select: id } extend { measure: n is count() }
       );
       expect(why).toEqual({
          own: undefined,
-         reads: "reads reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+         reads: "reads reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: put the gate or the given on reads's source, in its extension, or on a source built on reads, outside the copied query part",
+      });
+   });
+
+   it("refuses a chained extract over a gated upstream target, whose per-caller gates it would copy for no caller", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.givens
+given:
+  ROLE :: string
+given:
+  ORG :: string
+#(extract) into="credible.up"
+#(authorize) 'admin' = $ROLE
+source: up is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+}
+#(extract) into="credible.down"
+query: down is credible.table('up') -> { select: id }
+#(extract) into="credible.deeper"
+query: deeper is credible.table('main.down') -> { select: id }
+#(extract) into="credible.up_where"
+source: up_where is pg.table('public.t') -> { select: id, org } extend {
+  where: org = $ORG
+}
+#(extract) into="credible.down_where"
+query: down_where is credible.table('up_where') -> { select: id }
+#(extract) into="credible.open"
+source: open is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+}
+#(extract) into="credible.down_open"
+query: down_open is credible.table('open') -> { select: id }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const why = Object.fromEntries(
+         scan.declarations.map((d) => [d.target, d.callerDependent]),
+      );
+      const refused = (q: string, what: string) =>
+         `${q} reads ${what}, so its rows depend on the caller: put the gate or the given on ${q}'s source, in its extension, or on a source built on ${q}, outside the copied query part`;
+      const upGate =
+         "up, which is protected by an #(authorize) gate (its own, a joined source's, or inherited from a source it derives from)";
+      expect(why).toEqual({
+         // The targets' own gates and givens apply per caller over their copies.
+         up: undefined,
+         up_where: undefined,
+         open: undefined,
+         down: refused("down", upGate),
+         deeper: refused("deeper", upGate),
+         down_where: refused("down_where", "the given $ORG"),
+         down_open: undefined,
       });
    });
 
@@ -725,7 +777,7 @@ query: a_extract is gated -> { select: id }
             expect([spelling, scan.findings]).toEqual([spelling, []]);
             expect([spelling, scan.declarations[0]?.callerDependent]).toEqual([
                spelling,
-               `a_extract reads gated, which is protected by an #(${route}) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query`,
+               `a_extract reads gated, which is protected by an #(${route}) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: put the gate or the given on a_extract's source, in its extension, or on a source built on a_extract, outside the copied query part`,
             ]);
          }
       }

@@ -208,6 +208,23 @@ source: locked is pg.table('public.orders')
 source: l_sales is locked -> { select: id, amount } extend {
   measure: revenue is amount.sum()
 }
+
+#(extract) into="credible.g_down"
+source: g_down is credible.table('g_sales') -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.o_up"
+source: o_up is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.o_down"
+source: o_down is credible.table('o_up') -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
 `;
 
 /** Two query-shaped source targets from two origins, joined in one's extension. */
@@ -1589,6 +1606,32 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   [{ revenue }],
                ]);
             }
+         });
+
+         it("refuses a chained extract over a gated upstream target, and binds one over an ungated upstream", async () => {
+            const gated = await gatedRun(
+               "run: g_down -> { aggregate: revenue }",
+               { ROLE: "admin" },
+            );
+            expect([gated.status, gated.body.reason]).toEqual([
+               409,
+               "EXTRACT_REFUSED",
+            ]);
+            expect(JSON.stringify(gated.body)).toContain(
+               "extract-caller-dependent",
+            );
+            expect(JSON.stringify(gated.body)).not.toMatch(/Acme|Globex/);
+            const open = await gatedRun(
+               "run: o_down -> { aggregate: revenue }",
+               {},
+            );
+            expect([open.status, open.body.reason]).toEqual([
+               409,
+               "EXTRACT_NOT_BUILT",
+            ]);
+            expect(boundTable("gated", "credible.o_down")).toMatch(
+               /^credible\.extracts\.o_down__x[0-9a-f]{16}$/,
+            );
          });
 
          it("still refuses an extract whose copied query reads a gated source", async () => {
