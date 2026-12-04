@@ -61,6 +61,16 @@ query: events_extract is pg.table('public.orders') -> { select: id, updated_at }
 source: events is credible.table('events') extend { measure: n is count() }
 `;
 
+const CODED = `#(extract) into="credible.codes" freshness.window="1h" refresh="incremental" watermark="code"
+query: codes_extract is pg.table('public.codes') -> {
+  select: id
+    #(column) compare="exact"
+    code
+}
+
+source: codes is credible.table('codes') extend { measure: n is count() }
+`;
+
 interface Run {
    id: string;
    status: string;
@@ -212,6 +222,10 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       await origin.runSQL(
          "INSERT INTO public.orders VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
       );
+      await origin.runSQL(
+         "CREATE TABLE public.codes (id bigint primary key, code text)",
+      );
+      await origin.runSQL("INSERT INTO public.codes VALUES (1, 'a'), (2, 'B')");
       const data = tempDir("extract-runs-data-");
       cleanups.push(data.cleanup);
       dataPath = data.dir + "/";
@@ -229,6 +243,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       for (const [name, text] of [
          ["hosted", HOSTED],
          ["standalone", STANDALONE],
+         ["coded", CODED],
       ] as const) {
          const dir = tempDir(`extract-runs-${name}-`);
          cleanups.push(dir.cleanup);
@@ -334,6 +349,20 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             state: "not_built",
          },
       ]);
+   });
+
+   it('loads a string watermark declared compare="exact" on a UTF8 Postgres origin', async () => {
+      const entry = (await plan("coded")).sources["codes_extract@coded.malloy"];
+      expect(entry).toBeDefined();
+      expect(entry).toMatchObject({ refresh: "incremental" });
+      await until(
+         async () => (await statusOf("coded")) !== undefined,
+         30_000,
+         "no extracts on /status",
+      );
+      const [status] = (await statusOf("coded")) as { state: string }[];
+      // Not refused: the server's encoding was read as UTF8.
+      expect(status.state).toBe("not_built");
    });
 
    it("refuses an instruction the contract does not admit with a 400, building nothing", async () => {

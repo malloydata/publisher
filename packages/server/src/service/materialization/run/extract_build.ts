@@ -54,6 +54,7 @@ import {
    extractsInBuildOrder,
    generationTable,
    readEchoedGeneration,
+   type ExtractColumn,
    type PlannedExtract,
    type EchoedGeneration,
    type ExtractBuildOrder,
@@ -209,29 +210,41 @@ export type ExtractOriginReads = ReadonlyMap<
  * `double precision` NaN is held by the copy's DOUBLE, and passes.
  */
 function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
-   const numbers = planned.columns.filter((c) => c.type === "number");
-   if (numbers.length === 0) {
+   // A number column, and an array of numbers: each may be a numeric.
+   const watched = planned.columns.filter(
+      (c) =>
+         c.type === "number" ||
+         (c.type === "array" && c.elementType === "number"),
+   );
+   if (watched.length === 0) {
       return { sql: planned.sql, checks: [], findings: () => [] };
    }
-   const checkOf = (column: string) => `__publisher_nan_${column}`;
+   // By position: an identifier is cut at 63 bytes, so a check named after
+   // its column could be cut, or meet another's.
+   const checkOf = (i: number) => `__publisher_nan_${i}`;
    const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
-   const checks = numbers.map((c) => checkOf(c.name));
+   const nanIn = (c: ExtractColumn) => {
+      const col = `__o.${q(c.name)}`;
+      return c.type === "array"
+         ? `pg_typeof(${col}) = 'numeric[]'::regtype AND 'NaN'::numeric = ANY(${col})`
+         : `pg_typeof(${col}) = 'numeric'::regtype AND ${col} = 'NaN'::numeric`;
+   };
    const sql =
-      `SELECT __o.*, ${numbers
+      `SELECT __o.*, ${watched
          .map(
-            (c) =>
-               `CASE WHEN pg_typeof(__o.${q(c.name)}) = 'numeric'::regtype AND __o.${q(c.name)}::text = 'NaN' THEN 0 ELSE 1 END AS ${q(checkOf(c.name))}`,
+            (c, i) =>
+               `CASE WHEN ${nanIn(c)} THEN 0 ELSE 1 END AS ${q(checkOf(i))}`,
          )
          .join(", ")} ` + `FROM (${planned.sql}) AS __o`;
    const label = planned.label ?? planned.queryName;
    return {
       sql,
-      checks,
+      checks: watched.map((_, i) => checkOf(i)),
       findings: (row) =>
-         numbers
+         watched
             // min() of an empty read is NULL: no row, no NaN.
-            .filter((c) => {
-               const v = row[checkOf(c.name)];
+            .filter((_, i) => {
+               const v = row[checkOf(i)];
                return v !== null && v !== undefined && Number(v) === 0;
             })
             .map((c) => ({
@@ -687,6 +700,7 @@ async function buildFromOrigin(
    };
    const checks = new Set(read.checks);
    if (order.mode === "full") {
+      let claimed = false;
       let committed = false;
       const built = await buildSourceIntoStorage({
          ...common,
@@ -708,19 +722,31 @@ async function buildFromOrigin(
                   planned.address,
                   order.generation,
                );
+               claimed = true;
             },
             // Its own COMMIT returned: this build's generation landed.
             afterCommit: () => {
                committed = true;
             },
          },
-      }).catch((error: unknown) => {
-         // A lost race is a conflict, whatever else landed; only a step
-         // after this build's own COMMIT returned leaves its generation
-         // reported, never failed as retryable.
-         if (isBuildConflict(error) || !committed) throw error;
-         afterCommitFailed(order, error);
-         return undefined;
+      }).catch(async (error: unknown) => {
+         // A lost race is a conflict, whatever else landed.
+         if (isBuildConflict(error)) throw error;
+         // A step after this build's own COMMIT returned: its generation
+         // is reported, never failed as retryable.
+         if (committed) {
+            afterCommitFailed(order, error);
+            return undefined;
+         }
+         // Claimed but no COMMIT reply: it may have landed.
+         if (
+            claimed &&
+            (await landedWithoutReply(order, site, context.signal))
+         ) {
+            afterCommitFailed(order, error);
+            return undefined;
+         }
+         throw error;
       });
       const snapshot = await withDestinationSession(
          site,
@@ -780,6 +806,47 @@ async function buildFromOrigin(
       afterCommitFailed(order, error);
    });
    return applied!;
+}
+
+/**
+ * Whether `order`'s generation landed though its COMMIT's reply was lost:
+ * its table exists and a snapshot tagged as its generation changed it.
+ * False when neither is there (nothing committed: the error stands); a
+ * probe that cannot answer is {@link ExtractUnconfirmedError}, never a
+ * retryable failure of what may have committed.
+ */
+async function landedWithoutReply(
+   order: ExtractBuildOrder,
+   site: Site,
+   signal: AbortSignal | undefined,
+): Promise<boolean> {
+   const { address } = order.planned;
+   try {
+      return await withDestinationSession(
+         site,
+         { purpose: "extract_check", readOnly: true, signal },
+         async (session) => {
+            const run = (sql: string) => rowsOf(session, sql);
+            const tagged = (
+               await taggedSnapshots(run, site.destinationName, [address])
+            ).filter((t) => t.generation === order.generation);
+            if (tagged.length === 0) return false;
+            const changing = new Set(
+               (await snapshotsChanging(
+                  run,
+                  site.destinationName,
+                  site.schema,
+                  order.table,
+               )) ?? [],
+            );
+            return tagged.some((t) => changing.has(t.snapshot));
+         },
+      );
+   } catch {
+      throw new ExtractUnconfirmedError(
+         unconfirmedMessage(address, order.generation),
+      );
+   }
 }
 
 /** Log a failure after a generation's commit, which the generation outlives. */
@@ -966,6 +1033,7 @@ async function commitDelta(
    const originType = chained ? undefined : column.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
    const watermark = quoteIdentifier(incremental.watermark, STORAGE_DIALECT);
+   let claimed = false;
    await inTransaction(session, target, async () => {
       // The snapshot it extends: the base entry's, or, for a full base whose
       // entry names none, the one its build tagged. Read in the
@@ -1081,6 +1149,17 @@ async function commitDelta(
          planned.address,
          order.generation,
       );
+      claimed = true;
+   }).catch(async (error: unknown) => {
+      // A lost race is a conflict; a claimed commit whose reply was lost
+      // may have landed, and is then this build's generation.
+      if (isBuildConflict(error) || !claimed) throw error;
+      if (!(await landedWithoutReply(order, site, undefined))) throw error;
+      logger.warn("An extract generation committed with no reply", {
+         target: planned.target,
+         address: planned.address,
+         generation: order.generation,
+      });
    });
    // Committed: whatever fails from here never reports the generation as a
    // retryable failure. Its snapshot unconfirmed is ExtractUnconfirmedError;

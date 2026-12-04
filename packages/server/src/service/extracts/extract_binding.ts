@@ -209,12 +209,17 @@ function fieldColumns(
    return fields.flatMap((f) => {
       if (!("name" in f) || typeof f.name !== "string") return [];
       const raw = (f as { rawType?: unknown }).rawType;
+      const element = (f as { elementTypeDef?: { type?: unknown } })
+         .elementTypeDef?.type;
       return [
          {
             name: f.name,
             type: String(f.type),
             ...(typeof raw === "string"
                ? { originType: raw.toLowerCase() }
+               : {}),
+            ...(f.type === "array" && typeof element === "string"
+               ? { elementType: element }
                : {}),
          },
       ];
@@ -2576,10 +2581,17 @@ export class ExtractBinder {
             // only under UTF8. Unread, a string watermark is refused.
             const base = await this.base(connection).catch(() => undefined);
             if (!base || base.dialectName !== "postgres") return undefined;
+            // Wrapped as Malloy's Postgres connection reads every result:
+            // one JSON `row` per row, which it unwraps.
             const result = await base
-               .runSQL("SELECT current_setting('server_encoding') AS e")
+               .runSQL(
+                  "SELECT row_to_json(x) AS row FROM (SELECT current_setting('server_encoding') AS e) x",
+               )
                .catch(() => undefined);
-            const e = (result?.rows?.[0] as { e?: unknown } | undefined)?.e;
+            const first = result?.rows?.[0] as
+               | { e?: unknown; row?: { e?: unknown } }
+               | undefined;
+            const e = first?.e ?? first?.row?.e;
             return typeof e === "string" ? e : "unknown";
          },
          manifestEntries: () => this.manifestEntries(),

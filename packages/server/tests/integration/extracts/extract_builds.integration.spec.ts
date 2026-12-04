@@ -10,16 +10,19 @@
  * high-water mark derived from the data whatever the host echoes, and a
  * chained extract built from its upstream's generation.
  *
- * Also the DuckLake behaviour the incremental build stands on, pinned so an
- * upgrade that changes it fails here: two transactions that append to one
- * table from one head both commit, and two that also write the table's
- * comment (the build's concurrency marker) commit once.
+ * Also the DuckLake behaviour the builds stand on, pinned so an upgrade that
+ * changes it fails here: two transactions that append to one table from one
+ * head both commit; two that also update one address's head table
+ * (`<address>__head`, the per-address conflict object) commit once, the
+ * loser failing extract-build-conflict; and builds of two addresses, each
+ * updating its own head table, both commit.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
  */
 
 import { DuckDBInstance } from "@duckdb/node-api";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import {
    afterAll,
@@ -28,6 +31,7 @@ import {
    expect,
    it,
    setDefaultTimeout,
+   spyOn,
 } from "bun:test";
 import type { components } from "../../../src/api";
 import {
@@ -258,6 +262,7 @@ describe.skipIf(!url)("extract builds", () => {
          "pair_a",
          "pair_b",
          "full_race",
+         "lost_reply",
       ]) {
          await origin.runSQL(
             `CREATE TABLE public.${table} (id bigint primary key, updated_at timestamp, amount numeric(12,2))`,
@@ -709,6 +714,102 @@ describe.skipIf(!url)("extract builds", () => {
          retryable: false,
       });
       expect(await idsAt(`${wm.address}__g1`)).toEqual([1, 2]);
+   });
+
+   it("checks long numeric column names by position, past Postgres's 63-byte identifiers", async () => {
+      // 60 bytes, and two that share a 47-byte prefix.
+      const long = "a".repeat(60);
+      const shared = "p".repeat(47);
+      const [x, y] = [`${shared}_x`, `${shared}_y`];
+      await origin.runSQL(
+         `CREATE TABLE public.longnames (id bigint primary key, "${long}" numeric(12,2), "${x}" numeric(12,2), "${y}" numeric(12,2))`,
+      );
+      await origin.runSQL(
+         "INSERT INTO public.longnames VALUES (1, 1.10, 2.20, 3.30)",
+      );
+      const columns = [
+         { name: "id", type: "number" },
+         { name: long, type: "number" },
+         { name: x, type: "number" },
+         { name: y, type: "number" },
+      ];
+      const sql = `SELECT ${columns.map((c) => `base."${c.name}" AS "${c.name}"`).join(", ")} FROM "public"."longnames" AS base`;
+      const p = planned("longnames", { sql, columns });
+      const ok = await build(p, 1);
+      expect(ok.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1]);
+      // A NaN in the second shared-prefix column names that column.
+      await origin.runSQL(`UPDATE public.longnames SET "${y}" = 'NaN'`);
+      const nan = await build(p, 2);
+      expect(nan.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason: `longnames_extract.${y} holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
+      });
+   });
+
+   it("fails a build whose Postgres numeric array holds NaN", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.nan_array (id bigint primary key, amounts numeric(12,2)[], ratios double precision[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_array VALUES (1, ARRAY[1.10, 2.20], ARRAY['NaN'::float8]), (2, ARRAY[3.30, 'NaN'::numeric], ARRAY[1.0])",
+      );
+      const p = planned("nan_array", {
+         sql: `SELECT base."id" AS "id", base."amounts" AS "amounts", base."ratios" AS "ratios" FROM "public"."nan_array" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "amounts", type: "array", elementType: "number" },
+            { name: "ratios", type: "array", elementType: "number" },
+         ],
+      });
+      const failed = await build(p, 1);
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "nan_array_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+   });
+
+   it("reports a generation whose COMMIT landed but whose reply was lost, full and incremental", async () => {
+      // The build's tagged COMMIT runs, then the session reports a failure.
+      let armed = false;
+      const original = DuckDBConnection.prototype.runSQL;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "runSQL",
+      ).mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         const result = await original.call(this, sql, ...rest);
+         if (sql.includes("set_commit_message")) armed = true;
+         if (armed && sql === "COMMIT") {
+            armed = false;
+            throw new Error("server closed the connection unexpectedly");
+         }
+         return result;
+      } as typeof original);
+      try {
+         const p = planned("lost_reply", {
+            incremental: { watermark: "updated_at" },
+         });
+         const g1 = await build(p, 1);
+         expect(g1.failure).toBeUndefined();
+         expect(typeof g1.entry.extract?.snapshot).toBe("number");
+         await origin.runSQL(
+            "INSERT INTO public.lost_reply VALUES (3, '2026-01-03', 3.30)",
+         );
+         const g2 = await build(p, 2, g1.entry);
+         expect(g2.failure).toBeUndefined();
+         expect(
+            await idsAt(`${p.address}__g1`, g2.entry.extract!.snapshot!),
+         ).toEqual([1, 2, 3]);
+      } finally {
+         spy.mockRestore();
+      }
    });
 
    it("leaves an origin error that mentions a conflict uncoded", async () => {

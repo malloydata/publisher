@@ -2283,6 +2283,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private extractStatusRefresh: Promise<void> | undefined;
    /** A statuses read abandoned at its bound, while it still runs. */
    private abandonedStatusRead: Promise<unknown> | undefined;
+   /** Statuses reads abandoned at their bound that have not settled yet. */
+   private hungStatusReads = 0;
 
    /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
    public getExtractPlan(): readonly PlannedExtract[] {
@@ -2315,14 +2317,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!binder) return;
       if (this.extractStatusRefresh) return this.extractStatusRefresh;
       // A read abandoned at its bound may still be running: none starts
-      // beside it.
-      if (this.abandonedStatusRead) return;
+      // beside it until its ceiling, and never while two hang (one hung
+      // read plus the current one at most).
+      if (this.abandonedStatusRead || this.hungStatusReads >= 2) return;
       // Bounded: a read that hangs (an unreachable catalog) must not hold
       // every later refresh behind it.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const read = binder.statuses();
       const timedOut = new Promise<never>((_, reject) => {
          timer = setTimeout(() => {
+            // Counted as hung until it settles.
+            this.hungStatusReads += 1;
+            void read
+               .catch(() => undefined)
+               .finally(() => {
+                  this.hungStatusReads -= 1;
+               });
             // Waited on until it ends, or until a ceiling: a read that never
             // returns must not stop refreshes for good.
             let ceiling: ReturnType<typeof setTimeout> | undefined;

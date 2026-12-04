@@ -50,6 +50,8 @@ export interface ExtractColumn {
     * describe's. Decides a watermark's literal (run/warehouse_sql.ts).
     */
    originType?: string;
+   /** An array column's element type, as Malloy types it. */
+   elementType?: string;
 }
 
 /**
