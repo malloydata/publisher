@@ -104,7 +104,17 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * once the folds are decided; every plan-side reader of an address reads
     * it.
     */
-   addresses?: Readonly<Record<string, string | { unaddressable: string }>>;
+   addresses?: Readonly<
+      Record<
+         string,
+         | string
+         | {
+              unaddressable: string;
+              code?: string;
+              withheld?: readonly string[];
+           }
+      >
+   >;
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**
