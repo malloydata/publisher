@@ -1578,6 +1578,15 @@ export function duckDBDigestUnopened(
    return connection.getDigest();
 }
 
+/**
+ * Whether Malloy builds `entry` with its `duckdb` factory: plain, motherduck,
+ * Azure-attached and DuckLake entries, each served through
+ * {@link buildDuckDBConnection}.
+ */
+function buildsWithMalloyDuckDB(entry: unknown): boolean {
+   return (entry as { is?: unknown } | undefined)?.is === "duckdb";
+}
+
 function getMetadataForLookup(
    metadata: Map<string, EnvironmentConnectionMetadata>,
    name?: string,
@@ -2522,7 +2531,8 @@ export function buildEnvironmentMalloyConfig(
    // Every entry Malloy builds with its `duckdb` factory: plain, motherduck and
    // Azure-attached DuckDB, and a `ducklake` one too, so its branch comes first.
    const isMalloyDuckDB = (name: string | undefined): boolean =>
-      name !== undefined && assembled.pojo.connections[name]?.is === "duckdb";
+      name !== undefined &&
+      buildsWithMalloyDuckDB(assembled.pojo.connections[name]);
 
    // A DuckDB default is looked up by name, so it gets the wrapper a named lookup gets.
    const defaultDuckDBName = isMalloyDuckDB(defaultConnectionName)
@@ -3272,7 +3282,7 @@ export function connectionDigestReaders(
          (assembled.pojo.connections[name] as { is?: unknown } | undefined)
             ?.is ?? "unknown",
       );
-      if (family === "duckdb") {
+      if (buildsWithMalloyDuckDB(assembled.pojo.connections[name])) {
          // DuckLake, Azure-attached, plain and MotherDuck: the class it is
          // served through, constructed with its open skipped, so no file is
          // locked and MotherDuck is never logged in to.
