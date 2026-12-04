@@ -1475,7 +1475,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "| Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |",
          "| Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |",
-         "**Local DuckDB and DuckLake origins** are described by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it.",
+         "**Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared.",
          "| SQL Server | `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs. The route accepts only a batch whose first result set it describes, and refuses one the procedure reports an error for. | `sp_describe_first_result_set` |",
          "| BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |",
          "| Trino | `PREPARE` | `DESCRIBE OUTPUT` |",
@@ -1961,10 +1961,10 @@ describe("the extracts contract", () => {
             "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p) or float (`float8` only).",
             "`extract-type-unmapped` a text or numeric cast, and `float8` only when the relayed column's `originType` is `real` or `float4`; `extract-numeric-unconstrained` a numeric cast only; `extract-collation-unacknowledged` a text cast only; any other code no `set_query_column` at all.",
             "A cast that does not fit fails the whole describe as `extract-origin-unreachable`.",
-            "A relayed cast fix's `note` is always the client's own, never the remote's",
+            "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
             "`widens to float8: the extract holds the double nearest each value, so 0.1 reads 0.10000000149011612`",
             "`the extract holds the value at the cast's precision and scale: digits past the scale are rounded at the origin, and a value past the precision cannot be held`",
-            'A fix that only declares `compare="exact"` keeps the remote\'s note as it is, and every relayed fix needs confirmation.',
+            'A fix that only declares `compare="exact"` gets the client\'s default compare note, `the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently`. Every relayed fix needs confirmation.',
          ]) {
             expect(text).toContain(flat(rule));
          }
@@ -1982,7 +1982,7 @@ describe("the extracts contract", () => {
       expect(d).toContain(refs);
       expect(d).toContain(bigquery);
       expect(d).toContain(
-         "A describe past its budget (`timeoutMs`) waits for the statement to finish, then reports the timeout; it is never interrupted, since the shared connection may be running another caller's statement.",
+         "A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.",
       );
       expect(
          flat(
@@ -2028,6 +2028,82 @@ describe("the extracts contract", () => {
          expect(d).toContain(phrase);
       }
       expect(d).not.toContain("an integer or a decimal");
+   });
+
+   it("the final review's fixes (A1, A4–A9, L5)", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const describes = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+      ];
+      const all = [
+         d,
+         ...describes,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      // Superseded texts stay gone.
+      for (const text of all) {
+         for (const gone of [
+            "`prepare()`",
+            "keeps the remote's note",
+            "A relayed cast fix's `note` is always the client's own",
+            "expiry that spares exactly",
+            '#2218 writes "a DuckDB connection"',
+            "neither hashed nor dropped` For",
+            "is a timestamp without a time zone on <conn>, whose BigQuery type",
+         ]) {
+            expect(text).not.toContain(gone);
+         }
+      }
+      // A1: the local DuckDB describe, and what is owed before the load hook.
+      for (const phrase of [
+         "Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared.",
+         "waits for the statement to finish, with no upper bound, then reports the timeout",
+         "Before the load-time hook calls the DuckDB describe: a dedicated connection, with FILE_SEARCH_PATH and TimeZone set GLOBAL before the instance locks, and an interrupt at the budget.",
+         // A5
+         "the split expiry (a server spares every tagged snapshot but those of generations it dropped itself; in orchestrated mode the host expires the rest under its table-drop rule)",
+         // A7
+         "when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment)",
+         // A8
+         "so it is neither hashed nor dropped`. For a URL that does not parse,",
+         // A9
+         "A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark.",
+         "is a timestamp whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      // A4, L5: which edits relay, and every note the client's own.
+      for (const text of [d, ...describes]) {
+         for (const rule of [
+            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` and `extract-watermark-unsupported`, and a cast in the same fix must be a text cast.",
+            "Each edit's `column` must be the root of the finding's `location.column`, and a fix holds at most one `set_query_column`.",
+            "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
+            "The `float8` gate trusts the remote's `originType` (#2218's L5); the client's own note and the forced confirmation cover it.",
+         ]) {
+            expect(text).toContain(rule);
+         }
+         expect(text).toContain(
+            "(`<file>` shown without its userinfo, query or fragment)",
+         );
+      }
+      // A9 in both specs.
+      for (const schemas of [v0, v1]) {
+         expect(flat(schemas.ExtractInstruction.description)).toContain(
+            "A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark",
+         );
+      }
    });
 
    it("docs/extracts.md words every finding code with its class", () => {

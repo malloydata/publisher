@@ -137,9 +137,7 @@ Origin rules the type mapping and the collation reads carry:
   and the rewrite infers it. Snowflake's punctuation-insensitive `-pi` has no declaration: a
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
-- **Local DuckDB and DuckLake origins** are described by Publisher's lockdown parse first, then a
-  prepared statement, whose `prepare()` refuses more than one statement and whose result types are
-  read without executing it. A describe past its budget (`timeoutMs`) waits for the statement to finish, then reports the timeout; it is never interrupted, since the shared connection may be running another caller's statement.
+- **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
   so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
@@ -182,7 +180,7 @@ It takes a query slot (503 when none is free).
   bind time to learn its columns, so a describe could return what a file holds, and the
   environment's shared DuckDB instance keeps the paths its setup reads allowed and is locked after
   that setup, so the route cannot turn file access off for one describe. The message is
-  `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read, and otherwise
+  `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment), and otherwise
   `'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 maps locally to `extract-origin-unsupported`, which is permanent, never to `extract-origin-unreachable`, so an extract whose proxy reaches a DuckDB-family remote connection is refused. A local DuckDB or DuckLake origin is unchanged.
 
 - **Request** (`ExtractDescribeRequest`): `sql` (required, at most 1,000,000 characters: the extract
@@ -236,17 +234,24 @@ It takes a query slot (503 when none is free).
     whole describe as `extract-origin-unreachable`.
   - **Confirmation.** Every relayed fix is `requiresConfirmation: true`, whatever the remote says:
     whether an edit changes answers is the client's call, never the remote's.
-  - **Notes.** A relayed cast fix's `note` is always the client's own, never the remote's: for a
-    cast with `set_column_compare`, `casts to text and declares the column compare="exact": the
-    copy compares the stored values exactly, which can answer differently from the origin's
+  - **Edits and notes.** A `set_column_compare` edit is relayed only under
+    `extract-collation-unacknowledged` and `extract-watermark-unsupported`, and a cast in the same
+    fix must be a text cast. Each edit's `column` must be the root of the finding's
+    `location.column`, and a fix holds at most one `set_query_column`. Every relayed fix's `note`
+    is the client's own, and the remote's note is never shown: for a cast with
+    `set_column_compare`, `casts to text and declares the column compare="exact": the copy
+    compares the stored values exactly, which can answer differently from the origin's
     comparison`; otherwise for `VARCHAR`, `the extract holds the value's text, which a reader
     cannot compare or aggregate as the original type`; for `float8`, `widens to float8: the
     extract holds the double nearest each value, so 0.1 reads 0.10000000149011612`; and by family
     for any other type, text `the extract holds the value's text, not the original type: a reader
     cannot compare or aggregate it as the original type`, numeric `the extract holds the value at
     the cast's precision and scale: digits past the scale are rounded at the origin, and a value
-    past the precision cannot be held`. A fix that only declares `compare="exact"` keeps the
-    remote's note as it is, and every relayed fix needs confirmation.
+    past the precision cannot be held`. A fix that only declares `compare="exact"` gets the
+    client's default compare note, `the stored copy compares the column exactly; a filter, a
+    grouping, a join or an access gate over it may answer differently`. Every relayed fix needs
+    confirmation. The `float8` gate trusts the remote's `originType` (#2218's L5); the client's
+    own note and the forced confirmation cover it.
   - **Fixed messages.** A failure reaches the caller as one of six fixed messages, in
     `extract-origin-unreachable`'s `<conn> could not describe <q>: <message>`: `could not connect
     to the remote`, `the remote does not describe extracts (404): it predates extracts`, `the
@@ -485,7 +490,7 @@ load refusals: a `watermark=` or `merge_key=` that is not an output column of th
   the same way: the mark is derived at the base snapshot, and the delta reads the upstream's rows at
   or past it, less `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
   generation read is still recorded in `extract.upstreams` (`target`, `generation`).
-- **NULL watermarks.** A row whose watermark is NULL is in every delta. A range replace deletes
+- **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
   `<wm> IS NULL OR <wm> >= <start>` and inserts the rows matching the same predicate from the
   origin; a merge replaces by key as usual. When the base's high-water mark is NULL (every row's
   watermark is NULL), the delta is the whole origin, a range replace deletes every row first, and the entry carries no `extract.watermark`.
@@ -696,9 +701,9 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-precision-lost` | refusal | `<path> holds <value> on <conn>, a <origin type> with a digit past the microsecond; the extract stores timestamps to the microsecond`. A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`. Previous generations keep serving, as for any failed build, and with none bound the extract stays `not_built` | `an extract must hold every value exactly, and its timestamps hold microseconds` | a cast of the column to microseconds at the origin, `requiresConfirmation: true`, note `truncates to the microsecond at the origin` |
 | `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>`; for a DuckDB path that matches no file, `<conn> could not describe <q>: <path> matches no file` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
-| `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the same message, with the why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself`. For a URL with a query string or a fragment, `<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials` (`<url>` without its userinfo, query or fragment), why `an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped` For a URL that does not parse, `<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`, why `an extract's table name hashes a URL as its address, in its normalized form, so one address has one name`. | none |
+| `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection, which an extract cannot read from` (every type but MotherDuck is an origin) | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`). Through a `publisher` proxy whose remote answers the describe with 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, the same message, with the why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself`. For a URL with a query string or a fragment, `<q> reads the URL <url> on <conn> with a query string: an extract reads a URL without one, and <conn> carries the credentials` (`<url>` without its userinfo, query or fragment), why `an extract's table name hashes a URL as its address; a query string can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart, so it is neither hashed nor dropped`. For a URL that does not parse, `<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`, why `an extract's table name hashes a URL as its address, in its normalized form, so one address has one name`. | none |
 | `extract-key-not-output` | refusal | `<q>'s <key>="<column>" is not an output column of <q>: an incremental extract reads its watermark and merge key on its stored copy, which holds only <q>'s output columns. Name one of them, or add <column> to <q>'s output` (`<key>` is `watermark` or `merge_key`) | `each delta is found and merged on the stored copy, so its keys must be columns the copy holds` | none (`fix: []`) |
-| `extract-watermark-unsupported` | refusal | `<q>'s watermark="<column>" is <origin type> on <conn>, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`; for a `lookback=` that does not fit, `<q>'s lookback="<value>" does not fit its <type> watermark="<column>": a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none`; for a naive timestamp, `<q>'s watermark="<column>" is a timestamp without a time zone on <conn>, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`; for a BigQuery naive timestamp whose origin type is not known, `<q>'s watermark="<column>" is a timestamp without a time zone on <conn>, whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly` | `each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy` | for a string without `compare="exact"`, `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`); otherwise none (`fix: []`) |
+| `extract-watermark-unsupported` | refusal | `<q>'s watermark="<column>" is <origin type> on <conn>, which an incremental extract cannot bound exactly: a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"`; for a `lookback=` that does not fit, `<q>'s lookback="<value>" does not fit its <type> watermark="<column>": a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none`; for a naive timestamp, `<q>'s watermark="<column>" is a timestamp without a time zone on <conn>, whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly`; for a BigQuery naive timestamp whose origin type is not known, `<q>'s watermark="<column>" is a timestamp whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly` | `each delta starts at a bound read from the stored copy and written into the origin's SQL, so the watermark must render exactly and order alike at the origin and in the copy` | for a string without `compare="exact"`, `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`); otherwise none (`fix: []`) |
 
 A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFinding` object on any
 response. It is reported only as a package load warning, in the same line form as a declaration
@@ -834,7 +839,7 @@ item is owed by the PR or step named.
   `pg_attribute.attcollation`, and a computed text column's as `unknown`, so it takes the "could not
   determine" form until the author declares `compare="exact"`; the per-dialect statement and
   describe mechanisms above (BigQuery's `statementType` check, SQL Server's `sp_describe_first_result_set`, which executes
-  nothing, DuckDB's `prepare()`). `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
+  nothing, DuckDB's lockdown single-SELECT parse and `DESCRIBE`). Before the load-time hook calls the DuckDB describe: a dedicated connection, with FILE_SEARCH_PATH and TimeZone set GLOBAL before the instance locks, and an interrupt at the budget. `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
   edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan's
   `exactCompare` for `bytewise`, the `extract-numeric-unconstrained` note that varies with its
   cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;
@@ -863,9 +868,8 @@ item is owed by the PR or step named.
   its address and generation, carrying `snapshot` and bound `AT (VERSION => …)`, binding checking
   that the echoed snapshot exists and carries that tag, the delta on every origin, `snapshot`,
   `watermark` and `upstreams` on the manifest entry, `snapshot` on `/status` and the path report,
-  `auto` mode reading snapshots, and expiry that spares exactly the snapshots stored or bound
-  manifests name; the watermark types (a UTC instant literal per dialect for `timestamptz`, exact text for a Malloy `number`, a `DATETIME` literal on BigQuery when the origin type is known, `lookback=` on numbers, the origin session pinned to UTC for a naive bound and an unknown BigQuery naive type refused, a string only under `compare="exact"`) and `extract-watermark-unsupported`;
-  `extract-key-not-output`; NULL watermarks in every delta (`<wm> IS NULL OR <wm> >= <start>`, the
+  `auto` mode reading snapshots, and the split expiry (a server spares every tagged snapshot but those of generations it dropped itself; in orchestrated mode the host expires the rest under its table-drop rule); the watermark types (a UTC instant literal per dialect for `timestamptz`, exact text for a Malloy `number`, a `DATETIME` literal on BigQuery when the origin type is known, `lookback=` on numbers, the origin session pinned to UTC for a naive bound and an unknown BigQuery naive type refused, a string only under `compare="exact"`) and `extract-watermark-unsupported`;
+  `extract-key-not-output`; NULL and non-finite watermarks in every delta (`<wm> IS NULL OR <wm> >= <start>`, non-finite values excluded from the mark, the
   whole origin when the base's mark is NULL); the merge-key check on the staged delta, failing
   `extract-merge-key-invalid` / `EXTRACT_MERGE_KEY_INVALID`; `auto` mode reseeding with a full generation in the same run, at the generation number the incremental never committed and with a log line saying why, on a head mismatch, a missing base snapshot or a failed merge-key check; `auto` mode numbering from the generations tagged on the address's snapshots as well; a committed but unconfirmed build as `extract-generation-unconfirmed` /
   `EXTRACT_GENERATION_UNCONFIRMED`, never retryable; `auto` mode keeping every generation of a
@@ -903,7 +907,7 @@ item is owed by the PR or step named.
   and phase 2's describe implementations on every dialect, honouring the SQL rule above (one SELECT
   enforced and described by the database itself, per the table above, in a read-only session or
   transaction where the dialect offers one, never in DDL or a multi-statement batch: Postgres's
-  `CREATE TEMP VIEW … AS <sql>` replaced); the route's 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED` for a DuckDB, DuckLake or MotherDuck connection, before anything binds, its message naming `<dialect>` (#2218 writes "a DuckDB connection" for all three), and the proxy mapping that 400 to `extract-origin-unsupported`, not `extract-origin-unreachable`; later, a per-describe DuckDB
+  `CREATE TEMP VIEW … AS <sql>` replaced); the route's 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED` for a DuckDB, DuckLake or MotherDuck connection, before anything binds, its message naming `<dialect>`, and the proxy mapping that 400 to `extract-origin-unsupported`, not `extract-origin-unreachable`; later, a per-describe DuckDB
   instance that replays the connection's attachments with external access off, so the route can
   describe a DuckDB-family origin, and with it URL files through the proxy only by a
   per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private
