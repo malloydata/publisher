@@ -46,6 +46,10 @@ const bypassCounter = lazyCounter(
    "publisher_authorize_bypass_total",
    "Gate evaluations skipped because the request carried an authorize bypass (private data-management path). Label: entry_point ('source'|'runnable'). Any nonzero value on a path that should not use the bypass is a finding — see the paired `authorize bypass` audit log line for org/package/model/source.",
 );
+const bypassPreviousSecretCounter = lazyCounter(
+   "publisher_authorize_bypass_previous_secret_total",
+   "Requests whose authorize bypass header carried the previous secret (`authorize.bypassSecretPrevious`) rather than the current one. While the bypass secret rotates, the callers not yet moved to the new secret; once it stops increasing on every server for a full caller cycle, the previous secret can be unset.",
+);
 const rowLevelDecisionCounter = lazyCounter(
    "publisher_authorize_row_level_total",
    "How a row-level `#(access_filter)` gate resolved a request. Labels: decision ('denied_by_gate'|'empty_after_filter'), site ('entry_point'|'caller_join'). 'denied_by_gate' is the fail-closed refusal when the gate could not be applied; 'empty_after_filter' is a successful response with zero rows after the filter matched none, which is NOT an error. site says whether the gate was the query's own run target or a source the caller's text joined.",
@@ -115,6 +119,11 @@ export function recordAuthorizeBypass(
    entryPoint: AuthorizeBypassEntryPoint,
 ): void {
    bypassCounter().add(1, { entry_point: entryPoint });
+}
+
+/** A request admitted by the previous bypass secret during a rotation. */
+export function recordAuthorizeBypassPreviousSecret(): void {
+   bypassPreviousSecretCounter().add(1);
 }
 
 /**

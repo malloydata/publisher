@@ -175,10 +175,13 @@ describe("git clone wiring", () => {
       const store = newStore();
       await store.finishedInitialization;
 
-      // The options object reaches .clone verbatim.
+      // The options reach .clone, with the location's ref as the branch.
       expect(recordedClones).toHaveLength(1);
       expect(recordedClones[0].repoUrl).toBe("https://github.com/example/repo");
-      expect(recordedClones[0].opts).toEqual(GIT_CLONE_OPTIONS);
+      expect(recordedClones[0].opts).toEqual({
+         ...GIT_CLONE_OPTIONS,
+         "--branch": "main",
+      });
 
       // The extraction log carries the mounted-of-total counter.
       const infoMessages = infoSpy.mock.calls.map((c) => String(c[0]));
@@ -219,6 +222,60 @@ describe("git clone wiring", () => {
       expect(readyLines[0]).toContain("environments=1");
       expect(readyLines[0]).toContain("packages=1");
       expect(readyLines[0]).toContain("load_errors=0");
+   });
+
+   it("clones each ref a location names, once per repository and ref", async () => {
+      writeFileSync(
+         path.join(serverRootPath, "publisher.config.json"),
+         JSON.stringify({
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV_NAME,
+                  packages: [
+                     {
+                        name: PKG_NAME,
+                        location: `https://github.com/example/repo/tree/v0.18.9/${PKG_NAME}`,
+                     },
+                     {
+                        name: "pkg-b",
+                        location: `https://github.com/example/repo/tree/main/pkg-b`,
+                     },
+                  ],
+                  connections: [],
+               },
+            ],
+         }),
+      );
+
+      const store = newStore();
+      await store.finishedInitialization;
+
+      // A tag and a branch of one repository are two clones, each at its ref,
+      // and both packages mount from the clone of their own ref.
+      expect(recordedClones.map((c) => c.opts["--branch"]).sort()).toEqual([
+         "main",
+         "v0.18.9",
+      ]);
+      expect(
+         recordedClones.every(
+            (c) => c.repoUrl === "https://github.com/example/repo",
+         ),
+      ).toBe(true);
+      for (const name of [PKG_NAME, "pkg-b"]) {
+         expect(
+            existsSync(
+               path.join(
+                  serverRootPath,
+                  "publisher_data",
+                  ENV_NAME,
+                  name,
+                  "1.0.0",
+                  "publisher.json",
+               ),
+            ),
+         ).toBe(true);
+      }
    });
 
    it("the mounted-of-total counter accumulates across packages in a shared clone", async () => {
@@ -375,7 +432,10 @@ describe("git clone wiring", () => {
       );
 
       expect(recordedClones).toHaveLength(1);
-      expect(recordedClones[0].opts).toEqual(GIT_CLONE_OPTIONS);
+      expect(recordedClones[0].opts).toEqual({
+         ...GIT_CLONE_OPTIONS,
+         "--branch": "main",
+      });
       // Subdirectory contents were hoisted to the target root.
       expect(existsSync(path.join(target, "publisher.json"))).toBe(true);
       expect(existsSync(path.join(target, PKG_NAME))).toBe(false);

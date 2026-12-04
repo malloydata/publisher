@@ -94,6 +94,8 @@ const FACADE_SURFACE = [
    "markServingLive",
    "markSimulated",
    "manifestRebindUnchanged",
+   "servedTableIds",
+   "boundManifestKey",
    "materializationDigest",
    "materializationMode",
    "materializationSummary",
