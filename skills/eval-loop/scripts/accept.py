@@ -1,0 +1,549 @@
+#!/usr/bin/env python3
+"""Check an edit's runs against the acceptance rules, in one command. Stdlib only.
+
+  python3 eval.py accept --set <set-dir> --run tip-01 --run tip-02 \
+      [--baseline record [--baseline more-01 ...]] [--targets q1,q2] [--replay accept-01] [--final]
+
+It checks what reference/acceptance-check.md states as rules and a script can
+decide, over the cases the candidate runs answered. Evidence is POOLED: every
+baseline run (`--baseline`, repeated, plus `--aa`) is one side, every candidate
+run (`--run`, repeated) the other, and a case counts once per run that scored it.
+
+  twice          at least two different candidate runs of one model (the same
+                 run named twice, the baseline named as a candidate, or
+                 candidates whose model content differs, is refused)
+  targets fixed  the targets failed 0 times over every candidate attempt, AND a
+                 one-sided Fisher exact test on (baseline failures of attempts)
+                 against (candidate failures of attempts), pooled over the
+                 targets, gives p <= 0.05. Default targets: the cases a
+                 baseline run did not pass. A target may be unstable (it failed
+                 in one baseline run and passed in another): that is evidence
+                 too, just weaker, and the test weighs it. Only dev cases (or
+                 cases with no split) can be targets
+  no regression  a case that passed in every baseline run and failed in a
+                 candidate run is a regression only when it failed 2 or more of
+                 its candidate attempts. Failing once is noise, until the case
+                 has had REGRESSION_ATTEMPTS candidate attempts
+  both splits    the candidates answered holdout cases as well as dev, when the
+                 set has holdout
+  one change     the runs differ from the baseline only in the model: same
+                 judge, judge prompt, answerer, turn cap and effort
+  rows held      a query replay of the edit changed no stored answer (--replay)
+
+MORE RUNS NEEDED. When the targets never failed on the candidate but p > 0.05,
+or a case failed once and has not had its reruns, the check cannot say yet. It
+exits 4 and names what to rerun: the targets on both models, the once-failed
+cases on the candidate (`rerun` in the result). Rerun those cases, then check
+again with every run named. With `--final` nothing is pending: undecided
+targets make the edit INCONCLUSIVE (exit 5), which is not a rejection, and a
+case that failed once stays noise.
+
+A case whose question or key changed since the baseline is SET ASIDE: it is
+in no rule, and as a target it is dropped and listed, so a key correction
+alone never reads as a fix.
+
+A case on the `test` split is left out of every rule. It is the number that is
+reported, so no decision may be made on it.
+
+Every check that decides (kept, rejected or inconclusive) is appended to
+<set>/attempts.jsonl (attempts.py): what was tried, on which cases, and how it
+went. That file is what the next edit reads.
+
+It decides nothing a rule cannot: a judge's verdict is taken as given, and a
+suspect golden still halts the check (read `doubtedGoldens` in run.json),
+unless a candidate run matched that golden exactly, or the judge doubted it
+on a baseline run too (then it is held for repair and blocks only itself).
+Exit 0 kept, 1 rejected, 3 could not check (a run that is not there or did
+not finish, the same run named twice, candidates that served different
+models), 4 more runs needed, 5 inconclusive. The result is written to
+<workdir>/acceptances/ (and to --result), with a checkpoint commit message that
+names the runs.
+"""
+from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
+
+import argparse
+import datetime
+import json
+import math
+import pathlib
+import sys
+from typing import Any
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+sys.path.insert(0, str(HERE))
+
+import attempts  # noqa: E402
+import config  # noqa: E402
+import run_index  # noqa: E402
+from flip_table import (COMPARABLE, MODEL_PINS, SET_PINS, config as run_config,  # noqa: E402
+                        incomparable, verdicts)
+from ledger import read_jsonl  # noqa: E402
+
+
+class CannotCheck(Exception):
+    """The check could not be made at all. Exit 3, never 1: a 1 says a rule failed."""
+
+
+# Settings that change what an answer run measures and are not the model. They
+# sit beside flip_table's COMPARABLE rather than in it: a noise band quoted
+# across two turn caps is still a band, but an edit accepted across them is
+# two changes. `packageSkillsSha` is deliberately absent: a package skill is
+# part of the model's repository and an edit may be to it. A pin one side never
+# recorded is not counted as moved, so a record made before the pin compares.
+RUN_SETTINGS = ("maxTurns", "judgePromptSha", "effort")
+
+
+def resolve(cfg: config.Config, name: str, kind: str = "run") -> pathlib.Path:
+    """A run by label or path; `record` is the main line's newest full run."""
+    if name == "record":
+        import run_store
+        run_store.sync(cfg)
+        r = run_index.record(run_index.set_runs(cfg), kind)
+        if r is None:
+            raise CannotCheck(f"no record run: no complete, full main-line {kind} in "
+                              f"{cfg.workdir() / 'runs'}. Fix: run the whole set once, "
+                              f"or pull the team's (eval.py pull)")
+        return pathlib.Path(r["path"])
+    p = pathlib.Path(name)
+    p = p if p.is_dir() else cfg.workdir() / "runs" / name
+    if not (p / "run.json").exists():
+        raise CannotCheck(f"no run at {p}")
+    # A run that did not finish (`latest` moved mid-run, cases left open after
+    # --recover) is not a measurement of anything, whoever named it.
+    status = run_config(p).get("status")
+    if status != "complete":
+        raise CannotCheck(f"{p.name} is {status!r}, not complete, so it measures nothing. "
+                          f"Fix: name a run that finished, or run it again")
+    return p
+
+
+def distinct(baseline: pathlib.Path, candidates: list[pathlib.Path]) -> None:
+    """Refuse one run counted twice. "Twice" is two measurements, not two names."""
+    seen: dict[pathlib.Path, str] = {}
+    for c in candidates:
+        r = c.resolve()
+        if r == baseline.resolve():
+            raise CannotCheck(f"{c.name} is the baseline, so it cannot also be a candidate. "
+                              f"Fix: name the runs made after the edit")
+        if r in seen:
+            raise CannotCheck(f"{c.name} is named twice. The rule is two runs, each with "
+                              f"its own answers. Fix: run the edit a second time under "
+                              f"another --label and name both")
+        seen[r] = c.name
+
+
+# The pins that name the model's bytes, by name and how to read each.
+MODEL_CONTENT = (
+    ("packageVersion.contentHash", lambda r: (r.get("packageVersion") or {}).get("contentHash")),
+    ("packageSha", lambda r: r.get("packageSha")),
+    ("modelSha", lambda r: r.get("modelSha")))
+
+
+def one_model(candidates: list[pathlib.Path]) -> None:
+    """Refuse candidates that served different models. "Twice" is two runs of ONE
+    edit: a run of edit A and a run of edit B are one measurement of each.
+
+    Compared on every content pin all the candidates recorded. `modelGitSha` is
+    not one: the commit moves with unrelated changes in the repository.
+    """
+    shared = [(k, [get(run_config(c)) for c in candidates]) for k, get in MODEL_CONTENT]
+    shared = [(k, vs) for k, vs in shared if None not in vs]
+    if not shared:
+        raise CannotCheck(f"none of {', '.join(c.name for c in candidates)} records the model's "
+                          f"content ({', '.join(k for k, _ in MODEL_CONTENT)}), so they cannot "
+                          f"be shown to be runs of one edit. Fix: run the edit with "
+                          f"eval.py run, which records modelSha")
+    for k, vs in shared:
+        if len(set(vs)) > 1:
+            raise CannotCheck(f"the candidates served different models: {k} is "
+                              + ", ".join(f"{v} in {c.name}" for c, v in zip(candidates, vs))
+                              + ". Two runs of one edit share it. Fix: name runs of the same "
+                                "edit, or run this edit a second time")
+
+
+def same_measurement(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Do two runs share every pin, the model's included, and the same cases?
+
+    The model is the same when the served package's content hash is the same.
+    The repository's commit is only consulted when a run has no content hash:
+    in a repository that holds more than the model, the commit moves with every
+    unrelated change, and two runs of one unchanged package then never pair.
+    Measured: two nights of one package, identical in every other pin, differed
+    in `modelGitSha` alone.
+    """
+    def content(r: dict[str, Any]) -> Any:
+        return (r.get("packageVersion") or {}).get("contentHash")
+    same_content = content(a) is not None and content(a) == content(b)
+    pins = [k for k in (*COMPARABLE, *RUN_SETTINGS) if not (same_content and k == "modelGitSha")]
+    return (all(a.get(k) == b.get(k) for k in pins)
+            and (a.get("slice") or {}).get("qids") == (b.get("slice") or {}).get("qids"))
+
+
+def find_aa(cfg: config.Config, baseline: pathlib.Path) -> pathlib.Path | None:
+    """A second run of the baseline: the newest other complete main-line run
+    with its exact pins. Two nights with no edit between them are one."""
+    base = run_config(baseline)
+    fits = [r for r in run_index.set_runs(cfg)
+            if r["kind"] in ("run", "slice") and r.get("status") == "complete"
+            and not r.get("experiment")
+            and pathlib.Path(r["path"]).resolve() != baseline.resolve()
+            and same_measurement(base, run_config(pathlib.Path(r["path"])))]
+    best = max(fits, key=lambda r: (r.get("started") or "", r["run"]), default=None)
+    return pathlib.Path(best["path"]) if best else None
+
+
+def unstable_cases(B: dict[str, dict[str, Any]], A2: dict[str, dict[str, Any]]) -> list[str]:
+    """The cases two runs of one configuration disagree on."""
+    return sorted(q for q in set(B) & set(A2)
+                  if None not in (B[q]["passed"], A2[q]["passed"])
+                  and B[q]["passed"] != A2[q]["passed"])
+
+
+# The keep rule's numbers (reference/acceptance-check.md states them).
+P_MAX = 0.05               # a one-sided Fisher exact test must reach this
+REGRESSION_FAILS = 2       # candidate failures that make a regression
+REGRESSION_ATTEMPTS = 5    # a case that failed once is rerun until it has this many candidate attempts
+
+
+def fisher_one_sided(fail_b: int, n_b: int, fail_c: int, n_c: int) -> float:
+    """P(the baseline holds >= fail_b of the failures | the margins), under
+    the null that baseline and candidate fail at the same rate: a one-sided
+    Fisher exact test that the candidate fails less often. 1.0 with no
+    failures or no attempts on a side: there is nothing to show."""
+    total, fails = n_b + n_c, fail_b + fail_c
+    if not n_b or not n_c or not fails:
+        return 1.0
+    denom = math.comb(total, fails)
+    return sum(math.comb(n_b, k) * math.comb(n_c, fails - k)
+               for k in range(fail_b, min(n_b, fails) + 1)) / denom
+
+
+def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> tuple[int, int]:
+    """(failures, attempts) of a case over runs. An attempt is any verdict; a
+    failure is any verdict that is not a pass, near_match included, as a
+    target must pass outright."""
+    att = [v[q] for v in runs.values() if q in v and v[q].get("verdict") is not None]
+    return sum(x["passed"] is not True for x in att), len(att)
+
+
+def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candidates: list[pathlib.Path],
+          targets: list[str] | None, replay: pathlib.Path | None,
+          aa: pathlib.Path | None = None, final: bool = False) -> dict[str, Any]:
+    bases = list(baseline) if isinstance(baseline, list) else [baseline]
+    bases += [aa] if aa is not None else []
+    split = {c["qid"]: c.get("split") for c in read_jsonl(cfg.set_dir / "cases.jsonl")}
+    held_out = {q for q, s in split.items() if s == "test"}
+
+    def decided_on(v: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        return {q: x for q, x in v.items() if q not in held_out}
+    Bs = {b.name: decided_on(verdicts(b)) for b in bases}
+    B = Bs[bases[0].name]
+    runs = {c.name: decided_on(verdicts(c)) for c in candidates}
+    answered = sorted(set().union(*[set(v) for v in runs.values()]))
+    unstable: set[str] = set()
+    for v in list(Bs.values())[1:]:
+        unstable |= set(unstable_cases(B, v))
+    # A case whose question or key changed since the baseline compares with
+    # nothing. As a target, a key correction alone would read as a fix.
+    moved = {name: incomparable(B, C) for name, C in runs.items()}
+    set_aside = set().union(*[set(m) for m in moved.values()])
+    named = targets is not None
+    if targets is None:
+        targets = [q for q in answered if any(q in v and v[q]["passed"] is not True
+                                              and v[q].get("verdict") is not None for v in Bs.values())]
+    unstable_targets = sorted(q for q in targets if q in unstable)
+    set_aside_targets = sorted(q for q in targets if q in set_aside)
+    not_dev = sorted(q for q in targets if split.get(q) in ("holdout", "test"))
+    # Doubted keys (reference/acceptance-check.md). A doubt clears when a
+    # candidate run matched that key: the key was reachable, so the doubt is
+    # the model's ambiguity and the case counts by its results. A baseline
+    # match does not clear it: an edit can change what an entity means and
+    # leave the old key behind. An uncleared doubt the judge also raised on
+    # a base run predates the edit, so no edit caused it: the question is
+    # held for repair, left out of every rule, and blocks only itself. An
+    # uncleared doubt raised only on the candidate halts: the edit may have
+    # changed what the key means.
+    def doubts(rs: list[pathlib.Path]) -> set[str]:
+        return {d.get("qid") for r in rs for d in run_config(r).get("doubtedGoldens") or [] if d.get("qid")}
+    doubted_all = sorted(doubts(candidates))
+    in_base = doubts(bases)
+    matched = {q: sorted(n for n, v in runs.items() if q in v and v[q]["passed"] is True)
+               for q in doubted_all}
+    held = sorted(q for q in doubted_all if not matched[q] and q in in_base)
+    doubted = [q for q in doubted_all if not matched[q] and q not in in_base]
+    held_targets = sorted(q for q in targets if q in held)
+    targets = [q for q in dict.fromkeys(targets)
+               if q not in set_aside and q not in not_dev and q not in held]
+    rules: dict[str, dict[str, Any]] = {}
+    rules["twice"] = {"ok": len(candidates) >= 2,
+                      "detail": f"{len(candidates)} candidate run(s)"}
+
+    # Targets: pooled over every target and every run on each side.
+    fb = nb = fc = nc = 0
+    unfixed = []
+    for q in targets:
+        f, n = tally(Bs, q)
+        fb, nb = fb + f, nb + n
+        f, n = tally(runs, q)
+        fc, nc = fc + f, nc + n
+        if f:
+            unfixed.append(f"{q} ({f} of {n})")
+    p = fisher_one_sided(fb, nb, fc, nc)
+    evidence = (f"baseline failed {fb} of {nb}, candidate {fc} of {nc}"
+                + (f", p = {p:.3f}" if nb and nc else ""))
+    rerun_base: list[str] = []
+    rerun_cand: list[str] = []
+    if not targets:
+        ok, detail = False, ("every target is set aside, held for repair or not a dev case: its "
+                             "question or key changed, the judge doubts its key, or it is on holdout or test"
+                             if set_aside_targets or not_dev or held_targets else
+                             "no targets: every baseline run passed every case answered. "
+                             "Name them with --targets")
+    elif not nc:
+        ok, detail = False, "no candidate run answered a target"
+    elif fc:
+        ok, detail = False, f"targets failed on the candidate: {', '.join(unfixed)}; {evidence}"
+    elif p <= P_MAX:
+        ok, detail = True, f"{len(targets)} target(s) never failed on the candidate; {evidence}"
+    elif not fb:
+        ok, detail = False, f"the baseline never failed the targets, so passing shows nothing; {evidence}"
+    elif final:
+        ok, detail = None, f"inconclusive: {evidence} > {P_MAX}, after the reruns allowed"
+    else:
+        ok, detail = None, f"more runs needed: {evidence} > {P_MAX}"
+        rerun_base, rerun_cand = list(targets), list(targets)
+    rules["targets fixed"] = {"ok": ok, "detail": detail}
+
+    # Regressions: a case that passed in every baseline run, failing on the
+    # candidate twice. Once is noise until it has had its reruns.
+    regressions, noise, suspects = [], [], []
+    for q in answered:
+        if q in targets or q in set_aside or q in held:
+            continue
+        seen = [v[q]["passed"] for v in Bs.values() if q in v]
+        if not seen or not all(x is True for x in seen):
+            continue
+        f = sum(1 for C in runs.values() if q in C and C[q]["passed"] is False)
+        n = sum(1 for C in runs.values() if q in C and C[q].get("verdict") is not None)
+        if f >= REGRESSION_FAILS:
+            regressions.append(f"{q} ({f} of {n} candidate attempts failed)")
+        elif f == 1 and n < REGRESSION_ATTEMPTS and not final:
+            suspects.append(q)
+        elif f == 1:
+            noise.append(f"{q} (1 of {n})")
+    if regressions:
+        rules["no regression"] = {"ok": False, "detail": ", ".join(regressions)}
+    elif suspects:
+        rules["no regression"] = {"ok": None, "detail": "more runs needed: failed once on the candidate, "
+                                  f"rerun until {REGRESSION_ATTEMPTS} attempts: {', '.join(suspects)}"}
+        rerun_cand += [q for q in suspects if q not in rerun_cand]
+    else:
+        rules["no regression"] = {"ok": True, "detail": "none" + (
+            f" (failed once, noise: {', '.join(noise)})" if noise else "")}
+
+    has_holdout = "holdout" in split.values()
+    splits = {split.get(q) for q in answered}
+    rules["both splits"] = {"ok": not has_holdout or {"dev", "holdout"} <= splits,
+                            "detail": ("the set has no holdout" if not has_holdout else
+                                       f"answered {', '.join(sorted(s or '?' for s in splits))}")}
+    base_pins = run_config(bases[0])
+    other = sorted({k for c in candidates for k in COMPARABLE
+                    if k not in MODEL_PINS + SET_PINS
+                    and run_config(c).get(k) != base_pins.get(k)}
+                   | {k for c in candidates for k in RUN_SETTINGS
+                      if None not in (run_config(c).get(k), base_pins.get(k))
+                      and run_config(c).get(k) != base_pins.get(k)})
+    rules["one change"] = {"ok": not other,
+                           "detail": "only the model moved" if not other else
+                           f"also moved: {', '.join(other)}"}
+    if replay is not None:
+        s = json.loads((replay / "summary.json").read_text()) if (replay / "summary.json").exists() else {}
+        c = s.get("compare")
+        rules["rows held"] = {"ok": bool(c) and not c.get("blocked"),
+                              "detail": ("no comparison in that replay: run it with --baseline"
+                                         if not c else f"{len(c['rows_changed'])} changed, "
+                                         f"{len(c['broke'])} broke, over {c['compared']}")}
+    if doubted or any(r["ok"] is False for r in rules.values()):
+        decision = "rejected"
+    elif any(r["ok"] is None for r in rules.values()):
+        decision = "inconclusive" if final else "more_runs"
+    else:
+        decision = "kept"
+    fixed = [q for q in targets if tally(runs, q)[1] and not tally(runs, q)[0]]
+    return {"baseline": bases[0].name, "baselines": [b.name for b in bases],
+            "candidates": [c.name for c in candidates],
+            "aa": aa.name if aa else None, "unstable": sorted(unstable),
+            "unstableTargets": unstable_targets, "namedTargets": named,
+            "noise": noise, "regressions": regressions,
+            "targetsFixed": fixed, "testCasesLeftOut": len(held_out),
+            "replay": replay.name if replay else None, "targets": targets,
+            "notDevTargets": not_dev,
+            "setAside": sorted(set_aside), "setAsideTargets": set_aside_targets,
+            "doubtedGoldens": doubted, "heldForRepair": held, "heldTargets": held_targets,
+            "doubtedButMatched": {q: m for q, m in matched.items() if m},
+            "evidence": {"baselineFailures": fb, "baselineAttempts": nb, "candidateFailures": fc,
+                         "candidateAttempts": nc, "p": round(p, 6)},
+            "rerun": {"baseline": rerun_base, "candidate": rerun_cand},
+            "rules": rules, "decision": decision,
+            "accepted": decision == "kept"}
+
+
+def subject(what: str, width: int = 72) -> str:
+    """A commit subject from an edit's description: whole when it fits, else
+    cut at a word and marked, never mid-word. The full text goes in the body."""
+    text = " ".join(what.split())
+    if len(text) <= width:
+        return text
+    cut = text[:width].rsplit(" ", 1)[0].rstrip(",;:(-")
+    return cut + "..."
+
+
+def commit_message(r: dict[str, Any], what: str) -> str:
+    full = " ".join(what.split())
+    head = subject(full)
+    lines = [f"checkpoint: {head}", ""] + ([full, ""] if head != full else []) + [
+             f"Accepted against {r['baseline']}: " + ", ".join(
+                 f"{k} ({v['detail']})" for k, v in r["rules"].items()) + ".",
+             f"Targets: {', '.join(r['targets']) or 'none'}.",
+             f"Runs: {', '.join(r['candidates'])}"
+             + (f"; replay {r['replay']}" if r["replay"] else "") + "."]
+    return "\n".join(lines)
+
+
+EXIT = {"kept": 0, "rejected": 1, "more_runs": 4, "inconclusive": 5}
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
+    ap.add_argument("--run", action="append", required=True,
+                    help="a candidate run, by label or path; give it at least twice")
+    ap.add_argument("--baseline", action="append", default=None,
+                    help="a run of the model before the edit; repeat it to pool more (the first "
+                         "is the one compared for set changes and pins). Default: record, the "
+                         "newest full main-line run")
+    ap.add_argument("--targets", default=None, help="comma-separated qids the edit is meant to fix")
+    ap.add_argument("--replay", default=None, help="a query replay of the edit, compared with --baseline")
+    ap.add_argument("--what", default="<the edit>", help="one line for the commit message")
+    ap.add_argument("--aa", default=None,
+                    help="a second run of the baseline, pooled with it. Default: found by "
+                         "itself, the newest other complete run with the baseline's exact pins, "
+                         "when only one --baseline is named. `none` to use none")
+    ap.add_argument("--final", action="store_true",
+                    help="no more reruns: undecided targets are inconclusive, a case that "
+                         "failed once is noise")
+    ap.add_argument("--result", type=pathlib.Path, default=None,
+                    help="also write the result JSON here")
+    ap.add_argument("--issue", action="append", default=None,
+                    help="the diagnosed issue this edit is for (recorded with the attempt)")
+    ap.add_argument("--patch", type=pathlib.Path, default=None,
+                    help="the edit as a diff file (recorded with the attempt, so the same "
+                         "edit is recognised if it is proposed again)")
+    ap.add_argument("--lesson", default=None,
+                    help="one sentence about the model that the next edit should know")
+    ap.add_argument("--no-record", action="store_true",
+                    help="do not append this check to <set>/attempts.jsonl")
+    a = ap.parse_args(argv)
+    cfg = config.load(a.set_dir)
+    try:
+        bases = [resolve(cfg, b) for b in (a.baseline or ["record"])]
+        candidates = [resolve(cfg, r) for r in a.run]
+        replay = resolve(cfg, a.replay, "perf") if a.replay else None
+        for b in bases:
+            distinct(b, candidates)
+        one_model(candidates)
+        if len(bases) > 1:
+            one_model(bases)
+        aa = (None if a.aa == "none" else resolve(cfg, a.aa) if a.aa
+              else find_aa(cfg, bases[0]) if len(bases) == 1 else None)
+        if aa is not None and aa.resolve() in {c.resolve() for c in candidates}:
+            raise CannotCheck(f"{aa.name} is a candidate, so it cannot also be the second "
+                              f"run of the baseline")
+        if aa is not None and not same_measurement(run_config(bases[0]), run_config(aa)):
+            raise CannotCheck(f"{aa.name} is not a second run of {bases[0].name}: their pins "
+                              f"differ, so a case that differs between them is not noise. "
+                              f"Fix: name a run made with nothing changed, or --aa none")
+    except CannotCheck as e:
+        print(f"could not check: {e}", file=sys.stderr)
+        return 3
+    targets = a.targets.split(",") if a.targets else None
+    r = check(cfg, bases, candidates, targets, replay, aa, final=a.final)
+    print(f"acceptance: {', '.join(r['candidates'])} against {', '.join(r['baselines'])}")
+    for name, rule in r["rules"].items():
+        tag = "ok  " if rule["ok"] else "MORE" if rule["ok"] is None else "FAIL"
+        print(f"  {tag} {name:<14} {rule['detail']}")
+    if r["unstable"]:
+        print(f"  unstable in the baseline (passed in one run, failed in another): "
+              f"{', '.join(r['unstable'])}")
+    if len(r["baselines"]) == 1:
+        print("  noise: one baseline run only. A target that fails by itself now and then "
+              "needs a second run to show anything. Fix: run the baseline once more with "
+              "nothing changed, or pass --aa <run>")
+    if r["testCasesLeftOut"]:
+        print(f"  {r['testCasesLeftOut']} case(s) on the test split left out of every rule")
+    if r["notDevTargets"]:
+        print(f"  not counted as targets (holdout or test): {', '.join(r['notDevTargets'])}")
+    if r["setAside"]:
+        print(f"  set aside (question or key changed since the baseline): {', '.join(r['setAside'])}")
+        if r["setAsideTargets"]:
+            print(f"    not counted as targets (set aside): {', '.join(r['setAsideTargets'])}")
+    if r["doubtedGoldens"]:
+        print(f"  HALT: the judge doubts the key on {', '.join(r['doubtedGoldens'])}. "
+              f"Settle each through the golden side door first (golden-side-door.md).")
+    if r["heldForRepair"]:
+        print(f"  held for repair (the judge doubted the key before this edit too, so it blocks only "
+              f"itself): {', '.join(r['heldForRepair'])}")
+        if r["heldTargets"]:
+            print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
+    for q, m in r["doubtedButMatched"].items():
+        print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not a halt: the key was "
+              f"reachable, so the case counts by its results")
+    out = cfg.workdir() / "acceptances"
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    (out / f"{stamp}.json").write_text(json.dumps(r, indent=1) + "\n")
+    if a.result:
+        a.result.parent.mkdir(parents=True, exist_ok=True)
+        a.result.write_text(json.dumps(r, indent=1) + "\n")
+    if not a.no_record and r["decision"] != "more_runs":
+        diff = None
+        if a.patch:
+            try:
+                diff = a.patch.read_text()
+            except OSError as e:
+                print(f"  ! --patch {a.patch} could not be read ({e}); the attempt is "
+                      f"recorded without its edit", file=sys.stderr)
+        where = attempts.append(cfg.set_dir, attempts.row(
+            what=a.what, outcome="accepted" if r["accepted"] else r["decision"],
+            baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
+            targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
+            issue_ids=a.issue,
+            failed={k: v["detail"] for k, v in r["rules"].items() if not v["ok"]}
+            | ({"doubted goldens": ", ".join(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
+            effect={"targets": len(r["targets"]), "targetsFixed": len(r["targetsFixed"]),
+                    "regressions": r["regressions"], "unstable": len(r["unstable"])},
+            diff=diff, lesson=a.lesson))
+        print(f"  recorded in {where}")
+    if r["accepted"]:
+        print("\nevery rule holds. Checkpoint with:\n")
+        print(commit_message(r, a.what))
+    elif r["decision"] == "more_runs":
+        rb, rc = r["rerun"]["baseline"], r["rerun"]["candidate"]
+        print("\nmore runs needed: rerun"
+              + (f" {', '.join(rb)} on the baseline model" if rb else "")
+              + (" and" if rb and rc else "")
+              + (f" {', '.join(rc)} on the candidate" if rc else "")
+              + ", 3 more times each, then check again naming every run.")
+    elif r["decision"] == "inconclusive":
+        print("\ninconclusive: the targets never failed on the candidate, but there are too few "
+              "runs to show it fixed them. Not a rejection.")
+    else:
+        print("\nnot accepted: fix the failing rule, or revert the edit.")
+    return EXIT[r["decision"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

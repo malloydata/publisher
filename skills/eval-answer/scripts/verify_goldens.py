@@ -136,6 +136,7 @@ and the only thing it settles is the exit code and the promotion basis -- never 
 golden's value, which it does not touch.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import hashlib
@@ -144,9 +145,10 @@ import json
 import pathlib
 import re
 import sys
+import tempfile
 import traceback
 import urllib.parse
-from typing import Any
+from typing import Any, NamedTuple
 
 import config
 from check_must_not_use import candidate as must_not_use_candidate
@@ -266,8 +268,13 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
     if a.rewrite:
         q = rewrite_table_refs(q)
     # try_query, not query: one bad golden reports and the sweep continues.
-    rows, err = try_query(a.publisher, a.environment, a.truth_package,
-                          a.truth_model, q)
+    if getattr(a, "hosted", None):
+        rows, err = hosted_truth_query(a.hosted, a.truth_package,
+                                       a.truth_model, q)
+    else:
+        rows, err = try_query(a.publisher, a.environment, a.truth_package,
+                              a.truth_model, q,
+                              version=getattr(a, "truth_version", None))
     if err:
         if "not queryable" in err:
             # The single most likely state of a set authored before its truth
@@ -301,12 +308,17 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
             return "error", "kind=rows but value is not a list", rows
         if len(rows) < len(want):
             return "diff", f"golden has {len(want)} rows, query returned {len(rows)}", rows
+        if not want and rows:
+            # The loop below compares the golden's rows, so an empty golden
+            # compared nothing and passed whatever the query returned: a key
+            # with no value verified, and `--refresh` never filled it.
+            return "diff", f"golden has 0 rows, query returned {len(rows)}", rows
         for i, wrow in enumerate(want):
             for k, v in wrow.items():
                 if k not in rows[i]:
                     continue  # presentation-only key (rank, label)
                 if not close_enough(v, rows[i][k], places):
-                    return "diff", f"row {i} {k}: golden {v}, query {rows[i][k]}", rows
+                    return "diff", f"row {i} {k}: golden {v!r}, query {rows[i][k]!r}", rows
         return "ok", f"{len(want)} rows", rows
 
     if not rows:
@@ -328,13 +340,135 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         if k not in got:
             return "diff", f"golden names {k!r}, query returned {sorted(got)}", rows
         if not close_enough(v, got[k], places):
-            return "diff", f"{k}: golden {v}, query {got[k]}", rows
+            return "diff", f"{k}: golden {v!r}, query {got[k]!r}", rows
     return "ok", ", ".join(f"{k}={v}" for k, v in scalars.items()), rows
+
+
+def hosted_truth_query(hosted: dict[str, Any], package: str, model_path: str,
+                       malloy: str) -> tuple[list[dict[str, Any]], str | None]:
+    """One canonical query against a truth package published on a host.
+
+    The rule does not change: a value is verified when it re-derives through a
+    package of raw tables with no modelling. Only where that package is served
+    changes. A hosted platform publishes packages behind OAuth, which no plain
+    request in this tree can reach, so the query goes through `hosted_query`,
+    the eval-loop's single `claude -p` transport.
+
+    A page the host cut short is an error, not rows: a golden compared against
+    the first N rows of a longer result would pass or fail on the cut.
+    """
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
+                           / "eval-loop" / "scripts"))
+    import hosted_query                                  # noqa: PLC0415
+    rows, cut, err = hosted_query.query(hosted_query.Target(**hosted),
+                                        package, model_path, malloy)
+    if err:
+        return [], err
+    if cut:
+        return [], ("the host cut the truth query's result at its row limit, "
+                    "so it cannot be compared whole")
+    return rows, None
+
+
+def hosted_isolation_findings(truth_package: str | None,
+                              target_package: str | None) -> list[str]:
+    """The hosted half of the isolation guard.
+
+    A local truth server is checked by listing what it serves. A host serves
+    every package in an organization, so the check that can be made is the
+    one that matters most: the truth package is not the package under test.
+    Keeping it out of the answerer's workspace is the operator's to do and is
+    stated in the replay guide, because nothing here can list a workspace's
+    attachments.
+    """
+    if truth_package and target_package and truth_package == target_package:
+        return [f"the truth package and the package under test are both "
+                f"{truth_package!r}, so a golden would be re-derived through "
+                f"the model it is meant to check. Fix: publish the raw tables "
+                f"as their own package and name it in set.json's truthPackage"]
+    return []
 
 
 # ---------------------------------------------------------------- 2. rubric numbers
 
 _NUM = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d{1,}|\d{4,})(?![\w])")
+# A figure written with a magnitude suffix: 489K, $0.49M, 1.2B. `_NUM` alone
+# read none of these, so a rubric or a doc could state an answer that way
+# unseen.
+_SUFFIXED = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?([KkMmBb])(?![\w])")
+_SCALE = {"k": 1e3, "m": 1e6, "b": 1e9}
+
+
+class Figure(NamedTuple):
+    text: str     # as written
+    value: float
+    tol: float    # half a unit of the last digit written
+    start: int
+    end: int
+
+
+def quoted_figures(text: str) -> list[Figure]:
+    """Every figure in `text` specific enough to be a quoted result.
+
+    One definition for every check that asks "does this text state that
+    number": the rubric-figure check here and `golden_leak.py`. Years, small
+    counts and short rates are left out (see `rubric_number_findings` for the
+    floor and how it was measured), so an honest doc saying "12 regions since
+    2025" is not a figure. A suffixed figure needs two significant digits:
+    "$0.49M" is a stated value, "$1M" is a round number.
+    """
+    out: list[Figure] = []
+    taken: list[tuple[int, int]] = []
+    for m in _SUFFIXED.finditer(text):
+        mant, scale = m.group(1), _SCALE[m.group(2).lower()]
+        if len(re.sub(r"\D", "", mant).lstrip("0")) < 2:
+            continue
+        decimals = len(mant.split(".")[1]) if "." in mant else 0
+        out.append(Figure(m.group(), float(mant) * scale,
+                          0.5 * 10 ** -decimals * scale, m.start(), m.end()))
+        taken.append(m.span())
+    for m in _NUM.finditer(text):
+        if any(a <= m.start() < b for a, b in taken):
+            continue
+        tok = m.group(1)
+        digits = tok.replace(",", "").replace(".", "").lstrip("0")
+        decimals = len(tok.split(".")[1]) if "." in tok else 0
+        n = float(tok.replace(",", ""))
+        # Three significant digits and at least 100, not five. The old floor
+        # let through the exact defect this check exists to catch: a rubric
+        # saying "615 and 502" over goldens holding 747 and 370, after the
+        # goldens were re-derived and the prose was not. The agent computed the
+        # golden's own figures and was failed for it. Three-digit quantities
+        # are ordinary results, so a floor above them is a floor above the
+        # answers.
+        if decimals == 0 and (len(digits) < 3 or n < 100
+                              or 1900 <= n <= 2100):
+            continue
+        if decimals and n < 100 and len(digits) < 5:
+            continue
+        out.append(Figure(tok, n, 0.5 * 10 ** -decimals, m.start(), m.end()))
+    return sorted(out, key=lambda f: f.start)
+
+
+def figure_matches(f: Figure, have: list[float]) -> bool:
+    """Does the written figure state one of `have`, at the precision written
+    or to within 5e-4 of it (a rounded 489,000 for 488,970.54)?"""
+    return any(abs(f.value - h) <= f.tol
+               or (h and abs(f.value - h) / abs(h) < 5e-4) for h in have)
+
+
+def key_figures(val: Any) -> list[float]:
+    """Every number a key holds, plus each column's sum for a rows key:
+    rubrics legitimately quote "177,340,447.81 across the three groups"."""
+    have = golden_numbers(val)
+    if isinstance(val, list):
+        cols: dict[str, float] = {}
+        for row in val:
+            for k, x in (row or {}).items() if isinstance(row, dict) else ():
+                if isinstance(x, (int, float)) and not isinstance(x, bool):
+                    cols[k] = cols.get(k, 0.0) + float(x)
+        have += list(cols.values())
+    return have
 
 
 def golden_numbers(value: Any) -> list[float]:
@@ -464,37 +598,10 @@ def rubric_number_findings(case: dict[str, Any],
         val = golden_rows.key_value(g, set_dir, case.get("qid", "?"))
     except golden_rows.GoldenRowsError as exc:
         return [f"review {case['qid']}: rubric figures not checked: {exc}"]
-    have = golden_numbers(val)
-    if isinstance(val, list):
-        cols: dict[str, float] = {}
-        for row in val:
-            for k, x in (row or {}).items():
-                if isinstance(x, (int, float)) and not isinstance(x, bool):
-                    cols[k] = cols.get(k, 0.0) + float(x)
-        have += list(cols.values())
+    have = key_figures(val)
     text_values = {str(v) for v in _walk_strings(val)}
-    bad = []
-    for tok in _NUM.findall(accepting):
-        if tok in text_values:
-            continue
-        digits = tok.replace(",", "").replace(".", "").lstrip("0")
-        decimals = len(tok.split(".")[1]) if "." in tok else 0
-        n = float(tok.replace(",", ""))
-        # Three significant digits and at least 100, not five. The old floor
-        # let through the exact defect this check exists to catch: a rubric
-        # saying "615 and 502" over goldens holding 747 and 370, after the
-        # goldens were re-derived and the prose was not. The agent computed the
-        # golden's own figures and was failed for it. Three-digit quantities
-        # are ordinary results, so a floor above them is a floor above the
-        # answers.
-        if decimals == 0 and (len(digits) < 3 or n < 100
-                              or 1900 <= n <= 2100):
-            continue
-        if decimals and n < 100 and len(digits) < 5:
-            continue
-        tol = max(0.5 * 10 ** -decimals, 0.5 if decimals == 0 else 0)
-        if not any(abs(n - h) <= tol or (h and abs(n - h) / abs(h) < 5e-4) for h in have):
-            bad.append(tok)
+    bad = [f.text for f in quoted_figures(accepting)
+           if f.text not in text_values and not figure_matches(f, have)]
     return [f"review {case['qid']}: rubric asserts {t} as right; not in the golden "
             f"rows or their column sums" for t in bad]
 
@@ -525,6 +632,120 @@ def has_second_derivation(case: dict[str, Any], set_dir: pathlib.Path) -> bool:
     side = set_dir / "gold" / f"{case['qid']}.json"
     return bool(ver) or (side.exists()
                          and "verifyRows" in json.loads(side.read_text()))
+
+
+def _is_num(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def value_columns(key: Any, truth: list[dict[str, Any]]) -> list[str]:
+    """The columns that hold the golden's ANSWER, which a second derivation
+    must reproduce for the two to count as agreeing.
+
+    A scalar key names them: every column of `golden.value` but `currency`
+    and `round`. A rows key holds group-by columns beside the measures, and a
+    group-by column agreeing proves nothing about the measure (month 1..12
+    match whatever the sales figure is). So for rows the answer is the numeric
+    columns holding a fraction in some row; a key whose numbers are all whole
+    (counts) has no way to tell a count from an integer group-by, and all its
+    numeric columns are required. A key that is neither (a bare number) is
+    read through the truth rows the same way.
+    """
+    if isinstance(key, dict):
+        return [k for k in key if k not in ("currency", "round")]
+    rows = key if (isinstance(key, list) and key
+                   and all(isinstance(r, dict) for r in key)) else truth
+    cols: list[str] = []
+    for r in rows or []:
+        for k, x in r.items():
+            if _is_num(x) and k not in cols:
+                cols.append(k)
+    fractional = [k for k in cols
+                  if any(_is_num(r.get(k)) and float(r[k]) % 1 != 0
+                         for r in rows)]
+    return fractional or cols
+
+
+def rows_agree(truth: list[dict[str, Any]], second: list[dict[str, Any]],
+               rel: float = 1e-6, required: list[str] | None = None
+               ) -> tuple[bool, str]:
+    """Do two derivations agree on every column they share, row by row?
+
+    The second query names the columns it checks the same as the truth query
+    does; columns only one of them has (a zone name against a location id) are
+    how the two take different routes, and are not compared. Numbers agree
+    within `rel` of the larger, which absorbs float summation order.
+
+    `required` (from `value_columns`) are the columns that must be among the
+    shared ones. Without it, a second query sharing only the group-by column
+    agreed on that alone and promoted a measure it never checked.
+    """
+    if len(truth) != len(second):
+        return False, f"{len(truth)} rows against {len(second)}"
+    if not truth:
+        return True, "both empty"
+    shared = [k for k in truth[0] if k in second[0]]
+    missing = [k for k in (required or []) if k not in second[0]]
+    if missing:
+        return False, (f"the second derivation does not return the golden's "
+                       f"value column(s) {', '.join(missing)}, so it never "
+                       f"checked the answer (it returns "
+                       f"{', '.join(sorted(second[0])) or 'nothing'}). Fix: name "
+                       f"{', '.join(missing)} the same in the verifyQuery")
+    if not shared:
+        return False, ("no column in common, so nothing to compare. Fix: name the "
+                       "checked column the same in both queries")
+    for i, (t, v) in enumerate(zip(truth, second)):
+        for k in shared:
+            a, b = t.get(k), v.get(k)
+            num = (isinstance(a, (int, float)) and isinstance(b, (int, float))
+                   and not isinstance(a, bool) and not isinstance(b, bool))
+            if num and abs(a - b) <= rel * max(abs(a), abs(b), 1e-12):
+                continue
+            if not num and a == b:
+                continue
+            return False, f"row {i + 1} `{k}`: {a!r} against {b!r}"
+    return True, f"agree on {', '.join(shared)}"
+
+
+def second_derivation(case: dict[str, Any], a: argparse.Namespace,
+                      truth_rows: list[dict[str, Any]] | None,
+                      set_dir: pathlib.Path) -> str | None:
+    """Run `golden.verification.verifyQuery`, record both, and say why not to promote.
+
+    None when the case carries no verifyQuery (the older forms still count)
+    or when the two agree. The record goes to gold/<qid>.json either way, so a
+    disagreement can be read rather than re-run.
+    """
+    ver = (case.get("golden") or {}).get("verification") or {}
+    q = ver.get("verifyQuery")
+    if not q or truth_rows is None:
+        return None
+    if getattr(a, "hosted", None):
+        rows, err = hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
+    else:
+        rows, err = try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q,
+                              version=getattr(a, "truth_version", None))
+    if err:
+        return f"the second derivation (verifyQuery) failed: {err[:160]}"
+    try:
+        key = golden_rows.key_value(case.get("golden"), set_dir, case["qid"])
+    except golden_rows.GoldenRowsError:
+        key = None
+    ok, note = rows_agree(truth_rows, rows,
+                          required=value_columns(key, truth_rows))
+    gold = set_dir / "gold"
+    gold.mkdir(exist_ok=True)
+    (gold / f"{case['qid']}.json").write_text(json.dumps({
+        "qid": case["qid"], "truthQuery": (case.get("golden") or {}).get("canonicalQuery"),
+        "verifyQuery": q, "truthRows": truth_rows, "verifyRows": rows,
+        "agreement": {"agree": ok, "note": note},
+        "derivedAt": datetime.date.today().isoformat(),
+        "truthPackage": a.truth_package}, indent=1, default=str) + "\n")
+    if ok:
+        return None
+    return note if note.startswith("the second derivation") else (
+        f"the two derivations disagree: {note}")
 
 
 PROMOTED_BY = "verify_goldens.py --promote"
@@ -572,6 +793,19 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
         return ("no second derivation: a golden is verified only after two "
                 "differently shaped derivations agree (golden.verification, "
                 "or gold/<qid>.json with verifyRows)")
+    if not g.get("verification"):
+        # The evidence is a stored record, not a query run now. It has to show
+        # the same agreement a fresh verifyQuery would, on the value columns.
+        rec = json.loads((set_dir / "gold" / f"{case['qid']}.json").read_text())
+        truth = rec.get("truthRows") or []
+        try:
+            key = golden_rows.key_value(g, set_dir, case["qid"])
+        except golden_rows.GoldenRowsError:
+            key = None
+        ok, note = rows_agree(truth, rec.get("verifyRows") or [],
+                              required=value_columns(key, truth))
+        if not ok:
+            return f"gold/{case['qid']}.json does not show agreement: {note}"
     return None
 
 
@@ -814,8 +1048,7 @@ def parse_definitions(model_path: pathlib.Path | None,
     # rather than a decision -- but changing it here would quietly move an
     # existing check, so the ledger opts in and the inconsistency stays visible.
     files = ([model_path] if model_path.is_file()
-             else sorted(model_path.rglob("*.malloy") if recursive
-                         else model_path.glob("*.malloy")))
+             else config.malloy_files(model_path, recursive))
     out: list[dict[str, Any]] = []
     for f in files:
         source, kind = None, None
@@ -890,7 +1123,7 @@ def model_text(model_path: pathlib.Path | None) -> str:
     """
     if not model_path or not model_path.exists():
         return ""
-    files = [model_path] if model_path.is_file() else sorted(model_path.rglob("*.malloy"))
+    files = [model_path] if model_path.is_file() else config.malloy_files(model_path)
     return "\n".join(f.read_text() for f in files)
 
 
@@ -921,6 +1154,14 @@ def _id_named(entity_id: str, text: str) -> bool:
     and an empty `all()` is True."""
     parts = (entity_id or "").split(":")
     return len(parts) > 1 and all(_named(p, text) for p in parts[1:])
+
+
+def _maybe_implicit(entity_id: str, text: str) -> bool:
+    """A dimension whose source this model names and whose own name is a plain
+    column name: possibly a column of the source's table that no line names."""
+    parts = (entity_id or "").split(":")
+    return (len(parts) == 3 and parts[0] == "dimension" and _named(parts[1], text)
+            and "." not in parts[2])
 
 
 def truth_isolation_findings(base: str, environment: str,
@@ -1103,6 +1344,15 @@ def unknown_name_findings(cases: list[dict[str, Any]], text: str) -> list[str]:
                            f"prefix, so it can never match a returned id "
                            f"whatever the model holds. Fix: "
                            f"measure:<source>:<name>, or dimension:/view:")
+            elif not _id_named(e, text) and _maybe_implicit(e, text):
+                # A source over a table exposes every column of it without
+                # naming one, so a grep cannot tell such a column from a typo.
+                # Blocking on it stopped every improve edit on a set whose keys
+                # name one. The source is this model's, so it is a prompt.
+                out.append(f"review {qid}: required entity {e} is not in the "
+                           f"model text, and its source is: it may be a column "
+                           f"the source exposes without declaring it. "
+                           f"check_findable.py settles it")
             elif not _id_named(e, text):
                 out.append(f"{qid}: required entity {e} does not appear in "
                            f"the model TEXT. Confirm with check_findable.py "
@@ -1114,7 +1364,19 @@ def unknown_name_findings(cases: list[dict[str, Any]], text: str) -> list[str]:
                            f"as a retrieval miss; fix the id, or make it a "
                            f"requiredAnyOf group naming both packages' ids")
         for g in exp.get("requiredAnyOf") or []:
-            if isinstance(g, list) and g and not any(_id_named(e, text) for e in g):
+            if not (isinstance(g, list) and g) or any(_id_named(e, text) for e in g):
+                continue
+            implicit = [e for e in g if _maybe_implicit(e, text)]
+            if implicit:
+                # The same case as a `required` column above: a source exposes
+                # it without naming it, so the grep cannot see it. A finding
+                # here blocked an improve edit that never touched it.
+                out.append(f"review {qid}: no id in requiredAnyOf group "
+                           f"[{', '.join(g)}] is in the model text, and "
+                           f"{', '.join(implicit)} may be a column its source "
+                           f"exposes without declaring it. check_findable.py "
+                           f"settles it")
+            else:
                 out.append(f"{qid}: no id in requiredAnyOf group "
                            f"[{', '.join(g)}] names anything in the model under "
                            f"test")
@@ -1154,6 +1416,28 @@ def unknown_name_findings(cases: list[dict[str, Any]], text: str) -> list[str]:
 
 # ---------------------------------------------------------------- driver
 
+def where_only(item: str) -> str:
+    """The part of a finding that names where it is (a question id, or a file
+    and line), without what it says. A finding's text can quote a golden's
+    value, a rubric's figure or a derivation's rows. What this script prints
+    is read by the agent that edits the model, which must never see one
+    (eval-loop's concepts.md, the blind rule), so without --show-values only
+    the place is printed."""
+    return item.split(": ", 1)[0][:80]
+
+
+def print_places(items: list[str], show_values: bool, indent: str = "  ") -> None:
+    """Each item in full for a person (`show_values`); else each place once."""
+    if show_values:
+        for item in items:
+            print(f"{indent}{item}")
+        return
+    places = list(dict.fromkeys(where_only(i) for i in items))
+    print(f"{indent}{', '.join(places[:40])}{' ...' if len(places) > 40 else ''}")
+    print(f"{indent}(what each says can quote an answer key, so it is not printed here: "
+          f"a person reads it with --show-values)")
+
+
 def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            *, qids: set[str] | None = None, model: pathlib.Path | None = None,
            refresh: bool = False, promote: bool = False,
@@ -1163,7 +1447,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            verbose: bool = False,
            definitions: pathlib.Path | None = None,
            verify_figures_flag: bool = False,
-           figure_model: str = "sonnet") -> dict[str, Any]:
+           figure_model: str = "sonnet",
+           hosted: dict[str, Any] | None = None,
+           truth_version: str | None = None,
+           show_values: bool = False) -> dict[str, Any]:
     """Run every check. Returns a summary; `drifted` is the count that should
     stop a run.
 
@@ -1180,7 +1467,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         truth_model=meta.get("truthModel", "truth.malloy"),
         rewrite=bool(meta.get("truthTableRewrite", False)),
         verify_figures=verify_figures_flag, figure_model=figure_model,
-        set_dir=set_dir)
+        set_dir=set_dir, hosted=hosted, truth_version=truth_version)
     # Only the value check needs a truth server. Without one it does not happen,
     # and `skipped` carries that all the way out to the exit code -- but every
     # audit below still runs. Returning here skipped four checks that need no
@@ -1189,7 +1476,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     skipped = None
     if not a.truth_package:
         skipped = "set.json names no truthPackage; nothing to re-derive against"
-    elif not publisher:
+    elif not publisher and not hosted:
         # Same class as the line above: the value check did not happen, and
         # exit 3 says so. What it must never be is a guess at a port.
         skipped = ("no --publisher given, so no truth server to re-derive "
@@ -1199,6 +1486,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     lines = path.read_text().splitlines()
     cases = [json.loads(l) for l in lines if l.strip()]
     chosen = [c for c in cases if not qids or c["qid"] in qids]
+    # A case with no golden (a judging set has one per build request or
+    # remark) is still audited, but has no value to check or promote.
+    keyed = [c for c in chosen if c.get("golden")]
 
     # A set where no golden holds a value has nothing for a truth server to
     # re-derive, so a missing one is not a check that did not happen. Left as a
@@ -1277,7 +1567,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     findings += unknown_name_findings(chosen, model_text(model))
     findings += question_drift_findings(chosen)
 
-    if not server_absent:
+    if not server_absent and hosted:
+        findings += hosted_isolation_findings(
+            a.truth_package, target_package or meta.get("targetPackage"))
+    elif not server_absent:
         findings += truth_isolation_findings(
             publisher, environment,
             target_package or meta.get("targetPackage"))
@@ -1290,18 +1583,30 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # `improve.py` blocks on it, had no route to `verified` at all. Giving it a
     # truthPackage is not the escape either: a criteria-only set has no value to
     # put in one.
+    value_free_reasons: list[str] = []
+    no_rubric: list[str] = []  # qids only, so they print with no golden text
     if promote:
-        for c in chosen:
+        for c in keyed:
             g = c["golden"]
+            # A key with no status at all is one nobody has verified: it
+            # promotes as a provisional one does.
             if (g.get("kind") in ("unanswerable", "criteria")
-                    and g.get("status") == "provisional"):
-                # Verified on arrival, as skill:eval-import says: there is no
-                # value to re-derive, and the refusal (or the clauses) is the
-                # whole key. Left provisional, the answer judge refused a
-                # verdict on exactly the cases that measure refusal.
+                    and g.get("status") in ("provisional", None)):
+                # Settled by its own text: there is no value to re-derive, and
+                # the refusal (or the clauses) is the whole key. Left
+                # provisional, the answer judge refused a verdict on exactly
+                # the cases that measure refusal. The text has to be there:
+                # with no rubric the judge has nothing to hold an answer to.
+                if not str(g.get("rubric") or "").strip():
+                    no_rubric.append(c["qid"])
+                    continue
+                had_status = g.get("status") is not None
                 g["status"] = "verified"
                 g["verifiedBy"] = "authored_criteria"
                 promoted.append(c["qid"])
+                value_free_reasons.append(
+                    f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)"
+                    + ("" if had_status else "; it had no status, read as provisional"))
 
     # Promotion through the ledger. `verified` here means two derivations of
     # the value agree (the second derivation, as always) AND every definition
@@ -1310,7 +1615,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # path: an authored control plus a human vouching, with no second
     # derivation, is too thin to call verified.
     if promote and ledger_validated:
-        for c in chosen:
+        for c in keyed:
             g = c["golden"]
             if not needs_value_check(c) or g.get("status") != "provisional":
                 continue
@@ -1330,7 +1635,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         status, detail, rows = check_value(c, a)
         tally[status] = tally.get(status, 0) + 1
         if not quiet:
-            print(f"  {status.upper():7s} {c['qid']:34s} {detail}")
+            # The detail can hold the golden's value beside what the truth
+            # model returned: for a person only.
+            print(f"  {status.upper():7s} {c['qid']:34s} {detail}" if show_values
+                  else f"  {status.upper():7s} {c['qid']}")
         # Promotion rides on the value check because it IS the evidence: a
         # golden re-derived cleanly from the truth package this run, with a
         # second derivation beside it, has met the standard the schema states.
@@ -1339,13 +1647,14 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         # The value-free kinds were promoted above, where they need no server.
         # What is left here is the value-based promotion, and `check_value` IS
         # its evidence.
-        if promote and needs_value_check(c):
+        if promote and c.get("golden") and needs_value_check(c):
             g = c["golden"]
             if status != "ok":
                 promotion_notes.append(
                     f"{c['qid']}: not promoted, value check says {status}")
             else:
-                why = promotion_blocker(c, set_dir)
+                why = (second_derivation(c, a, rows, set_dir)
+                       or promotion_blocker(c, set_dir))
                 if why and attest and why.startswith("no second derivation"):
                     # The human path the doctrine already grants `invalid` and
                     # `ambiguous`: a person vouches, and the record says so
@@ -1426,11 +1735,15 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
               f"{', '.join(promoted)} -- value unchanged, so goldenRevision is "
               f"not bumped and earlier scores stay comparable"
               + (f"\n  {len(attested)} of those by attestation, not by a second "
-                 f"derivation; the record says so on each" if attested else ""))
+                 f"derivation; the record says so on each" if attested else "")
+              + "".join(f"\n    {r}" for r in value_free_reasons))
+    if no_rubric and not quiet:
+        print(f"\n  {len(no_rubric)} unanswerable or criteria key(s) not promoted, because they have "
+              f"no golden.rubric: {', '.join(no_rubric)}. Fix: write each one's rubric (what a "
+              f"passing answer says), then --promote again")
     if promotion_notes and not quiet:
         print(f"\n  {len(promotion_notes)} golden(s) not promoted:")
-        for n in promotion_notes:
-            print(f"    {n}")
+        print_places(promotion_notes, show_values, indent="    ")
 
     # The receipt is the deliverable. A verdict with no query behind it swaps
     # an unchecked figure for an asserted one, and the mistake this exists to
@@ -1442,6 +1755,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         for r in figure_receipts:
             mark = {"confirmed": "ok", "contradicted": "WRONG"}.get(
                 r.get("verdict"), "?")
+            if not show_values:
+                print(f"    [{mark}] {r['qid']} {r['field']}")
+                continue
             print(f"    [{mark}] {r['qid']} {r['field']}: {r['figure']}"
                   f" -- computed {r.get('computed')!r}")
             if r.get("query"):
@@ -1459,8 +1775,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         soft = [f for f in other if f.startswith("review ")]
         if hard:
             print(f"\n{len(hard)} finding(s) besides value drift:")
-            for f in hard:
-                print(f"  {f}")
+            print_places(hard, show_values)
         figs = [f for f in soft if "rubric asserts" in f]
         rest = [f for f in soft if "rubric asserts" not in f]
         for group, head in ((figs, "rubric figure(s) to review (not failures; a "
@@ -1470,8 +1785,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 continue
             shown = group if verbose else group[:5]
             print(f"\n{len(group)} {head}:")
-            for f in shown:
-                print(f"  {f[len('review '):]}")
+            print_places([f[len('review '):] for f in shown], show_values)
             if len(group) > len(shown):
                 print(f"  ... and {len(group) - len(shown)} more (--verbose prints all)")
     # ONE shape, both paths. Two shapes is what produced the bug: a caller had
@@ -1513,6 +1827,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--environment", default=None,
                     help="the environment on the TRUTH server. Default: "
                          "[truth] environment in eval.toml")
+    ap.add_argument("--truth-mcp-url", default=None,
+                    help="re-derive against a truth package published on a "
+                         "hosted platform, through this MCP URL, instead of a "
+                         "local --publisher. Needs --truth-organization and "
+                         "--environment, and an OAuth login under "
+                         "--hosted-mcp-server")
+    ap.add_argument("--hosted-mcp-server", default="hosted",
+                    help="with --truth-mcp-url: the MCP server name you "
+                         "authenticated under (also the OAuth cache key)")
+    ap.add_argument("--truth-organization", default=None,
+                    help="with --truth-mcp-url: the organization publishing "
+                         "the truth package")
+    ap.add_argument("--truth-version", default=None,
+                    help="the published version of the truth package to read. "
+                         "Default: [truth] version in eval.toml, else latest")
     ap.add_argument("--qid", action="append", help="verify only these cases")
     ap.add_argument("--cases", default="cases.jsonl",
                     help="case file to verify, relative to the set dir")
@@ -1550,6 +1879,12 @@ def main(argv: list[str] | None = None) -> int:
                          "a person stood behind it rather than a second query")
     ap.add_argument("--verbose", action="store_true",
                     help="print every rubric-figure review item, not the first five")
+    ap.add_argument("--show-values", action="store_true",
+                    help="for a person: print each finding in full, with the golden "
+                         "values, rows and rubric figures it quotes. Without it only "
+                         "statuses, counts and question ids are printed, because an "
+                         "agent that edits the model reads this output and must never "
+                         "see an answer key")
     ap.add_argument("--target-package",
                     help="the package under test, for the isolation guard. "
                          "Default: [model] package in eval.toml, then set.json's "
@@ -1560,18 +1895,38 @@ def main(argv: list[str] | None = None) -> int:
                          "rests on validated definitions exits 0 instead of 3, "
                          "and --promote may promote through it")
     args = ap.parse_args(argv)
+    # Before the config fallback: a [truth] section fills args.publisher, and
+    # checking after it refused --truth-mcp-url on every set that has one.
+    if args.truth_mcp_url and args.publisher:
+        ap.error("--truth-mcp-url and --publisher name two truth servers; "
+                 "pass one")
     # A config that cannot be read means nothing was checked: 3, never 1,
     # which says a golden drifted.
     try:
         cfg = config.load(args.set_dir)
-        args.publisher = args.publisher or cfg.truth_publisher()
+        if not args.truth_mcp_url:
+            args.publisher = args.publisher or cfg.truth_publisher()
         args.target_package = args.target_package or cfg.get("model", "package")
         if args.publisher:
             args.environment = cfg.need(args.environment, "truth",
                                         "environment", "--environment")
+            # The pinned version of the truth package, from [truth] version.
+            args.truth_version = args.truth_version or cfg.get("truth", "version")
     except config.ConfigError as e:
         print(e, file=sys.stderr)
         return CANNOT_RUN
+    hosted = None
+    if args.truth_mcp_url:
+        if not (args.truth_organization and args.environment):
+            ap.error("--truth-mcp-url needs --truth-organization and "
+                     "--environment (where the truth package is published)")
+        hosted = {"mcp_url": args.truth_mcp_url,
+                  "server": args.hosted_mcp_server,
+                  "organization": args.truth_organization,
+                  "environment": args.environment,
+                  # Outside the set: the set directory is in git, and the
+                  # transport writes its MCP config where it runs.
+                  "workdir": pathlib.Path(tempfile.mkdtemp(prefix="truth-"))}
     if args.attest is not None and (not args.promote or not args.attest.strip()):
         ap.error("--attest needs --promote and non-empty text naming who "
                  "checked, when, and how")
@@ -1583,7 +1938,8 @@ def main(argv: list[str] | None = None) -> int:
                attest=args.attest, verbose=args.verbose,
                definitions=args.definitions,
                verify_figures_flag=args.verify_figures,
-               figure_model=args.figure_model)
+               figure_model=args.figure_model, hosted=hosted,
+               truth_version=args.truth_version, show_values=args.show_values)
     if r.get("skipped"):
         print(f"\n{r['skipped']}")
     # Drift and findings both fail: a golden that cannot be re-derived is a

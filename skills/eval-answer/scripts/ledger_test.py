@@ -209,3 +209,24 @@ class WriteContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunConfigFieldsTest(unittest.TestCase):
+    def test_every_field_run_baseline_writes_is_allowed(self):
+        # A field run_baseline.py passes to run_config but the schema lacks
+        # stops every hosted measurement (skippedUnscorable did, 2026-12-03).
+        import pathlib, re
+        src = (pathlib.Path(__file__).resolve().parents[2]
+               / "eval-loop/scripts/run_baseline.py").read_text().split("\n")
+        start = next(i for i, l in enumerate(src) if "run_config(" in l)
+        keys, depth = set(), 0
+        for j, l in enumerate(src[start:start + 200]):
+            m = re.match(r"\s+([a-zA-Z_][a-zA-Z0-9_]*)=", l)
+            if m:
+                keys.add(m.group(1))
+            depth += l.count("(") - l.count(")")
+            if j and depth <= 0:
+                break
+        allowed = (ledger.RUN_REQUIRED | ledger.RUN_OPTIONAL
+                   | getattr(ledger, "RUN_RECOMMENDED", set()))
+        self.assertEqual(sorted(keys - allowed), [])

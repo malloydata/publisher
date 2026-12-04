@@ -107,7 +107,11 @@ means the edit did not reach what is served. After the reload, read the guide
 back from the server and confirm it is your text.
 
 Compile-check the edit before saving (scope `file` for an edit), then reload
-the package. Confirm it is not serving a stale model.
+the package. Confirm it is not serving a stale model. A check at scope
+`append` can answer 403 `INHERITED_FILTER_UNVERIFIED` for a source imported
+from a file whose base has a `where:`, while `/query` serves the same query.
+That is a Publisher bug: check again at scope `file` (the model's text plus
+the query), and say you did.
 
 This step needs a target you control: a local server, or a host that can
 execute a draft. A run whose answerers queried a published model cannot be
@@ -129,8 +133,11 @@ environment is a published version, which is immutable: a reload answers it
 
 ## Step 3: One smallest edit
 
-Prefer edits that add no entities. New sources compete for retrieval and
-displace answers that already worked.
+Prefer edits that add no new sources. New sources compete for retrieval and
+displace answers that already worked. One exception: when many questions need
+the same concept and the model makes every answerer derive it (a `season`
+that each question must compute from a code), a dimension that names it is
+better than a doc telling every answerer how to derive it.
 
 | Rank | Edit |
 |---|---|
@@ -188,6 +195,94 @@ Follow the `malloy-gotchas-modeling` skill so the edit does not introduce a
 new modeling mistake. `improve.py` installs it with the rest of the `modeling`
 manifest group, so it is loaded alongside this skill rather than reached from
 here.
+
+### A speed edit (component `performance`)
+
+An issue from a query replay (`SLOW-QUERY`, `HOT-SOURCE`, `PERSIST-REFUSED`) is a speed gap,
+not a wrong answer. Its edit adds a table that answers the issue's queries, or
+fixes the refusal the build plan reported. Write it with the
+`malloy-materialization` skill (in the `modeling` manifest group, not the
+`eval` group), which covers each annotation, chaining, and the access-filter
+cases where a table must not be added at all.
+
+Pick the annotation from each query's `shape` (its path report: `groupedBy`,
+`filteredBy`, `measures`):
+
+- **`#(rollup) grain=[...]` on the measures** when the queries aggregate. The
+  grain must hold every field the queries group or filter by, and every
+  measure they use must be one a rollup can merge (sum, count, min, max and
+  arithmetic over them; not `avg`, `count(distinct)` or `stddev`). One grain
+  that covers several queries beats one table per query.
+- **`#(materialize)` on the source** when the queries read rows, or the
+  source is slow to compute. Not over a base that declares measures, views or
+  joins: that table is built and never read (`fields_not_carried`).
+- **`#@ persist` on a view or a named query** when one call dominates.
+  Only there: a source takes `#(materialize)`, never `#@ persist`, and a
+  rollup is always `#(rollup)`, never `#@ preaggregate`.
+
+**Annotations first.** Add annotations to the model as it is. A change to its
+shape (a new, split or extracted source, a restructured join, a field moved)
+is the last resort: propose it with its diff, and make it only when the person
+approves that change by itself, in improve mode too.
+
+**A candidate's speed is a prediction until its table is built and replayed.**
+Before that, say what is known and how: which queries it answers, and the
+time and cost it should save, each marked exact, predicted or not knowable
+here (the `basis` simulate writes on every option). Check a candidate without
+building it: `simulate --candidate` dry-runs the edited package and reads its
+materialization summary. On a local server started with
+`--watch-env <env> --materialize-simulate` over direct warehouse connections,
+also replay the workload against the edited package and pass that replay as
+`simulate --served`: the router's own choice for each query is then exact.
+Without simulation (a hosted server, or a connection through Credible's proxy,
+which simulation does not predict yet), coverage is the grain rule's,
+predicted, and the dry run's verdicts are the server's word on what builds.
+
+`skipped` says why an existing table did not answer: `GRAIN_TOO_COARSE` names
+a field the grain lacks, `MISSING_FIELD` a measure it does not store. Fix that
+before adding another table. The acceptance check requires the targeted
+queries to be answered by your table, so a table they cannot use is rejected.
+
+Two differences from every other edit here:
+
+1. **Propose it, then wait for the user.** A persisted table costs storage and
+   a rebuild on every refresh, and whether that is worth the speedup is the
+   user's call. Show the annotation, the issue's queries and their times, and
+   the source's build cost from its materialization history. Make the edit only
+   when they say yes. `PERSIST-NOT-BUILT` needs no edit at all: build and replay.
+   The one exception is a run whose prompt says nobody is here to ask (the
+   routine's improve mode): then make the edit. It is measured as an
+   experiment, left on a branch with its speedup and its build cost in the
+   commit message, and approved by whoever merges it.
+2. **It changes no name and no doc.** Keep it that way. A speed edit that also
+   renames or redocuments something is two edits; split them.
+
+Its acceptance is a query replay, not an answer run (`skill:eval-loop`,
+`reference/query-performance.md`).
+
+### Read what was already tried, and keep the answer out of the edit
+
+Your prompt carries the attempts already made on this set, from
+`<set>/attempts.jsonl`: each edit put to the acceptance check, whether it was
+accepted, and the rule it failed if not. Read them before Step 3.
+
+- Do not make a rejected edit again, and do not make it again in other words.
+  If the rejection names a regression, your edit has to be one that could not
+  cause it. If you think the rejection was noise, say so in `disagreement` and
+  make no edit: a person decides that, not a second attempt.
+- An accepted edit is already in the model. Build on it.
+
+Two things about your diff are checked by a script when you finish, and
+either one stops the acceptance check until a person has looked:
+
+- **It states a case's answer.** A number in a line you added that equals a
+  number in any case's key (five significant digits or more), or a golden
+  query pasted whole. A doc says what a field MEANS and how it is computed. It
+  does not say what it currently adds up to. A value in a doc passes the case
+  that asks for it and teaches the model nothing, and it is wrong by next
+  month.
+- **It is the same edit as a rejected attempt**, compared by the lines it adds
+  and removes.
 
 ## Step 4: Check what your edit did to the answer key
 

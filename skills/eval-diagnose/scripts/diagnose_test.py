@@ -492,6 +492,19 @@ class SelectingWhatToDiagnose(unittest.TestCase):
             len(excluded["holdout, withheld from diagnosis"]), 1,
             "a holdout failure is still withheld, and still non-passing")
 
+    def test_a_test_case_is_never_diagnosed_and_no_flag_lets_it_through(self):
+        events = [{"kind": "score", "qid": "t0", "sample": None, "phase": "baseline",
+                   "verdict": "no_match", "reason": "r"},
+                  {"kind": "score", "qid": "t1", "sample": None, "phase": "baseline",
+                   "verdict": "match", "reason": "ok"}]
+        cases = {"t0": {"qid": "t0", "split": "test"}, "t1": {"qid": "t1", "split": "test"}}
+        for include in (False, True):
+            failed, passed, _, excluded, excluded_passes = diagnose.select_cases(
+                events, cases, ("no_match",), include_holdout=include)
+            self.assertEqual((failed, passed), ([], []))
+            self.assertEqual(excluded["test, never diagnosed"], ["t0"])
+            self.assertEqual(excluded_passes["test, never diagnosed"], ["t1"])
+
     def test_only_records_what_it_dropped_as_an_exclusion(self):
         failed, _, _, excluded = self.select(
             self.scores(4), self.cases(4), only="q0,q1")
@@ -689,6 +702,80 @@ class NothingToDiagnose(unittest.TestCase):
         self.main()
         self.assertEqual((self.run / "clusters.jsonl").read_text(),
                          '{"clusterId": "c1"}\n')
+
+
+class Effort(unittest.TestCase):
+    def test_a_pass_that_took_far_more_calls_or_failed_queries_is_diagnosed_for_effort(self):
+        ev = [{"kind": "attempt", "qid": f"q{i}", "n_get_context": 2, "n_execute": 2} for i in range(5)]
+        ev += [{"kind": "attempt", "qid": "slow", "n_get_context": 5, "n_execute": 5},
+               {"kind": "attempt", "qid": "errs", "n_get_context": 1, "n_execute": 4, "n_execute_errors": 3},
+               {"kind": "attempt", "qid": "bit", "n_get_context": 3, "n_execute": 4},
+               {"kind": "attempt", "qid": "failed", "n_get_context": 9, "n_execute": 9}]
+        passed = [f"q{i}" for i in range(5)] + ["slow", "errs", "bit"]
+        got = diagnose.effortful(ev, passed)
+        self.assertEqual(sorted(got), ["errs", "slow"])
+        self.assertEqual(got["slow"], {"calls": 10, "median": 4, "errors": 0})
+        self.assertEqual(diagnose.effortful(ev, []), {})
+        # Advice that slows every case hides from the run's own median; the
+        # same cases in an earlier run show it.
+        slow_all = [{"kind": "attempt", "qid": f"q{i}", "n_get_context": 5, "n_execute": 5} for i in range(5)]
+        self.assertEqual(diagnose.effortful(slow_all, [f"q{i}" for i in range(5)]), {})
+        got = diagnose.effortful(slow_all, [f"q{i}" for i in range(5)], ev)
+        self.assertEqual(sorted(got), [f"q{i}" for i in range(5)])
+        self.assertEqual(got["q0"]["median"], 4)
+
+
+
+class GoldenValuesAreRedacted(unittest.TestCase):
+    """The conductor of an improve loop reads diagnose's output and must never see a
+    golden: every value of the named cases' goldens becomes [golden]."""
+
+    CASES = [
+        {"qid": "q1", "split": "dev", "golden": {"kind": "scalar", "value": {"value": 233750},
+                                                  "mustState": "233,750",
+                                                  "rubric": "Correct if it gives 233,750 exactly."}},
+        {"qid": "q2", "split": "dev", "golden": {"kind": "rows", "value": [
+            {"species": "Northern Cardinal", "checklists": 98213}, {"species": "Blue Jay", "checklists": 7}]}},
+    ]
+
+    def test_a_diagnosis_loses_every_golden_value(self):
+        diag = {"diagnosis": "The answer gave 231,112, not 233,750 (about 234K): it filtered PFW_2023. "
+                             "Top species should be Northern Cardinal with 98,213; Blue Jay second.",
+                "probes": [{"query": "run: x", "result": "233750"}], "owner": "model"}
+        got = diagnose.redacted(diag, self.CASES, None)
+        text = str(got)
+        for leak in ("233,750", "233750", "234K", "Northern Cardinal", "98,213", "Blue Jay"):
+            self.assertNotIn(leak, text)
+        self.assertIn("231,112", text)       # not a golden
+        self.assertIn("PFW_2023", text)      # part of a name
+        self.assertEqual(got["owner"], "model")
+        self.assertEqual(set(got), set(diag))  # keys are kept
+
+    def test_only_the_named_cases_are_used(self):
+        self.assertIn("98,213", diagnose.redacted("98,213", self.CASES[:1], None))
+
+
+class BothArms(unittest.TestCase):
+    """--both-arms reads the other run of the same model too."""
+
+    def test_widen(self):
+        cases = {q: {"qid": q, "split": "holdout" if q == "h" else "dev"} for q in ("a", "b", "n", "m", "h", "p")}
+        theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "match"}, "n": {"verdict": "near_match"},
+                  "m": {"verdict": "match"}, "h": {"verdict": "no_match"}, "p": {"verdict": "match"}}
+        excluded = {"near_match, not in --verdicts": ["n", "m"]}
+        failed, passed, retr, other = diagnose.both_arms(
+            ["x"], ["a", "b", "h", "p"], ["p"], excluded, cases, theirs, {"no_match"})
+        self.assertEqual(failed, ["x", "n"])       # near_match in both runs
+        self.assertEqual(other, ["a"])             # failed only there; holdout never
+        self.assertEqual(passed, ["b", "h", "p"])
+        self.assertEqual(retr, ["p"])
+        self.assertEqual(excluded, {"near_match, not in --verdicts": ["m"]})
+
+    def test_only_narrows_the_other_arm(self):
+        cases = {q: {"qid": q, "split": "dev"} for q in ("a", "b")}
+        theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "no_match"}}
+        *_, other = diagnose.both_arms([], ["a", "b"], [], {}, cases, theirs, {"no_match"}, only="b")
+        self.assertEqual(other, ["b"])
 
 
 if __name__ == "__main__":

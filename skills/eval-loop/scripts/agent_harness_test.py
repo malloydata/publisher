@@ -334,12 +334,17 @@ class RetrievalGate(unittest.TestCase):
         self.assertFalse(ready)
         self.assertIn("Upgrade Publisher", said)
 
+    def test_a_lexical_index_is_ready(self):
+        # Since 0.18 a cold index answers "indexing", and "lexical" is a built
+        # index with no vectors: no embedding provider. That is steady.
+        ready, said = self.gate([("lexical", None)])
+        self.assertTrue(ready)
+        self.assertIn("no embedding provider", said)
+
     def test_an_unknown_retrieval_value_is_refused(self):
-        # An old server that still answered "lexical" with a provider
-        # configured is not the contract this gate reads.
-        ready, said = self.gate([("lexical", "indexing")])
+        ready, said = self.gate([("vector", None)])
         self.assertFalse(ready)
-        self.assertIn("unrecognised retrieval value 'lexical'", said)
+        self.assertIn("unrecognised retrieval value 'vector'", said)
 
     def test_a_probe_that_never_succeeds_fails_the_gate(self):
         ready, said = self.gate([ValueError("boom")] * 3, tries=3)
@@ -584,6 +589,19 @@ class VerdictScanner(unittest.TestCase):
         self.assertEqual(ah.last_json_object(self.REPLY),
                          json_scan.json_objects(self.REPLY)[-1])
 
+
+
+
+class CompileFallbackNote(unittest.TestCase):
+    """compile_model at `append` can answer 403 INHERITED_FILTER_UNVERIFIED
+    for a query /query serves: every agent that holds the tool is told to
+    check at `file` scope instead, and to say so."""
+
+    def test_only_an_agent_with_compile_model_is_told(self):
+        told = ah.with_tool_notes("Diagnose.", ["mcp__publisher__compile_model", "Read"])
+        self.assertIn("INHERITED_FILTER_UNVERIFIED", told)
+        self.assertIn("scope `file`", told)
+        self.assertEqual(ah.with_tool_notes("Answer.", ["mcp__publisher__execute_query"]), "Answer.")
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

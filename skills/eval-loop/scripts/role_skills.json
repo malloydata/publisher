@@ -1,0 +1,50 @@
+{
+  "publisher-local#analysis": [
+    "malloy-getting-started",
+    "malloy-analysis",
+    "malloy-phrase-detection",
+    "malloy-queries",
+    "malloy-charts",
+    "malloy-reports",
+    "malloy-source-unreachable",
+    "malloy-analysis-report"
+  ],
+  "publisher-local#eval": [
+    "eval-loop",
+    "eval-import",
+    "eval-answer",
+    "eval-diagnose",
+    "eval-improve",
+    "eval-report",
+    "eval-judge"
+  ],
+  "publisher-local#governance": [
+    "malloy-compliance-review",
+    "malloy-classify"
+  ],
+  "publisher-local#modeling": [
+    "malloy-modeling",
+    "malloy-model",
+    "malloy-model-as-you-go",
+    "malloy-materialization",
+    "malloy-define",
+    "malloy-discover",
+    "malloy-charts",
+    "malloy-reports",
+    "malloy-lookml-review",
+    "malloy-powerbi-review",
+    "malloy-excel-review",
+    "malloy-gotchas-modeling",
+    "malloy-publish",
+    "malloy-define-workflow",
+    "malloy-document",
+    "malloy-review",
+    "malloy-analysis",
+    "malloy-queries",
+    "malloy-phrase-detection",
+    "malloy-html-data-apps",
+    "malloy-getting-started",
+    "malloy-source-unreachable",
+    "malloy-analysis-report"
+  ]
+}
