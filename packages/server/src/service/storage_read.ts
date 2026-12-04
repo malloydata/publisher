@@ -22,7 +22,8 @@
  *    turns on the log for two types before the instance is locked (a locked
  *    instance refuses it): `HTTP` (one row per request, with its headers)
  *    and `PhysicalOperator` (one row per Parquet row group read, with its
- *    file). Not `FileSystem`: it logs every file read, the only number it
+ *    file, and rows for other operators' events, such as a hash join's,
+ *    which are not counted). Not `FileSystem`: it logs every file read, the only number it
  *    adds is temp-file writes for the whole instance rather than the query,
  *    and with it on a cold scan ran about 40 ms slower over six runs.
  * 2. As each statement of the query ends, its result goes back at once,
@@ -122,7 +123,8 @@ export const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
  * Rows the log may hold before a read empties it even under other reads in
  * flight on its instance. A row is about 1 KB (an HTTP row carries its
  * headers), so this bounds the log near 20 MB; a cold scan of a 366-row-group
- * table writes about 1,100.
+ * table writes about 1,100 for its requests and row groups, plus its other
+ * operators' events.
  */
 export const STORAGE_READ_LOG_MAX_ROWS = 20_000;
 

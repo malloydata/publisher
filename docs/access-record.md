@@ -105,8 +105,8 @@ gets a `storageRead` block:
 
 **How it is measured.** A destination's sessions share one DuckDB instance, so counters read on
 the instance before and after a query would also count every other query running on it. Instead,
-when the destination's instance opens, Publisher turns on DuckDB's own log for HTTP requests,
-Parquet row-group reads. DuckDB tags each HTTP request and row-group read with
+when the destination's instance opens, Publisher turns on DuckDB's own log for HTTP requests
+and for operator events, which include Parquet row-group reads. DuckDB tags each HTTP request and row-group read with
 the session that made it. The statement gate runs one statement at a time per session and records
 when the query held its session, so the rows of that session inside that span are the query's
 alone. As each of the query's statements ends, its result goes back at once, and the query keeps its
