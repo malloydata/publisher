@@ -229,9 +229,6 @@ export const NO_EXTRACTS: ExtractScan = Object.freeze({
    findings: [],
 }) as ExtractScan;
 
-/** Cheap: whether a file's text could hold an extract note at all. */
-const MAY_DECLARE = /\(\s*extract\s*\)/;
-
 /**
  * Cheap: whether text could hold an extract note, in every spelling Malloy
  * routes to `extract` (`#`, `##`, either opening a `|` block, then the route
@@ -938,7 +935,9 @@ export async function scanExtracts(
    let declares = false;
    for (const abs of all) {
       const text = await read(abs);
-      if (text !== undefined && MAY_DECLARE.test(text)) declares = true;
+      if (!declares && text !== undefined && declaresExtract(text)) {
+         declares = true;
+      }
    }
    // A notebook's cells are compiled with the package but never bound: an
    // extract declared in one would read its target's name live.

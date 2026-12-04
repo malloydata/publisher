@@ -1173,6 +1173,40 @@ query: a_extract is open -> { select: id }
       expect(scan).toBe(NO_EXTRACTS);
    });
 
+   it("reads an extract note in every spelling Malloy routes to extract, and nothing else", async () => {
+      for (const spelling of [
+         `#(extract) into="credible.a"`,
+         `#[extract] into="credible.a"`,
+         `#<extract> into="credible.a"`,
+         `#{extract} into="credible.a"`,
+         `#|(extract)\n  into="credible.a"\n|#`,
+      ]) {
+         const scan = await scanExtracts({
+            packagePath: pkg({
+               "m.malloy": `${spelling}\nquery: a_extract is pg.table('public.t') -> { select: id }\n`,
+            }),
+         });
+         expect([spelling, scan.declarations.map((d) => d.queryName)]).toEqual([
+            spelling,
+            ["a_extract"],
+         ]);
+      }
+      const none = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": [
+               '// #(extract) into="credible.a"',
+               "-- (extract)",
+               "#(extract-later)",
+               "#(extract into=x)",
+               "source: s is pg.sql(\"select '#(extract) ' as a\")",
+               "query: a is s -> { select: * }",
+               "",
+            ].join("\n"),
+         }),
+      });
+      expect(none).toBe(NO_EXTRACTS);
+   });
+
    it("declares nothing from a file that does not parse", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

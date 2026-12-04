@@ -2035,6 +2035,58 @@ describe("a declaring file's text a compile on this thread reads", () => {
    });
 });
 
+describe("text a compile on this thread reads that only looks like an extract", () => {
+   const MODEL = "source: p is pg.table('main.t')\n";
+   const LOOKALIKES = [
+      `// #(extract) into="credible.x"\n${MODEL}`,
+      `-- see (extract) below\n${MODEL}`,
+      `#(extract-later)\n${MODEL}`,
+      `#(extract into=x)\n${MODEL}`,
+      `#(extractor) into="credible.x"\n${MODEL}`,
+      `source: q is pg.sql("select '#(extract) x' as a")\n${MODEL}`,
+      `#|(docs)\n  #(extract) into="credible.x"\n|#\n${MODEL}`,
+   ];
+
+   it("compiles as written in a package that declares none, as read and as edited since", async () => {
+      const files = Object.fromEntries(
+         LOOKALIKES.map((text, i) => [`m${i}.malloy`, text]),
+      );
+      const binder = binderFor("lookalike", writePackage("lookalike", files));
+      binder.register(new MalloyConfig({ connections: {} }));
+      for (const [modelPath, text] of Object.entries(files)) {
+         expect(await binder.rerootedText(modelPath, text)).toBe(text);
+         const edited = `${text}source: extra is p extend {}\n`;
+         expect(await binder.rerootedText(modelPath, edited)).toBe(edited);
+      }
+   });
+
+   it("compiles a lookalike file as written beside a declaring one, and refuses a real note the scan did not read, in every spelling", async () => {
+      const dir = writePackage("lookalike_beside", {
+         "s.malloy": SALES,
+         "c.malloy": LOOKALIKES[0],
+      });
+      const binder = binderFor("lookalike_beside", dir);
+      binder.register(new MalloyConfig({ connections: {} }));
+      const edited = `${LOOKALIKES[0]}source: extra is p extend {}\n`;
+      expect(await binder.rerootedText("c.malloy", edited)).toBe(edited);
+      for (const spelling of [
+         `#(extract) into="credible.n"`,
+         `#[extract] into="credible.n"`,
+         `#<extract> into="credible.n"`,
+         `#{extract} into="credible.n"`,
+         `##(extract) into="credible.n"`,
+         `#|(extract)\n  into="credible.n"\n|#`,
+      ]) {
+         await expect(
+            binder.rerootedText(
+               "c.malloy",
+               `${spelling}\nquery: n is pg.table('main.t') -> { select: id }\n`,
+            ),
+         ).rejects.toThrow(ExtractRerootTextChangedError);
+      }
+   });
+});
+
 describe("an extract binder's scans", () => {
    it("binds a compile to the targets its own scan declares, and a what-if never moves the served one", async () => {
       const dir = writePackage("scans", { "s.malloy": SALES });

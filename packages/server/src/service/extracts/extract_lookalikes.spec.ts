@@ -59,4 +59,48 @@ describe("a package with no extract, and text that looks like one", () => {
          .runQuery(unrecordedAudit(), { query: "run: t -> { select: a }" });
       expect(ran.compactResult).toEqual([{ a: 1 }]);
    });
+
+   for (const [what, lookalike] of [
+      ["a comment", '// #(extract into="duckdb.x")'],
+      ["a comment naming (extract)", "-- (extract) runs nightly"],
+      ["a tag on another route", "#(extract-later)"],
+      ["a malformed tag", '#(extract into="duckdb.x")'],
+   ]) {
+      it(`queries and compiles a model holding ${what}, as read and as edited since`, async () => {
+         const text = `${lookalike}\n${MODEL}`;
+         const pkg = await install({ "m.malloy": text });
+         const ran = await pkg
+            .getModel("m.malloy")!
+            .runQuery(unrecordedAudit(), { query: "run: t -> { select: a }" });
+         expect(ran.compactResult).toEqual([{ a: 1 }]);
+         const errors = async (
+            source: string,
+            scope: "append" | "file",
+         ): Promise<unknown[]> =>
+            (
+               await env.compileSource(
+                  "pkg",
+                  "m.malloy",
+                  source,
+                  false,
+                  undefined,
+                  scope,
+               )
+            ).problems.filter((p) => p.severity === "error");
+         expect(
+            await errors("query: q is t -> { select: a }", "append"),
+         ).toEqual([]);
+         expect(
+            await errors(`${text}query: q is t -> { select: a }\n`, "file"),
+         ).toEqual([]);
+         // Saved, not yet reloaded: the compile reads text the load never did.
+         await fs.writeFile(
+            path.join(pkg.getPackagePath(), "m.malloy"),
+            `${text}source: u is t extend {}\n`,
+         );
+         expect(
+            await errors("query: q is u -> { select: a }", "append"),
+         ).toEqual([]);
+      });
+   }
 });

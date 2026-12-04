@@ -133,6 +133,7 @@ import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
 import {
    EXTRACT_DECLARATIONS_HEADER,
+   declaresExtract,
    extractRawSqlMessage,
    extractTargetTableOf,
    persistNoteSpans,
@@ -2318,9 +2319,6 @@ function sameButBlankedNotes(text: string, rerooted: string): boolean {
    return text.slice(at) === rerooted.slice(at);
 }
 
-/** Text that declares an extract, in any spelling of the tag. */
-const DECLARES_EXTRACT = /#[([{<|]\s*\(?\s*extract\b/;
-
 /**
  * A compile asked for package file `modelPath`'s text re-rooted, but the
  * text is not what the package's extract scan read (an edit not yet
@@ -2532,8 +2530,8 @@ export class ExtractBinder {
     * `text` (package file `modelPath`, as a compile on this thread reads it)
     * with its extract targets re-rooted, as the load pool compiles it: under
     * a what-if's scan when one is running, else the served one. Fails
-    * closed: text of a file the scan re-roots, or text declaring
-    * `#(extract)`, that is not the text the scan read throws
+    * closed: text of a file the scan re-roots, or text holding an extract
+    * note ({@link declaresExtract}), that is not the text the scan read throws
     * {@link ExtractRerootTextChangedError} rather than compile live. Other
     * text is returned as it is.
     */
@@ -2546,7 +2544,7 @@ export class ExtractBinder {
       if (scan && scan.texts?.get(modelPath) === text) {
          return this.rerootedOnce(scan, modelPath, text);
       }
-      if (!rewrites?.length && !DECLARES_EXTRACT.test(text)) return text;
+      if (!rewrites?.length && !declaresExtract(text)) return text;
       // Already this file's re-rooted text, as this thread compiled it,
       // with source-level #@ notes blanked (a variant's copy of it, or its
       // blanked overlay, read back through the re-rooting reader): as it is.
