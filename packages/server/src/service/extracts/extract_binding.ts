@@ -122,6 +122,7 @@ import { extractPhysicalName } from "./extract_name";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
+   extractTargetTableOf,
    formatExtractFindings,
    scanExtracts,
    type ExtractDeclaration,
@@ -897,16 +898,8 @@ export class ExtractBoundConnection implements Connection {
 
    /** The declared target a `.table()` path names, when it names one. */
    private targetOf(path: string): BoundTarget | undefined {
-      const placed = destinationTablePath(path, {
-         connection: this.args.name,
-         destination: "x",
-         schemas: MAIN_ONLY,
-      });
-      if (!placed) return undefined;
-      const [, schema, table] = placed.split(".");
-      return schema.toLowerCase() === "main"
-         ? this.args.targets.get(table.toLowerCase())
-         : undefined;
+      const table = extractTargetTableOf(this.args.name, path);
+      return table === undefined ? undefined : this.args.targets.get(table);
    }
 
    /** The destination's connection now: a pool member of the current generation. */
@@ -1932,23 +1925,15 @@ export class ExtractBinder {
       const colon = name.indexOf(":");
       if (colon < 0) return false;
       const connection = name.slice(0, colon);
-      const parts = name
-         .slice(colon + 1)
-         .split(".")
-         .map((p) => p.replace(/^"|"$/g, "").toLowerCase());
-      const table = parts.at(-1);
-      const qualifier = parts.slice(0, -1);
-      if (
-         !(
-            qualifier.length === 0 ||
-            (qualifier.length === 1 && qualifier[0] === "main") ||
-            (qualifier.length === 2 &&
-               qualifier[0] === connection.toLowerCase() &&
-               qualifier[1] === "main")
-         )
-      ) {
-         return false;
-      }
+      const table = extractTargetTableOf(
+         connection,
+         name
+            .slice(colon + 1)
+            .split(".")
+            .map((p) => p.replace(/^"|"$/g, ""))
+            .join("."),
+      );
+      if (table === undefined) return false;
       return (this.adopted?.declarations ?? []).some(
          (d) => d.connection === connection && d.target.toLowerCase() === table,
       );

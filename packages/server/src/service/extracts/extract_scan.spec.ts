@@ -719,6 +719,10 @@ source: up is pg.table('public.t') -> { select: id, org } extend {
 query: down is credible.table('up') -> { select: id }
 #(extract) into="credible.deeper"
 query: deeper is credible.table('main.down') -> { select: id }
+#(extract) into="credible.down_conn"
+query: down_conn is credible.table('credible.up') -> { select: id }
+#(extract) into="credible.down_full"
+query: down_full is credible.table('credible.main.up') -> { select: id }
 #(extract) into="credible.up_where"
 source: up_where is pg.table('public.t') -> { select: id, org } extend {
   where: org = $ORG
@@ -749,6 +753,8 @@ query: down_open is credible.table('open') -> { select: id }
          open: undefined,
          down: refused("down", upGate),
          deeper: refused("deeper", upGate),
+         down_conn: refused("down_conn", upGate),
+         down_full: refused("down_full", upGate),
          down_where: refused("down_where", "the given $ORG"),
          down_open: undefined,
       });
@@ -768,6 +774,10 @@ source: over is st_reader extend { primary_key: id }
 #(materialize) storage="credible"
 source: by_table is credible.table('st_q') extend { primary_key: id }
 #(materialize) storage="credible"
+source: by_conn is credible.table('credible.st_q') extend { primary_key: id }
+#(materialize) storage="credible"
+source: by_full is credible.table('credible.main.st_q') extend { primary_key: id }
+#(materialize) storage="credible"
 source: joins is credible.table('customers') extend {
   primary_key: id
   join_many: o is st_reader on id = o.account_id
@@ -785,6 +795,8 @@ source: not_stored is st_reader extend { measure: m is count() }
       ).toEqual([
          ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
          ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],
+         ["extract-reader-stored", "b.malloy", message("by_conn", "by_conn")],
+         ["extract-reader-stored", "b.malloy", message("by_full", "by_full")],
          ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
       ]);
    });

@@ -214,6 +214,13 @@ source: g_down is credible.table('g_sales') -> { select: id, amount } extend {
   measure: revenue is amount.sum()
 }
 
+#(extract) into="credible.g_down_full"
+source: g_down_full is credible.table('credible.main.g_sales') -> {
+  select: id, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
 #(extract) into="credible.o_up"
 source: o_up is pg.table('public.orders') -> {
   select: id, account_id, name, amount
@@ -1596,18 +1603,21 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          });
 
          it("refuses a chained extract over a gated upstream target, and binds one over an ungated upstream", async () => {
-            const gated = await gatedRun(
-               "run: g_down -> { aggregate: revenue }",
-               { ROLE: "admin" },
-            );
-            expect([gated.status, gated.body.reason]).toEqual([
-               409,
-               "EXTRACT_REFUSED",
-            ]);
-            expect(JSON.stringify(gated.body)).toContain(
-               "extract-caller-dependent",
-            );
-            expect(JSON.stringify(gated.body)).not.toMatch(/Acme|Globex/);
+            for (const down of ["g_down", "g_down_full"]) {
+               const gated = await gatedRun(
+                  `run: ${down} -> { aggregate: revenue }`,
+                  { ROLE: "admin" },
+               );
+               expect([down, gated.status, gated.body.reason]).toEqual([
+                  down,
+                  409,
+                  "EXTRACT_REFUSED",
+               ]);
+               expect(JSON.stringify(gated.body)).toContain(
+                  "extract-caller-dependent",
+               );
+               expect(JSON.stringify(gated.body)).not.toMatch(/Acme|Globex/);
+            }
             const open = await gatedRun(
                "run: o_down -> { aggregate: revenue }",
                {},

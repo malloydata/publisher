@@ -36,6 +36,7 @@
  * that extract alone (extract_binding.ts).
  */
 
+import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
@@ -1048,6 +1049,28 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
    );
 }
 
+/**
+ * The extract target a `<connection>.table(path)` read names, lower case,
+ * when it names one: as the bound connection resolves it, the managed
+ * catalog's `main` reached as `t`, `main.t`, `<connection>.t` or
+ * `<connection>.main.t` (destinationTablePath over `main` alone, so any
+ * spelling the binder could answer from a copy matches). The one resolver
+ * the scan and the binder share.
+ */
+export function extractTargetTableOf(
+   connection: string,
+   path: string,
+): string | undefined {
+   const placed = destinationTablePath(path, {
+      connection,
+      destination: "x",
+      schemas: new Set(["main"]),
+   });
+   if (!placed) return undefined;
+   const [, schema, table] = placed.split(".");
+   return schema.toLowerCase() === "main" ? table.toLowerCase() : undefined;
+}
+
 /** `source` as a caller-dependent read names it: gated by a `kind` gate. */
 function gatedWhat(source: string, kind: string): string {
    return `${source}, which is protected by an #(${kind}) gate (its own, a joined source's, or inherited from a source it derives from)`;
@@ -1666,13 +1689,14 @@ function declarationsOf(
    }
    const tableTarget = (r: SourceRead) => {
       if (r.method !== "table" || !bound.has(r.connection)) return undefined;
-      const named = (r.path ?? "").toLowerCase();
-      return declarations.find(
-         (u) =>
-            u.connection === r.connection &&
-            (named === u.target.toLowerCase() ||
-               named === `main.${u.target.toLowerCase()}`),
-      );
+      const named = extractTargetTableOf(r.connection, r.path ?? "");
+      return named === undefined
+         ? undefined
+         : declarations.find(
+              (u) =>
+                 u.connection === r.connection &&
+                 u.target.toLowerCase() === named,
+           );
    };
    /** The definition `def` reads that reads an extract's target, and the target. */
    const readerOf = (
@@ -1723,14 +1747,15 @@ function declarationsOf(
    const upstreamsOf = (d: ExtractDeclaration): ExtractDeclaration[] =>
       (readsOf.get(d) ?? []).flatMap((r) => {
          if (r.method !== "table" || !bound.has(r.connection)) return [];
-         const named = (r.path ?? "").toLowerCase();
-         return declarations.filter(
-            (u) =>
-               u !== d &&
-               u.connection === r.connection &&
-               (named === u.target.toLowerCase() ||
-                  named === `main.${u.target.toLowerCase()}`),
-         );
+         const named = extractTargetTableOf(r.connection, r.path ?? "");
+         return named === undefined
+            ? []
+            : declarations.filter(
+                 (u) =>
+                    u !== d &&
+                    u.connection === r.connection &&
+                    u.target.toLowerCase() === named,
+              );
       });
    const chainedWhat = (
       d: ExtractDeclaration,
