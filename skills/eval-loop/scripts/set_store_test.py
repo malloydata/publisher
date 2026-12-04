@@ -133,6 +133,16 @@ class Rules(unittest.TestCase):
         _, cases = self.written(r)
         self.assertEqual(set(cases), {"a"})
 
+    def test_a_repaired_key_is_scored_until_a_review_rejects_it(self):
+        r = self.rows()
+        r["case"] = [self.case(q, 1) for q in "abc"]
+        r["golden"] = [self.golden(q, 1, "repaired", 1) for q in "abc"]
+        r["review"] = [{"target": "t", "qid": "b", "revision": 1, "decision": "accept", "at": "1"},
+                       {"target": "t", "qid": "c", "revision": 1, "decision": "reject", "at": "1"}]
+        _, cases = self.written(r)
+        self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()},
+                         {"a": "repaired", "b": "verified", "c": "invalid"})
+
     def test_a_key_that_needs_review_is_scored_only_after_an_accept(self):
         r = self.rows()
         r["case"] = [self.case(q, 1) for q in "abcd"]

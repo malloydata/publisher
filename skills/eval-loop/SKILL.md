@@ -46,6 +46,7 @@ all of them for every run is how a skill stops being read.
 | scoring a session that ran on another host | `reference/replaying-a-logged-session.md` |
 | a golden is wrong, doubted, or out of step with the model | `reference/golden-side-door.md` |
 | auditing a key you doubt, or a set you did not author | `reference/auditing-an-answer-key.md` |
+| you are the repair agent an optimize workflow started | `reference/repair-agent.md` |
 | deciding whether an edit stays | `reference/acceptance-check.md` |
 | about to quote a number, set the band, or read a set's flips | `reference/measurement.md` |
 | measuring whether `get_context` returns the right fields, with no answerer | `reference/retrieval-replay.md` |

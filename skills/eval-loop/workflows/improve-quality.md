@@ -13,10 +13,14 @@ of up to 3 candidates and what became of each. Candidates are screened on
    (`../reference/optimizing-locally.md`); its Fix line says how. Then a
    check of every question of the published model: `R measure`, `R measure`,
    `R check` (no `--select`: a baseline is `all`). If it is
-   INVALID, stop: the harness failed, and the number measures nothing. `R end
-   --status stopped --reason check_invalid`,
-   rebuild the history app (step 6), and report the test that failed. Flips
-   do not stop you: they are often what the loop is for.
+   INVALID, the harness failed and the number measures nothing: find the
+   cause and clear it ("When something is stuck" in `concepts.md`), then
+   measure again. If it is INVALID a second time, stop: `R end --status
+   stopped --reason check_invalid`, rebuild the history app (step 6), and
+   report the test that failed. Flips do not stop you: they are often what
+   the loop is for. A doubted key does not stop you either: start the
+   repair agent for it (`../reference/repair-agent.md`) and carry on; the keep rule
+   holds that question aside until it is repaired.
 2. **Loop** until 3 candidates are tried, or diagnose finds no cluster whose
    owner is `model` or `package-skill`:
    1. **Diagnose.** Read the rejected candidates for this target (the
@@ -68,6 +72,11 @@ of up to 3 candidates and what became of each. Candidates are screened on
         `R decide` again.
       - **inconclusive**: say so in its note. Back to 1. It is not a reason
         to avoid that edit later.
+
+      When it says a question is **held for repair**, the judge doubted its
+      key before this edit too. Start the repair agent for it
+      (`../reference/repair-agent.md`) if no one has. A held question is not a reason
+      to stop.
 3. **Confirm check.** If a candidate was kept and any candidate was screened
    on `focus`, serve the editable copy with every kept edit and measure every
    question: `R measure`, `R measure`, `R check`, `R decide`. `R decide`

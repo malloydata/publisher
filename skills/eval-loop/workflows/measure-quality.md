@@ -27,8 +27,11 @@ its conductor must never have seen a key (the blind rule in `concepts.md`).
    Fix line says what to do). If a check cannot be finished, `R check
    --abandon` drops it and the next `R measure` starts a new one.
 4. `R check`. It classifies the flips and tests validity.
-5. **Decide whether the number stands.** INVALID: say which test failed and
-   who fixes it (the flip table in `concepts.md`). Do not report an INVALID
+5. **Decide whether the number stands.** INVALID: find the cause and clear
+   what you can ("When something is stuck" in `concepts.md`), then measure
+   again once. Still INVALID: say which test failed and who fixes it (the
+   flip table in `concepts.md`). A doubted key: start the repair agent
+   (`../reference/repair-agent.md`), and once it has repaired the key, measure again. Do not report an INVALID
    check as the target's quality. Many flips do not make a check INVALID:
    report their share and its range. `model_ambiguous` flips are model gaps
    worth naming; list them by question id.

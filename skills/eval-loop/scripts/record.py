@@ -51,6 +51,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     a person's decisions on the set, as rows: accept or reject
                     a golden that needs review; stop or start measuring a
                     question. The only writer of a review and of a case's state
+  R repair --qid Q --golden FILE [--record FILE] --reason "..."
+                    the repair agent only: a key or rubric it fixed, scored at
+                    once as `repaired` until a person reviews it; at most 2 a
+                    workflow run, and never the question
   R check --abandon drop a half-measured or unfinished check; it is stored as
                     INVALID with the test `abandoned`
   R options --simulation DIR
@@ -590,7 +594,7 @@ WRITTEN = ".written"     # every batch CSV written, in order
 FLUSHED = ".flushed"     # every batch CSV R flush has printed
 # The tables `begin --resume` reads state from by batch name. `step` is merged
 # too, and its flushed table's name carries the step state instead.
-NAMED_BATCHES = ("measurement", "check", "candidate", "candidate_event", "case", "review", "log_sample",
+NAMED_BATCHES = ("measurement", "check", "candidate", "candidate_event", "case", "review", "golden", "log_sample",
                  "option")
 
 
@@ -1000,6 +1004,8 @@ def resume(a) -> int:
                     c["last"] = ev
         elif table == "case" and re.fullmatch(r"k\d+", rest):
             st["set_rows_n"] = max(int(st.get("set_rows_n", 0)), int(rest[1:]))
+        elif table == "golden" and re.fullmatch(r"rp\d+", rest):
+            st["repair_n"] = max(int(st.get("repair_n", 0)), int(rest[2:]))
         elif table in ("case", "review") and re.fullmatch(r"rv\d+", rest):
             st["review_n"] = max(int(st.get("review_n", 0)), int(rest[2:]))
         elif table == "log_sample" and rest.startswith("ask_"):
@@ -2126,7 +2132,25 @@ def cmd_check(a) -> int:
         if p[side]:
             print(f"# run {side} ({', '.join(r['label'] for r in p[side])}), passed of scored and the "
                   f"95% range: {ranges_line(p[side])}", file=sys.stderr)
+    repaired = repaired_keys(a.set_dir)
+    if repaired:
+        # A key an agent repaired counts, and a person has not checked it yet:
+        # the number without it travels with the number (concepts.md).
+        for side in ("a", "b"):
+            rows = [x for r in p[side] for x in r["rows"] if x["qid"] not in repaired]
+            if rows:
+                print(f"# run {side} without the {len(repaired)} key(s) repaired and not reviewed "
+                      f"({', '.join(repaired)}): passed {sum(x.get('passed') is True for x in rows)} of "
+                      f"{sum(x.get('verdict') is not None for x in rows)}", file=sys.stderr)
     return 0
+
+
+def repaired_keys(set_dir: pathlib.Path) -> list[str]:
+    """The questions whose key an agent repaired and no person has reviewed."""
+    import set_store
+    path = set_dir / "cases.jsonl"
+    return sorted(c["qid"] for c in (set_store.read_jsonl(path) if path.is_file() else [])
+                  if (c.get("golden") or {}).get("status") == "repaired")
 
 
 def abandon_check(a, st: State, p: dict | None) -> int:
@@ -2923,7 +2947,7 @@ def cmd_review(a) -> int:
     wrong += [f"{q} is not a retired question of {a.set_dir}" for q in select if q not in held]
     for q in accept + reject:
         status = ((measured.get(q) or {}).get("golden") or {}).get("status")
-        if q in measured and status not in ("needs_review", "invalid"):
+        if q in measured and status not in ("needs_review", "repaired", "invalid"):
             wrong.append(f"{q} is not waiting for a review (its golden is {status or 'missing'})")
     if wrong:
         raise Refused("; ".join(wrong) + ".", "pull the set again (pull_set.py) and name questions it lists; "
@@ -2943,6 +2967,86 @@ def cmd_review(a) -> int:
         for state, qids, src in (("retired", retire, measured), ("selected", select, held)) for q in qids])
     print(f"# {target}: {len(accept)} accepted, {len(reject)} rejected, {len(retire)} retired, "
           f"{len(select)} selected again. Load the CSVs, then pull the set again.", file=sys.stderr)
+    return 0
+
+
+# The most keys `R repair` changes in one workflow run. A run that needs more
+# has a set problem for a person, not something to clear while measuring.
+MAX_REPAIRS = 2
+
+
+def cmd_repair(a) -> int:
+    """A key an agent repaired during a run, stored as a new golden revision
+    with status `repaired`: scored at once, and listed for a person's review,
+    which accepts it (verified) or rejects it (invalid). The repair agent runs
+    this, never the conductor, which does not read keys (the blind rule).
+
+    The question never changes (reference/auditing-an-answer-key.md): only
+    the golden. A changed value or query needs the derivation record, and
+    the record's two derivations must agree on the truth model. A new golden
+    revision sets the question aside in every comparison with a run scored
+    on the old key, so a repair can never count as an edit fixing it.
+
+    It writes the new golden into <set> too, so the rest of this workflow
+    run scores against it, and prints no value."""
+    import set_store
+    st = State.load(a.out)
+    wf = st.wf
+    reason = " ".join((a.reason or "").split())
+    if len(reason) < 40:
+        raise Refused("a repair says what was wrong and how the new key settles it.",
+                      '--reason "<one paragraph: the judge\'s doubt, what you found, what changed>"')
+    done = list(st.get("repaired") or [])
+    if a.qid in done:
+        raise Refused(f"{a.qid} was already repaired in this workflow run.",
+                      "a second repair is a person's call: R review --reject, then repair in a new run")
+    n = max(len(done), int(st.get("repair_n", 0)))
+    if n >= MAX_REPAIRS:
+        raise Refused(f"this workflow run already repaired {MAX_REPAIRS} keys ({', '.join(done) or 'see its rows'}).",
+                      "hold the rest for a person: list them in your reply, with the evidence")
+    path = a.set_dir / "cases.jsonl"
+    cases = set_store.read_jsonl(path)
+    old = next((c for c in cases if c.get("qid") == a.qid), None)
+    if old is None:
+        raise Refused(f"{a.qid} is not a measured question of {a.set_dir}.", "pull the set again (pull_set.py)")
+    try:
+        new = json.loads(a.golden.read_text())
+        record = json.loads(a.record.read_text()) if a.record else None
+    except (OSError, ValueError) as e:
+        raise Refused(f"could not read the repair's files: {e}.", "--golden FILE (and --record FILE) as JSON")
+    if not isinstance(new, dict) or "question" in new or "qid" in new:
+        raise Refused("--golden is the golden object alone (kind, value, rubric, canonicalQuery, ...), "
+                      "with no question: a repair never changes the question.",
+                      "an ambiguous question is held for a person, who retires it (R review --retire)")
+    g0 = old.get("golden") or {}
+    moved = any(new.get(k) != g0.get(k) for k in ("value", "canonicalQuery"))
+    if moved and not ((record or {}).get("agreement") or {}).get("agree") is True:
+        raise Refused("a repair that changes the key's value or query needs the derivation record, with "
+                      "its two derivations agreeing on the truth model.",
+                      "derive it twice on the truth model (truth_query.py), write the record, then --record FILE "
+                      "(reference/repair-agent.md)")
+    rev = int(old.get("goldenRevision") or 1) + 1
+    golden = {k: v for k, v in new.items() if k != "status"}
+    golden.update(status="repaired", repair={"reason": reason, "fromRevision": rev - 1, "workflowRun": wf,
+                                             "changed": "key" if moved else "rubric"})
+    case = {**old, "golden": golden, "goldenRevision": rev}
+    target = st["target"]
+    rec = record
+    if rec is None:
+        gp = a.set_dir / "gold" / f"{a.qid}.json"
+        rec = json.loads(gp.read_text()) if gp.is_file() else None
+    row = set_store.golden_row(case, rec, target, wf, now())
+    done.append(a.qid)
+    st.update(repaired=done, repair_n=n + 1)
+    st.save()
+    write(a.out, "golden", f"{wf}_rp{n + 1}", [row])
+    path.write_text("".join(json.dumps(case if c.get("qid") == a.qid else c, ensure_ascii=False) + "\n"
+                            for c in cases))
+    if record is not None:
+        (a.set_dir / "gold").mkdir(exist_ok=True)
+        (a.set_dir / "gold" / f"{a.qid}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    print(f"# {target}: {a.qid} repaired ({'key' if moved else 'rubric'}), golden revision {rev}. Scored from "
+          f"now on; a person reviews it (R review --accept or --reject). Load the CSV.", file=sys.stderr)
     return 0
 
 
@@ -3503,6 +3607,14 @@ def parser() -> argparse.ArgumentParser:
     rv.add_argument("--select", default=None, help="qids: retired questions to measure again")
     rv.add_argument("--reviewer", default=None, help="who decided")
 
+    rp = P("repair", "a key an agent repaired: scored at once, reviewed by a person (the repair agent only)")
+    rp.add_argument("--qid", required=True)
+    rp.add_argument("--golden", required=True, type=pathlib.Path,
+                    help="JSON: the new golden object (kind, value, rubric, canonicalQuery, ...), no question")
+    rp.add_argument("--record", type=pathlib.Path, default=None,
+                    help="JSON: the derivation record verify_goldens.py wrote; needed when the value or query changes")
+    rp.add_argument("--reason", required=True, help="one paragraph: the doubt, what you found, what changed")
+
     o = P("options", "the simulator's options")
     o.add_argument("--simulation", required=True, type=pathlib.Path)
     o.add_argument("--run", default="", help="the replay simulated; default the baseline replay")
@@ -3526,7 +3638,8 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
-         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "flush": cmd_flush}
+         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "repair": cmd_repair,
+         "flush": cmd_flush}
 
 
 def main(argv: list[str]) -> int:

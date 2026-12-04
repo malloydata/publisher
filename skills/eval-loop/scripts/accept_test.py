@@ -186,6 +186,31 @@ class Rules(unittest.TestCase):
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["b", "c"]}))
         self.assertEqual(r["decision"], "kept", r["rules"])
 
+    def test_a_doubt_the_baseline_also_raised_holds_only_that_question(self):
+        # The judge doubted `held`'s key on a base run too, so no edit caused
+        # it. `held` fails on every candidate run and is left out of every
+        # rule; `fix` decides the candidate.
+        bases = [run(self.runs / "base1", {**self.GOOD, "fix": "no_match", "held": "no_match"},
+                     doubtedGoldens=[{"qid": "held"}])] + self.more_bases()[1:]
+        miss = {**self.GOOD, "held": "no_match"}
+        r = self.check(run(self.runs / "a", miss, doubtedGoldens=[{"qid": "held"}]),
+                       run(self.runs / "b", miss, doubtedGoldens=[{"qid": "held"}]),
+                       run(self.runs / "c", miss), bases=bases, final=True)
+        self.assertEqual((r["doubtedGoldens"], r["heldForRepair"]), ([], ["held"]))
+        self.assertEqual(r["decision"], "kept", r["rules"])
+
+    def test_a_held_target_does_not_count_as_fixed(self):
+        bases = [run(self.runs / "base1", {**self.GOOD, "fix": "no_match"},
+                     doubtedGoldens=[{"qid": "fix"}])] + self.more_bases()[1:]
+        # No candidate run matched `fix`: a match would clear the doubt.
+        miss = {**self.GOOD, "fix": "no_match"}
+        r = self.check(run(self.runs / "a", miss, doubtedGoldens=[{"qid": "fix"}]),
+                       run(self.runs / "b", miss, doubtedGoldens=[{"qid": "fix"}]),
+                       bases=bases, final=True)
+        self.assertEqual((r["targets"], r["heldTargets"], r["heldForRepair"]), ([], ["fix"], ["fix"]))
+        self.assertIn("held for repair", r["rules"]["targets fixed"]["detail"])
+        self.assertEqual(r["decision"], "rejected")
+
 
 class OneRunIsNotTwo(unittest.TestCase):
     """The refusals `main` makes before any rule is checked, and their exit code."""

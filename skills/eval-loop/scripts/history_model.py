@@ -582,21 +582,21 @@ MEASUREMENT_TOTALS = """select m.*,
 
 # One row per case: its golden's kind and status, never its value. Status,
 # defined once for the app (set_store.effective_status is the same rule for a
-# run): a key that needs review is verified by an `accept` review of that
-# revision, and invalid after a `reject`.
+# run): a key that needs review, or one an agent repaired, is verified by an
+# `accept` review of that revision, and invalid after a `reject`.
 # `key_status` is the same status with `no_key` for a question that has no
 # golden, and its words; `answers_right` and `answers_scored` count the
 # question's answers over every measurement.
 QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
     select c.*, g.kind as golden_kind, g.revision as golden_revision, g.agree as golden_agree,
       g.derived_at as golden_derived_at,
-      case when g.status = 'needs_review' and r.decision = 'accept' then 'verified'
-           when g.status = 'needs_review' and r.decision = 'reject' then 'invalid'
+      case when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
+           when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
            else g.status end as golden_status,
       case when g.qid is null and not c.in_set then 'from_runs'
            when g.qid is null then 'no_key'
-           when g.status = 'needs_review' and r.decision = 'accept' then 'verified'
-           when g.status = 'needs_review' and r.decision = 'reject' then 'invalid'
+           when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
+           when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
            else coalesce(nullif(g.status, ''), 'no_key') end as key_status,
       coalesce(a.answers_right, 0) as answers_right, coalesce(a.answers_scored, 0) as answers_scored,
       coalesce(k.asks, 0) as asks, k.users, k.first_seen, k.last_seen
@@ -618,6 +618,7 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
                       max(last_seen) as last_seen
                from ({case_ask}) group by qid) k on k.qid = c.qid) q"""
 KEY_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "provisional": "Provisional",
+                    "repaired": "Repaired by an agent, scored, not reviewed yet",
                     "invalid": "Rejected in review", "no_key": "No key",
                     "from_runs": "Known from the runs only: its set row was not stored"}
 
@@ -948,7 +949,8 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 
 # What needs a person, counted: one row per kind of thing, with the page that lists it.
 ATTENTION = """select 'keys' as what, 'Answer keys that need review' as label, 'questions' as opens,
-      (select count(*) from ({question_status}) where key_status = 'needs_review' and state = 'selected') as n
+      (select count(*) from ({question_status}) where key_status in ('needs_review', 'repaired')
+         and state = 'selected') as n
     union all
     select 'no_key', 'Selected questions with no usable key', 'questions',
       (select count(*) from ({question_status}) where key_status in ('no_key', 'provisional', 'invalid')
@@ -1057,10 +1059,11 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
       golden_revision, golden_agree, golden_derived_at, answers_right, answers_scored, asks, users,
       first_seen, last_seen
   }}
-  // Keys a person must review before they are scored: the two derivations
-  // disagreed on the truth model, or no truth model checked them.
+  // Keys a person must review: the two derivations disagreed on the truth
+  // model, or no truth model checked them (not scored until reviewed); or an
+  // agent repaired the key during a run (scored, until a review rejects it).
   view: review_queue is {{
-    where: golden_status = 'needs_review'
+    where: golden_status = 'needs_review' or golden_status = 'repaired'
     group_by: qid, question, split, golden_kind, golden_revision, golden_agree, golden_derived_at
     order_by: qid
   }}

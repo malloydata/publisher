@@ -20,13 +20,16 @@ Rules, each defined here once:
 - Only cases whose state is `selected` are measured. A `retired` case is
   kept and not measured. `record.py review` is the only writer of a change
   of state, as a new case revision.
-- A golden is stored `verified`, `provisional` or `needs_review`
+- A golden is stored `verified`, `provisional`, `needs_review` or `repaired`
   (GOLDEN_STATUSES). A run scores it by its effective status
   (`effective_status`): `verified`; or `needs_review` with an `accept` review
   of that same revision, which reads as `verified`. `needs_review` with no
   review is not scored; a `reject` reads as `invalid`, which is not scored
   either. `invalid` is never stored: the stored row keeps `needs_review`.
-  `record.py review` is the only writer of a review.
+  `repaired` is a key an agent fixed during a run (`record.py repair`): it is
+  scored at once, and a review settles it the same way, `accept` to
+  `verified` and `reject` to `invalid`. `record.py review` is the only writer
+  of a review.
 
 `pull_set.py` reads the rows through `<target>-opt`'s Malloy model and calls
 `write_set`; `record.py` calls `rows_from_set` to store new cases.
@@ -49,7 +52,10 @@ CASE_SKIP = {"golden", "goldenRevision", "caseRevision"}
 # golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
 RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
 CASE_STATES = ("selected", "retired")
-GOLDEN_STATUSES = ("verified", "provisional", "needs_review")
+GOLDEN_STATUSES = ("verified", "provisional", "needs_review", "repaired")
+# The stored statuses a person's review settles. `repaired` is scored before
+# the review (an agent re-derived it, `record.py repair`); `needs_review` is not.
+REVIEWABLE = ("needs_review", "repaired")
 REVIEW_DECISIONS = ("accept", "reject")
 # What a review makes of a golden that needs one: read, never stored.
 REVIEWED_STATUS = {"accept": "verified", "reject": "invalid"}
@@ -175,14 +181,14 @@ def first_split(rows: Iterable[dict]) -> dict[tuple, str]:
 def effective_status(g: dict, reviews: Iterable[dict]) -> str:
     """The status a run scores a golden by (module docstring)."""
     st = g.get("status") or "provisional"
-    if st != "needs_review":
+    if st not in REVIEWABLE:
         return st
     mine = [r for r in reviews if r.get("qid") == g.get("qid") and revision(r) == revision(g)
             and str(r.get("target") or "") == str(g.get("target") or "")]
     if not mine:
-        return "needs_review"
+        return st
     last = max(mine, key=lambda r: str(r.get("at") or ""))
-    return REVIEWED_STATUS.get(str(last.get("decision")), "needs_review")
+    return REVIEWED_STATUS.get(str(last.get("decision")), st)
 
 
 def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> dict:

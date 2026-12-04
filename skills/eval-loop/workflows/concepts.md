@@ -132,6 +132,11 @@ counts and question ids. Never pass `--show-values`: it is for a person at a
 terminal. If a script prints a golden anyway, say so in your reply; it is a
 bug.
 
+The repair agent holds goldens too (`../reference/repair-agent.md`). You start it
+and hand it what you found; it never sees the model edits of the workflow
+run, and what it tells you has the same `[golden]` redaction. You never
+repair a key yourself.
+
 Diagnosis agents do hold goldens. What diagnose writes for you (what it
 prints, `clusters.jsonl`, `diagnoses.jsonl`, `clustering.md`, the issues) has
 every golden value of the questions it names replaced with `[golden]`. Read
@@ -293,7 +298,10 @@ A candidate is **kept** only if:
 - nothing but the model changed (same judge, answerer, turn limit);
 - no golden the judge doubted is involved, unless a candidate run matched
   it. A base run's match does not clear it, since an edit can change what a
-  golden means.
+  golden means. A doubt the judge also raised on a base run came before the
+  edit, so the edit did not cause it: that question is **held for repair**,
+  left out of every rule, and blocks only itself (a held target does not
+  count as fixed). A doubt raised only on the candidate still rejects it.
 
 The test split is never used to decide. The base's side is the runs the
 candidate's base was measured with (Selection, "Stacking", for a base
@@ -439,10 +447,41 @@ A golden (`golden.status`):
   the same revision wins, so a rejection can be reversed.
 - `provisional`: not scored. Only a set stored with `R set-rows` carries it,
   for a golden nobody has checked.
+- `repaired`: scored, and waiting for a person. The repair agent stores it
+  with `R repair` during a workflow run (`../reference/repair-agent.md`), as the
+  golden's next revision. `R review --accept` makes it read as verified,
+  `--reject` as `invalid`. Until then every number that counts it is also
+  reported without it.
 
 A provisional or invalid golden becomes scored only by a new revision of the
 golden. No verb writes one for a question already in the set yet: say so
 when a person asks for a golden to be derived again.
+
+## When something is stuck
+
+You are expected to clear blockers yourself, as a person would: look at the
+evidence, fix what you may, and carry on. Stop only when the table says to.
+Never clear a blocker by changing what is measured: you never edit a
+question, never retire one (a person does, with `R review --retire`), and
+never read a key.
+
+| Stuck on | How you know | What you do | Give up when |
+| --- | --- | --- | --- |
+| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Gather what you may see: the judge's reason, both answers' queries, the model, the data. Start the repair agent (`../reference/repair-agent.md`) with it. A held question no longer stops the loop: carry on with the others | the repair agent finds nothing wrong, or this run already repaired 2 keys: list the question, with its evidence, in your reply |
+| A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the question itself reads two ways, report it as a set problem for a person. If the key may be wrong, start the repair agent | the repair agent finds the key right and the model cannot carry it: report it |
+| A model doc says something the data contradicts | diagnose quotes the doc line, and a query you run shows otherwise | This is a model fix: a candidate whose edit corrects the line | never: it is ordinary improve work |
+| A rule lives only in views, so a measure used on its own counts the wrong rows | the wrong answer used the measure directly; the view filters | A model fix: state the rule on the measure, or put it in the measure | never |
+| The harness failed, but it looks like a result: a package on 0 workers, a refused replay, every query erroring, a cutoff no stored table answered | a check is INVALID, a replay is aborted or undecided, or nearly every answer failed the same way | Find the cause (the host's status, the server's log), fix what is yours to fix (wait for workers, reload, start the server again) and measure again. Never record it as the model's number | the same failure twice in a row: stop, `R end --status stopped --reason blocked`, and report the cause |
+| The budget runs out | `R` or the host says so | Finish the step in hand, `R end --status stopped --reason budget_reached` | always: say how far you got |
+
+**Give up with evidence.** A blocker you cannot clear is a finding, not a
+stop. Name the question or the step, what you saw, what you tried, and who
+can fix it. Then carry on with everything it does not block.
+
+**Write down what you fixed by hand.** When you clear something by a step no
+workflow names, add a line to `<out>/notes/hand-fixes.md` before `R end`:
+what was stuck, how you knew, what fixed it. Name it in your reply. The next
+edit to these skills turns it into a row of this table.
 
 ## Recording
 

@@ -3,7 +3,7 @@
 Read `concepts.md` first, and its "Set states".
 
 **Goal:** store a person's decisions about the set: which goldens that need
-review they accept or reject, and which questions to stop or start
+review, or that an agent repaired (`repaired`), they accept or reject, and which questions to stop or start
 measuring. The person decides. You store what they said, and you never read
 a golden to help them decide (the blind rule).
 

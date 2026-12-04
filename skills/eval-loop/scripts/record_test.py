@@ -1936,6 +1936,65 @@ class SetRowsTest(Base):
         self.assertIn("still holds the old rows", msg)
 
 
+class RepairTest(Base):
+    """A key an agent repaired during a run: scored at once, a new golden
+    revision, the question untouched, and at most MAX_REPAIRS a run."""
+
+    def setUp(self):
+        super().setUp()
+        cases = [{"qid": q, "question": f"q{q}", "split": "dev", "goldenRevision": 1,
+                  "golden": {"kind": "scalar", "status": "verified", "value": {"n": 1}, "rubric": "old"}}
+                 for q in "abc"]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+
+    REASON = "The judge doubted the key; the rubric contradicted it, so the rubric now matches the key."
+
+    def repair(self, qid, golden, record=None, reason=REASON):
+        g = self.tmp / f"g_{qid}.json"
+        g.write_text(json.dumps(golden))
+        argv = ["repair", "--qid", qid, "--golden", str(g), "--reason", reason]
+        if record is not None:
+            (self.tmp / f"r_{qid}.json").write_text(json.dumps(record))
+            argv += ["--record", str(self.tmp / f"r_{qid}.json")]
+        return argv
+
+    def cases(self):
+        return {c["qid"]: c for c in map(json.loads, (self.set / "cases.jsonl").read_text().splitlines())}
+
+    def test_a_rubric_repair_is_the_next_golden_revision_scored_at_once(self):
+        self.assertEqual(self.R(*self.repair("a", {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))[0], 0)
+        (row,) = self.rows("opt_golden__")
+        self.assertEqual((row["revision"], row["status"]), ("2", "repaired"))
+        c = self.cases()["a"]
+        self.assertEqual((c["question"], c["goldenRevision"], c["golden"]["status"], c["golden"]["rubric"]),
+                         ("qa", 2, "repaired", "new"))
+        self.assertEqual(c["golden"]["repair"]["changed"], "rubric")
+        self.assertNotIn('"n"', self.err)
+
+    def test_a_new_value_needs_two_derivations_that_agree(self):
+        new = {"kind": "scalar", "value": {"n": 2}}
+        self.assertIn("two derivations agreeing", self.refused(*self.repair("a", new)))
+        self.assertIn("two derivations agreeing",
+                      self.refused(*self.repair("a", new, {"agreement": {"agree": False}})))
+        self.assertEqual(self.R(*self.repair("a", new, {"agreement": {"agree": True}}))[0], 0)
+        self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "key")
+
+    def test_the_question_never_changes(self):
+        self.assertIn("never changes the question",
+                      self.refused(*self.repair("a", {"question": "easier?", "value": {"n": 1}})))
+
+    def test_a_run_repairs_at_most_two_keys_and_each_once(self):
+        g = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
+        self.R(*self.repair("a", g))
+        self.assertIn("already repaired in this workflow run", self.refused(*self.repair("a", g)))
+        self.R(*self.repair("b", g))
+        self.assertIn("already repaired 2 keys", self.refused(*self.repair("c", g)))
+
+    def test_a_repair_says_why(self):
+        self.assertIn("says what was wrong", self.refused(*self.repair("a", {"value": {"n": 1}}, reason="fixed")))
+
+
 class ReviewTest(Base):
     """A person's decisions on the set: the only writer of a review and of a
     case's state."""

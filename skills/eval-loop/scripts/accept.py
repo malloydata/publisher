@@ -51,7 +51,8 @@ went. That file is what the next edit reads.
 
 It decides nothing a rule cannot: a judge's verdict is taken as given, and a
 suspect golden still halts the check (read `doubtedGoldens` in run.json),
-unless a candidate run matched that golden exactly.
+unless a candidate run matched that golden exactly, or the judge doubted it
+on a baseline run too (then it is held for repair and blocks only itself).
 Exit 0 kept, 1 rejected, 3 could not check (a run that is not there or did
 not finish, the same run named twice, candidates that served different
 models), 4 more runs needed, 5 inconclusive. The result is written to
@@ -255,7 +256,26 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     unstable_targets = sorted(q for q in targets if q in unstable)
     set_aside_targets = sorted(q for q in targets if q in set_aside)
     not_dev = sorted(q for q in targets if split.get(q) in ("holdout", "test"))
-    targets = [q for q in dict.fromkeys(targets) if q not in set_aside and q not in not_dev]
+    # Doubted keys (reference/acceptance-check.md). A doubt clears when a
+    # candidate run matched that key: the key was reachable, so the doubt is
+    # the model's ambiguity and the case counts by its results. A baseline
+    # match does not clear it: an edit can change what an entity means and
+    # leave the old key behind. An uncleared doubt the judge also raised on
+    # a base run predates the edit, so no edit caused it: the question is
+    # held for repair, left out of every rule, and blocks only itself. An
+    # uncleared doubt raised only on the candidate halts: the edit may have
+    # changed what the key means.
+    def doubts(rs: list[pathlib.Path]) -> set[str]:
+        return {d.get("qid") for r in rs for d in run_config(r).get("doubtedGoldens") or [] if d.get("qid")}
+    doubted_all = sorted(doubts(candidates))
+    in_base = doubts(bases)
+    matched = {q: sorted(n for n, v in runs.items() if q in v and v[q]["passed"] is True)
+               for q in doubted_all}
+    held = sorted(q for q in doubted_all if not matched[q] and q in in_base)
+    doubted = [q for q in doubted_all if not matched[q] and q not in in_base]
+    held_targets = sorted(q for q in targets if q in held)
+    targets = [q for q in dict.fromkeys(targets)
+               if q not in set_aside and q not in not_dev and q not in held]
     rules: dict[str, dict[str, Any]] = {}
     rules["twice"] = {"ok": len(candidates) >= 2,
                       "detail": f"{len(candidates)} candidate run(s)"}
@@ -276,9 +296,9 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     rerun_base: list[str] = []
     rerun_cand: list[str] = []
     if not targets:
-        ok, detail = False, ("every target is set aside or not a dev case: its question or key "
-                             "changed, or it is on holdout or test"
-                             if set_aside_targets or not_dev else
+        ok, detail = False, ("every target is set aside, held for repair or not a dev case: its "
+                             "question or key changed, the judge doubts its key, or it is on holdout or test"
+                             if set_aside_targets or not_dev or held_targets else
                              "no targets: every baseline run passed every case answered. "
                              "Name them with --targets")
     elif not nc:
@@ -300,7 +320,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     # candidate twice. Once is noise until it has had its reruns.
     regressions, noise, suspects = [], [], []
     for q in answered:
-        if q in targets or q in set_aside:
+        if q in targets or q in set_aside or q in held:
             continue
         seen = [v[q]["passed"] for v in Bs.values() if q in v]
         if not seen or not all(x is True for x in seen):
@@ -345,16 +365,6 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                               "detail": ("no comparison in that replay: run it with --baseline"
                                          if not c else f"{len(c['rows_changed'])} changed, "
                                          f"{len(c['broke'])} broke, over {c['compared']}")}
-    # A doubt halts only when no candidate run matched that golden
-    # (reference/acceptance-check.md). A run of the same model that matched it exactly shows the
-    # key is reachable: the doubt is the model's ambiguity, and the case's
-    # failures already count above. A baseline match does not clear it: an
-    # edit can change what an entity means and leave the old key behind.
-    doubted_all = sorted({d.get("qid") for c in candidates
-                          for d in run_config(c).get("doubtedGoldens") or [] if d.get("qid")})
-    matched = {q: sorted(n for n, v in runs.items() if q in v and v[q]["passed"] is True)
-               for q in doubted_all}
-    doubted = [q for q in doubted_all if not matched[q]]
     if doubted or any(r["ok"] is False for r in rules.values()):
         decision = "rejected"
     elif any(r["ok"] is None for r in rules.values()):
@@ -371,7 +381,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             "replay": replay.name if replay else None, "targets": targets,
             "notDevTargets": not_dev,
             "setAside": sorted(set_aside), "setAsideTargets": set_aside_targets,
-            "doubtedGoldens": doubted,
+            "doubtedGoldens": doubted, "heldForRepair": held, "heldTargets": held_targets,
             "doubtedButMatched": {q: m for q, m in matched.items() if m},
             "evidence": {"baselineFailures": fb, "baselineAttempts": nb, "candidateFailures": fc,
                          "candidateAttempts": nc, "p": round(p, 6)},
@@ -483,6 +493,11 @@ def main(argv: list[str] | None = None) -> int:
     if r["doubtedGoldens"]:
         print(f"  HALT: the judge doubts the key on {', '.join(r['doubtedGoldens'])}. "
               f"Settle each through the golden side door first (golden-side-door.md).")
+    if r["heldForRepair"]:
+        print(f"  held for repair (the judge doubted the key before this edit too, so it blocks only "
+              f"itself): {', '.join(r['heldForRepair'])}")
+        if r["heldTargets"]:
+            print(f"    not counted as targets (held): {', '.join(r['heldTargets'])}")
     for q, m in r["doubtedButMatched"].items():
         print(f"  {q}: doubted, but matched in run {', '.join(m)}. Not a halt: the key was "
               f"reachable, so the case counts by its results")
@@ -504,7 +519,8 @@ def main(argv: list[str] | None = None) -> int:
         where = attempts.append(cfg.set_dir, attempts.row(
             what=a.what, outcome="accepted" if r["accepted"] else r["decision"],
             baseline=r["baseline"], aa=r["aa"], candidates=r["candidates"],
-            targets=r["targets"] + r["setAsideTargets"] + r["notDevTargets"], issue_ids=a.issue,
+            targets=r["targets"] + r["setAsideTargets"] + r["heldTargets"] + r["notDevTargets"],
+            issue_ids=a.issue,
             failed={k: v["detail"] for k, v in r["rules"].items() if not v["ok"]}
             | ({"doubted goldens": ", ".join(r["doubtedGoldens"])} if r["doubtedGoldens"] else {}),
             effect={"targets": len(r["targets"]), "targetsFixed": len(r["targetsFixed"]),
