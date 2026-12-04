@@ -12,7 +12,8 @@
 //        marks <tag>'s GitHub Release as the latest (GH_TOKEN: the release App's)
 //
 // <tag> is a Publisher release, v<version>: sdk, app, server and cli's npm
-// `latest`, the scaffolder's `latest` (its newest version pinning that server),
+// `latest`, the scaffolder's `latest` (the version the release's record lists;
+// for a release from before records, its newest version pinning that server),
 // the image's `latest` and `0.N` tags and GitHub's latest release all move to
 // it. Or it is a skills version, @malloy-publisher/skills@<version>: only
 // skills' npm `latest` moves.
@@ -45,8 +46,10 @@ const STABLE = /^\d+\.\d+\.\d+$/;
  * finished (null for none); `tagExists(tag)` says whether a git tag exists;
  * `lineTagged(line)` says whether a line has a release tag; `onNpm(name,
  * version)` says whether npm has that version; `latestOf(name)` is the
- * package's npm `latest`; `scaffolderVersions` maps each scaffolder version to
- * the server version it pins.
+ * package's npm `latest`; `recordTags` lists the tags in `tag`'s release
+ * record (null when it has none); `scaffolderVersions` maps each scaffolder
+ * version to the server version its `publisherServer` field names, which only
+ * releases from before records carry.
  */
 export function setLatestPlan(
   tag,
@@ -57,6 +60,7 @@ export function setLatestPlan(
     lineTagged,
     onNpm,
     latestOf,
+    recordTags = null,
     scaffolderVersions = {},
   },
 ) {
@@ -95,7 +99,15 @@ export function setLatestPlan(
       return refuse(`npm does not have ${name}@${version}`);
     npm.push({ name, version });
   }
-  if (publisher) {
+  const recordedScaffolder = recordTags?.find((t) =>
+    t.startsWith(`${SCAFFOLDER}@`),
+  );
+  if (publisher && recordedScaffolder) {
+    npm.push({
+      name: SCAFFOLDER,
+      version: recordedScaffolder.slice(SCAFFOLDER.length + 1),
+    });
+  } else if (publisher) {
     const pinned = Object.entries(scaffolderVersions)
       .filter(([v, server]) => STABLE.test(v) && server === version)
       .map(([v]) => v)
@@ -164,16 +176,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       firstTagOf: (t) => localRecord(t)?.tags[0] ?? null,
       finished,
     });
-    // Each scaffolder version's package.json names the server it pins.
-    const registry = await fetch(
-      `https://registry.npmjs.org/${SCAFFOLDER.replaceAll("/", "%2f")}`,
-    );
-    if (!registry.ok) {
-      throw new Error(
-        `could not read ${SCAFFOLDER} from npm: ${registry.status}`,
+    // A release's record names the scaffolder released with it. A release from
+    // before records has none, and its scaffolder is found by the server its
+    // package.json's publisherServer names.
+    const recordTags = localRecord(tag)?.tags ?? null;
+    let versions = {};
+    if (!recordTags) {
+      const registry = await fetch(
+        `https://registry.npmjs.org/${SCAFFOLDER.replaceAll("/", "%2f")}`,
       );
+      if (!registry.ok) {
+        throw new Error(
+          `could not read ${SCAFFOLDER} from npm: ${registry.status}`,
+        );
+      }
+      ({ versions } = await registry.json());
     }
-    const { versions } = await registry.json();
     const plan = setLatestPlan(tag, {
       finished,
       unfinished: resume?.tag ?? null,
@@ -181,6 +199,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       lineTagged: (line) => lastRelease(line, { ref: "origin/main" }) !== null,
       onNpm: (name, version) => npmView(`${name}@${version}`, "version") !== "",
       latestOf: (name) => JSON.parse(npmView(name, "dist-tags.latest")),
+      recordTags,
       scaffolderVersions: Object.fromEntries(
         Object.entries(versions).map(([v, meta]) => [v, meta.publisherServer]),
       ),
