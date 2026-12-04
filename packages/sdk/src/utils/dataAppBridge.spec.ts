@@ -141,6 +141,17 @@ describe("createDataAppBridge", () => {
       expect(live).toEqual([]);
    });
 
+   it("takes a URL for src as it takes a string, and still refuses an object that is neither", () => {
+      const m = mount({ src: new URL(SRC) });
+      m.load();
+      expect(m.transcript[0].targetOrigin).toBe(APP);
+      expect(() =>
+         createDataAppBridge(document.createElement("iframe"), {
+            src: {} as never,
+         }),
+      ).toThrow(TypeError);
+   });
+
    it("resolves a relative src or origin against the host document's base URI, as the iframe itself would", () => {
       const base = document.createElement("base");
       base.setAttribute("href", `${APP}/dir/`);
@@ -211,12 +222,17 @@ describe("the nonce", () => {
 
    it("refuses a blank or non-string nonce at creation, which a same-origin document could match without ever seeing the real one", () => {
       const iframe = document.createElement("iframe");
-      for (const nonce of ["", "   ", "\n", null, 0, 5, {}, ["n"]]) {
-         expect(() =>
-            createDataAppBridge(iframe, { src: SRC, nonce } as never),
-         ).toThrow(TypeError);
+      const listen = spyOn(window, "addEventListener");
+      try {
+         for (const nonce of ["", "   ", "\n", null, 0, 5, {}, ["n"]]) {
+            expect(() =>
+               createDataAppBridge(iframe, { src: SRC, nonce } as never),
+            ).toThrow(TypeError);
+         }
+         expect(listen).not.toHaveBeenCalled();
+      } finally {
+         listen.mockRestore();
       }
-      expect(live).toEqual([]);
    });
 
    it("createDataAppNonce is random hex", () => {
@@ -588,11 +604,14 @@ describe("what the host tells the page and keeps for itself", () => {
          const sent = JSON.stringify(m.transcript);
          expect(sent).toContain("getToken failed");
          expect(sent).not.toContain("secret-42");
+         // The first is the bind's own token, the second the page's request after it.
          expect(spy.mock.calls.map((c) => String(c[0]))).toEqual([
+            "Publisher: getToken failed",
             "Publisher: getToken failed",
             "Publisher: the reply to 'app.bad' failed",
          ]);
          expect((spy.mock.calls[0][1] as Error).message).toContain("secret-42");
+         expect((spy.mock.calls[1][1] as Error).message).toContain("secret-42");
       } finally {
          spy.mockRestore();
       }

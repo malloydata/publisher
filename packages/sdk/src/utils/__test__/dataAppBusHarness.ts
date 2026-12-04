@@ -309,10 +309,14 @@ const fill = (v: unknown, subs: Record<string, string>): unknown => {
    }
    return v;
 };
-// A payload's "$UNCLONEABLE" (a function), "$BIGINT" (a bigint) and "$CYCLE" (an object holding itself), whatever its depth.
+// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY" and "$CYCLE" (an object holding itself), whatever its depth.
 const unclonable = (v: unknown): unknown => {
    if (v === "$UNCLONEABLE") return () => {};
    if (v === "$BIGINT") return 1n;
+   if (v === "$UNDEFINED") return undefined;
+   if (v === "$DATE") return new Date(0);
+   if (v === "$NAN") return NaN;
+   if (v === "$INFINITY") return Infinity;
    if (v === "$CYCLE") {
       const loop: Json = {};
       loop.self = loop;

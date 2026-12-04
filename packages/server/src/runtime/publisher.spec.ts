@@ -241,9 +241,9 @@ describe("page context", () => {
       }
    });
 
-   it("asks again after a 401 or a 5xx, which a later token or a recovered server can answer", async () => {
+   it("asks again after a 401, a 408, a 429 or a 5xx, which a later token, a retry or a recovered server can answer", async () => {
       const url = `${PAGE}/environments/env1/packages/pkg1/index.html?versionId=2.0.0`;
-      for (const status of [401, 500, 503]) {
+      for (const status of [401, 408, 429, 500, 503]) {
          const page = bootPlain({
             url,
             context: null,
@@ -1062,6 +1062,36 @@ describe("requests and handlers", () => {
          message: "boom",
       });
       expect(page.posted[1].msg.error.message).toBe("nope");
+   });
+
+   it("answers handler_error, with a message of its own, to a request whose reply the port cannot clone, and logs it", async () => {
+      const page = await boundPage();
+      const logged = spyOn(page.win.console, "error").mockImplementation(
+         () => {},
+      );
+      try {
+         page.Publisher.on("app.fn", () => ({ cb: () => 1 }));
+         await flush();
+         page.posted.length = 0;
+         await page.toPage(envelope("app.fn", { id: "r1" }));
+         await flush();
+         expect(page.posted).toHaveLength(1);
+         expect(page.posted[0].msg).toMatchObject({
+            type: "app.fn",
+            id: "r1",
+            reply: true,
+            error: {
+               code: "handler_error",
+               message: "The page's reply could not be sent",
+            },
+         });
+         expect(logged).toHaveBeenCalledTimes(1);
+         expect(String(logged.mock.calls[0][0])).toBe(
+            "Publisher: the reply to 'app.fn' failed",
+         );
+      } finally {
+         logged.mockRestore();
+      }
    });
 
    it("stops calling a handler after it is unsubscribed", async () => {
@@ -2353,6 +2383,10 @@ describe("request options", () => {
       meta: {} as Json,
    });
    const reuse = (opts: Json) => {
+      opts.givens.year = 1999;
+      opts.givens.extra = true;
+      opts.filterParams.region = "APAC";
+      opts.filterParams.extra = true;
       opts.sourceName = "other";
       opts.queryName = "other";
       opts.filterParams = { region: "APAC" };
@@ -3206,11 +3240,14 @@ describe("Publisher.embed (host side)", () => {
       const logged = spy.mock.calls.filter((c) =>
          String(c[0]).startsWith("Publisher:"),
       );
+      // The first is the bind's own token, the second the page's request after it.
       expect(logged.map((c) => String(c[0]))).toEqual([
+         "Publisher: getToken failed",
          "Publisher: getToken failed",
          "Publisher: the reply to 'app.bad' failed",
       ]);
       expect((logged[0][1] as Error).message).toContain("secret-42");
+      expect((logged[1][1] as Error).message).toContain("secret-42");
    });
 
    it("never sends the nonce, an auth.token push or a ready, and targets the page's exact origin for every window post", async () => {

@@ -235,13 +235,15 @@ sets `opts.package` to another package gets that package's `latest`, and
 `opts.versionId` pins a single query. A page whose HTML predates the injected
 context (a cached copy, or one served through a proxy that rewrites it away)
 falls back to `?versionId=` in its URL: the runtime reads the package at that
-version once, and pins only if the package has it. A `4xx` answer other than `401`
-is remembered as "no"; a `401`, a `5xx` or no answer is not, so a later call asks
-again, and that call runs unpinned.
+version once, and pins only if the package has it. A `4xx` answer other than
+`401`, `408` and `429` is remembered as "no"; a `401`, `408`, `429`, a `5xx` or no
+answer is not, so the call whose check failed runs unpinned and the next call asks
+again.
 
 A query takes its options when it is called, not when it goes out: a page that
 reuses one `opts` object and changes it while the query waits for the bind sends
-what `opts` held at the call. The held givens are the exception, read once the
+what `opts` held at the call, its `givens` and `filterParams` copied then, so even
+a change made in place does not reach it. The held givens are the exception, read once the
 wait is over, since the wait is how the host's givens ride the first query.
 
 **Givens and the page's store.** A page that holds filter state can keep it in
@@ -484,7 +486,9 @@ token. When a query gets a `401`:
 
 A `getToken` that has not settled in 10 seconds is dropped: the bind goes
 without a token, a late result is ignored, and the next request asks again, so a
-host whose tokens take longer than that to mint should cache them. A host with no
+host whose tokens take longer than that to mint should cache them. A `getToken`
+that throws or rejects at the bind is logged on the host with `console.error`, and
+the bind goes without a token too. A host with no
 `getToken` answers `unhandled`, and the query fails with its `401` at once. Several queries that fail together share one request, and a retry
 is never retried. A long-lived page therefore pays one `401` and one token
 request each time its token expires; size token lifetimes for that. A page with
@@ -592,10 +596,11 @@ the runtime speaks for you. A page that nobody embeds never sends anything.
 An `id` makes it a request. The answer repeats the `type` and `id` and adds
 `"reply": true` with either a `payload` or `"error": { "code", "message" }`. A
 request nobody handles is answered with error code `unhandled` (a handler that
-throws gives `handler_error`; so does a host's handler whose reply cannot be
-cloned, with the message `The host's reply could not be sent`, and a `getToken`
-that fails, with `getToken failed`, the cause of each logged on the host with
-`console.error` and never sent to the page); an event nobody handles is dropped,
+throws gives `handler_error`; so does a handler whose reply cannot be cloned, with
+the message `The host's reply could not be sent` from a host and `The page's reply
+could not be sent` from a page, and a `getToken` that fails, with `getToken failed`.
+Each is logged with `console.error` where it happened, and a getToken's cause is
+never sent to the page); an event nobody handles is dropped,
 and a handler that throws on an event is logged with `console.error`, on a page
 and in a host.
 Readers are tolerant: an unknown event is ignored, an unknown request gets
@@ -686,10 +691,13 @@ no host binds, the query goes ahead without one.
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host holds the givens it puts in every bind: its own `givens.set`
 sends, merged in order (a `null` removing a key), replaced whole by a
-`givens.changed` from a page that handles `givens.set`. A `givens.set` patch that
-is not JSON (a bigint, a cycle, a function, `NaN`) is refused before anything is
-held: the `send` rejects with a `TypeError` at once, and the next bind carries what
-was held before. A report from a page that
+`givens.changed` from a page that handles `givens.set`. A `givens.set` patch holds
+only what JSON carries as it is: strings, finite numbers, booleans, `null`, and
+arrays and plain objects of them. Anything else (`undefined`, a `Date` or other
+non-plain object, `NaN`, `Infinity`, a bigint, a function, a cycle) is refused before
+anything is held: the `send` rejects with a `TypeError` at once, and the next bind
+carries what was held before. A host's `{ region: undefined }` is refused, where the
+page's own `setGivens` drops the key. A report from a page that
 does not handle `givens.set` yet is kept as that page's last report and becomes
 held when its handles first list it; a page that never handles it never changes
 what the host holds, since what it reports is only its startup defaults. Held
@@ -752,7 +760,7 @@ call that names anything else throws a `TypeError`:
 | `hello` (reply, the bind) | host → page | `{ kind: "bind", token?, givens }` | The one reply to the proof; `token` is bare, with no `Bearer `, and `givens` is `{}` when the host holds none |
 | `hello.seen` | page → host | `{ n }` | Event on the link's port, to a later hello from the linked host; `n` is the newest hello the page has seen |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
-| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. The host's `send` refuses givens that are not JSON with a `TypeError`. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
+| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. The host's `send` refuses givens that are not plain JSON (a value that is `undefined`, a `Date`, `NaN`, a bigint, a function or a cycle, among others) with a `TypeError`. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
 | `givens.changed` | page → host | `{ givens }` | The whole store, once the page has set it, when it differs from what the link was last told (the bind's givens are the baseline); never for a store the page has not set |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`; sent again if the queued one was dropped before a host heard it. The query still rejects as usual |
@@ -800,8 +808,10 @@ dropped and removes nothing.
 `embed`'s `on(type, fn)` handles the page's events and requests and returns an
 unsubscribe; `send(type, payload)` resolves with the reply's payload and rejects
 with an `Error` (carrying `.code`) for an error reply or a timeout, and rejects
-if the payload cannot be cloned; a `givens.set` whose givens are not JSON rejects
-with a `TypeError` at once. A `send` waits until the page's link has seen the
+if the payload cannot be cloned; a `givens.set` whose givens are not plain JSON
+(strings, finite numbers, booleans, `null`, and arrays and plain objects of them:
+not `undefined`, a `Date`, `NaN`, a bigint, a function or a cycle) rejects with a
+`TypeError` at once. A `send` waits until the page's link has seen the
 host's newest hello, so a send made after the iframe's load goes to the document
 that load made: queued sends flush once the link has seen that hello, at the proof
 when the proof names it, ahead of the bind, and otherwise at the page's
@@ -810,8 +820,8 @@ after it was made rejects.
 
 **React hosts.** `createDataAppBridge` in `@malloy-publisher/sdk` is the same
 host side for an `<iframe>` you render yourself:
-`createDataAppBridge(iframe, { src, getToken, nonce? })` (`origin` may replace
-`src`; a blank one is refused, and so is a blank or non-string `nonce`) returns `{ nonce, send, on, ready, handles(),
+`createDataAppBridge(iframe, { src, getToken, nonce? })` (`src` is a string or a `URL`;
+`origin` may replace it; a blank one is refused, and so is a blank or non-string `nonce`) returns `{ nonce, send, on, ready, handles(),
 destroy() }`. The page proves the nonce that is in the URL it loaded, so make the
 nonce first (`createDataAppNonce()`), build the iframe's `src` with
 `withDataAppNonce(src, nonce)`, and pass the same `nonce` to the bridge; see

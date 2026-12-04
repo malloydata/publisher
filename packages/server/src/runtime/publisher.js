@@ -240,11 +240,13 @@
                encodeURIComponent(pageVersion),
          )
             .then(function (res) {
-               // A 4xx other than 401 is an answer (the page's version is not one the package has), remembered as one.
+               // A 4xx other than 401, 408 and 429 is an answer (the page's version is not one the package has), remembered as one.
                if (
                   res.status >= 400 &&
                   res.status < 500 &&
-                  res.status !== 401
+                  res.status !== 401 &&
+                  res.status !== 408 &&
+                  res.status !== 429
                ) {
                   return null;
                }
@@ -256,7 +258,7 @@
                   ? pageVersion
                   : undefined;
             }));
-         // A check that failed (a 401, a 5xx, no answer) is not remembered: this query runs unpinned and the next one asks again.
+         // A check that failed (a 401, 408, 429 or 5xx, no answer) is not remembered: this query runs unpinned and the next one asks again.
          probe.catch(function () {
             if (pagePin === probe) pagePin = null;
          });
@@ -1009,12 +1011,18 @@
          m,
          { type: m.type, origin: link.origin, id: m.id },
          function (payload, extra) {
-            portPost(
-               port,
-               m.type,
-               payload,
-               Object.assign({ id: m.id, reply: true }, extra),
-            );
+            var carried = Object.assign({ id: m.id, reply: true }, extra);
+            if (portPost(port, m.type, payload, carried)) return;
+            // A reply the port cannot carry is answered as an error, not left for the host to wait out.
+            console.error("Publisher: the reply to '" + m.type + "' failed");
+            portPost(port, m.type, undefined, {
+               id: m.id,
+               reply: true,
+               error: {
+                  code: "handler_error",
+                  message: "The page's reply could not be sent",
+               },
+            });
          },
       );
    }
@@ -1081,14 +1089,14 @@
          // encoded-slash handling.
          encodeURIComponent(modelPath) +
          "/query";
-      // The options are read now: a caller may reuse and change its opts while the call waits.
+      // The options are read now, the objects in them copied: a caller may reuse and change its opts while the call waits.
       var body = { compactJson: compactJson };
       if (malloyQuery) body.query = malloyQuery;
       if (opts.sourceName) body.sourceName = opts.sourceName;
       if (opts.queryName) body.queryName = opts.queryName;
-      if (opts.filterParams) body.filterParams = opts.filterParams;
+      if (opts.filterParams) body.filterParams = cloneGivens(opts.filterParams);
       if (opts.bypassFilters) body.bypassFilters = true;
-      var ownGivens = opts.givens;
+      var ownGivens = opts.givens && cloneGivens(opts.givens);
       var requestedVersion = opts.versionId;
       var meta = opts.meta;
       // The host's token, and its givens when the page takes them by now, ride this query, not a 401 and a retry.
@@ -1534,7 +1542,11 @@
       // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
       function bindReply(id, forLink) {
          Promise.resolve(
-            options.getToken ? fetchToken().catch(function () {}) : undefined,
+            options.getToken
+               ? fetchToken().catch(function (err) {
+                    console.error("Publisher: getToken failed", err);
+                 })
+               : undefined,
          ).then(function (token) {
             if (gone || link !== forLink) return;
             var state = { kind: "bind" };

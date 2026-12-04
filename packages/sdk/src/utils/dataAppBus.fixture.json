@@ -1,9 +1,9 @@
 {
    "comment": [
       "One protocol, two hosts: read by dataAppBridge.spec.ts (SDK) and publisher.spec.ts (the vanilla Publisher.embed). The host is driven from the page's side of its channel, so every case is a list of steps.",
-      "The host says hello by window message, with the payload {host, n}, and transfers a MessagePort; the runner labels the page's end of the Nth hello \"pN\". \"$NONCE\" is the host's nonce, \"$HOST\" the host id its first hello carries, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function, \"$BIGINT\" a bigint and \"$CYCLE\" an object that holds itself, each wherever it sits in a send's payload. Window messages come from the frame at appOrigin unless a step says otherwise.",
+      "The host says hello by window message, with the payload {host, n}, and transfers a MessagePort; the runner labels the page's end of the Nth hello \"pN\". \"$NONCE\" is the host's nonce, \"$HOST\" the host id its first hello carries, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function, \"$BIGINT\" a bigint, \"$CYCLE\" an object that holds itself, \"$UNDEFINED\" undefined, \"$DATE\" a Date, \"$NAN\" NaN and \"$INFINITY\" Infinity, each wherever it sits in a send's payload. Window messages come from the frame at appOrigin unless a step says otherwise.",
       "Steps: load (the frame's load event); offer {origin?, source?: iframe|other, message?} (a window message, by default the page's offer); proof {port?, handles?, n?, nonce?: \"$NONCE\" by default, null omits it, id?} (the page's hello request, whose payload is {nonce, handles, n}, on a port, by default the latest; n is the newest hello the page has seen, by default the latest's, null omits it); fromPage {port?, message} (anything else the page posts on a port); send {type, payload?} as a name (host.send); result NAME is {pending | resolves | rejectsWithCode | rejectsWithName | rejectsWith (a message substring)}; advance ms; destroy; resolveToken / rejectToken (answer every getToken still pending, when getToken is \"deferred\"); tokenCalls N (getToken has been called N times in all); seen {type, equals} (the payloads host.on(type) has received, in order); portsClosed / portsOpen [labels] (the host's end of each); forget (drop what the host has posted so far); expect [...] (what the host posted since the last expect or forget, in order, or in any order with \"unordered\": true).",
-      "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?, targetOrigin?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, ports counts the ports a window post transfers, errorMessage (when given) must equal the error's message, and a window post must target targetOrigin, which is appOrigin unless the step names another.",
+      "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?, targetOrigin?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, ports counts the ports a window post transfers, errorMessage must equal the error's message (every expected error post names it), and a window post must target targetOrigin, which is appOrigin unless the step names another.",
       "The one reply to a proof is the bind { kind: \"bind\", token?, givens }, on the port the proof came on and only while that port is still the host's link. The page's event hello.seen {n} on the link's port tells the host it has seen hello n; sends wait for the newest.",
       "The bind's givens are what the host holds, whatever the proof's handles say: its givens.set sends merged (null removes a key), replaced whole by a givens.changed from a link that takes givens, one whose handles have ever listed givens.set. What a link reported before that stays apart from held until its handles first list givens.set, when it becomes held. The host never posts givens.set because handles changed; held goes on to the next document.",
       "A scenario's getToken is a token string, \"throws\", \"deferred\", or absent (the host has none); \"on\" lists the types it listens for with host.on, and \"returns\" maps a type to what its handler returns (a send's payload specials apply; a type not listed returns the count of payloads it has seen).",
@@ -2428,6 +2428,38 @@
                "as": "inlist"
             },
             { "result": "inlist", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "v": "$UNDEFINED" } }
+               },
+               "as": "undefined"
+            },
+            { "result": "undefined", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "v": "$DATE" } }
+               },
+               "as": "date"
+            },
+            { "result": "date", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "v": "$NAN" } }
+               },
+               "as": "nan"
+            },
+            { "result": "nan", "is": { "rejectsWithName": "TypeError" } },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "v": "$INFINITY" } }
+               },
+               "as": "infinity"
+            },
+            { "result": "infinity", "is": { "rejectsWithName": "TypeError" } },
             { "load": true },
             { "forget": true },
             { "proof": {} },

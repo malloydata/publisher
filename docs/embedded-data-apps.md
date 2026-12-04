@@ -82,7 +82,7 @@ function DataApp({ src, mintToken }: { src: string; mintToken: () => Promise<str
 //            const off = bridge.on("query.ran", (ran) => log(ran.modelPath, ran.rowCount));
 ```
 
-Options are `src` (or `origin`; it must have an http(s) origin, since every post names that exact
+Options are `src` (a string or a `URL`, or `origin` instead; it must have an http(s) origin, since every post names that exact
 origin, and a blank one is refused), `getToken` and `nonce` (a blank or non-string one throws a
 `TypeError`, since a same-origin document in the frame could match it without ever seeing the real one).
 
@@ -92,7 +92,8 @@ the URL; without it that request is answered `unhandled` and the page's 401 fail
 `getToken` that has not settled in 10 s is dropped: the bind goes without a token (the page's first
 query runs without one, and a 401 then asks for one), and a late result is ignored. A `getToken`
 that throws or rejects answers the page's token request with `handler_error` and the message
-`getToken failed`: the cause is logged on the host with `console.error` and never sent. **The
+`getToken failed`: the cause is logged on the host with `console.error` and never sent. One that fails
+at the bind is logged the same way, and the bind goes without a token. **The
 host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
 time its token expires. Size token lifetimes for that.
 
@@ -107,8 +108,9 @@ meanwhile queue, and post to the new bridge at its bind. It returns `{ nonce, se
 exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
 `PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
 `givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and
-`givens.set`; any other type throws a `TypeError`. A `givens.set` whose givens are not JSON (a bigint, a
-cycle, a function) rejects with a `TypeError` at once and the bridge holds nothing of it. `query.ran`
+`givens.set`; any other type throws a `TypeError`. A `givens.set` carries only strings, finite numbers, booleans, `null`, and arrays and plain
+objects of them; `undefined` (where the page's own `setGivens` would drop the key), a `Date`, `NaN`, a
+bigint, a function or a cycle rejects with a `TypeError` at once and the bridge holds nothing of it. `query.ran`
 carries each query's text and givens to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
 the bridge's newest hello, so a send made after the iframe's load goes to the document that load
 made: queued sends flush once the link has seen that hello, at the proof when the proof names it,

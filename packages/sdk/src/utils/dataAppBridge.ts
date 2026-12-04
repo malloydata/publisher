@@ -121,8 +121,8 @@ export type PublisherHandler<
 > = (payload: PublisherPayload<T>, meta: PublisherMessageMeta) => unknown;
 
 export interface DataAppBridgeOptions {
-   /** The page's URL. Its origin is the only one the bridge accepts and posts to. */
-   src?: string;
+   /** The page's URL, as a string or a `URL`. Its origin is the only one the bridge accepts and posts to. */
+   src?: string | URL;
    /** The page's origin, when `src` is not at hand. */
    origin?: string;
    /**
@@ -147,8 +147,10 @@ export interface DataAppBridge {
    /**
     * A request to the page, taking `app.*` and `givens.set`; any other type throws a
     * TypeError before a request exists. Queued until a proved page has seen the latest
-    * hello; rejected after 5 s. A `givens.set` whose givens are not JSON (a bigint, a cycle,
-    * a function) rejects with a TypeError at once, and the bridge holds nothing of it.
+    * hello; rejected after 5 s. A `givens.set` carries only strings, finite numbers, booleans,
+    * `null`, and arrays and plain objects of them: `undefined` (the page's own `setGivens`
+    * drops it), a `Date`, `NaN`, a bigint, a function or a cycle rejects with a TypeError at
+    * once, and the bridge holds nothing of it.
     */
    send<T extends "givens.set" | `app.${string}`>(
       type: T,
@@ -305,7 +307,14 @@ export function createDataAppBridge(
    opts: DataAppBridgeOptions = {},
 ): DataAppBridge {
    const win = iframe.ownerDocument.defaultView ?? window;
-   const given = [opts.origin, opts.src].filter((v) => v !== undefined);
+   // A URL object is taken as its href.
+   const src =
+      opts.src &&
+      typeof opts.src === "object" &&
+      typeof opts.src.href === "string"
+         ? opts.src.href
+         : opts.src;
+   const given = [opts.origin, src].filter((v) => v !== undefined);
    // A blank URL resolves against the host's own, whose origin the bridge would then trust.
    if (
       given.length === 0 ||
@@ -315,10 +324,8 @@ export function createDataAppBridge(
          "createDataAppBridge: opts.src or opts.origin is required, and not blank",
       );
    }
-   const pageOrigin = new URL(
-      opts.origin ?? opts.src!,
-      iframe.ownerDocument.baseURI,
-   ).origin;
+   const pageOrigin = new URL(opts.origin ?? src!, iframe.ownerDocument.baseURI)
+      .origin;
    if (pageOrigin === "null") {
       throw new TypeError(
          "createDataAppBridge: the page needs an http(s) origin",
@@ -487,7 +494,11 @@ export function createDataAppBridge(
    // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
    function bindReply(id: string | number, forLink: NonNullable<typeof link>) {
       Promise.resolve(
-         opts.getToken ? fetchToken().catch(() => undefined) : undefined,
+         opts.getToken
+            ? fetchToken().catch((err) => {
+                 console.error("Publisher: getToken failed", err);
+              })
+            : undefined,
       ).then((token) => {
          if (gone || link !== forLink) return;
          const state: Partial<PublisherHelloReply> = { kind: "bind" };
