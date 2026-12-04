@@ -75,10 +75,15 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    When the candidate is published as a separate test package or version
    on the same host (`<target>_test` on staging, say), compare it with the
    untouched one replayed at the same moment: `R measure --confirm
-   <candidate> --baseline-package <target>` (and `--baseline-version <v>`
-   to pin one). R replays that package first, records it as a baseline
-   measurement, and compares the confirm with it, so both land in the
-   history app side by side.
+   <candidate> --candidate-package <target>_test --baseline-package
+   <target>`. For a version not made latest, name it with
+   `--candidate-version <v>` (and pin the baseline's with
+   `--baseline-version <v>`). R replays the baseline package first,
+   records it as a baseline measurement, then replays the candidate's
+   package and compares the two. Each measurement records the package it
+   ran, so both land in the history app side by side. Name the packages
+   with these flags, not with `--package` after `--`: the baseline replay
+   drops that one.
    On a log-shaped source (rows keep arriving), replay as of the
    candidate's build time so new rows do not read as a changed answer:
    pass `-- --as-of <time> --time-field <source>=<time field>` to `R

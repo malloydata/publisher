@@ -93,7 +93,10 @@ class FakeEval:
             label = flag("--label")
             d = self.work / "runs" / label
             d.mkdir(parents=True, exist_ok=True)
-            (d / "run.json").write_text(json.dumps({"status": "complete", "phase": "query-replay"}))
+            # query_replay's argparse keeps the last --package; no flag is the set's [model] package.
+            pkg = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--package"]
+            (d / "run.json").write_text(json.dumps({"status": "complete", "phase": "query-replay",
+                                                    "package": pkg[-1] if pkg else TARGET}))
             (d / "results.jsonl").write_text("".join(json.dumps(
                 {"qid": f"w{i}", "source": "s", "median_ms": 100.0 * (i + 1), "max_ms": 120.0,
                  "min_ms": 90.0, "query": "run: s -> v", "count": 4,
@@ -1326,6 +1329,35 @@ class LatencyTest(Base):
         roles = {r["run_id"]: r["role"] for r in self.rows("opt_measurement__")}
         self.assertEqual(roles[base[base.index("--label") + 1]], "baseline")
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
+
+    def test_a_candidate_published_as_its_own_package_is_replayed_there(self):
+        # The candidate is a test package beside the untouched one: the
+        # confirm replays the test package and the baseline replays the
+        # untouched one, even when a --package also comes after `--`.
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.R("measure")
+        self.R("candidate", "--option", "o1", "--title", "t")
+        self.R("predict", "--metric", "total_ms", "--before", "600", "--after", "300", "--basis", "predicted")
+        self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
+        self.R("end")
+        record.utcnow = lambda: datetime.datetime(2030, 1, 1)
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertIn("--candidate-package", self.refused("measure", "--candidate-package", "x"))
+        test_pkg = f"{TARGET}_test"
+        self.R("measure", "--confirm", f"{wf}_c1", "--baseline-package", TARGET,
+               "--candidate-package", test_pkg, "--candidate-version", "2",
+               "--", "--package", "stray", "--target-version", "9", "--repeats", "5")
+        base, conf = [c for c in self.fake.calls if c[:2] == ["EVAL", "query-replay"]][-2:]
+
+        def last(words, f):
+            return [words[i + 1] for i, w in enumerate(words[:-1]) if w == f][-1:] or [None]
+        self.assertEqual((last(base, "--package")[0], last(base, "--target-version")[0]), (TARGET, None))
+        self.assertEqual((last(conf, "--package")[0], last(conf, "--target-version")[0]), (test_pkg, "2"))
+        # Every other flag after `--` still reaches both replays.
+        self.assertEqual((last(base, "--repeats")[0], last(conf, "--repeats")[0]), ("5", "5"))
+        pkgs = {r["run_id"]: r["package"] for r in self.rows("opt_measurement__")}
+        self.assertEqual((pkgs[last(base, "--label")[0]], pkgs[last(conf, "--label")[0]]), (TARGET, test_pkg))
 
     def confirm(self, compare):
         """A candidate published, then its confirm replay, whose comparison
