@@ -169,7 +169,7 @@
           ]
         }
       ],
-      "ranking": "relevance",
+      "ranking": "search",
       "total_available": 2,
       "returned": 2,
       "retrieval": "semantic",
