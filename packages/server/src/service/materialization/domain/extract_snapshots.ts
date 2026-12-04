@@ -27,8 +27,8 @@
  *
  * - Two builds of one address never both commit: DuckLake lets two
  *   transactions append to one table from the same head and commits both,
- *   so each build also rewrites its address's row of the heads table
- *   ({@link EXTRACT_HEADS_TABLE}), which DuckLake does conflict on, and the
+ *   so each build also rewrites its address's one-row head table
+ *   ({@link headTableName}), which DuckLake does conflict on, and the
  *   second commit fails.
  *
  * Pure: {@link taggedSnapshots} and {@link tableHead} read through the
@@ -134,36 +134,45 @@ export async function taggedSnapshots(
 
 /**
  * The per-address conflict object (docs/extracts.md, "Building a
- * generation"): one table in each destination schema, one row per address
- * (`address`, `generation`). Every build of an address updates its row to
- * the generation it writes, inside its transaction, so of two transactions
- * that build one address (whatever tables they write: two incremental
- * builds on one head, a full and an incremental build of one generation
- * number), DuckLake refuses the second commit: both rewrite the same row.
- * Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a Postgres catalog:
- * two appends alone both commit; two that rewrite one row commit once. Its
- * name and shape are the contract's, so builds from mixed releases
- * conflict, and garbage collection never drops it.
+ * generation"): a one-row table `<address>__head` in the destination schema
+ * (`generation`). Every build of the address updates that row to the
+ * generation it writes, inside its transaction, so of two transactions that
+ * build one address (whatever tables they write: two incremental builds on
+ * one head, a full and an incremental build of one generation number),
+ * DuckLake refuses the second commit. DuckLake conflicts per table, not per
+ * row, so each address has its own table: builds of two addresses never
+ * refuse each other. Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a
+ * Postgres catalog: two appends alone both commit; two updates of one table
+ * commit once; updates of two tables both commit. Its name and shape are
+ * the contract's, so builds from mixed releases conflict, and garbage
+ * collection never drops it.
  */
-export const EXTRACT_HEADS_TABLE = "__publisher_extract_heads";
-
-/** The statement that makes `heads` (quoted), when it is not there. */
-export function headsTableSql(heads: string): string {
-   return `CREATE TABLE IF NOT EXISTS ${heads} (address VARCHAR, generation BIGINT)`;
+export function headTableName(address: string): string {
+   return `${address}__head`;
 }
 
-/** The statement that gives `address` its row in `heads`, when it has none. */
-export function seedHeadSql(heads: string, address: string): string {
-   return `INSERT INTO ${heads} SELECT ${sqlString(address)}, 0 WHERE NOT EXISTS (SELECT 1 FROM ${heads} WHERE address = ${sqlString(address)})`;
+/**
+ * The statement that makes the head table `head` (quoted) with its one row,
+ * when it is not there: one statement, so two first builds that both make
+ * it conflict, and the loser finds it made.
+ */
+export function headTableSql(head: string): string {
+   return `CREATE TABLE IF NOT EXISTS ${head} AS SELECT 0::BIGINT AS generation`;
 }
 
-/** The statement a build of `generation` of `address` runs in its transaction. */
-export function claimHeadSql(
-   heads: string,
-   address: string,
-   generation: number,
-): string {
-   return `UPDATE ${heads} SET generation = ${generation} WHERE address = ${sqlString(address)}`;
+/** The statement a build of `generation` runs on its address's head table, in its transaction. */
+export function claimHeadSql(head: string, generation: number): string {
+   return `UPDATE ${head} SET generation = ${generation}`;
+}
+
+/**
+ * Whether `error` (or its text) is DuckLake refusing a commit for a
+ * concurrent writer's change to the same table: a build that lost a race,
+ * which may simply be tried again (`extract-build-conflict`).
+ */
+export function isBuildConflict(error: unknown): boolean {
+   const text = error instanceof Error ? error.message : String(error ?? "");
+   return /conflict/i.test(text);
 }
 
 /**

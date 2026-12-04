@@ -60,9 +60,9 @@ import {
 } from "../domain/extract_generation";
 import {
    claimHeadSql,
-   EXTRACT_HEADS_TABLE,
-   headsTableSql,
-   seedHeadSql,
+   headTableName,
+   headTableSql,
+   isBuildConflict,
    snapshotsChanging,
    tableHead,
    tagCommitSql,
@@ -113,6 +113,11 @@ type ExtractFinding = components["schemas"]["ExtractFinding"];
 export class ExtractReseedError extends ExtractBuildRefusedError {
    constructor(
       message: string,
+      /** Why, as the reseed's log line names it: a constant, never stored values. */
+      readonly reason:
+         | "head_mismatch"
+         | "base_snapshot_missing"
+         | "merge_key_invalid",
       readonly code?: string,
    ) {
       super(message);
@@ -251,10 +256,7 @@ export async function buildExtracts(
                   target: planned.target,
                   address: planned.address,
                   generation: order.generation,
-                  reason:
-                     error.code === "extract-merge-key-invalid"
-                        ? "merge_key_invalid"
-                        : "head_or_base_snapshot",
+                  reason: error.reason,
                },
             );
             order = asFullGeneration(order);
@@ -285,7 +287,15 @@ export async function buildExtracts(
             error instanceof ExtractUnconfirmedError ||
             (error instanceof ExtractReseedError && error.code)
                ? (error as { code: string; message: string })
-               : undefined;
+               : !(error instanceof ExtractBuildRefusedError) &&
+                   isBuildConflict(error)
+                 ? {
+                      // Lost a race to a concurrent build of the address:
+                      // nothing was written, and it may be tried again.
+                      code: "extract-build-conflict",
+                      message: `generation ${order.generation} of ${planned.address} was not written: a concurrent build of ${planned.address} committed first. Build again`,
+                   }
+                 : undefined;
          failures[planned.sourceEntityId] = {
             sourceEntityId: planned.sourceEntityId,
             sourceName: planned.queryName,
@@ -465,42 +475,34 @@ async function refuseWrittenGeneration(
 const sqlText = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /**
- * Make sure the destination's heads table exists and holds a row for the
- * address (domain/extract_snapshots.ts, `EXTRACT_HEADS_TABLE`), in its own
- * commit: every build of the address rewrites that row in its transaction.
- * Two first builds that both create it, or both seed the row, conflict, and
- * the one that lost finds it there.
+ * Make sure the address's head table (domain/extract_snapshots.ts,
+ * `headTableName`) exists with its one row, in its own commit: every build
+ * of the address rewrites that row in its transaction. Two first builds
+ * that both make it conflict, and the one that lost finds it made.
  */
 async function ensureAddressHead(
    order: ExtractBuildOrder,
    site: Site,
    context: ExtractBuildContext,
 ): Promise<void> {
-   const heads = quoted(site.destinationName, site.schema, EXTRACT_HEADS_TABLE);
-   const address = order.planned.address;
+   const head = quoted(
+      site.destinationName,
+      site.schema,
+      headTableName(order.planned.address),
+   );
    await withDestinationSession(
       site,
       { purpose: "extract_heads", build: true, signal: context.signal },
       async (session) => {
-         for (const sql of [
-            headsTableSql(heads),
-            seedHeadSql(heads, address),
-         ]) {
-            try {
-               await session.runSQL(sql);
-            } catch (error) {
-               // A concurrent first build made it: there is a row now.
-               const held = await rowsOf(
-                  session,
-                  `SELECT count(*) AS n FROM ${heads} WHERE address = ${sqlText(address)}`,
-               ).catch(() => []);
-               if (
-                  Number(held[0]?.n ?? 0) === 0 &&
-                  sql !== headsTableSql(heads)
-               ) {
-                  throw error;
-               }
-            }
+         try {
+            await session.runSQL(headTableSql(head));
+         } catch (error) {
+            // A concurrent first build made it.
+            const made = await rowsOf(
+               session,
+               `SELECT count(*) AS n FROM ${head}`,
+            ).catch(() => []);
+            if (Number(made[0]?.n ?? 0) === 0) throw error;
          }
       },
    );
@@ -529,11 +531,7 @@ async function claimGeneration(
       );
    }
    await session.runSQL(
-      claimHeadSql(
-         quoted(alias, schema, EXTRACT_HEADS_TABLE),
-         address,
-         generation,
-      ),
+      claimHeadSql(quoted(alias, schema, headTableName(address)), generation),
    );
    await session.runSQL(tagCommitSql(alias, address, generation));
 }
@@ -878,6 +876,7 @@ async function commitDelta(
       if (baseSnapshot === undefined) {
          throw new ExtractReseedError(
             `the snapshot of its base generation ${base.generation} is not known (its entry names none, and its build left no tag): reseed with a full generation`,
+            "base_snapshot_missing",
          );
       }
       const exists = await run(
@@ -886,12 +885,14 @@ async function commitDelta(
       if (exists.length === 0) {
          throw new ExtractReseedError(
             `base generation ${base.generation}'s snapshot ${baseSnapshot} does not exist on ${order.table}: reseed with a full generation`,
+            "base_snapshot_missing",
          );
       }
       const head = await tableHead(run, alias, site.schema, order.table);
       if (head !== baseSnapshot) {
          throw new ExtractReseedError(
             `${order.table}'s head is snapshot ${String(head)}, not base generation ${base.generation}'s snapshot ${baseSnapshot}: an incremental generation extends the table's head; reseed with a full generation`,
+            "head_mismatch",
          );
       }
       // The high-water mark, from the data the base holds, less lookback=;
@@ -1013,6 +1014,7 @@ async function refuseBadMergeKeys(
    if (nulls > 0 || repeats > 0) {
       throw new ExtractReseedError(
          `${named} is ${nulls > 0 ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
+         "merge_key_invalid",
          "extract-merge-key-invalid",
       );
    }

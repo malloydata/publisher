@@ -36,9 +36,9 @@ import {
 } from "../../../src/service/materialization/domain/extract_generation";
 import {
    claimHeadSql,
-   EXTRACT_HEADS_TABLE,
-   headsTableSql,
-   seedHeadSql,
+   headTableName,
+   headTableSql,
+   isBuildConflict,
 } from "../../../src/service/materialization/domain/extract_snapshots";
 import type { ManifestEntry } from "../../../src/service/materialization/domain/types";
 import {
@@ -255,6 +255,8 @@ describe.skipIf(!url)("extract builds", () => {
          "merge",
          "forged",
          "up",
+         "pair_a",
+         "pair_b",
       ]) {
          await origin.runSQL(
             `CREATE TABLE public.${table} (id bigint primary key, updated_at timestamp, amount numeric(12,2))`,
@@ -300,25 +302,34 @@ describe.skipIf(!url)("extract builds", () => {
    });
 
    describe("DuckLake's commits onto one table, on the pinned engine", () => {
-      it("commits both of two appends from one head, and one of two that also rewrite the address's heads row", async () => {
-         const heads = `credible.extracts.${EXTRACT_HEADS_TABLE}`;
+      it("commits both of two appends from one head, both builds of two addresses, and one of two builds of one address", async () => {
+         const head = (address: string) =>
+            `credible.extracts.${headTableName(address)}`;
          await lake([
             "CREATE TABLE credible.extracts.pin_plain AS SELECT 1 AS i",
-            "CREATE TABLE credible.extracts.pin_marked AS SELECT 1 AS i",
+            "CREATE TABLE credible.extracts.pin_x AS SELECT 1 AS i",
+            "CREATE TABLE credible.extracts.pin_y AS SELECT 1 AS i",
             "CREATE TABLE credible.extracts.pin_range AS SELECT * FROM range(3) r(i)",
-            headsTableSql(heads),
-            seedHeadSql(heads, "pin_marked"),
+            headTableSql(head("pin_x")),
+            headTableSql(head("pin_y")),
          ]);
          const { a, b, close } = await sessions();
-         const race = async (statements: (n: number) => string[]) => {
+         const refusals: string[] = [];
+         const race = async (
+            first: (n: number) => string[],
+            second: (n: number) => string[] = first,
+         ) => {
             await a("BEGIN TRANSACTION");
             await b("BEGIN TRANSACTION");
-            for (const sql of statements(2)) await a(sql);
-            for (const sql of statements(3)) await b(sql);
+            for (const sql of first(2)) await a(sql);
+            for (const sql of second(3)) await b(sql);
             const outcome = async (run: typeof a) =>
                run("COMMIT").then(
                   () => "committed",
-                  () => "refused",
+                  (error: unknown) => {
+                     refusals.push(String(error));
+                     return "refused";
+                  },
                );
             return [await outcome(a), await outcome(b)];
          };
@@ -328,12 +339,28 @@ describe.skipIf(!url)("extract builds", () => {
                   `INSERT INTO credible.extracts.pin_plain VALUES (${n})`,
                ]),
             ).toEqual(["committed", "committed"]);
+            // Two addresses, each with its own head table: both commit.
+            expect(
+               await race(
+                  (n) => [
+                     `INSERT INTO credible.extracts.pin_x VALUES (${n})`,
+                     claimHeadSql(head("pin_x"), n),
+                  ],
+                  (n) => [
+                     `INSERT INTO credible.extracts.pin_y VALUES (${n})`,
+                     claimHeadSql(head("pin_y"), n),
+                  ],
+               ),
+            ).toEqual(["committed", "committed"]);
+            // One address: the second build's commit is refused, as a
+            // conflict the build reports as extract-build-conflict.
             expect(
                await race((n) => [
-                  `INSERT INTO credible.extracts.pin_marked VALUES (${n})`,
-                  claimHeadSql(heads, "pin_marked", n),
+                  `INSERT INTO credible.extracts.pin_x VALUES (${n + 10})`,
+                  claimHeadSql(head("pin_x"), n + 10),
                ]),
             ).toEqual(["committed", "refused"]);
+            expect(isBuildConflict(refusals.at(-1))).toBe(true);
             // A range replace of the same rows conflicts on its own.
             expect(
                await race((n) => [
@@ -347,10 +374,10 @@ describe.skipIf(!url)("extract builds", () => {
          expect(
             (
                await lake([
-                  "SELECT list(i::INTEGER ORDER BY i) AS l FROM credible.extracts.pin_marked",
+                  "SELECT list(i::INTEGER ORDER BY i) AS l FROM credible.extracts.pin_x",
                ])
             )[0].l,
-         ).toEqual([1, 2]);
+         ).toEqual([1, 2, 12]);
       });
    });
 
@@ -542,6 +569,11 @@ describe.skipIf(!url)("extract builds", () => {
          const won = [a, b].filter((r) => r.entry !== undefined);
          const lost = [a, b].filter((r) => r.failure !== undefined);
          expect([won.length, lost.length]).toEqual([1, 1]);
+         // The loser lost a race: coded, and safe to try again.
+         expect(lost[0].failure).toMatchObject({
+            code: "extract-build-conflict",
+            retryable: true,
+         });
          // One snapshot landed: the winner's.
          expect(await snapshotCount()).toBe(before + 1);
          expect(
@@ -550,6 +582,37 @@ describe.skipIf(!url)("extract builds", () => {
          expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
       });
    }
+
+   it("commits both of two concurrent incremental builds of different extracts in one destination", async () => {
+      const incremental = { watermark: "updated_at" };
+      const pa = planned("pair_a", { incremental });
+      const pb = planned("pair_b", { incremental });
+      const a1 = (await build(pa, 1)).entry;
+      const b1 = (await build(pb, 1)).entry;
+      for (const t of ["pair_a", "pair_b"]) {
+         await origin.runSQL(
+            `INSERT INTO public.${t} VALUES (3, '2026-01-03', 3.30)`,
+         );
+      }
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const read: typeof issuePassthroughRead = async (...args) => {
+         arrived += 1;
+         if (arrived === 2) release();
+         await both;
+         return issuePassthroughRead(...args);
+      };
+      const [a, b] = await Promise.all([
+         build(pa, 2, a1, { read }),
+         build(pb, 2, b1, { read }),
+      ]);
+      expect([a.failure, b.failure]).toEqual([undefined, undefined]);
+      expect(await idsAt(`${pa.address}__g1`)).toEqual([1, 2, 3]);
+      expect(await idsAt(`${pb.address}__g1`)).toEqual([1, 2, 3]);
+   });
 
    it("builds a chained extract from its upstream's generation, full and then incremental", async () => {
       const up = planned("up", { incremental: { watermark: "updated_at" } });
