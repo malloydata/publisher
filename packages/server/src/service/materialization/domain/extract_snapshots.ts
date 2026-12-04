@@ -76,14 +76,25 @@ export const sqlIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 /**
  * The statement that tags the transaction it runs in as generation
- * `generation` of `address`, on catalog `catalog` (an attach alias).
+ * `generation` of `address`, on catalog `catalog` (an attach alias). A
+ * build's `nonce` goes in the free-text commit message, which no tag reader
+ * parses: what tells a build's own commit from another build's of the same
+ * generation (a COMMIT whose reply was lost).
  */
 export function tagCommitSql(
    catalog: string,
    address: string,
    generation: number,
+   nonce?: string,
 ): string {
-   return `CALL ${sqlIdent(catalog)}.set_commit_message(${sqlString(SNAPSHOT_AUTHOR)}, ${sqlString(`extract ${address}__g${generation}`)}, extra_info => ${sqlString(snapshotTag(address, generation))})`;
+   const message = `extract ${address}__g${generation}${nonce ? ` build ${nonce}` : ""}`;
+   return `CALL ${sqlIdent(catalog)}.set_commit_message(${sqlString(SNAPSHOT_AUTHOR)}, ${sqlString(message)}, extra_info => ${sqlString(snapshotTag(address, generation))})`;
+}
+
+/** The build nonce a tagged commit's message names, or undefined. */
+export function commitNonce(message: unknown): string | undefined {
+   if (typeof message !== "string") return undefined;
+   return / build (\S+)$/.exec(message)?.[1];
 }
 
 /** One tagged snapshot of a catalog. */
@@ -91,6 +102,8 @@ export interface TaggedSnapshot {
    address: string;
    generation: number;
    snapshot: number;
+   /** The build nonce its commit message names, when it names one. */
+   nonce?: string;
 }
 
 /**
@@ -110,11 +123,11 @@ export async function taggedSnapshots(
    // One row, the snapshots as a list: a runner may cap the rows a
    // statement answers (Malloy's DuckDB connection answers 10 by default).
    const [row] = await run(
-      `SELECT list({'s': snapshot_id::VARCHAR, 'i': commit_extra_info} ORDER BY snapshot_id) AS l FROM ducklake_snapshots(${sqlString(catalog)}) ` +
+      `SELECT list({'s': snapshot_id::VARCHAR, 'i': commit_extra_info, 'm': commit_message} ORDER BY snapshot_id) AS l FROM ducklake_snapshots(${sqlString(catalog)}) ` +
          `WHERE author = ${sqlString(SNAPSHOT_AUTHOR)}`,
    );
    const listed = Array.isArray(row?.l)
-      ? (row.l as { s?: unknown; i?: unknown }[])
+      ? (row.l as { s?: unknown; i?: unknown; m?: unknown }[])
       : [];
    const tagged: TaggedSnapshot[] = [];
    for (const item of listed) {
@@ -127,7 +140,8 @@ export async function taggedSnapshots(
       ) {
          continue;
       }
-      tagged.push({ ...tag, snapshot });
+      const nonce = commitNonce(item?.m);
+      tagged.push({ ...tag, snapshot, ...(nonce ? { nonce } : {}) });
    }
    return tagged;
 }

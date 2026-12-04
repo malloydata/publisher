@@ -71,6 +71,12 @@ query: codes_extract is pg.table('public.codes') -> {
 source: codes is credible.table('codes') extend { measure: n is count() }
 `;
 
+const ARRAYS = `#(extract) into="credible.arrs" freshness.window="1h"
+query: arrs_extract is pg.table('public.arrs') -> { select: id, amounts }
+
+source: arrs is credible.table('arrs') extend { measure: n is count() }
+`;
+
 interface Run {
    id: string;
    status: string;
@@ -226,6 +232,12 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "CREATE TABLE public.codes (id bigint primary key, code text)",
       );
       await origin.runSQL("INSERT INTO public.codes VALUES (1, 'a'), (2, 'B')");
+      await origin.runSQL(
+         "CREATE TABLE public.arrs (id bigint primary key, amounts numeric(12,2)[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.arrs VALUES (1, ARRAY[1.10]), (2, ARRAY[2.20, 'NaN'::numeric])",
+      );
       const data = tempDir("extract-runs-data-");
       cleanups.push(data.cleanup);
       dataPath = data.dir + "/";
@@ -244,6 +256,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          ["hosted", HOSTED],
          ["standalone", STANDALONE],
          ["coded", CODED],
+         ["arrays", ARRAYS],
       ] as const) {
          const dir = tempDir(`extract-runs-${name}-`);
          cleanups.push(dir.cleanup);
@@ -587,6 +600,22 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             )
          ).rows,
       ).toEqual([{ n: 2 }]);
+   });
+
+   it("refuses a numeric array at load today, so no NaN in one can reach a copy unchecked", async () => {
+      // Malloy's type predictor maps no array of numbers to a DuckDB type,
+      // so the extract is refused before any build; the build's numeric-
+      // array check (extract_builds.integration.spec.ts) applies once the
+      // describe maps arrays from the origin's own types.
+      const settled = await run("arrays");
+      expect(Object.keys(settled.manifest?.entries ?? {})).toEqual([]);
+      expect(await statusOf("arrays")).toMatchObject([
+         {
+            target: "credible.arrs",
+            state: "refused",
+            finding: { code: "extract-type-unmapped" },
+         },
+      ]);
    });
 
    it("builds and serves a standalone package's own generations, the second extending the first", async () => {

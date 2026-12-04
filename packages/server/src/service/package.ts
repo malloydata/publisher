@@ -2284,7 +2284,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** A statuses read abandoned at its bound, while it still runs. */
    private abandonedStatusRead: Promise<unknown> | undefined;
    /** Statuses reads abandoned at their bound that have not settled yet. */
-   private hungStatusReads = 0;
+   private hungStatusReads: number[] = [];
+
+   /**
+    * Whether two statuses reads hang (one hung read beside the current one
+    * at most), unless the oldest has hung past three ceilings: then a new
+    * read may start, so two reads that never settle cannot freeze /status.
+    */
+   private tooManyHungReads(): boolean {
+      if (this.hungStatusReads.length < 2) return false;
+      const oldest = Math.min(...this.hungStatusReads);
+      return Date.now() - oldest < 3 * EXTRACT_STATUS_ABANDON_MS;
+   }
 
    /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
    public getExtractPlan(): readonly PlannedExtract[] {
@@ -2319,19 +2330,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // A read abandoned at its bound may still be running: none starts
       // beside it until its ceiling, and never while two hang (one hung
       // read plus the current one at most).
-      if (this.abandonedStatusRead || this.hungStatusReads >= 2) return;
+      if (this.abandonedStatusRead || this.tooManyHungReads()) return;
       // Bounded: a read that hangs (an unreachable catalog) must not hold
       // every later refresh behind it.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const read = binder.statuses();
       const timedOut = new Promise<never>((_, reject) => {
          timer = setTimeout(() => {
-            // Counted as hung until it settles.
-            this.hungStatusReads += 1;
+            // Counted as hung until it settles, by when it started.
+            const started = Date.now() - EXTRACT_STATUS_TIMEOUT_MS;
+            this.hungStatusReads.push(started);
             void read
                .catch(() => undefined)
                .finally(() => {
-                  this.hungStatusReads -= 1;
+                  const at = this.hungStatusReads.indexOf(started);
+                  if (at >= 0) this.hungStatusReads.splice(at, 1);
                });
             // Waited on until it ends, or until a ceiling: a read that never
             // returns must not stop refreshes for good.
@@ -2402,7 +2415,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          void this.refreshExtractStatuses(bound);
       }
       if (!cache || cache.statuses.length === 0) return undefined;
-      if (cache.bound === bound) return cache.statuses;
+      if (cache.bound === bound) {
+         // States read long ago (reads hanging) say how old they are.
+         const age = Math.round((Date.now() - cache.at) / 1000);
+         if (Date.now() - cache.at <= 2 * EXTRACT_STATUS_TIMEOUT_MS) {
+            return cache.statuses;
+         }
+         return cache.statuses.map((s) => ({
+            ...s,
+            problem: `${s.problem ? `${s.problem}; ` : ""}these states were read ${age}s ago, and reading them again has not finished`,
+         }));
+      }
       // Read under other bound entries: a generation it reports may no
       // longer be the one bound. Until the read again lands, each reports
       // the generation the bound entries name now, as not yet verified here.

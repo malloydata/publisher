@@ -263,6 +263,7 @@ describe.skipIf(!url)("extract builds", () => {
          "pair_b",
          "full_race",
          "lost_reply",
+         "nonce_race",
       ]) {
          await origin.runSQL(
             `CREATE TABLE public.${table} (id bigint primary key, updated_at timestamp, amount numeric(12,2))`,
@@ -772,8 +773,118 @@ describe.skipIf(!url)("extract builds", () => {
       });
    });
 
+   it("fails a NaN in a domain over numeric, and in an array of that domain", async () => {
+      await origin.runSQL("CREATE DOMAIN money2 AS numeric(12,2)");
+      await origin.runSQL(
+         "CREATE TABLE public.nan_domain (id bigint primary key, amount money2, amounts money2[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.nan_domain VALUES (1, 1.10, ARRAY[1.10]::money2[])",
+      );
+      const sql = `SELECT base."id" AS "id", base."amount" AS "amount", base."amounts" AS "amounts" FROM "public"."nan_domain" AS base`;
+      const columns = [
+         { name: "id", type: "number" },
+         { name: "amount", type: "number" },
+         { name: "amounts", type: "array", elementType: "number" },
+      ];
+      const p = planned("nan_domain", { sql, columns });
+      expect((await build(p, 1)).failure).toBeUndefined();
+      await origin.runSQL("UPDATE public.nan_domain SET amount = 'NaN'");
+      expect((await build(p, 2)).failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "nan_domain_extract.amount holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+      await origin.runSQL(
+         "UPDATE public.nan_domain SET amount = 1.10, amounts = ARRAY[2.20, 'NaN']::money2[]",
+      );
+      expect((await build(p, 3)).failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason:
+            "nan_domain_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
+      });
+   });
+
+   it("fails a value DuckDB cannot take on arrival, a 2-D array in a numeric[] column, as not retryable", async () => {
+      await origin.runSQL(
+         "CREATE TABLE public.twod (id bigint primary key, amounts numeric(12,2)[])",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.twod VALUES (1, '{{1.10,2.20},{3.30,4.40}}')",
+      );
+      const p = planned("twod", {
+         sql: `SELECT base."id" AS "id", base."amounts" AS "amounts" FROM "public"."twod" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "amounts", type: "array", elementType: "number" },
+         ],
+      });
+      const failed = await build(p, 1);
+      expect(failed.failure?.reason).toContain(
+         "a value the origin sent cannot be taken by the copy's column type, so no retry will build it",
+      );
+      expect(failed.failure?.retryable).toBe(false);
+   });
+
+   it("codes a full race's loser by the winner's nonce, though its COMMIT error is not DuckLake's Transaction conflict", async () => {
+      const p = planned("nonce_race");
+      // The losing COMMIT fails as DuckLake's snapshot-id retries end: a
+      // duplicate key, not "Transaction conflict".
+      const original = DuckDBConnection.prototype.runSQL;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "runSQL",
+      ).mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         try {
+            return await original.call(this, sql, ...rest);
+         } catch (error) {
+            if (sql === "COMMIT" && isBuildConflict(error)) {
+               throw new Error(
+                  'duplicate key value violates unique constraint "ducklake_snapshot_pkey"',
+               );
+            }
+            throw error;
+         }
+      } as typeof original);
+      let arrived = 0;
+      let release!: () => void;
+      const both = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const read: typeof issuePassthroughRead = async (...args) => {
+         arrived += 1;
+         if (arrived === 2) release();
+         await both;
+         return issuePassthroughRead(...args);
+      };
+      try {
+         const [a, b] = await Promise.all([
+            build(p, 1, undefined, { read }),
+            build(p, 1, undefined, { read }),
+         ]);
+         const lost = [a, b].filter((r) => r.failure !== undefined);
+         expect([a, b].filter((r) => r.entry !== undefined)).toHaveLength(1);
+         expect(lost[0].failure).toMatchObject({
+            code: "extract-build-conflict",
+            retryable: true,
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
    it("reports a generation whose COMMIT landed but whose reply was lost, full and incremental", async () => {
       // The build's tagged COMMIT runs, then the session reports a failure.
+      // Here the session stays usable, so the incremental build's own
+      // confirmation reads its snapshot. A real lost reply usually takes the
+      // session with it: the incremental path then ends as
+      // extract-generation-unconfirmed, which is safe (never retried at the
+      // same number).
       let armed = false;
       const original = DuckDBConnection.prototype.runSQL;
       const spy = spyOn(

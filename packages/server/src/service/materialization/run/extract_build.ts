@@ -38,6 +38,8 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
+import { randomUUID } from "node:crypto";
+import { classifyBuildError } from "./build_failure_class";
 import { logger } from "../../../logger";
 import { POSTGRES } from "../../dialects/postgres";
 import { errMessage } from "../../../utils";
@@ -223,18 +225,28 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
    // its column could be cut, or meet another's.
    const checkOf = (i: number) => `__publisher_nan_${i}`;
    const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
-   const nanIn = (c: ExtractColumn) => {
+   // Whether the value's type is a numeric at bottom: a numeric, a domain
+   // over one (followed to its base type), or an array of either (followed
+   // to its element type). Read only on a row whose value is NaN.
+   const numericAtBottom = (col: string) =>
+      `(WITH RECURSIVE __t(oid, typtype, typbasetype, typelem, typcategory, depth) AS (` +
+      `SELECT oid, typtype, typbasetype, typelem, typcategory, 0 FROM pg_catalog.pg_type WHERE oid = pg_typeof(${col}) ` +
+      `UNION ALL SELECT p.oid, p.typtype, p.typbasetype, p.typelem, p.typcategory, __t.depth + 1 FROM pg_catalog.pg_type p JOIN __t ` +
+      `ON p.oid = CASE WHEN __t.typtype = 'd' THEN __t.typbasetype WHEN __t.typcategory = 'A' THEN __t.typelem END WHERE __t.depth < 8) ` +
+      `SELECT coalesce(bool_or(oid = 'pg_catalog.numeric'::regtype), false) FROM __t)`;
+   // CASE evaluates in order: the type is read only for a NaN value (a
+   // double's NaN equals a numeric's, so the type decides).
+   const nanCheck = (c: ExtractColumn) => {
       const col = `__o.${q(c.name)}`;
-      return c.type === "array"
-         ? `pg_typeof(${col}) = 'numeric[]'::regtype AND 'NaN'::numeric = ANY(${col})`
-         : `pg_typeof(${col}) = 'numeric'::regtype AND ${col} = 'NaN'::numeric`;
+      const nan =
+         c.type === "array"
+            ? `'NaN'::numeric = ANY(${col})`
+            : `${col} = 'NaN'::numeric`;
+      return `CASE WHEN ${nan} THEN CASE WHEN ${numericAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
    };
    const sql =
       `SELECT __o.*, ${watched
-         .map(
-            (c, i) =>
-               `CASE WHEN ${nanIn(c)} THEN 0 ELSE 1 END AS ${q(checkOf(i))}`,
-         )
+         .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
          .join(", ")} ` + `FROM (${planned.sql}) AS __o`;
    const label = planned.label ?? planned.queryName;
    return {
@@ -378,7 +390,8 @@ export async function buildExtracts(
             (error instanceof ExtractReseedError && error.code)
                ? (error as { code: string; message: string })
                : !(error instanceof ExtractBuildRefusedError) &&
-                   isBuildConflict(error)
+                   (isBuildConflict(error) ||
+                      error instanceof ExtractBuildConflictError)
                  ? {
                       // Lost a race to a concurrent build of the address:
                       // nothing was written, and it may be tried again.
@@ -393,18 +406,37 @@ export async function buildExtracts(
                ? finding.message
                : coded
                  ? coded.message
-                 : `extract ${planned.target} generation ${order.generation}: ${errMessage(error)}`,
+                 : arrivedUntaken(error)
+                   ? `extract ${planned.target} generation ${order.generation}: a value the origin sent cannot be taken by the copy's column type, so no retry will build it: ${errMessage(error)}`
+                   : `extract ${planned.target} generation ${order.generation}: ${errMessage(error)}`,
             ...(finding ? { code: finding.code, extractFinding: finding } : {}),
             ...(coded ? { code: coded.code } : {}),
             materializedTableId: order.instruction.materializedTableId,
             physicalTableName: order.table,
             connectionName: planned.originConnection,
             storageDestinationName: planned.destination?.name,
-            retryable: !(error instanceof ExtractBuildRefusedError),
+            retryable:
+               coded?.code === "extract-build-conflict" ||
+               !(
+                  error instanceof ExtractBuildRefusedError ||
+                  arrivedUntaken(error) ||
+                  classifyBuildError(error) === false
+               ),
          };
       }
    }
    return { entries, failures };
+}
+
+/**
+ * Whether `error` is DuckDB refusing a value as it arrives from the origin
+ * (a cast it cannot make, a 2-D array in a 1-D column): the same rows fail
+ * the same way, so it is never retryable.
+ */
+function arrivedUntaken(error: unknown): boolean {
+   return /\bConversion Error\b|does not match the schema/i.test(
+      errMessage(error),
+   );
 }
 
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */
@@ -611,6 +643,8 @@ async function claimGeneration(
    schema: string,
    address: string,
    generation: number,
+   /** This build's nonce, named in its commit message. */
+   nonce: string,
 ): Promise<void> {
    const tagged = await taggedSnapshots((sql) => rowsOf(session, sql), alias, [
       address,
@@ -623,7 +657,7 @@ async function claimGeneration(
    await session.runSQL(
       claimHeadSql(quoted(alias, schema, headTableName(address)), generation),
    );
-   await session.runSQL(tagCommitSql(alias, address, generation));
+   await session.runSQL(tagCommitSql(alias, address, generation, nonce));
 }
 
 /**
@@ -721,6 +755,7 @@ async function buildFromOrigin(
                   site.schema,
                   planned.address,
                   order.generation,
+                  nonceOf(order),
                );
                claimed = true;
             },
@@ -739,10 +774,7 @@ async function buildFromOrigin(
             return undefined;
          }
          // Claimed but no COMMIT reply: it may have landed.
-         if (
-            claimed &&
-            (await landedWithoutReply(order, site, context.signal))
-         ) {
+         if (claimed && (await landedWithoutReply(order, site))) {
             afterCommitFailed(order, error);
             return undefined;
          }
@@ -808,29 +840,55 @@ async function buildFromOrigin(
    return applied!;
 }
 
+/** Each build's nonce, which its commit message names (domain/extract_snapshots.ts, `tagCommitSql`). */
+const buildNonces = new WeakMap<ExtractBuildOrder, string>();
+
+/** `order`'s build nonce, made on first use. */
+function nonceOf(order: ExtractBuildOrder): string {
+   let nonce = buildNonces.get(order);
+   if (!nonce) {
+      nonce = randomUUID();
+      buildNonces.set(order, nonce);
+   }
+   return nonce;
+}
+
+/** A build that lost to a concurrent build of its generation (`extract-build-conflict`). */
+export class ExtractBuildConflictError extends Error {}
+
+/** How long the lost-reply probe may take: its own bound, never the run's cancel. */
+const LANDED_PROBE_TIMEOUT_MS = 30_000;
+
 /**
  * Whether `order`'s generation landed though its COMMIT's reply was lost:
- * its table exists and a snapshot tagged as its generation changed it.
- * False when neither is there (nothing committed: the error stands); a
- * probe that cannot answer is {@link ExtractUnconfirmedError}, never a
- * retryable failure of what may have committed.
+ * a snapshot tagged as its generation, with this build's nonce, changed its
+ * table. One tagged with another build's nonce is that build's: this build
+ * lost the race ({@link ExtractBuildConflictError}). False when none is
+ * there (nothing committed: the error stands). A probe that cannot answer
+ * is {@link ExtractUnconfirmedError}, never a retryable failure of what may
+ * have committed. It runs on its own bound, never the run's cancel signal:
+ * a cancel must not burn a generation that landed.
  */
 async function landedWithoutReply(
    order: ExtractBuildOrder,
    site: Site,
-   signal: AbortSignal | undefined,
 ): Promise<boolean> {
    const { address } = order.planned;
+   let verdict: "own" | "other" | "none";
    try {
-      return await withDestinationSession(
+      verdict = await withDestinationSession(
          site,
-         { purpose: "extract_check", readOnly: true, signal },
+         {
+            purpose: "extract_check",
+            readOnly: true,
+            signal: AbortSignal.timeout(LANDED_PROBE_TIMEOUT_MS),
+         },
          async (session) => {
             const run = (sql: string) => rowsOf(session, sql);
             const tagged = (
                await taggedSnapshots(run, site.destinationName, [address])
             ).filter((t) => t.generation === order.generation);
-            if (tagged.length === 0) return false;
+            if (tagged.length === 0) return "none" as const;
             const changing = new Set(
                (await snapshotsChanging(
                   run,
@@ -839,7 +897,13 @@ async function landedWithoutReply(
                   order.table,
                )) ?? [],
             );
-            return tagged.some((t) => changing.has(t.snapshot));
+            const mine = nonceOf(order);
+            if (
+               tagged.some((t) => t.nonce === mine && changing.has(t.snapshot))
+            ) {
+               return "own" as const;
+            }
+            return "other" as const;
          },
       );
    } catch {
@@ -847,6 +911,12 @@ async function landedWithoutReply(
          unconfirmedMessage(address, order.generation),
       );
    }
+   if (verdict === "other") {
+      throw new ExtractBuildConflictError(
+         `generation ${order.generation} of ${address} was committed by another build`,
+      );
+   }
+   return verdict === "own";
 }
 
 /** Log a failure after a generation's commit, which the generation outlives. */
@@ -941,6 +1011,7 @@ async function buildChained(
                   site.schema,
                   planned.address,
                   order.generation,
+                  nonceOf(order),
                ),
          });
          return {
@@ -1148,13 +1219,14 @@ async function commitDelta(
          site.schema,
          planned.address,
          order.generation,
+         nonceOf(order),
       );
       claimed = true;
    }).catch(async (error: unknown) => {
       // A lost race is a conflict; a claimed commit whose reply was lost
       // may have landed, and is then this build's generation.
       if (isBuildConflict(error) || !claimed) throw error;
-      if (!(await landedWithoutReply(order, site, undefined))) throw error;
+      if (!(await landedWithoutReply(order, site))) throw error;
       logger.warn("An extract generation committed with no reply", {
          target: planned.target,
          address: planned.address,
