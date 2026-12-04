@@ -378,13 +378,14 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
       const its = t.n === 1 ? 'its target' : `its ${t.n} targets`
       const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it${t.p == null ? '' : `, ${pValue(t.p)}`}`
       const reruns = t.ca > 2 * t.n || t.ba > 2 * t.n ? 'the reruns' : 'its two tries'
-      if (t.cf === t.ca) return `${its} still failed every try with it (${tries})`
+      // Every try failed with it: a p-value says nothing a person needs here.
+      if (t.cf === t.ca) return `${its} failed every try with it${t.bf === t.ba ? ', as it did before' : ''} (${t.bf} of ${t.ba} tries failed before, and ${t.cf} of ${t.ca} with it)`
       if (t.cf > 0 && (t.p == null || t.p > 0.05)) return `${reruns} showed no real change on ${its} (${tries})`
       if (t.cf > 0) return `${its} failed less often with it but still failed, and the keep rule needs a target never to fail (${tries})`
     }
     return words[i] || code.replace(/_/g, ' ')
   })
-  return said.length ? `Rejected: ${said.join('; ')}.` : 'Rejected; no reason was recorded.'
+  return said.length ? `Rejected: ${said.join('. Also, ')}.` : 'Rejected; no reason was recorded.'
 }
 
 // ---- A try measured in parts ----

@@ -193,13 +193,14 @@ test('why a candidate was rejected is said from the keep rule’s evidence', () 
   // Failed 1 of 8 before and 1 of 8 with it: the reruns showed nothing, which is not "a target still failed".
   const p = fisher(1, 8, 1, 8)
   assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8, p }, regressions: [] }), 'Rejected: the reruns showed no real change on its target (1 of 8 tries failed before and 1 of 8 with it, p = 0.77).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target still failed every try with it (1 of 2 tries failed before and 2 of 2 with it, p = 1.00).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
   assert.match(rejectedWhy(c, { targets: { n: 2, bf: 12, ba: 12, cf: 1, ca: 12, p: 0.0001 }, regressions: [] }), /its 2 targets failed less often with it but still failed/)
   assert.equal(rejectedWhy({ rejected_because: 'no_regression', rejected_because_words: 'a question that passed on the base failed on the candidate' }, { targets: null, regressions: [{ qid: 'q1', question: 'How many?' }] }),
     'Rejected: 1 question that passed every try before failed with it: How many?.')
   // A reason with no stored evidence takes the model's words; two reasons are both said.
   assert.equal(rejectedWhy({ rejected_because: 'targets_fixed,one_change', rejected_because_words: 'a target still failed on the candidate; something besides the model changed between the runs' }, { targets: null, regressions: [] }),
-    'Rejected: a target still failed on the candidate; something besides the model changed between the runs.')
+    'Rejected: a target still failed on the candidate. Also, something besides the model changed between the runs.')
   assert.equal(rejectedWhy({}, null), 'Rejected; no reason was recorded.')
 })
 test('a try measured in parts is one measurement, with its parts inside', () => {

@@ -199,7 +199,8 @@ REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "both_splits": "the runs did not answer both dev and holdout questions",
                 "one_change": "something besides the model changed between the runs",
                 "rows_held": "the replay returned different rows",
-                "doubted_golden": "the judge doubted a golden no candidate run matched",
+                # No comma in a label here: words_sql reads a comma as the gap between two codes.
+                "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged",
                 "no_table_serves": "no table serves the queries",
                 "worse_than_predicted": "the replay was slower than predicted",
                 "constraint": "it broke a constraint", "other": "another reason (see the pull request or notes)"}

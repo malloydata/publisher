@@ -2325,6 +2325,12 @@ class MeasurementLabelTest(unittest.TestCase):
             "version 0.2.4 (before any edit) · replay"])
 
 
+class ReasonWordsTest(unittest.TestCase):
+    def test_no_reason_label_holds_a_comma(self):
+        # history_model.words_sql reads a comma as the gap between two codes.
+        self.assertEqual([k for k, v in record.REASON_LABEL.items() if "," in v], [])
+
+
 class RunOnlyQuestionTest(unittest.TestCase):
     def test_a_question_the_runs_answered_without_a_set_row_is_in_the_set(self):
         import shutil as sh
