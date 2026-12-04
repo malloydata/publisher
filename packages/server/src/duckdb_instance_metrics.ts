@@ -75,3 +75,27 @@ export function observeDuckDBAbandonedInstances(count: () => number): void {
    observedAbandoned = count;
    abandonedGauge();
 }
+
+let observedInstances: (() => Map<string, number>) | null = null;
+
+const instancesGauge = lazyInstrument(() => {
+   const gauge = publisherMeter().createObservableGauge(
+      "publisher_duckdb_instances",
+      {
+         description:
+            "Open DuckDB instances, each with its own memory_limit and thread pool. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'). A storage destination's instance is one per destination per environment, whatever its session pool.",
+      },
+   );
+   gauge.addCallback((result) => {
+      for (const [owner, count] of observedInstances?.() ?? []) {
+         result.observe(count, { owner });
+      }
+   });
+   return gauge;
+});
+
+/** `publisher_duckdb_instances`, read from `count` at each scrape. */
+export function observeDuckDBInstances(count: () => Map<string, number>): void {
+   observedInstances = count;
+   instancesGauge();
+}

@@ -283,6 +283,34 @@ export const getDuckDBSessionsPerDestination = (): number | undefined =>
    settings.get("duckdb.sessionsPerDestination");
 
 /**
+ * `memory_limit` of a storage destination's DuckDB instance: its own setting,
+ * else the one every other instance takes ({@link getDuckDBMemoryLimit}).
+ * Undefined only when neither bounds it.
+ */
+export const getDuckDBDestinationMemoryLimit = (): string | undefined =>
+   settings.get("duckdb.destinationMemoryLimit") ?? getDuckDBMemoryLimit();
+
+/**
+ * Threads of a storage destination's DuckDB instance, as DuckDB's option
+ * string; undefined when unset, which keeps the pool the instance opened with
+ * ({@link getDuckDBThreads}).
+ */
+export const getDuckDBDestinationThreads = (): string | undefined => {
+   const threads = settings.get("duckdb.destinationThreads");
+   return threads === undefined ? undefined : String(threads);
+};
+
+/**
+ * `validate_external_file_cache` of a storage destination's DuckDB instance;
+ * undefined leaves DuckDB's default.
+ */
+export const getDuckDBDestinationCacheValidation = ():
+   | "VALIDATE_ALL"
+   | "VALIDATE_REMOTE"
+   | "NO_VALIDATION"
+   | undefined => settings.get("duckdb.destinationCacheValidation");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
@@ -350,6 +378,16 @@ export function assertDuckDBResourceConfig(): void {
       throw new Error(
          `Invalid value for PUBLISHER_DUCKDB_MEMORY_LIMIT: expected a size like ` +
             `"1GB" or "512MB" (or "off" to disable), got "${memoryLimit}"`,
+      );
+   }
+   const destinationMemoryLimit = settings.get("duckdb.destinationMemoryLimit");
+   if (
+      destinationMemoryLimit !== undefined &&
+      !DUCKDB_BYTE_SIZE.test(destinationMemoryLimit)
+   ) {
+      throw new Error(
+         `Invalid value for PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: expected a ` +
+            `size like "2GB" or "1536MB", got "${destinationMemoryLimit}"`,
       );
    }
    for (const [key, variable] of [

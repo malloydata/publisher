@@ -64,6 +64,9 @@
     "memoryLimit": null,
     "threads": null,
     "sessionsPerDestination": null,
+    "destinationMemoryLimit": null,
+    "destinationThreads": null,
+    "destinationCacheValidation": null,
     "tempDirectory": null
   },
   "ducklake": {

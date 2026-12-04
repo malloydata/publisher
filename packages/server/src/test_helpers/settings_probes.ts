@@ -9,6 +9,9 @@ import {
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
    getDuckDBTempDirectory,
@@ -159,6 +162,13 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBThreads();
    },
    "duckdb.sessionsPerDestination": () => sessionsPerDestination(),
+   "duckdb.destinationMemoryLimit": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBDestinationMemoryLimit();
+   },
+   "duckdb.destinationThreads": () => getDuckDBDestinationThreads(),
+   "duckdb.destinationCacheValidation": () =>
+      getDuckDBDestinationCacheValidation(),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
