@@ -1164,10 +1164,17 @@ export class CatalogAdmin {
       /** Blocks in Postgres until the key's lock is free, up to the arrival wait. */
       const arrive = async (keyDigest: string) => {
          const wait = this.config.arrivalWaitMillis ?? ARRIVAL_WAIT_MILLIS;
+         // Hashed here, since the statement below cannot take a bind parameter and must carry no request text.
+         const lockId = BigInt.asIntN(
+            64,
+            BigInt(
+               `0x${createHash("sha256").update(`arrive:${key}:${keyDigest}`).digest("hex").slice(0, 16)}`,
+            ),
+         );
          try {
             // lock_timeout is session state: the same statement text resets it, and a failed wait rolls it back.
             await query(
-               `SET lock_timeout = ${wait}; SELECT pg_advisory_lock(hashtextextended(${pgLiteral(`arrive:${key}:${keyDigest}`)}, 0)); RESET lock_timeout`,
+               `SET lock_timeout = ${wait}; SELECT pg_advisory_lock((${lockId})::bigint); RESET lock_timeout`,
                undefined,
                wait + ARRIVAL_READ_MARGIN_MILLIS,
             );
