@@ -309,6 +309,23 @@ const fill = (v: unknown, subs: Record<string, string>): unknown => {
    }
    return v;
 };
+// A payload's "$UNCLONEABLE" (a function), "$BIGINT" (a bigint) and "$CYCLE" (an object holding itself), whatever its depth.
+const unclonable = (v: unknown): unknown => {
+   if (v === "$UNCLONEABLE") return () => {};
+   if (v === "$BIGINT") return 1n;
+   if (v === "$CYCLE") {
+      const loop: Json = {};
+      loop.self = loop;
+      return loop;
+   }
+   if (Array.isArray(v)) return v.map(unclonable);
+   if (v && typeof v === "object") {
+      return Object.fromEntries(
+         Object.entries(v).map(([k, x]) => [k, unclonable(x)]),
+      );
+   }
+   return v;
+};
 const shape = (t: Json) => ({
    via: t.via,
    type: t.type,
@@ -447,10 +464,7 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
             } else if (step.send) {
                const state: { done: Outcome | null } = { done: null };
                sends[step.as] = state;
-               const payload =
-                  step.send.payload === "$UNCLONEABLE"
-                     ? () => {}
-                     : step.send.payload;
+               const payload = unclonable(step.send.payload);
                try {
                   m.send(step.send.type, payload).then(
                      (value: unknown) => (state.done = { value }),

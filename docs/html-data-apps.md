@@ -637,6 +637,9 @@ On the bind the page takes the token, posts the events it queued, tells the host
 its handles if they changed since the proof, applies the host's givens through
 its `givens.set` handlers, so they win over defaults the page set at startup (a
 page with none keeps them in its seed, below), and releases its waiting queries.
+A bind whose givens cannot be copied as JSON (a bigint, a cycle) still binds: the
+token applies, the givens are dropped and logged with `console.error`, and the
+queries are released.
 `handles.changed` and `givens.changed` are snapshots, not events: they go only
 on a bound link, and only when they differ from what that link was last told,
 the baseline being the proof's handles and the bind's givens. `givens.changed`
@@ -664,7 +667,10 @@ no host binds, the query goes ahead without one.
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host holds the givens it puts in every bind: its own `givens.set`
 sends, merged in order (a `null` removing a key), replaced whole by a
-`givens.changed` from a page that handles `givens.set`. A report from a page that
+`givens.changed` from a page that handles `givens.set`. A `givens.set` patch that
+is not JSON (a bigint, a cycle, a function, `NaN`) is refused before anything is
+held: the `send` rejects with a `TypeError` at once, and the next bind carries what
+was held before. A report from a page that
 does not handle `givens.set` yet is kept as that page's last report and becomes
 held when its handles first list it; a page that never handles it never changes
 what the host holds, since what it reports is only its startup defaults. Held
@@ -727,7 +733,7 @@ call that names anything else throws a `TypeError`:
 | `hello` (reply, the bind) | host → page | `{ kind: "bind", token?, givens }` | The one reply to the proof; `token` is bare, with no `Bearer `, and `givens` is `{}` when the host holds none |
 | `hello.seen` | page → host | `{ n }` | Event on the link's port, to a later hello from the linked host; `n` is the newest hello the page has seen |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
-| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
+| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. The host's `send` refuses givens that are not JSON with a `TypeError`. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
 | `givens.changed` | page → host | `{ givens }` | The whole store, once the page has set it, when it differs from what the link was last told (the bind's givens are the baseline); never for a store the page has not set |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`. The query still rejects as usual |
@@ -775,7 +781,8 @@ dropped and removes nothing.
 `embed`'s `on(type, fn)` handles the page's events and requests and returns an
 unsubscribe; `send(type, payload)` resolves with the reply's payload and rejects
 with an `Error` (carrying `.code`) for an error reply or a timeout, and rejects
-if the payload cannot be cloned. A `send` waits until the page's link has seen the
+if the payload cannot be cloned; a `givens.set` whose givens are not JSON rejects
+with a `TypeError` at once. A `send` waits until the page's link has seen the
 host's newest hello, so a send made after the iframe's load goes to the document
 that load made: queued sends flush once the link has seen that hello, at the proof
 when the proof names it, ahead of the bind, and otherwise at the page's

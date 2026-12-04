@@ -104,8 +104,9 @@ meanwhile queue, and post to the new bridge at its bind. It returns `{ nonce, se
 exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`PublisherEnvelope`,
 `PublisherPayloads`, `PublisherQueryRan`). A host `on` takes `app.*`, `query.ran`,
 `givens.changed`, `version.unavailable` and `handles.changed`, and `send` takes `app.*` and
-`givens.set`; any other type throws a `TypeError`. `query.ran` carries each query's text and givens
-to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
+`givens.set`; any other type throws a `TypeError`. A `givens.set` whose givens are not JSON (a bigint, a
+cycle, a function) rejects with a `TypeError` at once and the bridge holds nothing of it. `query.ran`
+carries each query's text and givens to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
 the bridge's newest hello, so a send made after the iframe's load goes to the document that load
 made: queued sends flush once the link has seen that hello, at the proof when the proof names it,
 ahead of the bind, and otherwise at the page's `hello.seen` for it, which may follow the bind; a send

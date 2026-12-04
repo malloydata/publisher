@@ -127,6 +127,25 @@
    function isPlainObject(v) {
       return !!v && typeof v === "object" && !Array.isArray(v);
    }
+   // What JSON carries as it is. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
+   function isJson(v, parents) {
+      if (v === null || typeof v === "string" || typeof v === "boolean") {
+         return true;
+      }
+      if (typeof v === "number") return Number.isFinite(v);
+      if (typeof v !== "object" || parents.indexOf(v) !== -1) return false;
+      var within = parents.concat([v]);
+      var inner = function (x) {
+         return isJson(x, within);
+      };
+      if (Array.isArray(v)) return v.every(inner);
+      return (
+         Object.prototype.toString.call(v) === "[object Object]" &&
+         Object.keys(v).every(function (k) {
+            return inner(v[k]);
+         })
+      );
+   }
    // The server-injected context; null when the page predates it or it is malformed.
    function readPageContext() {
       try {
@@ -730,8 +749,18 @@
       flushOutbox();
       tellHandles();
       var carried = isPlainObject(state.givens) ? state.givens : {};
-      // Set before they apply, so applying them is not reported back to the host that sent them.
-      link.told.givens = cloneGivens(carried);
+      try {
+         // Set before they apply, so applying them is not reported back to the host that sent them.
+         link.told.givens = cloneGivens(carried);
+      } catch (err) {
+         // A port carries what JSON cannot (a bigint, a cycle); the bind still stands without them.
+         console.error(
+            "Publisher: the host's givens are not JSON, dropped",
+            err,
+         );
+         carried = {};
+         link.told.givens = {};
+      }
       var any = Object.keys(carried).length > 0;
       if (any) receiveGivens(carried);
       // A page's own handler reports through setGivens, when it has set what it took from the host.
@@ -1409,9 +1438,7 @@
          });
       }
 
-      function holdGivens(payload) {
-         var patch = payload && payload.givens;
-         if (!isPlainObject(patch)) return;
+      function holdGivens(patch) {
          var next = Object.assign({}, heldGivens);
          Object.keys(patch).forEach(function (k) {
             if (patch[k] === null) delete next[k];
@@ -1647,8 +1674,17 @@
                   reject(new Error("Publisher.embed: destroyed"));
                   return;
                }
+               var patch = type === "givens.set" && payload && payload.givens;
+               if (isPlainObject(patch) && !isJson(patch, [])) {
+                  reject(
+                     new TypeError(
+                        "Publisher.embed send: givens.set givens must be JSON",
+                     ),
+                  );
+                  return;
+               }
                var id = "h" + ++seq;
-               if (type === "givens.set") holdGivens(payload);
+               if (isPlainObject(patch)) holdGivens(patch);
                var timer = setTimeout(function () {
                   pending.delete(id);
                   var at = queued.indexOf(go);

@@ -146,7 +146,8 @@ export interface DataAppBridge {
    /**
     * A request to the page, taking `app.*` and `givens.set`; any other type throws a
     * TypeError before a request exists. Queued until a proved page has seen the latest
-    * hello; rejected after 5 s.
+    * hello; rejected after 5 s. A `givens.set` whose givens are not JSON (a bigint, a cycle,
+    * a function) rejects with a TypeError at once, and the bridge holds nothing of it.
     */
    send<T extends "givens.set" | `app.${string}`>(
       type: T,
@@ -217,6 +218,21 @@ export function withDataAppNonce(src: string, nonce: string): string {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+// What JSON carries as it is. The page copies the givens it receives through JSON, so a value that is not would not reach it as sent.
+function isJson(v: unknown, parents: unknown[] = []): boolean {
+   if (v === null || typeof v === "string" || typeof v === "boolean") {
+      return true;
+   }
+   if (typeof v === "number") return Number.isFinite(v);
+   if (typeof v !== "object" || parents.includes(v)) return false;
+   const within = [...parents, v];
+   if (Array.isArray(v)) return v.every((x) => isJson(x, within));
+   return (
+      Object.prototype.toString.call(v) === "[object Object]" &&
+      Object.values(v).every((x) => isJson(x, within))
+   );
 }
 
 function isEnvelope(m: unknown): m is PublisherEnvelope & {
@@ -398,9 +414,7 @@ export function createDataAppBridge(
       queued.splice(0).forEach((go) => go());
    }
 
-   function holdGivens(payload: unknown) {
-      const patch = givensOf(payload);
-      if (!patch) return;
+   function holdGivens(patch: Record<string, unknown>) {
       const next = { ...heldGivens };
       for (const [k, v] of Object.entries(patch)) {
          if (v === null) delete next[k];
@@ -674,8 +688,17 @@ export function createDataAppBridge(
                reject(new PublisherBridgeError("Publisher bridge: destroyed"));
                return;
             }
+            const patch = type === "givens.set" ? givensOf(payload) : undefined;
+            if (patch && !isJson(patch)) {
+               reject(
+                  new TypeError(
+                     "DataAppBridge.send: givens.set givens must be JSON",
+                  ),
+               );
+               return;
+            }
             const id = `h${++seq}`;
-            if (type === "givens.set") holdGivens(payload);
+            if (patch) holdGivens(patch);
             const timer = setTimeout(() => {
                pending.delete(id);
                const at = queued.indexOf(go);

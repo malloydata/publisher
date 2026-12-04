@@ -1441,6 +1441,25 @@ describe("bind", () => {
       expect(page.fetched[0].init.headers.Authorization).toBeUndefined();
    });
 
+   it("binds when the host's givens cannot be copied as JSON: the token applies, the givens are dropped and logged, and the first query does not wait out 5 s", async () => {
+      for (const bad of [{ big: 1n }, { deep: { list: [1n] } }]) {
+         const page = boot();
+         const logged = spyOn(page.win.console, "error").mockImplementation(
+            () => {},
+         );
+         const h = page.hello();
+         const query = page.Publisher.query("m.malloy", "run: x");
+         await page.bind(h, { token: "tok-1", givens: bad });
+         await query;
+         expect(page.fetched).toHaveLength(1);
+         expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-1");
+         expect(JSON.parse(page.fetched[0].init.body).givens).toBeUndefined();
+         expect(plain(page.Publisher.givens)).toEqual({});
+         expect(logged).toHaveBeenCalledTimes(1);
+         expect(page.clock.pending()).toBe(0);
+      }
+   });
+
    it("releases the waiting query at once on an empty bind (a cookie host), with no token", async () => {
       const page = boot();
       const h = page.hello();
