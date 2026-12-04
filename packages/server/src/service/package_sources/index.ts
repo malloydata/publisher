@@ -19,7 +19,7 @@ export {
 } from "./clone_progress";
 export { isGCSURL } from "./gcs_source";
 export { GitPackageSource, isGitHubURL } from "./git_source";
-export { parseGitHubUrl } from "./github_url";
+export { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 export {
    isLocalPath,
    LocalPackageSource,

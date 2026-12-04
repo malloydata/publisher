@@ -31,10 +31,11 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
 - **`macos_windows: true`**: the whole suite in one job per OS, `Platform: (macos-latest)` and
   `Platform: (windows-latest)`, as every leg ran before the split, with the Windows Defender, `D:`
   profile and time-zone handling it needs. Not run on PRs by default: each leg took 28-32 minutes
-  median, up to 66. `cross-platform-nightly.yml` runs it nightly (05:37 UTC) against `main`, on a PR
-  that carries the `cross-platform` label (when it is added and on every push while it stays), and on
-  `workflow_dispatch` against any ref. `release.yml` runs it too, before `prepare` (below). None of
-  these is a required check, which is what lets an unlabelled PR merge without them.
+  median, up to 66. `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
+  each commit it tests with the result (see *Publishing*); `cross-platform-nightly.yml` runs it on a PR that
+  carries the `cross-platform` label (when it is added and on every push while it stays), and on
+  `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
+  an unlabelled PR merge without them.
 
 The setup every test job shares (Bun, a frozen install, API types, the build that also bakes the
 DuckDB extensions) is the local composite action `.github/actions/setup-workspace`. The SDK time-zone
@@ -70,9 +71,8 @@ A nightly failure is reported the way every scheduled run is today, by GitHub's 
 the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
 its own in each of them.
 
-The two npm publish workflows below do re-run their own package's suite, against the exact ref being
-published, because a PR run proves nothing about the ref a dispatch actually targets. What they do
-not repeat is the server suites and the Linux-only e2e suite.
+A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
+and `stage-npm` builds and checks the packages from that commit (Publishing, below).
 
 `app-playwright.yml` runs the browser suite on every PR, whatever its base (a PR stacked on another
 PR's branch included), against a server where every package outside the authoring environments is a
@@ -99,11 +99,9 @@ package can come from its own file rather than from `build.yml`.** Know which jo
 - `skills-npm.yml`'s `check_pack` runs on PRs and on pushes to `main` that touch `skills/**`,
   `packages/skills/**`, `packages/server/src/service/skills/skill_files.ts`,
   `packages/server/src/compare_text.ts` (both loaded by path by the skills build), or the
-  workflow file. It only builds and tests the package; skills carries
-  no PR-time version check any more (see *Skills and create-malloy-package version at release
-  time* below).
-- `create-malloy-package-npm.yml` is genuinely dispatch-only: `workflow_dispatch` is its only
-  trigger. Its `pull_request` trigger and `check_version` job are both gone.
+  workflow file. It only builds and tests the package; publishing is `release.yml`'s (see
+  *Publishing*).
+- `release-check.yml` (`Release`) runs on every PR and queue entry; see *Publishing*.
 
 `hammer-nightly.yml` runs the hammer scenario suite (`hammer/README.md`) against a real server,
 a throwaway Postgres in the runner's Docker and a local DuckLake, nightly and on
@@ -138,8 +136,9 @@ a second process) runs on every pull request in `test:unit` and `test:integratio
 (`packages/server/tests/perf/main-thread/README.md`): a storm-lite A/B of two server builds on
 one runner, added after Publisher 0.13.1 pinned the worker's main thread
 (https://github.com/ms2data/service/issues/7795). On a PR that touches `packages/server/**`
-or `bun.lock` it compares the PR's head with its merge base; nightly, and as `release.yml`'s
-gate, it compares `main` with the anchor release in `anchor.json`. It holds no secret but stays on GitHub-hosted
+or `bun.lock` it compares the PR's head with its merge base; as a gate in `release-gates.yml` it
+compares a commit on `main` with the anchor release in `anchor.json`, and the gate marks that commit
+with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
@@ -202,7 +201,7 @@ timeout-minutes: 30
 The organization variable `CREDIBLE_RUNNERS` is the kill switch: set it to `false` and every such job
 goes back to GitHub's runners with no PR. On them: `build.yml`'s jobs, every Linux job of
 `cross-platform-tests.yml` (seven test jobs and the gate per PR), `app-playwright.yml`, the Trivy jobs in `security-scan.yml` and
-`image-scan.yml` (amd64 build only), `release-sync.yml`, `skills-npm.yml`'s tarball check (not its publish job), and
+`image-scan.yml` (amd64 build only), `skills-npm.yml`'s tarball check, and
 `hammer-nightly.yml`. `docker_smoke_test` reads a registry layer cache there and writes it only from
 `main`, through the `layer-cache-writer` identity bound to `main`'s OIDC subject.
 
@@ -231,289 +230,197 @@ A new install step should use the script too.
 
 ## Publishing
 
-There are three npm trains. sdk/app/server/cli share one version; the other two each have their own.
-Nothing publishes to PyPI (see *PyPI: currently not published*).
+`RELEASING.md` at the repository root describes the process; this section covers what the workflow
+files do and the rules that bite. Everything that publishes is in `release.yml`, driven by the
+scripts in `scripts/release/`, whose specs run on every PR (`bun run test:scripts`, in `build.yml`).
 
-| Packages | Registry | Version | Published by | Missing bump caught by |
-|---|---|---|---|---|
-| `@malloy-publisher/sdk`, `app`, `server`, `cli` | npm | Lockstep, set by `release.yml` | `npm-sdk.yml`, called from `release.yml` | n/a — the release sets it |
-| `@malloy-publisher/skills` | npm | Decided at release time by `scripts/independent-version.mjs`; `package.json` carries a fixed `0.0.0-dev` placeholder | `skills-npm.yml` | n/a — nothing to forget, the decision reads npm itself |
-| `@malloy-publisher/create-malloy-package` | npm | Decided at release time the same way; `package.json` also carries `0.0.0-dev` | `create-malloy-package-npm.yml` | n/a, same reason |
+| Packages | Registry | Version | Tag |
+|---|---|---|---|
+| `@malloy-publisher/sdk`, `app`, `server`, `cli` | npm | One version | `v0.19.4` |
+| `@malloy-publisher/skills` | npm | Its own line, bumped when a merge changes it | `@malloy-publisher/skills@0.2.3` |
+| `@malloy-publisher/create-malloy-package` | npm | Its own line, bumped with every Publisher release, since it pins the server | `@malloy-publisher/create-malloy-package@0.0.85` |
+| `ms2data/malloy-publisher` | Docker Hub | The Publisher version | — |
 
-### The versioning policy
+A release is tags on a commit. Every `package.json` in the repository reads `0.0.0-dev`; a build
+writes the versions it publishes with `scripts/set-version.mjs`, every package's (published or not,
+since a dependency range names the dependency's version), and `build-packages.sh` pins the
+scaffolder to the server's. A line's last release is its newest tag, and its next release counts the
+first-parent commits from the merge base of that tag and the commit being released
+(`scripts/release/git.mjs`). Tags made before this process sit on commits beside `main`, which is why
+it is the merge base and not the tag.
 
-**`0.MINOR.PATCH` for every published package, while pre-1.0. MINOR is a breaking
-change; PATCH is everything else.**
+### The workflows
 
-**In force on the `sdk`/`app`/`server` line since `0.2.0`** (2026-08-28), which
-followed `0.0.250` directly, skipping `0.1.x` because `skills` occupies it and two
-trains sharing a minor invites reading one for the other. The move needed
-`-f version=0.2.0`, because a minor bump computed from a `0.0.x` floor lands on
-`0.1.0`; on the `0.x` line an ordinary `bump=minor` gives the policy's number
-(`0.11.0` was a `bump=minor` off `0.10.7`). `skills` has always been on `0.1.x` and
-so already follows the policy.
+- **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
+  `scripts/release/check.mjs` holds the rules: a breaking change carries a changeset; a `minor`
+  changeset needs a breaking title; and changesets parse and name real packages. A title it cannot
+  read only warns, since the release lists it under Other changes, as a patch.
+- **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
+  and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
+  commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
+  `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
+  `main` that ships something (its `paths-ignore` mirrors `scripts/release/paths.mjs`) and on
+  dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
+  `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
+  about an hour the next one tests the newest commit.
+- **`release.yml`** routes each event to its jobs (`route`):
 
-`create-malloy-package` does not: it is still on `0.0.x`, so `^` pins it exactly,
-the same trap the policy exists to close. Nothing moves it on its own, because the
-release-time version decision is one patch above the highest published version,
-never the shape of the number; moving it is a hand dispatch with `-f version=` (see
-*Skills and create-malloy-package version at release time*). Not urgent: the
-scaffolder has no dependents.
+  | Event | Jobs |
+  |---|---|
+  | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
+  | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
+  | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only once npm's names the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
-`bun.lock` is a fourth reader of these numbers and is deliberately left alone. It
-records an older version for the lockstep workspace packages (`0.9.16` when 0.11.0
-shipped), so once a release PR merges
-`main` disagrees with the manifests it locked. That is benign — the entries
-are workspace links, not registry resolutions, and `bun install --frozen-lockfile`
-does not compare them — so `prepare` does not touch the lockfile, which keeps the
-release out of the business of regenerating it. If a future bun makes that a hard
-error, the fix is to rewrite those `bun.lock` entries beside `PKGS` in `prepare`,
-not to make `prepare` run an install.
+The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
+was staged).
 
-The point of the policy is that a consumer can write a range. Verified with
-`semver.validRange`:
+- **`plan`** stops if the "Next release" issue carries `hold-release`, and fails if it cannot tell
+  (the check runs under pipefail and takes only `true` or `false`). Otherwise
+  `release-candidate.mjs` reconciles what the last run left, then plans. A tag is finished only when
+  its commit carries the `publisher/release` success mark naming it, which only `mark-release`
+  posts (`record.mjs`, `finishedTags`); a GitHub Release published by hand does not count. Marks are
+  read per line only down to its newest finished release, since every older tag counts as finished,
+  so the reads do not grow with the number of releases. A tag with a record that did not finish and
+  has no release left was abandoned, unless part of it is on npm: then its release was deleted by
+  hand, nothing can resume it, and the plan fails until a person finishes it. A draft
+  release whose tag does not exist is a staging that never reached its tag, and is deleted. A
+  release, draft or published, whose tag carries a record and is not finished is resumed, trusting the draft only as far as the tag's
+  record (`record.mjs`): every tag it lists that exists must carry the record, on one commit on
+  `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
+  digest come from the record alone; nothing is staged again. Only drafts the release App created
+  count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
+  first-parent commits since the newest release tag whose gate marks are both successes, and plans it
+  with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
+  version's changes are listed) and the version past the newest tag. Only a token that can write
+  contents sees drafts, so this job holds the release App's token; it installs nothing.
+- **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
+  builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
+  them (`pack-npm.mjs`). It holds no key at all.
+- **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
+  tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
+- **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
+  assets, and outputs its id.
+- **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is
+  tagged already, so a later gate re-run cannot hold it. A fresh release creates its tags,
+  annotated with the record (`record.mjs tag`): the commit, each staged tarball's integrity and the
+  signed image's digest, the first tag first. A tag that already exists with the same record is
+  fine; any other fails the job. A resumed release's tags must already carry the record, on the
+  commit the plan resumes, and any tag the record lists that a failed run did not create is created
+  from the record (`record.mjs tag --from-tag`). Everything that can fail because of the commit has run by now.
+- **`publish-npm`** publishes the staged tarballs (`publish-npm.mjs`). It installs nothing.
+- **`publish-docker`** runs only after `publish-npm` succeeds, so a release whose npm publish fails
+  moves no Docker tag. It verifies the staged digest again and points the version tag, and the floating
+  ones `forward.mjs` allows, at it (`tag-image.sh`).
+- **`github-release`** checks the draft's files against the record (a tarball must match its
+  recorded integrity; anything the release did not stage is removed) and publishes the draft, by its
+  id, at the record's tag and commit, whatever the draft says. It then adds the released line to each
+  PR's comment and rewrites the "Next release" issue, both best-effort, so neither keeps the release
+  from being marked finished.
+- **`mark-release`** marks the commit `publisher/npm` and `publisher/docker` for the steps that
+  finished, and `publisher/release` success, or failure with the run's link when the release is
+  tagged but not finished.
+- **`clean-release`** removes `plan.json` and `notes.md` from the release once it is marked
+  finished. Until then they stay: a run that resumes the release reads them from it.
 
-| Range | Resolves to |
-|---|---|
-| `^0.0.250` | `>=0.0.250 <0.0.251` — exactly one version |
-| `~0.0.250` | `>=0.0.250 <0.1.0` |
-| `^0.2.0` | `>=0.2.0 <0.3.0` |
+The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
+a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
+its cron alone: nothing in the chain assumes one run a day, so running it more often, or on each
+gate run's completion (`workflow_run` on `Release gates`), changes only the trigger. Canaries and
+the scheduled image job are outside it, and so are `main`'s gates, which run in
+`release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
 
-So on `0.0.x` there is no way to say "patches yes, breaking no": `^` pins a single
-version, and `~` spans a range whose upper half does not exist. On `0.MINOR.PATCH`
-a minor means breaking, so `^0.2.0` is a genuinely compatible range. (Note `~` and
-`^` are *identical* on a `0.x` line — both stop at the next minor — so `^` is a
-convention here, not a wider range.)
+**A job that installs dependencies holds no key.** `canary-build` and `stage-npm` run `bun install`
+and the build, and only produce files: no App token, and no `id-token`, so no dependency can publish
+or move a dist-tag. `canary-npm` and `publish-npm` publish those files and install nothing; the PR comments, tags,
+GitHub Release and marks are written by jobs that check out the scripts and run nothing else. Each
+App token is minted with only the permissions its job needs (`permission-*` inputs of
+`create-github-app-token`).
 
-**There is no `major` on the dispatch, deliberately.** Publisher is preview, so a
-major is a decision to be made with an explicit `-f version=` rather than a
-dropdown choice. One registry fact worth knowing before anyone does: on
-`@malloy-publisher/sdk`, **`1.0.1` is published** (an old off-line publish that
-`latest` long since moved off) while `1.0.0` is free; `app` and `server` have no
-`1.x` at all. So `1.0.1` is burned on one of the three, and a 1.x line would have
-to start at `1.0.0` and skip `1.0.1`, or start at `1.0.2`. `prepare`'s floor
-comment covers the related trap: `npm view … version` reads the `latest` dist-tag,
-not the highest version, and "correcting" it to the maximum would make the next
-release `1.0.2` and take the whole line with it.
+### Marks
 
-`release.yml`'s `bump` input chooses `patch` (default) or `minor` off the same npm
-floor; `-f version=` still wins outright. The level is applied once and the walk
-past an already-taken number is by patch, so `bump=minor` colliding with an
-existing `0.3.0` gives `0.3.1` rather than abandoning the `0.3.x` line. Note a
-minor bump is computed from npm's current `latest`, so off a `0.0.x` floor it
-lands on `0.1.0` — which is why the move to `0.2.0` was made with an explicit
-version.
+A mark is a commit status the CI evidence App posts. `statuses.mjs` reads only that App's (a
+status's `creator`, `EVIDENCE_BOT` in `release.yml`), newest per context: anyone with write access
+can post a status under any name, and a workflow on any branch can post one with `GITHUB_TOKEN`.
+Marks are posted from jobs of their own (`release-gates.yml`'s `mark`, `mark-canary`, `mark-release`) in the
+`ci-evidence` environment, which hold no other key. Reading them needs no key: `plan` and `tag` read
+them with `GITHUB_TOKEN`.
 
-Prereleases keep the hyphen convention: `npm-sdk.yml` routes a hyphenated version
-to the `next` dist-tag and `docker-image.yml` withholds `latest`, so a prerelease
-never takes over either.
+The gates' `mark` judges a gate by its jobs, not by the called workflow's result: a called workflow
+whose macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a
+success only when both `Platform:` jobs ran and passed. To take a platform out of the gate, drop its
+job name from that list.
 
-**The `next` dist-tag was retired on 2026-08-26, on npm and on Docker Hub.** It
-had pointed at `0.0.198-dev6` since 2026-05-21 while 51 stable versions shipped
-past it, because a dist-tag only moves when a publish uses it and no prerelease
-had been cut since. So `@malloy-publisher/server@next` silently installed a
-three-month-old build, and `ms2data/malloy-publisher:next` served the matching
-image. Nothing in this repo, in the Credible service, or in the published docs
-installed from either. Three consequences, and the first one decides what
-automation is possible here at all:
+| Context | Posted by | Means |
+|---|---|---|
+| `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
+| `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
+| `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
+| `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
+| `publisher/docker` | `mark-release` | This commit's release image was pushed |
+| `publisher/release` | `mark-release` | This commit is the release named, with its GitHub Release |
 
-- **npm OIDC cannot move a dist-tag.** Trusted publishing authenticates
-  `npm publish` and `npm stage publish` only; `npm dist-tag add|rm` needs a
-  granular token, which this repo deliberately does not have (see the OIDC note
-  below). So CI can move `next` only by publishing a real prerelease under it.
-  Re-pointing `next` at an existing stable release is not available without
-  reintroducing `NPM_TOKEN`, which is not a trade worth making for a tag nothing
-  reads. The same follows for any other dist-tag surgery: it is a human org
-  member acting by hand, never a workflow.
-- **The routing was left in place, so this is self-healing.** `npm-sdk.yml`
-  still sends any hyphenated version to `next`, and `docker-image.yml` still
-  tags `:next` on a prerelease. The first prerelease after this recreates both
-  tags, correctly, with no change here.
-- **`docs/deployment.md` now states there is no pre-release channel today.**
-  That sentence is true only while the above holds, so a release that cuts a
-  prerelease has to update it in the same PR.
+No branch ruleset requires a mark, so a gate never holds up a merge.
 
-### Skills and create-malloy-package version at release time
+### Secrets and identities
 
-There is no PR-time bump to forget for these two: nothing is committed ahead of time, so there is
-nothing for a check to compare against. `packages/skills/package.json` and
-`packages/create-malloy-package/package.json` both carry a fixed `0.0.0-dev` placeholder version in
-the repo; what actually publishes is decided by `scripts/independent-version.mjs`, called from
-`scripts/publish-packages.sh` (a release) or from the child workflow's own "Resolve version to
-publish" step (a hand dispatch), and written into the manifest at publish time by
-`scripts/set-version.mjs`, in the runner's working tree only.
+- **The release App** (`vars.RELEASE_APP_CLIENT_ID`, `secrets.RELEASE_APP_PRIVATE_KEY`, in the
+  `release` environment) writes the tags, the GitHub Releases and the release-status comments. It
+  needs Contents and Pull requests, read and write.
+- **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
+  `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
+  else. Both Apps are installed on this repository only.
+- **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
+  (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
+  admit only `main`, so no other branch's copy of a workflow can read them, and no other branch can
+  post a mark that counts.
+- The "Next release" issue is written with `GITHUB_TOKEN`.
+- **npm is trusted publishing.** There is no npm token.
 
-The two packages are decided differently:
+### Rules that bite (not guessable from the YAML)
 
-- **skills** publishes when its published content changed since npm `latest`'s `gitHead`: a
-  `git diff --quiet <gitHead> HEAD` over `skills/`, `packages/skills/`, `bun.lock` and the root
-  `package.json`, excluding `skills/README.md` and `packages/skills/src/*.spec.ts` (neither reaches
-  the tarball). Changed publishes one patch above the highest published plain version; unchanged
-  skips. `gitHead` is what `npm publish` stamped onto the currently-published version's manifest,
-  which is why `release.yml`'s checkout now uses `fetch-depth: 0` — an arbitrary past commit a
-  shallow clone would not have.
-- **create-malloy-package** publishes on every non-prerelease release, because it bakes the
-  server's npm `latest` into every workspace it scaffolds, so a release changes what it ships even
-  when nothing in its own directory did. The only skip is a re-run: if npm `latest`'s
-  `publisherServer` field already equals this release's version, a previous attempt of the same
-  release already got it out.
-
-The publish version is one patch above the HIGHEST published plain `x.y.z` version
-(`npm view <pkg> versions --json`), not `latest` plus one: `latest` can be moved backwards by hand
-(`npm dist-tag add <pkg>@<older> latest`) after a bad release while the newer version stays
-published, and computing off `latest` alone would recompute that already-published version and
-abort — under `set -e`, before the scaffolder is ever dispatched, so a server release could ship
-with no scaffolder pinning it. `latest` and its `gitHead` stay the content-diff baseline above,
-since that's what users actually get; only the version arithmetic moved to the versions list.
-
-A hand dispatch of either child workflow (`gh workflow run skills-npm.yml` /
-`create-malloy-package-npm.yml`, no `version` input) publishes one patch above the highest
-published version, the same "free and above the ceiling" guard the old PR check used to enforce,
-now run once at dispatch time instead of on every PR. **A minor or major bump is a hand dispatch
-with `-f version=`** — nothing computes one automatically. After a hand-dispatched skills minor,
-hand-dispatch the scaffolder too (it depends on skills' version), or just wait for the next
-release, which republishes the scaffolder anyway.
-
-The old PR-time bump check's `bun.lock` gap is closed by this move, not merely inherited: `bun.lock`
-and the root `package.json` are in the skills diff's watched paths directly (they change what
-`dist/` becomes, since it's emitted by `tsc` and bun resolves that from the lockfile), where before
-they were outside `skills-npm.yml`'s `paths:` trigger and a lockfile-only PR never reached the
-check at all. A lockfile-only change now counts as "changed" and triggers a publish on its own.
-
-`release.yml` is `workflow_dispatch`-only and is the single place a release starts. Its `prepare` job
-bumps sdk/app/server/cli, stamps the release notes, commits both to a fresh `release/v<version>`
-branch cut from `main`, and pushes it; `npm-sdk.yml` and `docker-image.yml` are then called with that
-ref. `publish-packages` triggers the two other npm trains (see below).
-`gh-release` cuts the tag, and
-only after npm and Docker have both succeeded.
-
-**`main-thread-check` and `cross-platform-tests` run first.** `prepare` needs both, so a release
-whose `main` fails the main-thread regression check, or fails the whole suite on macOS or Windows
-(`cross-platform-tests.yml` with `macos_windows: true`, against the commit being released), stops
-before any branch is cut or anything is published, and a re-dispatch after a fix starts clean. The
-main-thread check adds about ten minutes; the macOS and Windows legs run alongside it and add 30 to
-60, which is the price of PRs no longer running them. They run rather than look up last night's
-result because `main` usually moves between the nightly and a dispatch, so a green nightly on the
-release commit is rarely there to find. They restore no Actions cache (`restore_cache: false`), the
-rule for anything in front of a publish, and have no skip input: a release that cannot pass them
-waits for the fix. Because they run only after a dispatch, and the hammer not at all, the
-release skill has you read the latest `cross-platform-nightly.yml` and `hammer-nightly.yml` runs first
-(`.claude/skills/publisher-release/SKILL.md`, step 3). A release that must
-ship while the check itself is known to be wrong is dispatched with
-`skip_main_thread_check=true`: the job still runs and passes with a warning, rather than being
-skipped, because a skipped job would also skip every job downstream of `prepare`.
-
-**The release branch is also the post-release PR.** `prepare` rewrites every `## [Unreleased]`
-heading in `RELEASE_NOTES.md` as `## [<version>]` (`scripts/release-notes.mjs stamp`) in the same
-commit that sets the four `packages/{sdk,app,server,cli}/package.json` versions
-(`scripts/set-version.mjs`). `gh-release` then puts the sections headed `[<version>]` on the release
-page (`release-notes.mjs extract <version>`) and prints a compare link. A person opens
-`release/v<version>` into `main` as a PR, titled `chore(release): <version>`, and merges it; that
-one PR is the whole post-release step. It does **not** touch `packages/skills/package.json` or
-`packages/create-malloy-package/package.json`: those two carry a fixed `0.0.0-dev` placeholder and
-their published version is decided at release time from npm's own state (see *Skills and
-create-malloy-package version at release time* above). Both halves used to be manual post-release
-steps and were reliably skipped: 0.0.243 through 0.0.247 shipped with none of their narrative.
-
-**The release page has a length limit, and the job fits the body to it.** GitHub refuses a release
-body over 125,000 characters with a 422, and `gh-release` runs after npm and Docker have
-published, so 0.13.0 (75 sections, about 136k characters) failed there and its page was made by hand.
-`gh-release` now fetches the generated PR list itself (`gh api …/releases/generate-notes`, the list
-`--generate-notes` would append) and has `release-notes.mjs fit` compose the whole body under a
-120,000-character budget. It gives up detail in order until the body fits: the narrative's full text
-becomes an index of its section titles linking `RELEASE_NOTES.md` at the tag (the form 0.13.0's page
-was made in by hand), then the PR list is truncated keeping its **Full Changelog** compare link, then
-only that link is left, then the index itself is shortened. The last step is a plain cut, so length
-cannot fail the job. Each fallback logs a notice, and the index fallback adds a line to the job
-summary. If the list cannot be fetched, the compare link stands in for it; if `fit` itself fails, the
-header goes up alone with `--generate-notes`, under the usual warning.
-
-Why this shape, and not the ones it replaced:
-
-- **One tree.** The stamp, the version and the narrative on the release page all come from the
-  commit npm and Docker published. An earlier design extracted from the release branch and stamped a
-  fresh branch cut from `main` minutes later, which needed a `--titles` artifact to keep the two
-  agreeing about which sections shipped. A section merged to `main` while a release runs is simply
-  not on the release branch, stays `[Unreleased]`, and ships next time.
-- **A release that fails stamps nothing that matters.** The stamped branch reaches `main` only by a PR
-  someone opens after the release succeeded. A failed release leaves its branch unmerged, and the
-  next dispatch walks past it (`version_taken`) and cuts a new one from `main`, which still reads
-  `[Unreleased]`.
-- **Not a push to `main`.** `main` is protected and requires a pull request; until 0.0.250 the stamp
-  step pushed there and every attempt was rejected with `GH006`.
-- **Not `gh pr create` from the workflow.** Opening a PR with `GITHUB_TOKEN` needs the off-by-default
-  "Allow GitHub Actions to create and approve pull requests" setting, which only an admin can read.
-  Worse, a bot-authored PR triggers no workflows, so `main`'s required checks sit at `expected` and
-  only an admin can merge it. A PR opened by a person (or by an agent on that person's credentials,
-  which is what the `publisher-release` skill does) runs its checks and any maintainer can merge it.
-
-**`release-sync.yml` fails while a release's PR is unmerged.** It compares npm's `latest` for
-`@malloy-publisher/sdk` with the version `packages/sdk/package.json` declares, on every PR, every
-push to `main`, and right after each `release.yml` run (`workflow_run`, against `main`'s head, so
-`main` reads red as soon as there is a release PR to merge). It is its own workflow rather than a
-`build.yml` job because it is not about the build: it changes state when npm does, not when the
-code does. `main`'s version moves only when a release PR merges, so npm ahead
-of it means a release published and its PR has not merged. The next release would then stamp that
-release's still-`[Unreleased]` sections a second time under the new number. The fix is to merge
-`release/v<npm latest>` into `main`, which is also the only thing that clears the check; the
-release PR itself passes because its tree declares the new version. It reads npm rather than the
-git tags because a release whose npm publish succeeded and whose `gh-release` failed has no tag
-but did ship.
-
-**Expect it red on unrelated PRs.** Because it runs on every PR, contributors see it fail from the
-moment a release publishes until that release's PR merges, on changes that have nothing to do with
-the release. That is deliberate, and it is meant to be a **required status check** on `main`, so
-in that window nothing else merges and the release PR is the next thing to land. It gates merges,
-not dispatches: `release.yml` does not consult it.
-
-**A prerelease is never stamped.** `prepare` skips the stamp for any version with a `-` or `+`, so
-`release-notes.mjs extract <prerelease>` finds nothing (it accepts the version, and there is no
-`[<prerelease>]` heading to match), and `main`'s `[Unreleased]` sections stay unstamped and ship
-with the next ordinary release. A prerelease gets no GitHub release page in any case.
-
-**Merging it back usually needs a conflict resolved.** `main` requires branches to be up to date, and
-a new `[Unreleased]` section merged during or after the release is normally inserted directly above
-the first stamped heading. Git treats those adjacent lines as one hunk, so `RELEASE_NOTES.md`
-conflicts. Keep both sides: `main`'s new `[Unreleased]` sections as they are, and the release branch's
-`[<version>]` headings. The version lines do not conflict, since only release PRs change them.
-**Do not push to the release branch until the release has finished**, because `npm-sdk.yml` and
-`docker-image.yml` check out the branch by name, not by commit.
-
-**`delete_branch_on_merge` is on, so merging the PR deletes `release/v<version>`.** The tag keeps
-the commit, `version_taken` checks the tag as well as the branch, and the release page's
-"Release branch" line is the only thing left pointing at a name that no longer exists.
-
-`scripts/release-notes.mjs` and `scripts/set-version.mjs` both have unit coverage —
-`release-notes.spec.ts` and `set-version.spec.ts` — run by `build.yml`'s `lint_format` job on every PR
-(`bun run test:scripts`). The notes spec covers each of `fit`'s fallbacks, and that the body never
-exceeds its limit however small. The notes spec also smoke-runs `extract` against the real
-`RELEASE_NOTES.md`, so a heading it cannot read a title from fails the PR that wrote it rather than the
-release that would silently drop the narrative; the version spec does the equivalent, asserting the
-replace still finds the `"version"` field in all four real manifests at their real paths, so a
-rename or a reformat that moved it out of reach fails a PR rather than a release. The release path
-itself is dispatch-only and cannot be exercised in CI, so the shell in the changed steps was verified
-out of band instead: each `run:` body extracted from the YAML and executed against a scratch repo with
-`npm`, `npx` and `curl` stubbed, which is how the version-resolution steps, the server-pin
-substitution, the `--host` check, `prepare`'s stamp and `release-sync.yml`'s comparison were each covered. That harness is a one-off and
-is **not** in this repo — it is worth rebuilding rather than trusting, because a later edit to any of
-those bodies has nothing automated behind it.
-
-Merging the release PR cannot collide with `publish-packages`: it changes only
-`packages/{sdk,app,server,cli}/package.json` and `RELEASE_NOTES.md`, neither of which
-`publish_indep_pkg`'s "main moved" guard watches for skills or create-malloy-package. The reason to
-wait for the run to finish before touching the PR is the release branch itself (above), not this
-guard.
-
-npm publishing uses **GitHub Actions OIDC trusted publishing**, not a stored token, as PyPI's did
-(see *PyPI: currently not published*). There is no `NPM_TOKEN` or `PYPI_TOKEN` in this repo and
-neither should be added back. Only the
-Docker path uses a secret (`DOCKERHUB_TOKEN`).
+- **Trusted publishers match the top-level workflow file.** npm matches the workflow a run started
+  from, not a reusable workflow it calls ([npm's docs](https://docs.npmjs.com/trusted-publishers)),
+  and the environment the entry names. Every package's entry names `release.yml` and the `release`
+  environment, which only `main` can enter, so a job that publishes or moves a dist-tag must run in
+  it. Renaming or splitting `release.yml` stops every publish until each package has an entry for
+  the new name. A package can hold up to 10 entries, so one can be added before the old one is
+  removed. A new entry expires unless it publishes within 2 days.
+- **OIDC auto-enables provenance, which requires `repository.url`** in each published
+  `package.json`. A package without it fails with a `422 ... provenance` error.
+- **Publish steps need scripts enabled.** `prepack` copies `skills/` into the skills package and
+  builds the scaffolder's `dist/` from the `src/scaffold.ts` that `pin-scaffolder.mjs` just pinned. A
+  publish with scripts off ships a package with its contents missing and exits 0.
+- **A dist-tag moves on a publish, or by `set-latest`.** A publish sets its `--tag`. Trusted
+  publishing also authenticates `npm dist-tag` from npm 11.21.0, for an entry with "Allow npm
+  dist-tag" on, so the `set-latest` task moves `latest` back without a token. Its job installs npm
+  11.21.3, since the runner's own npm may be older.
+- **A floating name only moves forward,** except when `set-latest` moves it, on purpose. Canary runs do not wait for one another, and a release can
+  be re-run after a newer one, so `publish-npm.mjs --forward-only` reads where the dist-tag points
+  right before publishing, and publishes an older version under the `build` dist-tag instead. Two
+  runs racing through that check can leave `canary` one prerelease behind until the next hour. The
+  Docker `latest` and `0.N` tags and GitHub's latest release follow `forward.mjs`: only a version
+  newer than every `v` tag moves them. The image's `canary` follows npm's: `canary-image-tag` moves it
+  only when npm's `canary` names the image's version.
+- **The tag exists before npm has the version.** The published server fetches its bundled examples
+  at its own tag, so `tag` runs before `publish-npm`. That is why staging comes first: once the tag
+  claims a version, only the registries and GitHub can fail the release.
+- **npm is asked about contents, not only versions.** `publish-npm.mjs` skips a version npm already
+  has when npm's integrity for it matches the staged tarball, which finishes a release whose publish
+  npm took though the run saw it fail. Different contents fail the run: a person decides.
+- **A release's push to a tag starts nothing.** Tags are created through the API by the App, and
+  `release.yml` has no tag trigger, so tagging never starts a second run.
+- **A GitHub Release is found by listing, not by tag.** The skills and scaffolder tags contain a
+  `/`, and drafts cannot be looked up by tag, so `release-candidate.mjs` lists every release.
 
 ### Docker image signing
 
-`docker-image.yml`'s `merge` job signs the published manifest list with cosign, keyless, after
-`imagetools create` pushes it, then verifies the signature before the job ends. Things that are not
-obvious from the YAML:
+`docker-image.yml`'s `merge` job pushes the manifest list under a staging tag (`stage-<version>` for
+a release, `stage-canary` for a canary), signs it with cosign, keyless, and verifies the signature.
+Only then does any other tag name it: the caller's `tags` (a canary's exact version), then
+`canary-image-tag` (`canary`), or for a release the `publish-docker` job after the release is
+tagged. `tag-image.sh` reads each tag back and fails if it
+names any other digest. Things that are not obvious from the YAML:
 
 - **The digest comes from `imagetools create --metadata-file`, not from a tag.** A signature binds to
   one digest; resolving `:latest` or the version tag afterwards would sign whatever the tag points at
@@ -523,354 +430,46 @@ obvious from the YAML:
   `https://github.com/malloydata/publisher/.github/workflows/docker-image.yml@refs/heads/main`.
   Renaming or moving `docker-image.yml` changes that identity and breaks every consumer pinned to
   it; treat the filename as a public contract.
-- **`id-token: write` has to be granted twice.** The `merge` job requests it and `release.yml`'s
-  `publish-docker` job must grant it, since a called workflow cannot hold more than its caller
-  grants. Dropping it from the caller fails `publish-docker` before any job starts.
+- **`id-token: write` has to be granted twice.** The `merge` job requests it, and `release.yml`'s
+  `stage-docker` and `canary-image` jobs must grant it, since a called workflow cannot hold more
+  than its caller grants. Dropping it from a caller fails that job before any step starts.
 - **One signature covers the attestations.** The manifest list references each platform image and
   its BuildKit SBOM and provenance attestation manifests by digest, so signing the list binds all of
   them. The attestations themselves are not separately signed.
-- **A signing failure fails the release after the tags are already pushed.** The image is public
-  but unsigned, and `gh-release` does not run. Re-run the failed jobs: `imagetools create` re-pushes
-  the same list from the same platform digests and the signing steps run again. A Sigstore outage
-  (Fulcio or Rekor) shows up here the same way.
+- **A signing failure leaves only the staging tag.** The staging tag names unsigned bytes; no
+  version or floating tag does, and a release has not tagged anything yet. The next release run
+  stages again. A Sigstore outage (Fulcio or Rekor) shows up here the same way.
 - **The verify retries "no signatures found", and only that.** Docker Hub can take a moment to
   serve a signature it just accepted (0.15.0 and 0.16.0 both failed verify two seconds after the
   push, and passed on a re-run), so the verify step retries that one error with backoff, 6 attempts
   over about 2.5 minutes, logging each retry. Any other error, an identity or issuer mismatch
   included, fails at once, and the step never re-signs: a second `cosign sign` adds a second
   signature rather than repairing the first.
-- **The `@refs/heads/main` in the identity is what makes a branch dispatch distinguishable.**
-  `release.yml` has no ref guard (see *Hardening that is not in place yet*), so a release dispatched
-  from a branch is signed with that branch's ref. The in-workflow verify accepts any ref and prints
-  the identity it found; consumers pinning `@refs/heads/main` reject the branch-built image.
-
-### Rules that bite (not guessable from the YAML)
-
-The first two rules below are npm's behaviour, not ours, and they drive a one-way-door decision, so
-they carry sources. Check them before acting on them: npm can change either unilaterally, and
-everything in this file that follows from them changes with it.
-
-- **One trusted publisher per package.** npm allows a single entry per package, so a package cannot
-  be publishable from two workflows. Sources: npm's
-  [trusted publishing docs](https://docs.npmjs.com/trusted-publishers), and
-  `malloydata/malloy`'s own `.github/workflows/CONTEXT.md`, which records the concrete check and the
-  **409** the registry returns on a second registration for the same package.
-- **Matching is on the top-level caller workflow filename**, not a reusable workflow it calls. npm's
-  [trusted publishing docs](https://docs.npmjs.com/trusted-publishers) describe this as a mismatch
-  hazard, and `malloydata/malloy`'s `CONTEXT.md` states the same rule verbatim ("Matching is on the
-  top-level caller workflow filename, not a reusable workflow it calls"), independently arrived at.
-  This is why `@malloy-publisher/sdk`, `app`, `server` and
-  `cli` have entries naming `release.yml` even though the `npm publish` calls live in
-  `npm-sdk.yml`.
-- **`release.yml` dispatches the two independently-versioned npm packages, it does not call them.**
-  `publish-packages` triggers `skills-npm.yml` and `create-malloy-package-npm.yml` through the
-  Actions API, so each runs as its own top-level run and keeps its own npm entry naming its own
-  file. Converting either to `workflow_call` would force its npm entry to be re-pointed at
-  `release.yml` and would immediately break its manual dispatch. That is a one-way door, because
-  there is only one entry per package.
-- **PyPI's matching rule is the opposite of npm's.** PyPI matches the file that defines the
-  uploading job, and refuses a reusable workflow outright, so a future PyPI upload cannot be
-  dispatched from `publish-packages`. See *PyPI: currently not published*.
-- **`timeout-minutes` on `publish-packages` tracks the package count.** It is two poll budgets plus
-  margin now. Keep it above N x `POLL_BUDGET_SECONDS`, or the LAST package timing out gets killed by
-  the job cap before it can print which package failed — the one diagnostic that says whether a
-  publish happened.
-- **Dispatch the children on `main`, never on the release branch.** `prepare` bumps only sdk/app/
-  server, so a release branch's copies of these two packages are identical to `main`, and both
-  children guard on `github.ref == 'refs/heads/main'`. Dispatched on a release branch their publish
-  jobs skip, and a skipped job reports success, so a release would go green having published nothing.
-- **Order is forced: skills before create-malloy-package.** The scaffolder pins its skills dependency
-  from the version skills just published (or skills' npm `latest`, when skills was skipped) and then
-  asks the registry whether that range resolves, so skills has to be decided, and confirmed on npm if
-  it published, before the scaffolder is dispatched. Dispatching both at once fails the scaffolder.
-- **OIDC auto-enables provenance, which requires `repository.url`** in each published `package.json`.
-  A package missing it fails to publish with a `422 ... provenance` error. This is the likely failure
-  when adding a new package.
-- **`main` carries the released sdk/app/server/cli version only once that release's PR merges.** Before
-  release branches were merged back, `main` sat 41 patches behind npm. `release-sync.yml`
-  reports when it lags, but nothing stops a dispatch, so `prepare`'s floor is
-  still `max(npm latest, main declared)` and fails closed when the registry will not answer. **Do
-  not "simplify" that to reading the file** — an unmerged release PR leaves the file behind npm, and
-  the max is correct either way. `prepare` then walks forward from the floor until it finds a
-  version whose release branch and tag are both free.
-- **Publish steps need scripts enabled.** `prepack` is what copies `skills/` into the skills package
-  and what builds the scaffolder's `dist/`. A publish run with `--ignore-scripts`, or with
-  `ignore-scripts=true` in the publisher's own npmrc, ships a package with the contents missing and
-  exits 0. The derived `SERVER_VERSION` now rides on this too: the substitution edits `src/scaffold.ts`,
-  and only `prepack` turns that into the `dist/index.js` npm actually ships (`dist/` is gitignored, so
-  there is no stale copy to fall back to). Nothing asserts the substituted value reached `dist/` —
-  scripts-disabled would ship no `dist/` at all rather than an old pin, which is why this is a footnote
-  and not a check.
-
-### PyPI: currently not published
-
-Nothing in this repository publishes to PyPI. The generated Python client (`packages/python-client`),
-its build workflow (`python-sdk.yml`) and `release.yml`'s `build-python-sdk` and `publish-python-sdk`
-jobs were removed in 0.17.0. The versions of `malloy-publisher-sdk` already on PyPI (0.10.5 through
-0.16.x) stay there as published: none was yanked, and no deprecation release was made. The name is
-kept for a future client, so the setup on PyPI's side is left in place and recorded here, to be
-switched back on rather than rebuilt.
-
-**The trusted publisher (OIDC, no token).** Project `malloy-publisher-sdk`, owner `malloydata`,
-repository `publisher`, workflow **`release.yml`**, environment **`pypi`**. There is no
-`PYPI_TOKEN`, and one should not be added. The `pypi` environment exists, with its deployment
-branches restricted to `main` by a custom policy (created 2026-10-29). To check it:
-
-```bash
-# Expect one policy, `main`:
-gh api repos/malloydata/publisher/environments/pypi/deployment-branch-policies \
-  --jq '.branch_policies[].name'
-```
-
-**What a new client has to match, because none of it is guessable:**
-
-- **PyPI matches the file that defines the uploading job, not the top-level workflow.** Warehouse
-  looks the publisher up by the token's `job_workflow_ref` claim. That is the opposite of npm's
-  rule (see *Rules that bite* above), so the upload has to be a job written in `release.yml` itself,
-  or the PyPI entry has to be changed to name the file that holds it.
-- **The upload cannot live in a reusable workflow.** PyPI does not support trusted publishing from
-  one, so the shape is two jobs: a build job (it may call a reusable workflow) that uploads `dist/`
-  as an artifact and holds no `id-token`, and a plain publish job in `release.yml` with
-  `environment: pypi` and `permissions: id-token: write` and nothing else, which downloads the
-  artifact and hands it to `pypa/gh-action-pypi-publish` pinned by SHA. Keeping the build out of the
-  job that can mint a token is the security model, not tidiness.
-- **The environment is the boundary.** `release.yml` has no ref guard (see *Hardening that is not
-  in place yet*), and PyPI does not check the ref, but it refuses a token whose `environment` claim
-  is not `pypi`. Keep `environment: pypi` on the publish job and the environment restricted to
-  `main`. If the environment is ever deleted, recreate it, restricted, **before** anything on PyPI
-  names it: GitHub creates a missing environment on first use with no restrictions.
-- **Check the wheel's project name before uploading.** A token minted for the entry uploads only to
-  `malloy-publisher-sdk`; anything else fails with "Non-user identities cannot create new projects".
-- **Upload after `publish-npm` and `publish-docker`, outside `gh-release`'s `needs`.** A PyPI
-  filename can never be reused, so an upload that ran before a failed npm or Docker publish would
-  leave a client version for a server that never shipped; and a failed upload must not block the
-  tag, for the reason `publish-packages` is outside it.
-- **Skip a version already on PyPI**, so "Re-run failed jobs" after an upload that landed is a no-op.
-
-The removed jobs, with their guards, are in the history of `release.yml` and of
-`.github/workflows/python-sdk.yml` (`git log -- .github/workflows/python-sdk.yml`).
-
-### The CLI rides the lockstep train
-
-**`@malloy-publisher/cli` (the `malloy-pub` binary) is versioned and published with sdk/app/server.**
-It was `@malloydata/publisher-cli` at `0.0.1`, never published; decision D6 renamed it into the
-`@malloy-publisher` scope and put `packages/cli/package.json` in `prepare`'s `PKGS`, so a release sets
-it to the same number as the other three. `npm-sdk.yml` checks and builds it before anything is
-published, and publishes it last, after the server. Its `build` is a single bundle (dependencies inlined) whose `prebuild` regenerates the API
-client from `api-doc.yaml`, so the client in the tarball always matches the server released beside
-it, and the tarball needs Node only, no Bun. `prepublishOnly` refuses to publish without
-`dist/index.js`, since `files` is `dist` alone and a missing build would otherwise ship an empty
-package and exit 0.
-
-**One-time setup, outside the repo.** npm takes a trusted-publisher entry only for a package that
-already exists, so the first version cannot come from CI:
-
-1. Publish it by hand with an npm login that can publish to the `@malloy-publisher` scope:
-   `cd packages/cli && bun run build && npm publish --access public`. Any version at or below the
-   next release's works; the one `main` declares is the natural choice.
-2. Register its trusted publisher on npmjs.com: repository `malloydata/publisher`, workflow
-   **`release.yml`**, like sdk/app/server, for the reason under *Rules that bite* (`npm-sdk.yml` is
-   the reusable workflow, not the caller npm matches). No environment, the same as the other three.
-
-**Everything but the publish happens before anything ships.** `npm-sdk.yml`'s *Check and build CLI
-package* step runs after the sdk and app builds and before the first `npm publish`. It asks npm about
-the package, builds it (`prebuild` fetches the OpenAPI generator and generates the client from
-`api-doc.yaml`), and sets `cli_action`. A registry error, a failed generator fetch or a broken
-`api-doc.yaml` therefore fails the job with nothing published. The only CLI work after sdk/app/server
-ship is the final *Publish CLI package* step, which runs only when `cli_action` is `publish`.
-
-`cli_action` is one of three values:
-
-- **`skip_missing`.** `npm view @malloy-publisher/cli version` answers E404, so the package does not
-  exist yet. The step emits a `CLI not published` warning naming the setup above and the job stays
-  green, so a release that lands before the setup still publishes sdk/app/server, cuts its tag and
-  runs `publish-packages`. Read the run's annotations: a green release with that warning shipped no
-  CLI.
-- **`skip_published`.** `npm view @malloy-publisher/cli@<version> version` returns that version, so it
-  is already on npm. The step emits a notice and the publish is skipped.
-- **`publish`.** The package exists and this version does not. Current npm answers E404 for a missing
-  version and older npm answers empty, and both count.
-
-Any other `npm view` failure (a registry outage, auth) fails the check step, because it cannot tell a
-missing package from an unreachable registry. The version bump does not depend on any of this:
-`prepare` sets `packages/cli/package.json` regardless, so the release branch and `main` stay lockstep
-even for a release that skipped the CLI.
-
-**A failed final CLI publish leaves sdk, app and server on npm, and re-running the job does NOT
-recover it.** That failure is real once the package exists: a missing or mis-named trusted-publisher
-entry, or a registry error during the publish itself. It fails `publish-npm`, so `gh-release` and
-`publish-packages` do not run. A re-run of the job gets past the CLI check, which would skip a CLI
-that had landed, but then stops at the sdk publish: the *Publish to NPM* and server steps have no
-already-published guard, and npm refuses to publish over an existing version. So `skip_published`
-makes the CLI half of a re-run idempotent, not the whole job. Re-running the release burns a version.
-Recover by hand instead:
-
-1. Publish the missing CLI from the release branch as in step 1 (OIDC works only inside Actions).
-2. Create the tag and release page from that branch (`gh release create v<version> --target
-   release/v<version>`, with the notes `release-notes.mjs extract <version>` prints).
-3. Dispatch `skills-npm.yml`, then `create-malloy-package-npm.yml`, on `main`.
-
-Giving the sdk, app and server publishes the same exact-version skip would make "re-run failed jobs"
-the whole recovery for any transient failure in this job, including the server's own build, which
-also runs after sdk and app ship.
-
-For completeness: `api-doc.yaml`'s `info.version: v0` is the REST API version behind the `/api/v0`
-path prefix, not a package version. It is unrelated to any of this and should not be bumped with a
-release.
+- **The ref in the identity is the branch that published.** `release.yml` publishes only from
+  `main`, so a release image carries `@refs/heads/main`, and `verify-image.sh` accepts exactly that
+  identity. A signature proves who built an image, not which release it is, so every check also
+  names the exact digest: from `stage-docker` in the same run, or from the tag's record on a resume.
 
 ### Adding a published package
 
 Publish the first version by hand: npm will not accept a trusted-publisher entry until the package
-exists. Then add the `repository` field, register the trusted publisher naming that package's own
-workflow file, and wire it into `release.yml`'s `publish-packages` so a release picks it up.
+exists. Then add the `repository` field, register its trusted publisher naming `release.yml` and
+the `release` environment with "Allow npm dist-tag" on, and publish through it within 2 days or the
+entry expires. Set its `version` to `0.0.0-dev`, add it to `RELEASED_PACKAGES`, `DIRS` and `LINES`
+in `scripts/release/paths.mjs` (and its path rule there), and to `build-packages.sh`. A new line
+with no tag counts from npm's `latest` until its first release.
 
 ### Recovering a failed release
 
-The two independently-versioned npm packages are safe to retry **through `publish-packages`**: that job
-asks the registry first and skips a version that is already published, so re-running it republishes
-nothing. The skip lives in that job, not in the children — each child's "Verify this version is not
-already published" step `exit 1`s on a version npm already holds, so a hand-dispatched child that
-already published fails rather than no-opping.
+Re-run the failed jobs of the run. Every step skips what is already done: a version already on npm, a
+version whose image is already on Docker Hub, a tag already on the commit, a release already made. A run nobody re-runs is finished by the next release run, which finds the tag
+without its GitHub Release. Never cut a new version or create a tag by hand to work around a failure.
 
-**If `publish-packages` is the only red job, do not re-run the release.** It sits outside
-`gh-release`'s `needs`, so it neither blocked nor undid the tag: the sdk/app/server/cli release completed
-and only the two dispatches are outstanding. Use "Re-run failed jobs", which re-enters that job alone
-against a now-settled `main` and skips whatever already landed. Dispatching `skills-npm.yml` and then
-`create-malloy-package-npm.yml` on `main` by hand also works, in that order, but ask npm which of the
-two is still missing and dispatch only that one — per the note above, a child whose version is already
-published fails its own guard. Re-running `release.yml` instead walks the version forward and burns
-three npm versions for nothing.
-
-The "main moved during this release" abort is an expected, retryable failure of this kind. It fails
-before dispatching the package it names, but note it can fire on the second package after the first
-has already published, so read the job summary for what actually shipped rather than assuming the
-registry is untouched. Re-running `publish-packages` is safe either way, because it skips a version
-that is already on npm; a hand dispatch is safe only for the package that has not published yet.
-
-One thing the derived `SERVER_VERSION` changed about that hand dispatch: it is now **quiet** where it
-used to be loud. Dispatching `create-malloy-package-npm.yml` resolves the pin from whatever the server's
-`latest` is at that moment, so a dispatch fired before `publish-npm` has landed the new server
-publishes a scaffolder pinned a release behind, and passes. The old hand-maintained pin failed the run
-instead. A release waits for this itself (see below), but a hand dispatch does not: confirm the server
-version is on npm (`npm view @malloy-publisher/server dist-tags.latest`) before dispatching the
-scaffolder by hand.
-
-It fires only when `main` moved **under the paths that package's published content is built from**, not
-on any movement at all: the second package is checked after the first has finished a full
-dispatch-and-wait, so a bare sha comparison failed it whenever anything merged inside that window,
-including changes that could not affect it. `create-malloy-package` no longer watches
-`packages/skills/package.json`: its publish job now takes the skills version to depend on as a
-dispatch input (`skills_version`, set from what skills just published, or its npm `latest` when
-skills was skipped) rather than reading that file from `main`, so a skills publish with no
-scaffolder-relevant change no longer retriggers this guard. Every uncertain answer still aborts: an
-unanswered compare API, and a diff at that API's 300-file cap, where the list may be truncated.
-
-**Two kinds of skip are how a green release ships nothing (or ships less than expected), and both
-name themselves in the job summary.** Read that summary rather than the run's green tick if you
-expected a publish.
-
-1. **Nothing was decided to publish.** `independent-version.mjs` can return `skip` for a real reason,
-   not a bug: skills skips when nothing in its watched paths changed since npm `latest`'s `gitHead`,
-   and the scaffolder skips only on a re-run where its published `publisherServer` already equals
-   this release. Either skip is expected and reported by name in the summary; it is not the same
-   failure mode a forgotten bump used to be, because there is no bump to forget any more.
-2. **The release was a prerelease.** Any hyphen in the release version skips both packages, because
-   their own versions carry no hyphen and their publish workflows would tag them `latest`.
-   `gh-release` skips prereleases for the same reason. Publish these from an ordinary release, or
-   dispatch their workflows on `main` directly.
-
-Those two are skips. The scaffolder used to have a third failure that was not a skip but a hard red,
-costing a full poll budget to discover: it refused to publish unless the `SERVER_VERSION` it pins in
-`src/scaffold.ts` equalled `@malloy-publisher/server`'s npm `latest`, and nothing set that pin, so a
-release that forgot it failed 25 minutes in, *after* `skills` had already published.
-
-**That pin is now derived at publish time**, the same way the `workspace:*` skills dependency is:
-`create-malloy-package-npm.yml` reads npm's current server `latest`, substitutes it into the runner's
-working tree only, asserts the substitution took, and then verifies it. The value committed to the
-repo is a dev default — what a `bun run` from a clone boots — and **setting it in a pre-release PR is
-now wrong rather than merely unnecessary**, because the substitution overwrites it.
-
-Three things about that pair are load-bearing.
-
-*The verification step is not a tautology.* The resolve step writes; the verify step reads the line
-back with the same expression the old hand-policed guard used and re-asks the registry. So it still
-catches everything it did before, plus a file that grew a second `SERVER_VERSION` line and a `latest`
-that moved between the two steps. The protection it exists for is unchanged: a scaffolder published
-ahead of its pinned server generates workspaces whose `npm start` cannot resolve at all, under a
-version that can never be replaced.
-
-*`sed` exits 0 when it matches nothing,* so `set -e` does not catch a substitution that did not apply
-— the trap the skills-dep step in the same file already names. The resolve step therefore asserts the
-exact line it wrote. Without that it exits 0 announcing `SERVER_VERSION <unreadable> -> <latest>`.
-
-*The `--host` check had to become automatic.* The old guard's error message told a human to "confirm
-the new server still honours `--host`", and deriving the pin removes that prompt. Nothing else covers
-the thing that matters here, which is the **published** server this scaffolder is about to pin. The
-scaffolder's e2e suite does boot a server with `--host 127.0.0.1` and assert no LAN address answers
-(`packages/create-malloy-package/tests/e2e/scaffold.e2e.spec.ts:350-395`), run on every PR in
-`cross-platform-tests.yml`'s Linux client job — but against the **repo's own build**, which is the one place the flag
-could not regress unnoticed anyway. The server itself has no unit test asserting the flag is parsed
-(`server.ts:112`), only the usage text at `:157`. The flag is not arbitrary — the server accepts an unknown flag without a word and falls back
-to binding `0.0.0.0`, so a release that renames or drops it does not fail a generated workspace, it
-silently makes it serve an unauthenticated REST API and MCP endpoint on every interface while its own
-`package.json`, `AGENTS.md` and `README` all still say `127.0.0.1`. The job now runs the resolved
-version's `--help`, which prints usage and `process.exit(0)`s before binding a port, and requires
-`--host` in the option column **with an argument placeholder and a description after it**. Anchored
-that tightly, not on a bare substring, because two near misses both pass a loose match: a server that
-replaced the flag and merely named it in a wrapped description line ("`--host` is deprecated; use
-`--bind`"), and one that kept the name but dropped its argument, which would leave a generated
-workspace's address behind as a stray token.
-
-All of this only works because `publish-packages` waits for `publish-npm`, which it did not until
-0.0.250. Before that this job raced the server publish, and *no* pin could satisfy the old guard: the
-outgoing version failed against an npm still a release behind, the previous one failed once npm caught
-up. 0.0.250 is the worked example — the guard ran at 15:07:55 against a `latest` that did not become
-0.0.250 until 15:09:13. **Narrowing that `needs:` back to `prepare` alone now breaks the derivation
-silently** rather than loudly: the substituted value would simply be a release behind, and every
-generated workspace would pin the previous server.
-
-That `needs:` is not enough on its own, because npm can take minutes to show a version after
-`npm publish` returns. In 0.7.0, `publish-npm` finished at 19:09 and `latest` read 0.7.0 only at
-19:16, so the scaffolder read 0.6.0. So `publish-packages.sh` also waits, up to 15 minutes, for the
-server's `latest` to read the version the release shipped before it dispatches the scaffolder
-(`wait_for_server_latest`). If `latest` never gets there, the scaffolder is not dispatched, `set -e`
-ends the job, and the job says to re-run it once `latest` reads the new version.
-
-That wait proves only the release runner's view of npm. The registry is cached per CDN edge
-(`cache-control: public, max-age=300`), so the scaffolder's runners can read the previous `latest` for
-a few more minutes. So the release also dispatches the scaffolder with `server_version` set to the
-version it shipped. Both scaffolder jobs wait for their own `latest` to read it, and the pin step
-refuses anything else. A hand dispatch leaves the input empty and pins `latest` as before.
-
-The `--host` check runs `npx @malloy-publisher/server@<pin>` from an empty temporary directory, not
-the checkout. In the checkout, npx uses the workspace's own unbuilt `packages/server` whenever the pin
-equals the version that file declares, and fails with `malloy-publisher: not found`. That failed the
-0.5.1 and 0.7.0 scaffolder publishes. In 0.7.0 it was also the only thing that stopped a scaffolder
-pinned to the previous server from shipping.
-
-sdk/app/server/cli are not re-runnable at the same version today. `prepare` walks the version forward
-whenever a release branch or tag exists, so a release that fails after `npm-sdk.yml` has published
-cannot be resumed and the retry burns four new versions. npm versions are immutable, so there is no
-repair beyond moving forward.
-
-### Hardening that is not in place yet
-
-There are **three** npm trusted-publisher workflows, not two: `release.yml` (for sdk, app, server and cli),
-`skills-npm.yml`, and `create-malloy-package-npm.yml`. Any hardening has to cover all three.
-PyPI's one entry (`release.yml`, for `malloy-publisher-sdk`) is unused while nothing publishes
-there, and stays bound to the `pypi` environment, whose deployment branches are restricted to `main`
-(see *PyPI: currently not published*).
-
-The `github.ref == 'refs/heads/main'` guards on the two child publish jobs are a guardrail, not a
-boundary: npm matches repo plus filename and never a ref, so anyone who can dispatch can push a
-branch whose copy of the workflow drops the line. **`release.yml` carries no ref guard at all**, and
-its `prepare` job branches from whatever ref it was dispatched on and passes that branch to
-`npm-sdk.yml`, so a branch dispatch publishes that branch's sdk/app/server/cli under the real names. That
-is the largest of the three surfaces, so it matters most there.
-
-The control that survives all of it is binding each trusted-publisher entry to a GitHub Environment
-whose deployment branches are restricted to `main`, which npm verifies from the OIDC token. If that
-is added, land the `environment:` key in the workflow **before** setting the environment name on npm,
-never after, or every publish fails on a claim mismatch that looks nothing like its cause. Configure
-it with branch restrictions only and no required reviewers, since a pending approval would stall the
-release's wait for the package to appear on npm.
+- **npm says a version is missing right after a publish.** Registry reads can lag a publish by
+  minutes in either direction. `publish-npm.mjs` asks npm whether each version exists before
+  publishing it, so a re-run is safe whatever the registry said.
+- **No commit passes the gates.** `plan` ends with nothing to release and says so. The gate runs'
+  marks link their runs; fix the cause on `main`, and the next gate run marks the fixed commit.
+- **`publish` fails on a tag naming another commit.** Two runs planned the same version from
+  different commits, and the other one tagged first. Nothing was published by this run; the next
+  run counts from the tag the other made.
