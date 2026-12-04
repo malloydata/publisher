@@ -231,6 +231,19 @@ WORKDIR /publisher/packages/server
 # edit to the admin spec would invalidate the dependency install layer.
 COPY admin-api-doc.yaml /publisher/
 COPY packages/server/ ./
+# The version the image reports, written into the manifests here rather than in
+# the checkout: the repository's read 0.0.0-dev, and a real version in the
+# manifests copied above bun install would change that layer's cache key on
+# every canary and release. The server bundle is the only build output that
+# inlines it (src/version.ts), so nothing before this step depends on it. Empty
+# in a local build, which keeps 0.0.0-dev.
+ARG PUBLISHER_VERSION=""
+COPY scripts/set-version.mjs /publisher/scripts/
+RUN if [ -n "$PUBLISHER_VERSION" ]; then \
+      bun /publisher/scripts/set-version.mjs "$PUBLISHER_VERSION" \
+        /publisher/packages/server/package.json /publisher/packages/app/package.json \
+        /publisher/packages/sdk/package.json; \
+    fi
 RUN --mount=type=cache,target=/root/.bun \
     bun run build:server-only:bundle
 
