@@ -252,10 +252,15 @@ KIND_STATUS = """select workflow_run_id, kind, kind_key, steps, first_seq, statu
       workflow_run_id || '|' || kind as kind_key,
       count(*) as steps,
       min(seq) as first_seq,
-      case coalesce(max(rnk) filter (where not command), max(rnk))
+      -- the kind's final outcome: its last workflow step (a run may stop a
+      -- step, then begin the same task again and finish it), else its worst command
+      case coalesce(arg_max(rnk, seq) filter (where not command), max(rnk))
         when 5 then 'stopped' when 4 then 'lost' when 3 then 'running' when 2 then 'skipped' else 'done' end
         as status,
-      max(case when not command and status in ('stopped', 'lost', 'skipped') then nullif(reason, '') end) as wf_reason,
+      -- the last workflow step's reason, kept as null when it stored none
+      -- (arg_max would skip a null and reach back to an earlier step's)
+      (list(case when status in ('stopped', 'lost', 'skipped') then nullif(reason, '') end order by seq desc)
+        filter (where not command))[1] as wf_reason,
       arg_max(status, seq) filter (where command) as last_command_status,
       arg_max(nullif(reason, ''), seq) filter (where command) as last_command_reason
     from (select *, case status when 'stopped' then 5 when 'lost' then 4 when 'running' then 3
@@ -923,7 +928,8 @@ ATTENTION = """select 'keys' as what, 'Answer keys that need review' as label, '
       (select count(*) from ({check}) where verdict = 'INVALID')
     union all
     select 'stopped', 'Workflows that stopped, or never recorded an end', 'runs',
-      (select count(*) from ({steps}) where not command and status in ('stopped', 'lost'))
+      -- by its final outcome: a step stopped and then begun again and finished is not one
+      (select count(*) from ({kind_status}) where status in ('stopped', 'lost'))
     union all
     select 'open_candidates', 'Candidates a run stopped before deciding', 'candidates',
       (select count(*) from ({candidate_status}) where undecided)"""
@@ -1732,7 +1738,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          task_label=label("s.task", TASK_LABEL), event_label=label("e.event", STATUS_LABEL),
          undecided_label=label("e.reason", UNDECIDED_LABEL),
          reason_words=words_sql("e.reason", REASON_LABEL), test_words=words_sql("k.failed_test", TEST_LABEL))
-    part("attention", ATTENTION, "question_status check steps candidate_status")
+    part("attention", ATTENTION, "question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
 
