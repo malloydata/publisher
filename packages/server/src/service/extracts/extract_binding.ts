@@ -145,6 +145,7 @@ import {
    formatExtractFindings,
    scanExtracts,
    type ExtractDeclaration,
+   type ExtractFinding,
    type ExtractScan,
 } from "./extract_scan";
 
@@ -2579,6 +2580,47 @@ export class ExtractBinder {
       }
    }
 
+   /**
+    * Fail the load for a model-level refinement of a named query target
+    * whose `where:` names an output that is not a plain projection of a
+    * same-named source field (`extract-refined`), as a query's call is
+    * refused at run time; one whose refinement cannot be read, or whose
+    * target's shape could not be, fails closed.
+    */
+   private assertModelRefinements(scan: ExtractScan): void {
+      const shapes = this.shapes.get(scan);
+      const findings: ExtractFinding[] = [];
+      for (const r of scan.modelRefinements ?? []) {
+         const d = r.declaration;
+         const target = `${d.connection}.${d.target}`;
+         const shape = shapes?.get(d);
+         let needs: string | undefined;
+         if (r.wheres === "unreadable") {
+            needs = `its refinement is not a { … } block whose where: can be read; refine ${d.queryName} in a block, or filter in a later stage (${d.queryName} -> { where: … })`;
+         } else if (!shape) {
+            const first = r.wheres[0];
+            needs = first
+               ? `its where: on ${first.join(".")} cannot be checked against ${d.queryName}'s outputs, which could not be read; filter in a later stage (${d.queryName} -> { where: … }) instead`
+               : undefined;
+         } else {
+            const bad = r.wheres.find(
+               (p) => p.length !== 1 || !shape.whereable.has(p[0]),
+            );
+            if (bad) {
+               needs = `its where: names ${bad.join(".")}, which ${d.queryName} does not output as a plain projection of a source field of that name, so it would filter the stored output where live filters ${shape.head}'s rows; filter in a later stage (${d.queryName} -> { where: … }) instead`;
+            }
+         }
+         if (needs === undefined) continue;
+         findings.push({
+            code: "extract-refined",
+            modelPath: r.modelPath,
+            line: r.line,
+            message: `${r.name} refines ${target}, an extract's target, and does not compile against its stored copy: ${needs}`,
+         });
+      }
+      if (findings.length > 0) throw new ExtractDeclarationError(findings);
+   }
+
    /** The served scan, or a running what-if's. */
    private scopedScan(): ExtractScan | undefined {
       const scoped = whatIf.getStore();
@@ -3214,6 +3256,7 @@ export class ExtractBinder {
       // What each copy holds, for the checks a query's call of a target is
       // held to and the load's warnings.
       await this.readShapes(scan);
+      this.assertModelRefinements(scan);
       // A named query's re-root carries its output's notes and ordering.
       const carried = new Map<object, string>();
       for (const d of scan.declarations) {

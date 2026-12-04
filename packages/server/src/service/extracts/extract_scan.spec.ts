@@ -1153,3 +1153,90 @@ query: a_extract is open -> { select: id }
       expect(scan.declarations).toEqual([]);
    });
 });
+
+describe("a model-level refinement of a named query target", () => {
+   const Q = `#(extract) into="credible.q_t"
+query: q is pg.table('public.orders') -> {
+  group_by: account_id
+  aggregate: n is count()
+}
+`;
+
+   const refinementsOf = async (files: Record<string, string>) => {
+      const scan = await scanExtracts({ packagePath: pkg(files) });
+      return {
+         findings: scan.findings,
+         refinements: (scan.modelRefinements ?? []).map((r) => ({
+            name: r.name,
+            target: r.declaration.queryName,
+            wheres: r.wheres,
+         })),
+      };
+   };
+
+   it("reads what each refinement's where: names, from the parse tree, through aliases", async () => {
+      const read = await refinementsOf({
+         "m.malloy": `${Q}
+query: r1 is q + { where: n > 1 and account_id = 2 }
+query: r2 is q + { limit: 3 }
+query: alias is q
+query: r3 is alias + { where: accounts.region = 'x' } + { where: account_id > 0 }
+query: r4 is q + { where: account_id > 1 } -> { select: * }
+query: later is q -> { select: * } + { where: n > 1 }
+query: staged is q -> { select: * }
+query: r5 is staged + { where: n > 1 }
+`,
+      });
+      expect(read.findings).toEqual([]);
+      expect(read.refinements).toEqual([
+         { name: "r1", target: "q", wheres: [["n"], ["account_id"]] },
+         { name: "r2", target: "q", wheres: [] },
+         {
+            name: "r3",
+            target: "q",
+            wheres: [["accounts", "region"], ["account_id"]],
+         },
+         { name: "r4", target: "q", wheres: [["account_id"]] },
+      ]);
+   });
+
+   it("follows an import, a selective one's rename included", async () => {
+      const read = await refinementsOf({
+         "m.malloy": Q,
+         "a.malloy": `import { q2 is q } from "m.malloy"
+query: r is q2 + { where: n > 1 }
+`,
+      });
+      expect(read.refinements).toEqual([
+         { name: "r", target: "q", wheres: [["n"]] },
+      ]);
+   });
+
+   it("marks a refinement by a name, which the parse tree does not spell out, unreadable", async () => {
+      const read = await refinementsOf({
+         "m.malloy": `${Q}
+query: r is q + by_something
+`,
+      });
+      expect(read.refinements).toEqual([
+         { name: "r", target: "q", wheres: "unreadable" },
+      ]);
+   });
+
+   it("fails closed on a head that names a target but does not resolve to it", async () => {
+      const read = await refinementsOf({
+         "m.malloy": Q,
+         "a.malloy": `query: r is q + { where: n > 1 }
+`,
+      });
+      expect(
+         read.findings.map((f) => [f.code, f.modelPath, f.message]),
+      ).toEqual([
+         [
+            "extract-refined",
+            "a.malloy",
+            "r refines q, which names an extract's target but could not be resolved to it, so its refinement cannot be checked against the stored copy: import the file that declares q",
+         ],
+      ]);
+   });
+});

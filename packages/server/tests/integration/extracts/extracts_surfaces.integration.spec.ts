@@ -102,6 +102,27 @@ source: s_src is pg.table('public.orders') -> {
 source: s_table is credible.table('s_orders') extend { measure: c is count() }
 `;
 
+/**
+ * Model-level refinements of a named query target, each held to the
+ * refinement rule at load: one on a plain projection loads, one on a
+ * measure output fails the load (`extract-refined`).
+ */
+const REFINED_OK = `#(extract) into="credible.r_q"
+query: r_q is pg.table('public.orders') -> {
+  group_by: account_id
+  aggregate: n is count()
+}
+query: r_one is r_q + { where: account_id = 1 }
+`;
+const REFINED_BAD = `#(extract) into="credible.b_q"
+query: b_q is pg.table('public.orders') -> {
+  group_by: account_id
+  aggregate: n is count()
+}
+query: b_alias is b_q
+query: b_big is b_alias + { where: n > 1 }
+`;
+
 const REPORT = `##| artifact { layout=grid title="Surfaces"
   tiles=[ "s_reader -> { group_by: name; aggregate: c }" ]
 }
@@ -136,6 +157,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
    const cleanups: (() => void)[] = [];
    let dataPath: string;
    let packageDir: string;
+   const refinedDirs: Record<string, string> = {};
    let server: SpawnedServer | undefined;
 
    const base = () => `${server!.baseUrl}/api/v0/environments/${ENV}`;
@@ -189,7 +211,13 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          environments: [
             {
                name: ENV,
-               packages: [{ name: PKG, location: packageDir }],
+               packages: [
+                  { name: PKG, location: packageDir },
+                  ...Object.entries(refinedDirs).map(([name, location]) => ({
+                     name,
+                     location,
+                  })),
+               ],
                connections: [
                   {
                      name: "pg",
@@ -333,6 +361,19 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
       fs.writeFileSync(path.join(packageDir, "surf.malloy"), SURF);
       fs.writeFileSync(path.join(packageDir, "report.malloy"), REPORT);
       fs.writeFileSync(path.join(packageDir, "nb.malloynb"), NOTEBOOK);
+      for (const [name, text] of [
+         ["refined_ok", REFINED_OK],
+         ["refined_bad", REFINED_BAD],
+      ] as const) {
+         const d = tempDir(`extract-surf-${name}-`);
+         cleanups.push(d.cleanup);
+         refinedDirs[name] = d.dir;
+         fs.writeFileSync(
+            path.join(d.dir, "publisher.json"),
+            JSON.stringify({ name, version: "0.0.1" }),
+         );
+         fs.writeFileSync(path.join(d.dir, "m.malloy"), text);
+      }
 
       server = await spawnServer({
          config: config(),
@@ -768,6 +809,18 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
                "surf.malloy",
                "run: s_daily_reader -> { timezone: 'America/New_York'; group_by: account_id; aggregate: k is n.sum() }",
             ),
+         );
+      });
+
+      it("a model-level refinement's where: is held to the rule at load, through an alias", async () => {
+         const status = (await (
+            await fetch(`${server!.baseUrl}/api/v0/status`)
+         ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+         const errors = status.loadErrors ?? [];
+         expect(errors.map((e) => e.package)).not.toContain("refined_ok");
+         const bad = errors.find((e) => e.package === "refined_bad");
+         expect(bad?.message).toContain(
+            "m.malloy:7: [extract-refined] b_big refines credible.b_q, an extract's target, and does not compile against its stored copy: its where: names n, which b_q does not output as a plain projection of a source field of that name",
          );
       });
 
