@@ -281,18 +281,27 @@ function urlIdentity(
    return { kind: "url", url: u.toString() };
 }
 
-/** `tablePath` for a message: a URL without its userinfo, query or fragment. */
+/**
+ * `tablePath` for a message: a URL without its query or fragment, its
+ * userinfo shown as `<userinfo>` (so `abfss://<userinfo>@account/…` still
+ * says which URL it was, and never shows a credential).
+ */
 export function shownPath(tablePath: string): string {
    if (!URL_SCHEME.test(tablePath)) return tablePath;
    try {
       const u = new URL(tablePath);
+      const userinfo = u.username !== "" || u.password !== "";
       u.username = "";
       u.password = "";
       u.search = "";
       u.hash = "";
-      return u.toString();
+      return userinfo
+         ? `${u.protocol}//<userinfo>@${u.host}${u.pathname}`
+         : u.toString();
    } catch {
-      return tablePath.replace(/[?#].*$/, "").replace(/\/\/[^/@]*@/, "//");
+      return tablePath
+         .replace(/[?#].*$/, "")
+         .replace(/\/\/[^/@]*@/, "//<userinfo>@");
    }
 }
 

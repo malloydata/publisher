@@ -168,11 +168,12 @@ export function relayedForProxy(
          });
          return {
             ...f,
-            message: /did not answer within the describe's \d+ ms timeout/.test(
-               f.message,
-            )
-               ? ORIGIN_TIMEOUT_MESSAGE
-               : ORIGIN_REFUSED_MESSAGE,
+            message:
+               /did not answer within the describe's (\d+ ms )?timeout/.test(
+                  f.message,
+               )
+                  ? ORIGIN_TIMEOUT_MESSAGE
+                  : ORIGIN_REFUSED_MESSAGE,
          };
       }),
    };

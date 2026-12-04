@@ -302,7 +302,10 @@ describe("describeExtractColumns through a publisher proxy", () => {
       for (const [m, says] of [
          ["missing", /the remote does not describe extracts \(404\)/],
          ["garbage", /the remote answered something other than a description$/],
-         ["hang", /did not answer within/],
+         [
+            "hang",
+            /^remote could not describe q: the remote did not answer within the describe's timeout$/,
+         ],
       ] as const) {
          mode = m;
          const d = await describeExtractColumns(proxy(), extract, {
@@ -319,6 +322,29 @@ describe("describeExtractColumns through a publisher proxy", () => {
          expect(d.findings[0].message).not.toContain("token");
          expect(d.findings[0].message).not.toContain("127.0.0.1");
       }
+   });
+
+   it("is an unreachable origin when the proxy names no remote connection", async () => {
+      const noRemote = recordConnectionType(
+         { name: "remote", dialectName: "duckdb" } as unknown as Connection,
+         "publisher",
+         {
+            config: {
+               name: "remote",
+               type: "publisher",
+               publisherConnection: {},
+            },
+         },
+      );
+      const d = await describeExtractColumns(noRemote, extract, {
+         target: { queryName: "q" },
+      });
+      expect(d.findings).toEqual([
+         expect.objectContaining({
+            code: "extract-origin-unreachable",
+            message: `remote could not describe q: ${PROXY_FAILURE.noRemote}`,
+         }),
+      ]);
    });
 
    it("is an unsupported origin, permanently, when the remote refuses a DuckDB-family connection", async () => {
@@ -607,6 +633,33 @@ describe("describeExtractColumns through a publisher proxy", () => {
             /compare="exact" is not one/,
          );
       }
+   });
+
+   it("refuses a fix that sets a query column twice", () => {
+      const cast = {
+         kind: "set_query_column" as const,
+         column: "m",
+         expression: 'm::"VARCHAR"',
+      };
+      expect(() =>
+         matchingRequest(
+            {
+               columns: [],
+               notices: [],
+               findings: [
+                  {
+                     code: "extract-type-unmapped",
+                     severity: "error",
+                     location: { column: "m" },
+                     message: "m",
+                     why: "w",
+                     fix: [{ requiresConfirmation: true, edits: [cast, cast] }],
+                  },
+               ],
+            },
+            { sql: "SELECT 1", columns: [{ name: "m", code: "m" }] },
+         ),
+      ).toThrow(/sets a query column twice/);
    });
 
    it("requires an edit's column to be the root of its finding's column", () => {

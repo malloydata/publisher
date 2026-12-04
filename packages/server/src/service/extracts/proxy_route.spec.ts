@@ -37,7 +37,9 @@ describe("the describe route's DuckDB refusal", () => {
          "duckdb",
          "SELECT * FROM 'https://u:pw@example.com/x.csv?sig=s3cr3t'",
       );
-      expect(refused).toContain("https://example.com/x.csv reads a file");
+      expect(refused).toContain(
+         "https://<userinfo>@example.com/x.csv reads a file",
+      );
       expect(refused).not.toMatch(/s3cr3t|pw/);
    });
 });
@@ -232,10 +234,15 @@ describe("the describe route's reads and relay", () => {
             unreachable(
                "pg could not describe q: the describe did not answer within the describe's 500 ms timeout",
             ),
+            // A chained proxy's timeout, in the proxy's own fixed form.
+            unreachable(
+               "remote could not describe q: the remote did not answer within the describe's timeout",
+            ),
          ],
       });
       expect(d.findings.map((f) => f.message)).toEqual([
          ORIGIN_REFUSED_MESSAGE,
+         ORIGIN_TIMEOUT_MESSAGE,
          ORIGIN_TIMEOUT_MESSAGE,
       ]);
    });

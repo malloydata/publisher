@@ -148,6 +148,13 @@ describe("duckdbReadIdentity", () => {
             }).code,
          ).toBe("extract-origin-unsupported");
       }
+      expect(
+         duckdbReadFinding(
+            "abfss://container:key@account.dfs.core.windows.net/x.parquet",
+            { refused: "url_userinfo", part: "URL without userinfo" },
+            { connectionName: "duckdb" },
+         ).message,
+      ).toContain("abfss://<userinfo>@account.dfs.core.windows.net/x.parquet");
       expect(await duckdbReadIdentity("s3://bucket/a/x.parquet", root)).toEqual(
          { kind: "url", url: "s3://bucket/a/x.parquet" },
       );
