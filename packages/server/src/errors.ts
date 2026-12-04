@@ -170,6 +170,10 @@ export type ErrorReason =
    // past what that connection's extracts may read; the query itself is
    // wrong, and is not retried (docs/extracts.md).
    | "EXTRACT_SQL_REFUSED"
+   // 400: a package-scoped read of a connection's table that the package
+   // declares an extract target (`extract-target-introspection`): the
+   // database's own table of that name is not the extract. Not retried.
+   | "EXTRACT_TARGET_REFUSED"
    // 400: a refinement of an extract's target that its stored copy cannot
    // answer; the message names what it needs in the target's model names.
    | "EXTRACT_REFINEMENT_REFUSED"
@@ -733,6 +737,20 @@ export class ExtractDescribeOriginRefusedError extends BadRequestError {
 export class ExtractSqlRefusedError extends BadRequestError {
    override get kind(): "extract_sql_refused" {
       return "extract_sql_refused";
+   }
+}
+
+/**
+ * A package-scoped read of a table's columns, collations or stats on a
+ * connection the package extracts into, refused because the table is one of
+ * the package's declared extract targets in `main`
+ * (`extract-target-introspection`): the package reads it only from its
+ * extract, and the database's own table of that name is not the extract.
+ * 400 with `reason` `EXTRACT_TARGET_REFUSED`; never retried.
+ */
+export class ExtractTargetRefusedError extends BadRequestError {
+   override get kind(): "extract_target_refused" {
+      return "extract_target_refused";
    }
 }
 
@@ -2620,6 +2638,7 @@ type BadRequestKind =
    | "table_ownership"
    | "build_instructions_invalid"
    | "extract_sql_refused"
+   | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_describe_origin_refused"
    | "duckdb_query_crashed"
@@ -2658,6 +2677,7 @@ interface ErrorByKind {
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    extract_sql_refused: ExtractSqlRefusedError;
+   extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
@@ -2769,6 +2789,7 @@ const ERROR_CLASSES: {
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    extract_sql_refused: ExtractSqlRefusedError,
+   extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
@@ -3055,12 +3076,24 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    extract_sql_refused: {
       status: 400,
       reason: "EXTRACT_SQL_REFUSED",
-      // Raised as a query runs, never while its model is set up.
+      // Raised as a query runs or by a route, never while a model is set up.
       mcpSetup: "resource",
       mcp: {
          advice: "fixed",
          suggestions: [
-            "This is not transient. The query runs SQL on a connection the package extracts into that reads past what its extracts may read; the message names what it read. Query the package's sources instead, and read an extract through its target's .table().",
+            "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is.",
+         ],
+      },
+   },
+   extract_target_refused: {
+      status: 400,
+      reason: "EXTRACT_TARGET_REFUSED",
+      // Raised by a route the caller chose, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. This table is the database's own, not the package's extract, which the package reads only through its models: query a source over the target's .table() instead, or read the table on the environment's connection, which reads the database as it is.",
          ],
       },
    },
