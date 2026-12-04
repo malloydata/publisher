@@ -92,6 +92,12 @@ export interface Capabilities {
     */
    needsQualifiedTable: boolean;
    /**
+    * A database-tier table refuses two column names that differ only by case
+    * (BigQuery: column names ignore case). A `storage=` destination does on
+    * every dialect; a DuckDB or Postgres table holds both.
+    */
+   caseBlindColumnNames: boolean;
+   /**
     * A stored table can hold nested (array and record) columns that Malloy
     * reads back as it built them.
     */
@@ -259,6 +265,7 @@ const NONE: Capabilities = Object.freeze({
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
+   caseBlindColumnNames: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -348,6 +355,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       relationProbe: true,
       tableOwnership: true,
       needsQualifiedTable: true,
+      caseBlindColumnNames: true,
       // A BigQuery table holds an ARRAY or STRUCT column natively, and a
       // Malloy nest is stored as one (not as JSON, as on Postgres or
       // Snowflake), so Malloy reads it back as the list or record it built.

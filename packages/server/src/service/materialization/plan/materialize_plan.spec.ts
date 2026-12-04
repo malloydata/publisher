@@ -110,11 +110,12 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "leaves out its own computed dimension named like a column but for case, and keeps a base's",
+      "leaves out its own computed dimension named like a column but for case, and fails the publish for a base's where the table cannot hold both",
       async () => {
          // DuckDB, a storage= destination and BigQuery cannot hold both
          // `REGION` and `region`; the served copy computes an own dimension
-         // left out at read, but holds no base's definition to compute.
+         // left out at read, but holds no base's definition to compute, so
+         // an inherited one fails the publish with how to rename it.
          const c = await compiled(`${BASE}
 source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
 
@@ -127,6 +128,9 @@ source: own is orders_raw extend {
 
 #(materialize) storage="lake"
 source: inherited is named extend { primary_key: id }
+
+#(materialize)
+source: inherited_in_duckdb is named extend { primary_key: id }
 `);
          const columnsOf = (name: string) =>
             generatedPlans(c)
@@ -139,13 +143,22 @@ source: inherited is named extend { primary_key: id }
             "order_date",
             "shout",
          ]);
-         expect(columnsOf("inherited")).toEqual([
+         // A DuckDB database table holds both names, so it still builds.
+         expect(columnsOf("inherited_in_duckdb")).toEqual([
             "id",
             "region",
             "amount",
             "order_date",
             "AMOUNT",
          ]);
+         expect(columnsOf("inherited")).toBeUndefined();
+         const findings = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-invalid",
+         );
+         expect(findings.map((f) => f.subject)).toEqual(["inherited"]);
+         expect(findings[0].message).toContain(
+            '#(materialize) on source "inherited" is invalid: it inherits dimension "AMOUNT" from a source it extends, and its stored table would also hold column "amount", a name storage destination "lake" treats as the same, so it cannot be built. Rename the dimension where it is declared (for example "AMOUNT_value"), or, if it only renames the column, replace it there with `rename: AMOUNT is amount`.',
+         );
       },
       { timeout: 30000 },
    );

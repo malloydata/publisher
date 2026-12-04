@@ -533,6 +533,57 @@ function withoutCaseFoldedDuplicates(
 }
 
 /**
+ * A publish failure for a source that inherits a computed dimension named
+ * like one of its stored columns but for case (`scientific_name is
+ * SCIENTIFIC_NAME` declared in a source it extends), where its table cannot
+ * hold both names. The source's own such dimension is left out and computed
+ * at read ({@link withoutCaseFoldedDuplicates}), but an inherited one is
+ * not in the served copy's text, so the build would fail: the publish fails
+ * first, saying how to rename it.
+ */
+function caseFoldedInheritedDecline(
+   def: PlannedDef,
+   columns: readonly MaterializeColumn[],
+   persist: { storage?: string },
+): Declined | undefined {
+   const caseBlind =
+      persist.storage !== undefined ||
+      capabilitiesOf(def.dialect).caseBlindColumnNames;
+   if (!caseBlind) return undefined;
+   const writesOwn = ownDeclarationWrites(def);
+   const fieldOf = new Map<string, FieldLike>();
+   for (const raw of def.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) fieldOf.set(dimension, field);
+   }
+   for (const c of columns) {
+      if (!c.computed) continue;
+      const field = fieldOf.get(c.dimension);
+      if (field === undefined || writesOwn(field)) continue;
+      const folded = c.column.toLowerCase();
+      const other = columns.find(
+         (d) => d !== c && d.column.toLowerCase() === folded,
+      );
+      if (!other) continue;
+      const where =
+         persist.storage !== undefined
+            ? `storage destination "${persist.storage}"`
+            : "BigQuery";
+      return new Declined(
+         `it inherits dimension "${c.dimension}" from a source it extends, ` +
+            `and its stored table would also hold column "${other.column}", ` +
+            `a name ${where} treats as the same, so it cannot be built. ` +
+            `Rename the dimension where it is declared (for example ` +
+            `"${c.dimension}_value"), or, if it only renames the column, ` +
+            `replace it there with \`rename: ${c.dimension} is ${other.column}\``,
+         { malformed: MATERIALIZE_INVALID_CODE },
+      );
+   }
+   return undefined;
+}
+
+/**
  * Whether the source's own declaration writes a field, so the served copy
  * keeps its definition and can compute it at read; one a base declares is
  * not in the served copy's text.
@@ -1929,6 +1980,8 @@ function planSource(
    const placed = placedPersistOf(name, def, declaration);
    if (placed instanceof Declined) return declined(placed);
    const { persist } = placed;
+   const folded = caseFoldedInheritedDecline(def, columns, persist);
+   if (folded) return declined(folded);
    const layout = pairLayoutOf(def, ctx.map, {
       paths: inlined.paths,
       columns,
