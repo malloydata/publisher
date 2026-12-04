@@ -34,8 +34,9 @@ import {
    duckdbDefaultCollation,
    duckdbTableCollations,
 } from "../materialization/domain/collation";
-import { tablePathParts } from "../quoting";
-import { runAsInternalStatement } from "../duckdb_lockdown";
+import { sqlStringLiteral, tablePathParts } from "../quoting";
+import { hasUrlScheme } from "../duckdb_lockdown";
+import { catalogIO } from "../materialization";
 import { assertSingleSelect, serializeSQL } from "../single_select";
 import {
    type DescribeDeadline,
@@ -303,17 +304,6 @@ async function settledThenBounded<T>(
    }
 }
 
-/** Rows of Publisher's own statement on a DuckDB connection, past its lockdown gate. */
-async function rows(
-   connection: Connection,
-   sql: string,
-): Promise<Record<string, unknown>[]> {
-   const r = await runAsInternalStatement(sql, () =>
-      connection.runSQL(sql, { rowLimit: 100_000 }),
-   );
-   return (r as { rows?: Record<string, unknown>[] }).rows ?? [];
-}
-
 /**
  * Throws unless `sql` is exactly one SELECT, by Publisher's lockdown parse
  * (`single_select.ts`: DuckDB's own parser, the connector's statement
@@ -448,13 +438,6 @@ async function readsIn(
    return { reads, ctes };
 }
 
-/** A SQL string literal. */
-function literal(s: string): string {
-   return `'${s.replace(/'/g, "''")}'`;
-}
-
-/** A URL's scheme. */
-const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const FILE_EXTENSION =
    /\.(parquet|csv|tsv|json|jsonl|ndjson|xlsx|txt|gz|zst|arrow|avro)$/i;
 /** A glob's characters. */
@@ -463,7 +446,7 @@ const GLOB_CHARS = /[*?[\]{}]/;
 /** Whether one name names a file or a URL. */
 function nameIsFile(name: string): boolean {
    return (
-      URL_SCHEME.test(name) ||
+      hasUrlScheme(name) ||
       /[\\/]/.test(name) ||
       GLOB_CHARS.test(name) ||
       FILE_EXTENSION.test(name)
@@ -511,14 +494,15 @@ export async function describeDuckdbColumns(
          .runSQL(`DESCRIBE ${sql}`, { rowLimit: 100_000 })
          .then((r) => (r as { rows?: Record<string, unknown>[] }).rows ?? []),
    );
+   const io = catalogIO(connection);
    const [setting] = await deadline.bound(
       "the collation read",
-      rows(connection, "SELECT current_setting('default_collation') AS c"),
+      io.rows("SELECT current_setting('default_collation') AS c"),
    );
    const instanceDefault = duckdbDefaultCollation(setting?.c);
    const [defs] = await deadline.bound(
       "the collation read",
-      rows(connection, DUCKDB_COLLATE_DEFINITIONS),
+      io.rows(DUCKDB_COLLATE_DEFINITIONS),
    );
    // A COLLATE that could reach a column the table read cannot place.
    const collateReachable =
@@ -536,10 +520,11 @@ export async function describeDuckdbColumns(
             .slice(0, parts.length)
             .map(
                (column, i) =>
-                  `lower(${column}) = lower(${literal(parts[parts.length - 1 - i])})`,
+                  `lower(${column}) = lower(${sqlStringLiteral(parts[parts.length - 1 - i])})`,
             )
             .join(" AND ");
-         p = rows(connection, `SELECT sql FROM duckdb_tables() WHERE ${where}`)
+         p = io
+            .rows(`SELECT sql FROM duckdb_tables() WHERE ${where}`)
             .then((r) =>
                r.length === 1 && typeof r[0].sql === "string"
                   ? (r[0].sql as string)

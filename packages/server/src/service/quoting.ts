@@ -93,6 +93,15 @@ export function quoteIdentifier(identifier: string, dialect: string): string {
 }
 
 /**
+ * A SQL string literal as DuckDB and Postgres read one (standard strings):
+ * single quotes around `value`, an embedded single quote doubled. Not for
+ * BigQuery or MySQL, whose strings take backslash escapes.
+ */
+export function sqlStringLiteral(value: string): string {
+   return `'${value.replace(/'/g, "''")}'`;
+}
+
+/**
  * `sql` with each of the dialect's identifier escapes decoded where it differs
  * from the quote-doubling every other dialect reads: on BigQuery a backslash
  * escape (`` \` ``, `\\`) becomes the character it escapes. For a reader that
