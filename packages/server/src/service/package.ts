@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
    type DigestPeers,
@@ -2154,6 +2155,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.packageMetadata.versionId ?? undefined;
    }
 
+   /** See `BuildPlanPackage.extractReaderStored`. */
+   public async extractReaderStored(): Promise<
+      readonly ExtractReaderStoredSource[]
+   > {
+      return (await extractBinderOf(this.malloyConfig)?.readerStored()) ?? [];
+   }
+
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
    public plansProxiesAsHost(): boolean {
       return plansProxiesAsHost({
@@ -2618,9 +2626,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             absolutePath,
             model: new MalloyModel(modelDef, [], []),
             // The text the model compiled from, so a field's code is sliced
-            // from the revision its range describes.
+            // from the revision its range describes (a re-rooted file's
+            // rewrite, which the IR's locations index).
             text:
-               model.getCompiledSourceText() ??
+               model.getIndexedSourceText() ??
                (await readPackageURL(
                   this.packagePath,
                   pathToFileURL(absolutePath),

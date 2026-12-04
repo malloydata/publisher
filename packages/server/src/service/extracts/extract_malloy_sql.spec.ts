@@ -121,18 +121,36 @@ beforeAll(async () => {
       "credible",
    )) as ExtractBoundConnection;
    const address = [...bound.addresses][0];
-   // Generation 1, as the host's manifest binds it.
+   // Generation 1, built as its build commits it (tagged with its address
+   // and generation), and bound at that snapshot.
+   await destination.runSQL("BEGIN TRANSACTION");
+   await destination.runSQL(
+      `CALL credible.set_commit_message('malloy-publisher', 'extract', extra_info => '${JSON.stringify({ publisherExtract: { address, generation: 1 } })}')`,
+   );
+   await destination.runSQL(
+      `CREATE TABLE credible.extracts.${address}__g1 AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 'Acme', 100.0::DOUBLE, ['a']), (2, 1, 'ACME', 50.0, ['b']), (3, 2, 'Globex', 10.0, ['a', 'c'])) t(id, account_id, name, amount, tags)`,
+   );
+   await destination.runSQL("COMMIT");
+   const snapshot = Number(
+      (
+         await destination.runSQL(
+            "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('credible')",
+         )
+      ).rows[0].s,
+   );
    binder.setManifestEntries(() => [
       {
          physicalTableName: `${address}__g1`,
          storageDestinationName: "credible",
          dataAsOf: new Date().toISOString(),
-         extract: { target: "credible.orders", address, generation: 1 },
+         extract: {
+            target: "credible.orders",
+            address,
+            generation: 1,
+            snapshot,
+         },
       },
    ]);
-   await destination.runSQL(
-      `CREATE TABLE credible.extracts.${address}__g1 AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 'Acme', 100.0::DOUBLE, ['a']), (2, 1, 'ACME', 50.0, ['b']), (3, 2, 'Globex', 10.0, ['a', 'c'])) t(id, account_id, name, amount, tags)`,
-   );
    runtime = new Runtime({
       urlReader: { readURL: async () => MODEL },
       connections,

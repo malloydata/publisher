@@ -36,10 +36,46 @@ import {
    type DescribeDeadline,
    DescribeTimeoutError,
 } from "./describe_timeout";
-import type {
-   SnowflakeDescribeSession,
-   SnowflakeStatementResult,
-} from "./snowflake_describe";
+
+/**
+ * One column of a result's row type, as snowflake-sdk reports it
+ * (`Column.getType()`, `getPrecision()`, `getScale()`): `fixed`, `real`,
+ * `text`, `timestamp_ntz`, `geography`, … For a timestamp or a time, the
+ * scale is its fractional-second digits.
+ */
+export interface SnowflakeResultColumn {
+   readonly name: string;
+   readonly type: string;
+   readonly precision?: number | null;
+   readonly scale?: number | null;
+}
+
+/**
+ * What one statement answered: its rows, keyed as Snowflake names its
+ * columns, its query id, and, for a describe-only statement, its result's
+ * row type.
+ */
+export interface SnowflakeStatementResult {
+   readonly rows: Record<string, unknown>[];
+   readonly queryId: string;
+   readonly columns?: readonly SnowflakeResultColumn[];
+}
+
+/**
+ * One session of a Snowflake connection. Each call runs `sql` as exactly
+ * one statement (`MULTI_STATEMENT_COUNT = 1`, so text that smuggles a second
+ * statement after a `;` is refused by Snowflake, never run), with `binds`,
+ * cancelled after `timeoutMs`.
+ */
+export interface SnowflakeDescribeSession {
+   query(
+      sql: string,
+      binds: readonly string[] | undefined,
+      timeoutMs: number,
+      /** Compile the statement and return its shape without running it (the driver's `describeOnly`). */
+      describeOnly?: boolean,
+   ): Promise<SnowflakeStatementResult>;
+}
 
 /** A column of a snowflake-sdk result's row type. */
 interface SdkColumn {

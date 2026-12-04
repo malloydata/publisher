@@ -54,6 +54,7 @@ import {
    Runtime,
    type Connection,
    type FetchSchemaOptions,
+   type FieldDef,
    type LookupConnection,
    type MalloyConfig,
    type MalloyQueryData,
@@ -68,11 +69,16 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
-import { promises as fsp } from "fs";
+import { constants as fsConstants, promises as fsp } from "fs";
+import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
 import { pathToFileURL } from "url";
 import { logger } from "../../logger";
-import { listPackageTree, readPackageURL } from "../../utils";
+import {
+   confinedPackagePath,
+   ImportOutsidePackageError,
+   listPackageTree,
+} from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
@@ -107,13 +113,18 @@ import {
    type ExtractColumnPredictor,
    type ExtractNotice,
 } from "./extract_columns";
+import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
+import { identifier } from "../malloy_text";
 import { originStateVerdict } from "./extract_origin_state";
+import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
+   extractTargetTableOf,
+   persistNoteSpans,
    formatExtractFindings,
    scanExtracts,
    type ExtractDeclaration,
@@ -169,6 +180,12 @@ interface BoundTarget {
    unaddressable?: ExtractRefusal;
    /** Its content address, lower case: what its readers compile to. */
    address: string;
+   /**
+    * A finding of the origin's state its address outlived (an origin that
+    * could not be reached at this compile, whose address is the one it last
+    * had here): it serves a bound generation, warned, or is refused.
+    */
+   originState?: ExtractRefusal;
    /** `<destination>.<schema>.<address>`. */
    qualified: string;
 }
@@ -181,10 +198,10 @@ interface ServedGeneration {
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
    /**
-    * An incremental generation's DuckLake snapshot: it is read as its
-    * base's table at that version, `AT (VERSION => <snapshot>)`.
+    * The DuckLake snapshot it is read at, `AT (VERSION => <snapshot>)`:
+    * the commit its build tagged with its address and generation.
     */
-   snapshot?: number;
+   snapshot: number;
 }
 
 /**
@@ -360,30 +377,148 @@ function globRe(pattern: string): RegExp {
    return new RegExp(`^${re}$`);
 }
 
+/** The largest package file an extract names by content: hashed at load. */
+export const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
+
+/** The most files one declaration's package-file patterns may match. */
+export const PACKAGE_FILE_COUNT_CAP = 10_000;
+
+/** How many file hashes the process keeps, least recently used dropped first. */
+const FILE_HASH_CACHE_SIZE = 4096;
+
+/** Package files' content hashes, by their identity on disk; least recently used first. */
+const fileHashes = new Map<string, Promise<string>>();
+
+/**
+ * The sha256 of the file open on `handle` (whose `stats` are its fstat),
+ * streamed; cached by real path, inode, change and modification times and
+ * size, so a file replaced or edited in place is read again.
+ */
+function hashOf(
+   real: string,
+   handle: FileHandle,
+   stats: { ino: number; ctimeMs: number; mtimeMs: number; size: number },
+): Promise<string> {
+   const key = [real, stats.ino, stats.ctimeMs, stats.mtimeMs, stats.size].join(
+      "\u0000",
+   );
+   let found = fileHashes.get(key);
+   if (found) {
+      // Most recently used last.
+      fileHashes.delete(key);
+      fileHashes.set(key, found);
+      return found;
+   }
+   found = (async () => {
+      const hash = createHash("sha256");
+      const buffer = Buffer.alloc(1 << 20);
+      let position = 0;
+      for (;;) {
+         const { bytesRead } = await handle.read(
+            buffer,
+            0,
+            buffer.length,
+            position,
+         );
+         if (bytesRead === 0) break;
+         hash.update(buffer.subarray(0, bytesRead));
+         position += bytesRead;
+      }
+      return hash.digest("hex");
+   })();
+   fileHashes.set(key, found);
+   found.catch(() => fileHashes.delete(key));
+   while (fileHashes.size > FILE_HASH_CACHE_SIZE) {
+      fileHashes.delete(fileHashes.keys().next().value!);
+   }
+   return found;
+}
+
 /**
  * The identity of the package files `relative` matches: each file's
- * package-relative path, size and sha256, sorted. A file of a version is
- * immutable, so the caller caches it per version.
+ * package-relative path, size and sha256, sorted; or why one cannot be
+ * named. Each file is opened once (never blocking, so a FIFO is not waited
+ * on) and judged by the descriptor's own fstat: a regular file whose real
+ * path is inside the package, or refused (a link out of it, a FIFO, a
+ * device). The files one pattern matches may number at most
+ * {@link PACKAGE_FILE_COUNT_CAP} and total at most
+ * {@link PACKAGE_FILE_HASH_CAP} bytes.
  */
 async function packageFilesIdentity(
    root: string,
    relative: string,
-): Promise<string> {
+): Promise<{ identity: string } | { refused: string }> {
    const pattern = globRe(relative);
    const files = (await listPackageTree(root))
       .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
       .filter((f) => pattern.test(f))
       .sort();
-   const out: [string, number, string][] = [];
-   for (const file of files) {
-      const bytes = await fsp.readFile(nodePath.join(root, file));
-      out.push([
-         file,
-         bytes.length,
-         createHash("sha256").update(bytes).digest("hex"),
-      ]);
+   if (files.length > PACKAGE_FILE_COUNT_CAP) {
+      return {
+         refused: `${relative} matches ${files.length} files, more than the ${PACKAGE_FILE_COUNT_CAP} an extract names by their content at load`,
+      };
    }
-   return JSON.stringify(out);
+   const out: [string, number, string][] = [];
+   let total = 0;
+   for (const file of files) {
+      let real: string;
+      try {
+         real = await confinedPackagePath(
+            root,
+            pathToFileURL(nodePath.join(root, file)),
+         );
+      } catch (error) {
+         if (error instanceof ImportOutsidePackageError) {
+            return { refused: `${file} leads out of the package` };
+         }
+         throw error;
+      }
+      const handle = await fsp.open(
+         real,
+         fsConstants.O_RDONLY | fsConstants.O_NONBLOCK,
+      );
+      try {
+         const stats = await handle.stat();
+         if (!stats.isFile()) {
+            return { refused: `${file} is not a regular file` };
+         }
+         total += stats.size;
+         if (total > PACKAGE_FILE_HASH_CAP) {
+            return {
+               refused: `${relative} matches more than ${PACKAGE_FILE_HASH_CAP} bytes, the most an extract names by their content at load`,
+            };
+         }
+         out.push([file, stats.size, await hashOf(real, handle, stats)]);
+      } finally {
+         await handle.close();
+      }
+   }
+   return { identity: JSON.stringify(out) };
+}
+
+/**
+ * Every input of a declaration's address but connection `without`'s
+ * identity: what an address remembered for an unreachable `without` must
+ * still match.
+ */
+function addressInputsKey(
+   d: ExtractDeclaration,
+   identities: Readonly<Record<string, string>>,
+   files: readonly string[],
+   without: string,
+): string {
+   return JSON.stringify([
+      d.modelPath,
+      d.connection,
+      d.target.toLowerCase(),
+      d.queryText,
+      d.ancestors.map((a) => [a.modelPath, a.name, a.text]),
+      without,
+      Object.entries(identities)
+         .filter(([c]) => c !== without)
+         .sort(([a], [b]) => (a < b ? -1 : 1)),
+      [...files].sort(),
+   ]);
 }
 
 /** A SQL string literal. */
@@ -467,32 +602,32 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   // An incremental generation is its base's table at a snapshot.
+   // Every generation is read at its snapshot, the commit its build tagged:
+   // a full one at the snapshot that created its table, an incremental one
+   // (with a base) as its base's table at the snapshot holding its delta.
    const snapshot = entry.extract?.snapshot;
    const base = entry.extract?.base?.generation;
-   if ((snapshot === undefined) !== (entry.extract?.base === undefined)) {
+   if (
+      typeof snapshot !== "number" ||
+      !Number.isSafeInteger(snapshot) ||
+      snapshot < 0
+   ) {
       return {
-         problem:
-            snapshot === undefined
-               ? "its entry has a base but no snapshot"
-               : "its entry has a snapshot but no base",
+         problem: `its entry's snapshot ${String(snapshot)} is not a whole number`,
       };
    }
    if (
-      snapshot !== undefined &&
-      (typeof snapshot !== "number" ||
-         !Number.isSafeInteger(snapshot) ||
-         snapshot < 0 ||
-         typeof base !== "number" ||
+      entry.extract?.base !== undefined &&
+      (typeof base !== "number" ||
          !Number.isSafeInteger(base) ||
          base < 1 ||
          base >= generation)
    ) {
       return {
-         problem: `its entry's snapshot ${String(snapshot)} or base generation ${String(base)} is not a whole number, or its base is not an earlier generation`,
+         problem: `its entry's base generation ${String(base)} is not an earlier generation`,
       };
    }
-   const table = `${target.address}__g${snapshot === undefined ? generation : base}`;
+   const table = `${target.address}__g${base === undefined ? generation : base}`;
    if (entry.physicalTableName !== table) {
       return {
          problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
@@ -521,12 +656,7 @@ export function generationOf(
          problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
       };
    }
-   return {
-      generation,
-      table,
-      dataAsOf: entry.dataAsOf,
-      ...(snapshot !== undefined ? { snapshot } : {}),
-   };
+   return { generation, table, dataAsOf: entry.dataAsOf, snapshot };
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -787,16 +917,8 @@ export class ExtractBoundConnection implements Connection {
 
    /** The declared target a `.table()` path names, when it names one. */
    private targetOf(path: string): BoundTarget | undefined {
-      const placed = destinationTablePath(path, {
-         connection: this.args.name,
-         destination: "x",
-         schemas: MAIN_ONLY,
-      });
-      if (!placed) return undefined;
-      const [, schema, table] = placed.split(".");
-      return schema.toLowerCase() === "main"
-         ? this.args.targets.get(table.toLowerCase())
-         : undefined;
+      const table = extractTargetTableOf(this.args.name, path);
+      return table === undefined ? undefined : this.args.targets.get(table);
    }
 
    /** The destination's connection now: a pool member of the current generation. */
@@ -949,6 +1071,8 @@ export class ExtractBoundConnection implements Connection {
                return {
                   schema: {
                      ...schemaOf,
+                     // Named as the reader wrote it, as a prediction is.
+                     name: `${this.args.name}:${path}`,
                      connection: this.args.name,
                      tablePath: target.qualified,
                   },
@@ -980,7 +1104,7 @@ export class ExtractBoundConnection implements Connection {
          this.predictions.delete(target.address);
          // A refused extract whose query cannot even be described says why
          // it is refused, the cause its compile failure most often shares.
-         const refusal = target.unaddressable;
+         const refusal = target.unaddressable ?? target.originState;
          return {
             error: refusal
                ? `${target.declared}: ${refusal.code}: ${refusal.message}${refusal.why ? ` (${refusal.why})` : ""}`
@@ -1120,9 +1244,7 @@ export class ExtractBoundConnection implements Connection {
          }
          renames.set(target.address, {
             table: state.served.table,
-            ...(state.served.snapshot !== undefined
-               ? { snapshot: state.served.snapshot }
-               : {}),
+            snapshot: state.served.snapshot,
          });
       }
       const renamed = renameIdentifiers(
@@ -1130,9 +1252,14 @@ export class ExtractBoundConnection implements Connection {
          renames,
          this.args.destination!.schema.toLowerCase(),
       );
-      const scope = this.scope(
-         new Set([...renames.values()].map((r) => r.table)),
-      )!;
+      const scope = {
+         ...this.scope(new Set([...renames.values()].map((r) => r.table)))!,
+         snapshots: new Map(
+            [...renames.values()].flatMap((r) =>
+               r.snapshot !== undefined ? [[r.table, r.snapshot] as const] : [],
+            ),
+         ),
+      };
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;
@@ -1181,7 +1308,9 @@ export class ExtractBoundConnection implements Connection {
       }[] = [];
       for (const target of targets) {
          const refusal =
-            target.unaddressable ?? this.refusals.get(target.address);
+            target.unaddressable ??
+            target.originState ??
+            this.refusals.get(target.address);
          // A finding from the origin's state, on an extract with a
          // generation bound, leaves it serving that generation; any other
          // refuses whatever is bound.
@@ -1227,10 +1356,23 @@ export class ExtractBoundConnection implements Connection {
          ]),
          destination,
       );
-      const holds = (g: ServedGeneration | undefined) =>
-         g !== undefined && facts.get(g.table)?.baseTable === true;
+      const tags = await this.snapshotTags(
+         wanted.flatMap((w) => [
+            w.named!.snapshot,
+            ...(w.last ? [w.last.snapshot] : []),
+         ]),
+         destination,
+      );
+      // Its table is one base table, and its snapshot exists, tagged with
+      // its address and generation (docs/extracts.md, "Binding checks the
+      // echoed snapshot").
+      const holds = (g: ServedGeneration | undefined, address?: string) =>
+         g !== undefined &&
+         facts.get(g.table)?.baseTable === true &&
+         tags.get(g.snapshot)?.address === address &&
+         tags.get(g.snapshot)?.generation === g.generation;
       for (const { target, named, last, outlasted } of wanted) {
-         if (outlasted && !holds(named)) {
+         if (outlasted && !holds(named, target.address)) {
             // Only the generation the manifest binds outlasts the finding.
             states.set(target.address, {
                state: "refused",
@@ -1239,10 +1381,10 @@ export class ExtractBoundConnection implements Connection {
             continue;
          }
          this.args.outlasted(target.declaration, outlasted);
-         if (holds(named)) {
+         if (holds(named, target.address)) {
             this.lastServed.set(target.address, named!);
             states.set(target.address, { state: "bound", served: named! });
-         } else if (holds(last)) {
+         } else if (holds(last, target.address)) {
             this.logProblem(
                target,
                `the generation its manifest entry names, ${named!.generation}, is not in the destination yet; generation ${last!.generation} serves until it is`,
@@ -1421,6 +1563,54 @@ export class ExtractBoundConnection implements Connection {
       return undefined;
    }
 
+   /**
+    * The address and generation each of `snapshots` is tagged with: its
+    * commit's `commit_extra_info`, `{"publisherExtract":{"address",
+    * "generation"}}`, as an extract's build writes it. A snapshot that does
+    * not exist, or carries no such tag, is absent.
+    */
+   private async snapshotTags(
+      snapshots: readonly number[],
+      destination: Connection,
+   ): Promise<Map<number, { address: string; generation: number }>> {
+      const d = this.args.destination!;
+      const ids = [...new Set(snapshots)].filter((s) =>
+         Number.isSafeInteger(s),
+      );
+      const tags = new Map<number, { address: string; generation: number }>();
+      if (ids.length === 0) return tags;
+      const rows = (
+         await this.internalSQL(
+            destination,
+            `SELECT snapshot_id, commit_extra_info FROM "${d.name.replace(/"/g, '""')}".snapshots() WHERE snapshot_id IN (${ids.join(", ")})`,
+         )
+      ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
+      for (const row of rows) {
+         try {
+            const tag = (
+               JSON.parse(String(row.commit_extra_info)) as {
+                  publisherExtract?: {
+                     address?: unknown;
+                     generation?: unknown;
+                  };
+               }
+            ).publisherExtract;
+            if (
+               typeof tag?.address === "string" &&
+               typeof tag.generation === "number"
+            ) {
+               tags.set(Number(row.snapshot_id), {
+                  address: tag.address,
+                  generation: tag.generation,
+               });
+            }
+         } catch {
+            // Untagged: no generation of this address.
+         }
+      }
+      return tags;
+   }
+
    /** Whether each extract table exists, and is one base table, now. */
    private async extractFacts(
       tables: readonly string[],
@@ -1552,20 +1742,65 @@ export class ExtractBoundConnection implements Connection {
    async idle(): Promise<void> {}
 }
 
-/** The binder of each package config that has one. */
-const binders = new WeakMap<object, ExtractBinder>();
-
 /** A main-thread compile's own scan (a what-if's), over the served one. */
 const whatIf = new AsyncLocalStorage<{
    binder: ExtractBinder;
    scan: ExtractScan;
 }>();
 
+/**
+ * Whether `text` is `rerooted` with some of its `#@` notes blanked, as a
+ * variant blanks a source-level one (persist_blanking.ts): every position
+ * byte-equal, but where `rerooted` has a `#@` note (an ANNOTATION token, so
+ * never a `#@` inside a string) and `text` has a space. One direction only.
+ */
+function sameButBlankedNotes(text: string, rerooted: string): boolean {
+   if (text.length !== rerooted.length) return false;
+   if (text === rerooted) return true;
+   const spans = persistNoteSpans(rerooted);
+   if (!spans) return false;
+   let at = 0;
+   for (const [from, to] of spans) {
+      if (text.slice(at, from) !== rerooted.slice(at, from)) return false;
+      // Each note whole: unchanged, or blank (a CRLF's \r blank or kept).
+      const note = rerooted.slice(from, to);
+      const held = text.slice(from, to);
+      const blank = " ".repeat(note.length);
+      if (
+         held !== note &&
+         held !== blank &&
+         !(note.endsWith("\r") && held === `${blank.slice(1)}\r`)
+      ) {
+         return false;
+      }
+      at = to;
+   }
+   return text.slice(at) === rerooted.slice(at);
+}
+
+/** Text that declares an extract, in any spelling of the tag. */
+const DECLARES_EXTRACT = /#[([{<|]\s*\(?\s*extract\b/;
+
+/**
+ * A compile asked for package file `modelPath`'s text re-rooted, but the
+ * text is not what the package's extract scan read (an edit not yet
+ * reloaded, a variant's rewrite of it): its extract targets cannot be
+ * re-rooted, and it is never compiled live.
+ */
+export class ExtractRerootTextChangedError extends Error {
+   constructor(readonly modelPath: string) {
+      super(
+         `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live`,
+      );
+      this.name = "ExtractRerootTextChangedError";
+   }
+}
+
 /** The extract binder of package config `config`, when its package has one. */
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
 ): ExtractBinder | undefined {
-   return config ? binders.get(config) : undefined;
+   return extractRerooterOf(config) as ExtractBinder | undefined;
 }
 
 /**
@@ -1608,22 +1843,22 @@ export class ExtractBinder {
     */
    private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
 
-   /** Package files' identities, by their pattern: immutable within a version. */
-   private readonly fileIdentities = new Map<string, Promise<string>>();
-
-   private packageFiles(relative: string): Promise<string> {
-      let found = this.fileIdentities.get(relative);
-      if (!found) {
-         found = packageFilesIdentity(
-            nodePath.resolve(this.pkg.packagePath),
-            relative,
-         );
-         this.fileIdentities.set(relative, found);
-         // A failed read is not kept: the next compile reads again.
-         found.catch(() => this.fileIdentities.delete(relative));
-      }
-      return found;
+   /**
+    * The package files `relative` names, by content: read at each compile,
+    * each file's hash cached while its real path, mtime and size hold, so
+    * watch mode sees an edited file.
+    */
+   private packageFiles(
+      relative: string,
+   ): Promise<{ identity: string } | { refused: string }> {
+      return packageFilesIdentity(
+         nodePath.resolve(this.pkg.packagePath),
+         relative,
+      );
    }
+
+   /** The address each declaration last had here, by its file and query text. */
+   private readonly lastAddresses = new Map<string, string>();
 
    /** Each declaration's describe notices, by its file and line. */
    private readonly noticed = new Map<
@@ -1698,20 +1933,140 @@ export class ExtractBinder {
     * The served scan's view targets: what a query's call of a view is
     * re-rooted on (extract_reroot_query.ts). Empty before a scan is served.
     */
-   viewTargets(): {
-      sourceName: string;
-      viewName: string;
-      declared: string;
-      modelPath: string;
-   }[] {
-      return (this.adopted?.declarations ?? [])
-         .filter((d) => d.targetKind === "view")
-         .map((d) => ({
-            sourceName: d.sourceName!,
-            viewName: d.viewName!,
-            declared: `${d.connection}.${d.target}`,
-            modelPath: d.modelPath,
-         }));
+   viewTargets(): ViewTarget[] {
+      // Under a compile's what-if, the targets its own text declares.
+      const scoped = whatIf.getStore();
+      const scan =
+         (scoped?.binder === this ? scoped.scan : undefined) ?? this.adopted;
+      return (scan?.declarations ?? [])
+         .filter(
+            (d) =>
+               d.targetKind === "view" &&
+               d.generatedQuery &&
+               d.sourceAt &&
+               d.viewAt,
+         )
+         .map((d) => {
+            // The URL the package's compile names the file by: its path
+            // under the package as configured, which a scan of the real
+            // directory (a watched package's link) need not spell alike.
+            const url = pathToFileURL(
+               nodePath.join(this.pkg.packagePath, d.modelPath),
+            ).href;
+            return {
+               sourceName: d.sourceName!,
+               viewName: d.viewName!,
+               declared: `${d.connection}.${d.target}`,
+               generatedQuery: d.generatedQuery!,
+               sourceAt: { ...d.sourceAt!, url },
+               viewAt: { ...d.viewAt!, url },
+               modelPath: d.modelPath,
+            };
+         });
+   }
+
+   /**
+    * Whether `name` (a compiled table source's `<connection>:<path>`) is a
+    * target the served scan binds: `<target>`, `main.<target>` or
+    * `<connection>.main.<target>`, as `.table()` names one.
+    */
+   isTargetTable(name: string): boolean {
+      const colon = name.indexOf(":");
+      if (colon < 0) return false;
+      const connection = name.slice(0, colon);
+      const table = extractTargetTableOf(
+         connection,
+         name
+            .slice(colon + 1)
+            .split(".")
+            .map((p) => p.replace(/^"|"$/g, ""))
+            .join("."),
+      );
+      if (table === undefined) return false;
+      return (this.adopted?.declarations ?? []).some(
+         (d) => d.connection === connection && d.target.toLowerCase() === table,
+      );
+   }
+
+   /**
+    * `text` (package file `modelPath`, as a compile on this thread reads it)
+    * with its extract targets re-rooted, as the load pool compiles it: under
+    * a what-if's scan when one is running, else the served one. Fails
+    * closed: text of a file the scan re-roots, or text declaring
+    * `#(extract)`, that is not the text the scan read throws
+    * {@link ExtractRerootTextChangedError} rather than compile live. Other
+    * text is returned as it is.
+    */
+   async rerootedText(modelPath: string, text: string): Promise<string> {
+      const scoped = whatIf.getStore();
+      const scan =
+         (scoped?.binder === this ? scoped.scan : undefined) ??
+         (await this.current().catch(() => undefined));
+      const rewrites = scan?.rewrites?.get(modelPath);
+      if (scan && scan.texts?.get(modelPath) === text) {
+         return this.rerootedOnce(scan, modelPath, text);
+      }
+      if (!rewrites?.length && !DECLARES_EXTRACT.test(text)) return text;
+      // Already this file's re-rooted text, as this thread compiled it,
+      // with source-level #@ notes blanked (a variant's copy of it, or its
+      // blanked overlay, read back through the re-rooting reader): as it is.
+      const scanned = scan?.texts?.get(modelPath);
+      if (scan && scanned !== undefined) {
+         const rerooted = await this.rerootedOnce(scan, modelPath, scanned);
+         if (sameButBlankedNotes(text, rerooted)) return text;
+      }
+      throw new ExtractRerootTextChangedError(modelPath);
+   }
+
+   /** Each scan's re-rooted text of each file, as {@link rerootedText} gives it. */
+   private readonly rerooted = new WeakMap<
+      ExtractScan,
+      Map<string, Promise<string>>
+   >();
+
+   /** `text`, `modelPath`'s text as `scan` read it, re-rooted once per scan. */
+   private rerootedOnce(
+      scan: ExtractScan,
+      modelPath: string,
+      text: string,
+   ): Promise<string> {
+      let byPath = this.rerooted.get(scan);
+      if (!byPath) {
+         byPath = new Map();
+         this.rerooted.set(scan, byPath);
+      }
+      let found = byPath.get(modelPath);
+      if (!found) {
+         const rewrites = scan.rewrites?.get(modelPath);
+         found = rewrites?.length
+            ? this.rerootedFiles({
+                 ...scan,
+                 rewrites: new Map([[modelPath, rewrites]]),
+              }).then((files) => files[0]?.source ?? text)
+            : Promise.resolve(text);
+         byPath.set(modelPath, found);
+         found.catch(() => byPath!.delete(modelPath));
+      }
+      return found;
+   }
+
+   /**
+    * The stored sources over extract readers (`extract-reader-stored`) the
+    * scan a plan on this thread compiles under found: a what-if's own when
+    * one is running, else the current one. Throws when the package's
+    * declarations cannot be read, so no plan builds a reader's table.
+    */
+   async readerStored(): Promise<NonNullable<ExtractScan["readerStored"]>> {
+      const scoped = whatIf.getStore();
+      const scan =
+         (scoped?.binder === this ? scoped.scan : undefined) ??
+         (await this.current());
+      return scan.readerStored ?? [];
+   }
+
+   /** The package files the served scan re-roots (extract targets answered from their copies). */
+   rerootedModelPaths(): string[] {
+      return [...(this.adopted?.rewrites?.keys() ?? [])];
    }
 
    /** Read the bound manifest's extract entries through `read`. */
@@ -1721,7 +2076,7 @@ export class ExtractBinder {
 
    /** Bind `config`'s lookups through this binder. */
    register(config: MalloyConfig): this {
-      binders.set(config, this);
+      registerExtractRerooter(config, this);
       return this;
    }
 
@@ -1900,6 +2255,10 @@ export class ExtractBinder {
             string,
             { config?: ApiConnection } | undefined
          >();
+         /** A connection whose lookup threw: why, an origin that cannot be reached. */
+         let unreachable: ExtractRefusal | undefined;
+         /** The connections whose lookup threw. */
+         const failed = new Set<string>();
          for (const c of d.readsConnections) {
             configs.set(
                c,
@@ -1909,7 +2268,14 @@ export class ExtractBinder {
                         | ApiConnection
                         | undefined,
                   }),
-                  () => undefined,
+                  (error: unknown) => {
+                     failed.add(c);
+                     unreachable ??= {
+                        code: "extract-origin-unreachable",
+                        message: `${c} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+                     };
+                     return undefined;
+                  },
                ),
             );
          }
@@ -1928,6 +2294,10 @@ export class ExtractBinder {
                break;
             }
          }
+         // A connection that cannot be looked up is an origin that cannot be
+         // reached: a finding of the origin's state, never of the author's
+         // configuration. With the address this declaration last had here,
+         // a bound generation outlasts it (settled 29).
          // Built for no caller: a query that reads a given or a gated
          // source is refused before its identity is asked.
          if (refusals.length === 0 && d.callerDependent) {
@@ -1941,6 +2311,8 @@ export class ExtractBinder {
             // key keeps the extract's table (extract_connection_identity.ts).
             // One that does not resolve, or has none, is never hashed: the
             // address would move when it did.
+            // One whose lookup threw is unreachable: decided below.
+            if (failed.has(c)) continue;
             const config = configs.get(c);
             const found = config
                ? connectionIdentityOf(c, config.config, this.env.root)
@@ -1966,11 +2338,43 @@ export class ExtractBinder {
                   nodePath.resolve(this.pkg.packagePath),
                );
                if (verdict && "file" in verdict) {
-                  files.push(await this.packageFiles(verdict.file));
+                  const named = await this.packageFiles(verdict.file);
+                  if ("identity" in named) {
+                     files.push(named.identity);
+                  } else {
+                     refusals.push({
+                        code: "extract-file-outside-package",
+                        message: `${d.queryName} reads the file ${read.path} on ${c}, outside the package (${named.refused}): an extract reads a file by a path inside the package or by a URL`,
+                     });
+                  }
                } else if (verdict) {
                   refusals.push(verdict);
                }
             }
+         }
+         // An unreachable origin: with every other input of its address what
+         // it was when this declaration last had one here (its text, its
+         // ancestors, into=, the other connections' identities, its files),
+         // that address; a bound generation at it outlasts the finding
+         // (settled 29). Per process: a restart remembers none, and refuses.
+         if (refusals.length === 0 && unreachable) {
+            const lastAddress =
+               failed.size === 1
+                  ? this.lastAddresses.get(
+                       addressInputsKey(d, identities, files, [...failed][0]),
+                    )
+                  : undefined;
+            if (lastAddress) {
+               targets.set(d.target.toLowerCase(), {
+                  declaration: d,
+                  declared: `${name}.${d.target}`,
+                  address: lastAddress,
+                  qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${lastAddress}`,
+                  originState: unreachable,
+               });
+               continue;
+            }
+            refusals.push(unreachable);
          }
          // A refused extract has no address; its readers compile to a name
          // no build writes, and fail EXTRACT_REFUSED.
@@ -1984,6 +2388,16 @@ export class ExtractBinder {
                     connectionIdentities: identities,
                     files,
                  });
+         if (refusals.length === 0) {
+            // Kept once per connection, without that connection's identity,
+            // for the compile at which it cannot be reached.
+            for (const c of d.readsConnections) {
+               this.lastAddresses.set(
+                  addressInputsKey(d, identities, files, c),
+                  address,
+               );
+            }
+         }
          targets.set(d.target.toLowerCase(), {
             declaration: d,
             declared: `${name}.${d.target}`,
@@ -1996,7 +2410,12 @@ export class ExtractBinder {
          destination?.name ?? null,
          destination?.schema ?? null,
          [...targets.values()]
-            .map((t) => [t.declaration.target.toLowerCase(), t.address])
+            .map((t) => [
+               t.declaration.target.toLowerCase(),
+               t.address,
+               // A binding outliving an origin-state finding is another binding.
+               t.originState?.message ?? "",
+            ])
             .sort(),
       ]);
       let byKey = this.bound.get(managed);
@@ -2069,29 +2488,40 @@ export class ExtractBinder {
     */
    async rerootedFiles(
       scan: ExtractScan,
-      overlay: ReadonlyMap<string, string> = new Map(),
    ): Promise<{ modelPath: string; source: string }[]> {
-      const byFile = new Map<
-         string,
-         NonNullable<ExtractDeclaration["reroot"]>[]
-      >();
+      // A named query's re-root carries its output's notes and ordering.
+      const carried = new Map<object, string>();
       for (const d of scan.declarations) {
-         if (!d.reroot) continue;
-         byFile.set(d.modelPath, [
-            ...(byFile.get(d.modelPath) ?? []),
-            d.reroot,
-         ]);
+         if (d.targetKind !== "query" || !d.reroot) continue;
+         const text = scan.texts?.get(d.modelPath);
+         if (text === undefined) continue;
+         const reroot = await this.namedQueryReroot(
+            d,
+            scan,
+            text.slice(d.reroot.start, d.reroot.end),
+         );
+         if (reroot !== undefined) carried.set(d.reroot, reroot);
       }
       const out: { modelPath: string; source: string }[] = [];
-      for (const [modelPath, edits] of byFile) {
-         let text =
-            overlay.get(modelPath) ??
-            (await readPackageURL(
-               this.pkg.packagePath,
-               pathToFileURL(nodePath.join(this.pkg.packagePath, modelPath)),
-            ));
+      for (const [modelPath, edits] of scan.rewrites ?? []) {
+         // The text the scan read, so what is re-rooted is what was scanned.
+         let text = scan.texts?.get(modelPath);
+         if (text === undefined || edits.length === 0) continue;
+         const before = text;
          for (const e of [...edits].sort((a, b) => b.start - a.start)) {
-            text = text.slice(0, e.start) + e.text + text.slice(e.end);
+            text =
+               text.slice(0, e.start) +
+               (carried.get(e) ?? e.text) +
+               text.slice(e.end);
+         }
+         // A view target is identified by where its name is: a re-root that
+         // moved a line would leave its calls unrecognised, so it fails the
+         // compile rather than run one live.
+         const lines = (t: string) => (t.match(/\n/g) ?? []).length;
+         if (lines(text) !== lines(before)) {
+            throw new Error(
+               `${modelPath}: re-rooting its extract targets would move its lines`,
+            );
          }
          out.push({ modelPath, source: text });
       }
@@ -2125,10 +2555,83 @@ export class ExtractBinder {
          .loadModel(d.compileText)
          .loadQueryByName(d.compileQueryName)
          .getPreparedResult();
+      const structDef = prepared.resultExplore.structDef as {
+         fields: readonly FieldDef[];
+         resultMetadata?: {
+            orderBy?: { field: string | number; dir?: "asc" | "desc" }[];
+         };
+      };
       return {
          sql: prepared.sql,
          connectionName: prepared.connectionName,
-         fields: prepared.resultExplore.structDef.fields,
+         fields: structDef.fields,
+         ...(structDef.resultMetadata?.orderBy
+            ? { orderBy: structDef.resultMetadata.orderBy }
+            : {}),
       };
+   }
+
+   /**
+    * A named query target's re-root, carrying what its output looks like:
+    * each output in order, with the notes its final stage gave it (render
+    * tags, labels), and that stage's ordering. Its line breaks match the
+    * expression it replaces, so no later line moves; one that needs more
+    * lines than that has them.
+    */
+   private async namedQueryReroot(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+      original: string,
+   ): Promise<string | undefined> {
+      if (!d.reroot) return undefined;
+      let compiled: CompiledExtractQuery;
+      try {
+         compiled = await this.compile(d, scan);
+      } catch {
+         // Its readers' compile reports why; the plain re-root stands.
+         return undefined;
+      }
+      // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
+      const table = `${d.connection}.table('${d.target}')`;
+      const order = (compiled.orderBy ?? []).map((o) => {
+         const name =
+            typeof o.field === "number"
+               ? compiled.fields[o.field - 1]?.name
+               : o.field;
+         return name === undefined
+            ? undefined
+            : `${identifier(name)}${o.dir ? ` ${o.dir}` : ""}`;
+      });
+      const orderBy =
+         order.length > 0 && order.every((o) => o !== undefined)
+            ? // malloy-text: each output by quoted name, and its direction
+              ` order_by: ${order.join(", ")}`
+            : "";
+      // A note runs to the end of its line, so each takes one; an output
+      // with none shares the line before it. Every line after the re-root
+      // keeps its number (a view target is identified by where its name
+      // is), so a layout that needs more line breaks than the expression it
+      // replaces has drops the notes rather than move a line.
+      let text = `${table} -> { select:`;
+      let first = true;
+      for (const field of compiled.fields) {
+         const notes = d.outputNotes?.[field.name] ?? [];
+         if (notes.length > 0) {
+            text += `${first ? "" : ","}\n${notes.join("\n")}\n${identifier(field.name)}`;
+         } else {
+            text += `${first ? "" : ","} ${identifier(field.name)}`;
+         }
+         first = false;
+      }
+      text += `${orderBy} }`;
+      const breaks = (original.match(/\n/g) ?? []).length;
+      const used = (text.match(/\n/g) ?? []).length;
+      if (used > breaks) {
+         const plain = compiled.fields
+            .map((f) => identifier(f.name))
+            .join(", ");
+         text = `${table} -> { select: ${plain}${orderBy} }`;
+      }
+      return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
    }
 }

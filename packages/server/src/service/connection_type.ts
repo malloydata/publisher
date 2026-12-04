@@ -270,6 +270,12 @@ export interface BoundCatalogScope {
    extractSchema: string;
    /** The package's own extract tables in it, lower case. */
    extracts: ReadonlySet<string>;
+   /**
+    * The snapshot each extract table may be read at, when its bound
+    * generation names one: a read of it must be `AT (VERSION => <that>)`,
+    * and no other table may be read at a version at all.
+    */
+   snapshots?: ReadonlyMap<string, number>;
 }
 
 /** Each extract-bound connection's scope ({@link extractScopeOf}). */
