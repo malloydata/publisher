@@ -180,7 +180,10 @@ export async function describeExtractColumns(
       exactCompare: options.exactCompare ?? [],
    };
    const dialect = connection.dialectName;
-   const describer = ORIGIN_DESCRIBERS[dialect];
+   // Own entries only: a dialect named `constructor` is no describer.
+   const describer = Object.hasOwn(ORIGIN_DESCRIBERS, dialect)
+      ? ORIGIN_DESCRIBERS[dialect]
+      : undefined;
    if (describer === undefined) {
       return refusal(
          "extract-origin-unsupported",

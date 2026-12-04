@@ -185,9 +185,11 @@ export interface TablePathPart {
 /**
  * How a table path is read. `strict` reads it as SQL names it, for a path
  * an author wrote (`.table('...')`): each unquoted part a bare identifier
- * (`[A-Za-z_][A-Za-z0-9_$]*`, so `my-db` and `1t` are refused), whitespace
- * allowed around parts and dots, and only the dialect's own quote character
- * (a backtick on BigQuery, MySQL and Databricks, a double quote elsewhere).
+ * (`[A-Za-z_][A-Za-z0-9_$]*`, so `my-db` and `1t` are refused, and so is a
+ * dashed BigQuery project id unless it is backticked), whitespace (anything
+ * JavaScript's `\s` matches) allowed around parts and dots, and only the
+ * dialect's own quote character (a backtick on BigQuery, MySQL and
+ * Databricks, a double quote elsewhere).
  */
 export interface TablePathReading {
    readonly strict?: boolean;

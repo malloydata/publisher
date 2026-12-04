@@ -541,6 +541,20 @@ describe("the describe's output", () => {
       expect(text).toBe(fs.readFileSync(GOLDEN_PATH, "utf8"));
    });
 
+   it("refuses a dialect named after an Object prototype member as unsupported", async () => {
+      for (const dialect of ["constructor", "toString", "__proto__"]) {
+         const d = await describeExtractColumns(
+            { name: "x", dialectName: dialect } as unknown as Connection,
+            { sql: "SELECT 1", columns: [] },
+            {},
+         );
+         expect(
+            d.findings.map((f) => f.code),
+            dialect,
+         ).toEqual(["extract-origin-unsupported"]);
+      }
+   });
+
    it("reads an operand only by a table path of SQL names, each quoted", async () => {
       const pg = pgStandIn();
       const d = await describeExtractColumns(
