@@ -816,5 +816,29 @@ class ColdForms(unittest.TestCase):
         self.assertTrue(row["timing"].startswith("not cold"))
         self.assertEqual(sent[-3:], ["run: rides -> by_hour"] * 3)
 
+
+
+class SameAnswersOnAGrowingLog(unittest.TestCase):
+    def test_as_of_filters_a_named_log_source_and_counts_the_rest(self):
+        qs = [{"qid": "a", "query": "run: events -> by_day"}, {"qid": "b", "query": "run: users -> n"}]
+        qr.apply_as_of(qs, "2026-12-03T10:00:00Z", ["events=event_ts"])
+        self.assertEqual(qs[0]["sent"], "run: events extend { where: event_ts <= @2026-12-03 10:00:00 } -> by_day")
+        self.assertEqual(qs[0]["query"], "run: events -> by_day")      # compared by its logged text
+        self.assertTrue(qs[1]["as_of_not_applied"])
+        with self.assertRaises(SystemExit) as e:
+            qr.apply_as_of([{"qid": "a", "query": "run: events -> x"}], "yesterday", [])
+        self.assertIn("Fix:", str(e.exception))
+
+    def test_floats_a_hair_apart_are_the_same_answer(self):
+        a = [{"k": "x", "s": 9212760.000000001}, {"k": "y", "s": 1.0}]
+        b = [{"k": "y", "s": 1.0}, {"k": "x", "s": 9212760.0}]
+        self.assertTrue(qr.rows_close(a, b))
+        self.assertFalse(qr.rows_close(a, [{"k": "y", "s": 1.0}, {"k": "x", "s": 9212761.0}]))
+        old = [{"qid": "q", "query": "run: s -> v", "givens": None, "rows_sha": "1", "n_rows": 2, "rows": a,
+                "median_ms": 100.0, "error": None}]
+        new = [{**old[0], "rows_sha": "2", "rows": b}]
+        c = qr.compare(old, new, 0.2)
+        self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
+
 if __name__ == "__main__":
     unittest.main()

@@ -79,6 +79,12 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    to pin one). R replays that package first, records it as a baseline
    measurement, and compares the confirm with it, so both land in the
    history app side by side.
+   On a log-shaped source (rows keep arriving), replay as of the
+   candidate's build time so new rows do not read as a changed answer:
+   pass `-- --as-of <time> --time-field <source>=<time field>` to `R
+   measure`. The summary counts the queries it could not apply to
+   (`as_of_not_applied`). Float results equal to a relative 1e-9 are the
+   same answer (`within_float_tolerance`).
 4. **Decide whether the number stands.** Queries that failed or could not be
    replayed make the total smaller than it should be: say how many, and leave
    them out of any comparison.

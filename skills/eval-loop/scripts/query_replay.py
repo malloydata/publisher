@@ -82,6 +82,7 @@ import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts
 import argparse
 import hashlib
 import json
+import math
 import pathlib
 import posixpath
 import re
@@ -288,6 +289,45 @@ def rows_sha(rows: list[Any]) -> str:
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
 
+FLOAT_REL_TOL = 1e-9   # two floats this close are the same answer
+
+
+def rows_close(a: list[Any], b: list[Any]) -> bool:
+    """The same rows, in any order, with floats equal to a relative 1e-9: a
+    stored table can sum in another order and land a hair off the live sum,
+    and rounding both to a number of digits can still split two such values
+    across a rounding boundary."""
+    if len(a) != len(b):
+        return False
+
+    def key(r: Any) -> str:     # orders rows by everything but float noise
+        return json.dumps(canon_coarse(r), sort_keys=True, default=str)
+
+    def close(x: Any, y: Any) -> bool:
+        if isinstance(x, bool) or isinstance(y, bool) or x is None or y is None:
+            return x == y
+        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+            return math.isclose(x, y, rel_tol=FLOAT_REL_TOL, abs_tol=0.0) or x == y
+        if isinstance(x, dict) and isinstance(y, dict):
+            return set(x) == set(y) and all(close(x[k], y[k]) for k in x)
+        if isinstance(x, list) and isinstance(y, list):
+            return len(x) == len(y) and all(close(p, q) for p, q in zip(x, y))
+        return x == y
+    return all(close(x, y) for x, y in zip(sorted(a, key=key), sorted(b, key=key)))
+
+
+def canon_coarse(v: Any) -> Any:
+    """A value with floats rounded to 6 significant digits: only for sorting
+    rows before `rows_close` compares them exactly enough."""
+    if isinstance(v, float):
+        return float(f"{v:.6g}")
+    if isinstance(v, dict):
+        return {str(k): canon_coarse(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [canon_coarse(x) for x in v]
+    return v
+
+
 # --------------------------------------------------------------------------- path
 
 def served_by(path: Any) -> dict[str, Any]:
@@ -354,7 +394,8 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
 
     def call(i: int, bust: bool) -> dict[str, Any]:
         buster = form[0] if bust else None
-        text = buster(q["query"], f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else q["query"]
+        sent = q.get("sent") or q["query"]
+        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
         return timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
                            timeout=a.timeout, givens=q.get("givens"), version=version)
 
@@ -373,7 +414,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         first = None
         for f in COLD_FORMS:
             form[0] = f
-            if f(q["query"], "probe") == q["query"]:
+            if f(q.get("sent") or q["query"], "probe") == (q.get("sent") or q["query"]):
                 continue      # this form does not apply to the query's shape
             first = call(1, True)
             if not first["error"]:
@@ -389,7 +430,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     calls += [call(i, bust) for i in range(2, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "notebook", "loggedModelPath"):
+    for k in ("surfaces", "notebook", "loggedModelPath", "as_of", "as_of_not_applied"):
         if q.get(k):
             row[k] = q[k]
     row["count"] = q.get("count") or 1
@@ -466,6 +507,41 @@ def cold_query(text: str, nonce: str) -> str:
 
 
 SOURCE_RUN = re.compile(r"^(\s*run:\s*)([A-Za-z_][\w.]*)(\s*->)", re.S)
+
+
+def as_of_literal(ts: str) -> str:
+    """A Malloy timestamp literal for an ISO time: `@2026-12-03 10:00:00`."""
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?(?:Z|[+-]00:?00)?", ts.strip())
+    if not m:
+        raise SystemExit(f"Invalid --as-of {ts!r}: expected an ISO date or time, such as 2026-12-03T10:00:00. "
+                         f"Fix: --as-of <the candidate's build time>")
+    return f"@{m.group(1)}" + (f" {m.group(2)}" if m.group(2) else "")
+
+
+def apply_as_of(queries: list[dict[str, Any]], ts: str | None, fields: list[str]) -> None:
+    """With an --as-of time, each query on a source a --time-field names is
+    sent as `run: <source> extend { where: <field> <= @ts } -> ...`, so the
+    rows a growing log added since are not read; `as_of` on the row says so.
+    A query it cannot apply to (another source, or not that shape) is marked
+    `as_of_not_applied`, and the summary counts those."""
+    if not ts:
+        return
+    lit = as_of_literal(ts)
+    by_source = {}
+    for f in fields:
+        src, _, field = f.partition("=")
+        if not (src.strip() and field.strip()):
+            raise SystemExit(f"Invalid --time-field {f!r}: expected SOURCE=FIELD. Fix: --time-field events=event_ts")
+        by_source[src.strip()] = field.strip()
+    for q in queries:
+        m = SOURCE_RUN.match(q["query"])
+        field = by_source.get(m.group(2)) if m else None
+        if field:
+            q["sent"] = SOURCE_RUN.sub(lambda m_: f"{m_.group(1)}{m_.group(2)} extend {{ where: {field} <= {lit} }}"
+                                                  f"{m_.group(3)}", q["query"], count=1)
+            q["as_of"] = ts
+        else:
+            q["as_of_not_applied"] = True
 
 
 def cold_source(text: str, nonce: str) -> str:
@@ -577,6 +653,9 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         "unstable_rows": sorted(r["qid"] for r in ok if r.get("unstable_rows")),
         # Under --cold, queries no cache-buster compiled for, timed as written.
         "not_cold": sorted(r["qid"] for r in ok if r.get("cold") is False),
+        # Under --as-of, queries the cutoff could not be applied to (no time
+        # field named for their source): their rows can still move.
+        "as_of_not_applied": sorted(r["qid"] for r in rows if r.get("as_of_not_applied")),
         # Queries a warehouse result cache answered on every call: their time
         # is the cache's, not the query's.
         "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),
@@ -679,6 +758,11 @@ def data_moved(before: dict[str, Any] | None, after: dict[str, Any] | None) -> d
     return out
 
 
+def complete_rows(r: dict[str, Any]) -> bool:
+    """Whether a replay row kept every row its query returned."""
+    return isinstance(r.get("rows"), list) and r.get("n_rows") == len(r["rows"])
+
+
 def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
             moved: dict[str, list[int]] | None = None) -> dict[str, Any]:
@@ -700,7 +784,7 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     moved = moved or {}
     out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
                            "query_changed": [], "unstable": [], "not_timed": [],
-                           "data_moved": [], "moved_sources": moved, "faster": [],
+                           "data_moved": [], "moved_sources": moved, "within_float_tolerance": [], "faster": [],
                            "slower": [],
                            "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
     tot_a = tot_b = 0.0
@@ -718,7 +802,10 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             out["fixed"].append(qid)
             continue
         out["compared"] += 1
-        if a["rows_sha"] != b["rows_sha"]:
+        if a["rows_sha"] != b["rows_sha"] and complete_rows(a) and complete_rows(b) \
+                and rows_close(a["rows"], b["rows"]):
+            out["within_float_tolerance"].append(qid)
+        elif a["rows_sha"] != b["rows_sha"]:
             if a.get("unstable_rows") or b.get("unstable_rows"):
                 out["unstable"].append(qid)
                 continue
@@ -930,6 +1017,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
                          or cfg.set_meta.get("targetModelPath"))
         queries = queries_from(a.from_run, default_model)
         origin = a.from_run
+    apply_as_of(queries, getattr(a, "as_of", None), getattr(a, "time_field", None) or [])
     picked = None
     if a.slice or a.tag:
         picked = slices.narrow(a, a.set_dir, ledger.read_jsonl(a.set_dir / "cases.jsonl"),
@@ -1003,7 +1091,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),
         "environment": a.environment, "package": a.package, "modelPath": default_model,
-        "publisher": a.publisher, "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
+        "asOf": getattr(a, "as_of", None), "publisher": a.publisher, "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
         "latencyBand": a.band, "materialization": mat,
         "materializationMode": summary["materialization_mode"],
         "harnessVersion": ledger.skills_git_sha(),
@@ -1098,6 +1186,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", action="append", default=None, metavar="QID")
     slices.add_arguments(ap)
     ap.add_argument("--timeout", type=int, default=300, help="seconds per query call")
+    ap.add_argument("--as-of", default=None, metavar="TIMESTAMP",
+                    help="replay as of this time (a candidate's build time): each query on a source "
+                         "named by --time-field gets `where: <field> <= @TIMESTAMP` on that source, so "
+                         "rows logged since do not read as a changed answer; the rest are counted")
+    ap.add_argument("--time-field", action="append", default=[], metavar="SOURCE=FIELD",
+                    help="with --as-of: a log-shaped source and its time field (repeatable)")
     ap.add_argument("--cold", action="store_true",
                     help="refine every call with a filter that is always true and new each time, "
                          "so the warehouse's result cache answers none of them")
