@@ -2032,6 +2032,11 @@ export class ExtractBinder {
       return found;
    }
 
+   /** The stored sources over extract readers the served scan found (`extract-reader-stored`). */
+   readerStored(): NonNullable<ExtractScan["readerStored"]> {
+      return this.adopted?.readerStored ?? [];
+   }
+
    /** The package files the served scan re-roots (extract targets answered from their copies). */
    rerootedModelPaths(): string[] {
       return [...(this.adopted?.rewrites?.keys() ?? [])];

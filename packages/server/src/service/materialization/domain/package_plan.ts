@@ -135,7 +135,15 @@ export interface RefusedRollup {
  * `refusedSources` key: the record says why, the notice says how the
  * package warning names it.
  */
-export type RefusalNotices = Record<string, { code: string; subject?: string }>;
+export type RefusalNotices = Record<
+   string,
+   {
+      code: string;
+      subject?: string;
+      /** 1-based line its warning names (`<file>:<line>: [code] message`). */
+      line?: number;
+   }
+>;
 
 /**
  * A `#@ persist name=` the raw model text holds that its DDL cannot take (not

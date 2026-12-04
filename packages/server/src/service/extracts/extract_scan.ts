@@ -176,9 +176,24 @@ export interface ExtractFinding {
    line?: number;
 }
 
+/**
+ * A stored source over an extract's reader (`extract-reader-stored`): refused
+ * alone in the build plan, with a load warning; never a load failure.
+ */
+export interface ExtractReaderStored {
+   modelPath: string;
+   /** The stored source's declared name. */
+   sourceName: string;
+   /** 0-based line of its definition. */
+   line: number;
+   message: string;
+}
+
 export interface ExtractScan {
    declarations: ExtractDeclaration[];
    findings: ExtractFinding[];
+   /** Stored sources over an extract's readers, each refused alone. */
+   readerStored?: ExtractReaderStored[];
    /** The text each declaring or calling file was scanned from, by package-relative path. */
    texts?: ReadonlyMap<string, string>;
    /**
@@ -1865,6 +1880,7 @@ function declarationsOf(
    // joins a definition reading an extract's target): an extract's refresh
    // would not rebuild it, so it fails the load (extract-reader-stored),
    // decided from the text, before anything reads a catalog.
+   const readerStored: ExtractReaderStored[] = [];
    const targetOfDef = new Map<string, ExtractDeclaration>();
    for (const d of declarations) {
       if (d.targetKind === "view") continue;
@@ -1916,9 +1932,9 @@ function declarationsOf(
          }
          const read = readerOf(def, file, new Set([def]));
          if (!read) continue;
-         findings.push({
-            code: "extract-reader-stored",
+         readerStored.push({
             modelPath: file.file.modelPath,
+            sourceName: def.name,
             line: (def.node.start?.line ?? 1) - 1,
             message: `${def.name} stores a table over ${read.reader}, which reads the extract into ${read.target.connection}.${read.target.target}: an extract's refresh would not rebuild it. Read ${read.reader} live, or store over the extract query's own source`,
          });
@@ -2099,6 +2115,7 @@ function declarationsOf(
               : 1,
       ),
       findings,
+      ...(readerStored.length > 0 ? { readerStored } : {}),
    };
 }
 

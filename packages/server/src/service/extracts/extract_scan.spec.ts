@@ -868,7 +868,7 @@ source: owned_far is pg.table('public.orgs') extend { where: owner = $ORG }
       });
    });
 
-   it("fails a stored table over an extract's reader, by its model names, and nothing else stored", async () => {
+   it("refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "a.malloy": `#(extract) into="credible.st_q"
@@ -938,8 +938,14 @@ source: joined_many is credible.table('customers') extend {
       });
       const message = (name: string, reader: string) =>
          `${name} stores a table over ${reader}, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`;
+      // Each refused alone, never a load-failing finding.
+      expect(scan.findings).toEqual([]);
       expect(
-         scan.findings.map((f) => [f.code, f.modelPath, f.message]),
+         (scan.readerStored ?? []).map((f) => [
+            "extract-reader-stored",
+            f.modelPath,
+            f.message,
+         ]),
       ).toEqual([
          ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
          ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],

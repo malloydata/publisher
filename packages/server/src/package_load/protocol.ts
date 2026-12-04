@@ -178,6 +178,16 @@ export interface LoadPackageRequest {
     * text and its files' digests stay the file's own.
     */
    rewrites?: { modelPath: string; source: string }[];
+   /**
+    * The stored sources over extract readers the package's extract scan
+    * found (`extract-reader-stored`): the worker's plan refuses each alone.
+    */
+   extractReaderStored?: {
+      modelPath: string;
+      sourceName: string;
+      line: number;
+      message: string;
+   }[];
    /** Include non-fatal compiler diagnostics in SerializedModel results. */
    collectProblems?: boolean;
    /**

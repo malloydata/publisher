@@ -1718,6 +1718,7 @@ async function loadPackage(
       !!job.publishedVersion && packageMetadata.scope === "version",
       job.requestId,
       job.planProxiesAsHost === true,
+      job.extractReaderStored ?? [],
    );
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
@@ -1791,6 +1792,8 @@ async function finishWorkerBuildPlan(
    jobId: string,
    /** See LoadPackageRequest.planProxiesAsHost. */
    planProxiesAsHost: boolean,
+   /** See LoadPackageRequest.extractReaderStored. */
+   extractReaderStored: NonNullable<LoadPackageRequest["extractReaderStored"]>,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
       return undefined;
@@ -1814,6 +1817,7 @@ async function finishWorkerBuildPlan(
                malloyConfig.connections.lookupConnection(name),
             versionScoped,
             planProxiesAsHost,
+            extractReaderStored,
             // Read on the main thread, which holds the connections; refetched
             // there under a refreshing load.
             readUpstreamSchemas: async (tables) =>

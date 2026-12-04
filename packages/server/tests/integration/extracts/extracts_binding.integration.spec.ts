@@ -1620,12 +1620,59 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             ]);
          });
 
-         it("fails the load of a stored source over an extract's reader (extract-reader-stored), before any build", async () => {
-            const errors = JSON.stringify(await loadErrorsOf("stored_over"));
-            expect(errors).toContain("extract-reader-stored");
-            expect(errors).toContain(
-               "st_over stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source",
+         it("refuses a stored source over an extract's reader alone (extract-reader-stored), and answers it from the copy", async () => {
+            // The package loads: only that source is refused.
+            expect(await loadErrorsOf("stored_over")).toEqual([]);
+            const message =
+               "st_over stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
+            const plan = (await (
+               await fetch(
+                  `${server!.baseUrl}/api/v0/environments/${ENV}/packages/stored_over/build-plan`,
+               )
+            ).json()) as {
+               refusedSources?: Record<
+                  string,
+                  {
+                     name: string;
+                     reason: string;
+                     message: string;
+                     modelPath?: string;
+                  }
+               >;
+            };
+            const refused = Object.values(plan.refusedSources ?? {});
+            expect(
+               refused.map((r) => [r.name, r.reason, r.modelPath, r.message]),
+            ).toEqual([
+               ["st_over", "extract_reader_stored", "b.malloy", message],
+            ]);
+            const pkg = (await (
+               await fetch(
+                  `${server!.baseUrl}/api/v0/environments/${ENV}/packages/stored_over`,
+               )
+            ).json()) as {
+               warnings?: {
+                  code?: string;
+                  message: string;
+                  severity?: string;
+               }[];
+            };
+            const warning = (pkg.warnings ?? []).filter(
+               (w) => w.code === "extract-reader-stored",
             );
+            expect(warning.map((w) => [w.severity, w.message])).toEqual([
+               ["warn", `b.malloy:5: [extract-reader-stored] ${message}`],
+            ]);
+            // Not stored: it runs over the extract's copy, never the origin.
+            const call = "run: st_over -> { group_by: name; order_by: name }";
+            await allNotBuilt("stored_over", "b.malloy", [call]);
+            const table = generationTable("stored_over", "credible.st_q", 1);
+            await asBuild(table, ORDERS_SQL(table));
+            await bindGeneration("stored_over", "credible.st_q", 1);
+            expect(await answered("stored_over", "b.malloy", call)).toEqual([
+               { name: "COPY" },
+               { name: "COPY2" },
+            ]);
          });
 
          /** `call` on gated.malloy with `givens`. */

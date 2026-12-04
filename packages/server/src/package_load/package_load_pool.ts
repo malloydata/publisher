@@ -339,6 +339,8 @@ export interface LoadPackageJob {
    overlay?: { modelPath: string; source: string }[];
    /** See {@link LoadPackageRequest.rewrites}. */
    rewrites?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.extractReaderStored}. */
+   extractReaderStored?: LoadPackageRequest["extractReaderStored"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -750,6 +752,9 @@ export class PackageLoadPool {
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
          ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
+         ...(qj.request.extractReaderStored
+            ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
@@ -1832,8 +1837,15 @@ async function compileConnections(request: LoadPackageJob): Promise<{
    // Applied below the text a compile records (`rewrites`), so a model's
    // source text and file digests stay the file's own.
    const rewrites = await binder.rerootedFiles(scan);
+   const readerStored = scan.readerStored ?? [];
    return {
-      request: rewrites.length === 0 ? request : { ...request, rewrites },
+      request: {
+         ...request,
+         ...(rewrites.length > 0 ? { rewrites } : {}),
+         ...(readerStored.length > 0
+            ? { extractReaderStored: readerStored }
+            : {}),
+      },
       connections: binder.connectionsFor(scan),
       ...(request.adoptExtracts && overlay.size === 0
          ? { adopt: () => binder.adopt(scan) }

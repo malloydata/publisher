@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
    type DigestPeers,
@@ -2152,6 +2153,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.extractReaderStored`. */
+   public extractReaderStored(): readonly ExtractReaderStoredSource[] {
+      return extractBinderOf(this.malloyConfig)?.readerStored() ?? [];
    }
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
