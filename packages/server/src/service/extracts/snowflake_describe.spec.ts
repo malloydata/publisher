@@ -464,7 +464,7 @@ describe("describeSnowflakeColumns", () => {
       );
    });
 
-   it("refuses a punctuation-insensitive column even when declared exact, with no fix, and never infers exact for it", async () => {
+   it("refuses a punctuation-insensitive column even when declared exact and with no fix", async () => {
       const session = recorded({
          rowType: [col("code", "text", 10)],
          catalog: baseTable({ CODE: "en-pi" }),
