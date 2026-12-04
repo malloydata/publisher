@@ -64,9 +64,6 @@ describe("the mark and the delta", () => {
       expect(watermarkLiteral("timestamptz", t, "postgres")).toBe(
          `TIMESTAMPTZ '${t}+00:00'`,
       );
-      expect(watermarkLiteral("timestamptz", t, "standardsql")).toBe(
-         `TIMESTAMP '${t}+00:00'`,
-      );
       expect(watermarkLiteral("timestamptz", t, "snowflake")).toBe(
          `'${t} +00:00'::TIMESTAMP_TZ`,
       );
@@ -84,9 +81,14 @@ describe("the mark and the delta", () => {
       expect(watermarkLiteral("timestamp", t, "standardsql", "datetime")).toBe(
          `DATETIME '${t}'`,
       );
-      // A Malloy timestamp on BigQuery is its TIMESTAMP, a UTC instant.
+      // A Malloy timestamp on BigQuery is its TIMESTAMP (Malloy's
+      // standardsql dialect maps TIMESTAMP to `timestamp`, DATETIME to `sql
+      // native`), a UTC instant, written as one.
       expect(watermarkLiteral("timestamp", t, "standardsql")).toBe(
-         `TIMESTAMP '${t}'`,
+         `TIMESTAMP '${t}+00'`,
+      );
+      expect(watermarkLiteral("timestamp", t, "standardsql", "timestamp")).toBe(
+         `TIMESTAMP '${t}+00'`,
       );
       expect(() =>
          watermarkLiteral("timestamp", "x'", "standardsql", "datetime"),

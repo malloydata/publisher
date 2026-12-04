@@ -165,16 +165,15 @@ describe("an incremental extract's load refusals", () => {
       ).toBe("extract-watermark-unsupported");
    });
 
-   it("refuses a BigQuery naive timestamp whose origin type the plan does not know", () => {
-      const r = incrementalRefusal(
-         decl({ incrementalBuild: { watermark: "naive" } }),
-         columns,
-         "bq",
-         "standardsql",
-      );
-      expect(r?.message).toBe(
-         'orders_x\'s watermark="naive" is a timestamp without a time zone on bq, whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly',
-      );
+   it("takes a Malloy timestamp on BigQuery, its TIMESTAMP, with no origin type", () => {
+      expect(
+         incrementalRefusal(
+            decl({ incrementalBuild: { watermark: "naive", lookback: "1h" } }),
+            columns,
+            "bq",
+            "standardsql",
+         ),
+      ).toBeUndefined();
       expect(
          incrementalRefusal(
             decl({ incrementalBuild: { watermark: "ts" } }),

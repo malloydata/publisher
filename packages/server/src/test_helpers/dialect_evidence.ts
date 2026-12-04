@@ -54,7 +54,6 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    decodedTablePath: false,
    utcSessions: false,
    naiveWatermarkExact: false,
-   naiveWatermarkNeedsOriginType: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
@@ -202,7 +201,6 @@ export const EVIDENCE: Readonly<
    },
    standardsql: {
       naiveWatermarkExact: NO_BIGQUERY,
-      naiveWatermarkNeedsOriginType: NO_BIGQUERY,
       decodedTablePath: NO_BIGQUERY,
       incrementalSourceRange: NO_BIGQUERY,
       incrementalTargetDml: NO_BIGQUERY,

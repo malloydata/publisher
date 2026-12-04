@@ -312,19 +312,6 @@ export function incrementalRefusal(
          fix: [],
       };
    }
-   if (
-      kind === "timestamp" &&
-      originDialect !== undefined &&
-      capabilitiesOf(originDialect).naiveWatermarkNeedsOriginType &&
-      watermark.originType === undefined
-   ) {
-      return {
-         code: "extract-watermark-unsupported",
-         message: `${q}'s watermark="${inc.watermark}" is a timestamp without a time zone on ${originConnection}, whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly`,
-         why,
-         fix: [],
-      };
-   }
    return undefined;
 }
 

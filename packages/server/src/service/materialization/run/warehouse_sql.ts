@@ -2374,8 +2374,11 @@ function timestampLiteral(
          return zoned
             ? `'${text} +00:00'::TIMESTAMP_TZ`
             : `'${text}'::TIMESTAMP_NTZ`;
+      // Malloy's `timestamp` on BigQuery is its TIMESTAMP, a UTC instant
+      // (the dialect maps DATETIME to `sql native`, rendered above), so its
+      // literal names UTC explicitly.
       case "standardsql":
-         return zoned ? `TIMESTAMP '${text}+00:00'` : `TIMESTAMP '${text}'`;
+         return `TIMESTAMP '${text}+00'`;
       case "postgres":
          return zoned ? `TIMESTAMPTZ '${text}+00:00'` : `TIMESTAMP '${text}'`;
       case "duckdb":
