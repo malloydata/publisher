@@ -25,7 +25,7 @@ import {
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
-   duckdbStatementTexts,
+   duckdbStatements,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
    runAsInternalStatement,
@@ -1070,29 +1070,49 @@ describe("azureAllowPrefix", () => {
    });
 });
 
-describe("duckdbStatementTexts", () => {
-   it("splits at each ; outside strings, quoted names and comments, blanking comments", () => {
+describe("duckdbStatements", () => {
+   it("splits at each ; outside strings, quoted names and comments", () => {
+      const sql = [
+         "SET threads=4;;",
+         "ATTACH 'a;b' /* c; */ AS \"x;y\";",
+         "SELECT E'\\'; still', $q$ ; $q$ -- end; here",
+         "\r;  ",
+      ].join("\n");
+      expect(duckdbStatements(sql)).toEqual([
+         { text: "SET threads=4", start: 0 },
+         { text: "ATTACH 'a;b' AS \"x;y\"", start: sql.indexOf("ATTACH") },
+         {
+            text: "SELECT E'\\'; still', $q$ ; $q$",
+            start: sql.indexOf("SELECT"),
+         },
+      ]);
+   });
+
+   it("reads whitespace as DuckDB does, not as JavaScript does", () => {
       expect(
-         duckdbStatementTexts(
-            [
-               "SET threads=4;;",
-               "ATTACH 'a;b' /* c; */ AS \"x;y\";",
-               "SELECT E'\\'; still', $q$ ; $q$ -- end; here",
-               "\r;  ",
-            ].join("\n"),
+         duckdbStatements(
+            "USE\u00a0a;\u3000SET\u200bx=1;\ufeffSELECT 1 AS \u2028b",
          ),
       ).toEqual([
-         "SET threads=4",
-         "ATTACH 'a;b'   AS \"x;y\"",
-         "SELECT E'\\'; still', $q$ ; $q$",
+         { text: "USE a", start: 0 },
+         { text: "SET x=1", start: 7 },
+         { text: "SELECT 1 AS \u2028b", start: 16 },
+      ]);
+   });
+
+   it("reads $1 as a parameter, never the start of a dollar string", () => {
+      expect(duckdbStatements("SELECT $1$; USE b").map((s) => s.text)).toEqual([
+         "SELECT $1$",
+         "USE b",
       ]);
    });
 
    it("runs an unterminated string or comment to the end", () => {
-      expect(duckdbStatementTexts("USE a; SELECT 'x; y")).toEqual([
+      expect(
+         duckdbStatements("USE a; SELECT 'x; y").map((s) => s.text),
+      ).toEqual(["USE a", "SELECT 'x; y"]);
+      expect(duckdbStatements("USE a; /* x; y").map((s) => s.text)).toEqual([
          "USE a",
-         "SELECT 'x; y",
       ]);
-      expect(duckdbStatementTexts("USE a; /* x; y")).toEqual(["USE a"]);
    });
 });

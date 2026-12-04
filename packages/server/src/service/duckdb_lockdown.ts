@@ -902,9 +902,27 @@ type Token = {
    end: number;
 };
 
-/** A character DuckDB allows in an identifier or a dollar-quote tag. */
-const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
-const IDENT_START = /[A-Za-z_\u0080-￿]/;
+/**
+ * Whitespace as DuckDB's scanner reads it: tab, line feed, form feed,
+ * carriage return and space, and U+00A0, U+2000–U+200B, U+202F, U+205F,
+ * U+2060, U+3000 and U+FEFF. Not JavaScript's `\s`: DuckDB reads U+1680,
+ * U+2028 and U+2029 as identifier characters. A vertical tab, which DuckDB
+ * refuses to parse at all, is read as whitespace too. Checked against
+ * DuckDB for every character of the Basic Multilingual Plane
+ * (duckdb_lexer_differential.spec.ts).
+ */
+const DUCKDB_SPACE =
+   /[\t\n\v\f\r \u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]/;
+
+/** Whether `c` starts a DuckDB identifier: a letter, `_`, or non-ASCII other than whitespace. */
+function isIdentStart(c: string): boolean {
+   return /[A-Za-z_]/.test(c) || (c >= "\u0080" && !DUCKDB_SPACE.test(c));
+}
+
+/** Whether `c` continues a DuckDB identifier: as {@link isIdentStart}, or a digit or `$`. */
+function isIdentChar(c: string): boolean {
+   return /[0-9$]/.test(c) || isIdentStart(c);
+}
 
 /**
  * The `--` comment (ended by `\n` or `\r`) or nested block comment starting at
@@ -951,15 +969,15 @@ export function firstDuckDBWord(sql: string): string | undefined {
       const comment = commentAt(sql, i);
       if (comment) {
          i = comment.end;
-      } else if (/\s/.test(sql[i])) {
+      } else if (DUCKDB_SPACE.test(sql[i])) {
          i++;
       } else {
          break;
       }
    }
-   if (i >= sql.length || !IDENT_START.test(sql[i])) return undefined;
+   if (i >= sql.length || !isIdentStart(sql[i])) return undefined;
    let end = i + 1;
-   while (end < sql.length && IDENT_CHAR.test(sql[end])) end++;
+   while (end < sql.length && isIdentChar(sql[end])) end++;
    return sql.slice(i, end).toLowerCase();
 }
 
@@ -967,8 +985,8 @@ export function firstDuckDBWord(sql: string): string | undefined {
  * DuckDB's lexical grammar, as far as the gate needs it: `--` comments (ended
  * by `\n` or `\r`, as DuckDB's scanner ends them) and nested block comments,
  * string literals (`'…'` with `''`, `E'…'` with backslash escapes,
- * `$tag$…$tag$` with any identifier characters in the tag, digits and
- * non-ASCII included), quoted identifiers (`"…"` with `""`) and bare words,
+ * `$tag$…$tag$` as {@link dollarTagAt} reads the tag), quoted identifiers
+ * (`"…"` with `""`) and bare words,
  * lowercased (DuckDB resolves both without regard to case), and everything
  * else one character of punctuation. Comments and strings are returned with
  * their text, which the gate re-reads as code: a construct this lexer reads
@@ -978,17 +996,21 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    const tokens: Token[] = [];
    let i = 0;
    const n = sql.length;
-   const push = (kind: Token["kind"], value: string, start: number) =>
-      tokens.push({ kind, value, start, end: i });
+   const push = (
+      kind: Token["kind"],
+      value: string,
+      start: number,
+      end: number,
+   ) => tokens.push({ kind, value, start, end });
    while (i < n) {
       const c = sql[i];
       const start = i;
       const comment = commentAt(sql, i);
-      if (/\s/.test(c)) {
+      if (DUCKDB_SPACE.test(c)) {
          i++;
       } else if (comment) {
          i = comment.end;
-         push("comment", comment.value, start);
+         push("comment", comment.value, start, i);
       } else if (
          c === "'" ||
          ((c === "e" || c === "E") && sql[i + 1] === "'")
@@ -1010,13 +1032,13 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         push("string", value, start);
+         push("string", value, start, i);
       } else if (c === "$" && dollarTagAt(sql, i) !== undefined) {
          const tag = dollarTagAt(sql, i)!;
          const end = sql.indexOf(tag, i + tag.length);
          const stop = end < 0 ? n : end;
          i = end < 0 ? n : end + tag.length;
-         push("string", sql.slice(start + tag.length, stop), start);
+         push("string", sql.slice(start + tag.length, stop), start, i);
       } else if (c === '"') {
          i++;
          let value = "";
@@ -1031,13 +1053,13 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
                value += sql[i++];
             }
          }
-         push("word", value.toLowerCase(), start);
-      } else if (IDENT_START.test(c)) {
-         while (i < n && IDENT_CHAR.test(sql[i])) i++;
-         push("word", sql.slice(start, i).toLowerCase(), start);
+         push("word", value.toLowerCase(), start, i);
+      } else if (isIdentStart(c)) {
+         while (i < n && isIdentChar(sql[i])) i++;
+         push("word", sql.slice(start, i).toLowerCase(), start, i);
       } else {
          i++;
-         push("punct", c, start);
+         push("punct", c, start, i);
       }
    }
    return tokens;
@@ -1045,43 +1067,64 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
 
 /**
  * The statements of `sql`, split at each `;` the lexer reads as punctuation
- * (never one inside a string, quoted name or comment), each as its source
- * text with every comment blanked to a space and trimmed. Empty statements
- * are dropped.
+ * (never one inside a string, quoted name or comment). Each is its source
+ * text with a single space wherever DuckDB reads whitespace or a comment,
+ * trimmed, and `start`, the index in `sql` of its first token. Empty
+ * statements are dropped.
  */
-export function duckdbStatementTexts(sql: string): string[] {
-   const statements: string[] = [];
+export function duckdbStatements(
+   sql: string,
+): { text: string; start: number }[] {
+   const statements: { text: string; start: number }[] = [];
    let text = "";
+   let start = -1;
    let at = 0;
    const close = () => {
-      if (text.trim() !== "") statements.push(text.trim());
+      const trimmed = text.trim();
+      if (trimmed !== "") statements.push({ text: trimmed, start });
       text = "";
+      start = -1;
    };
    for (const token of tokenizeDuckDBSQL(sql)) {
-      text += sql.slice(at, token.start);
+      const gap = token.start > at || token.kind === "comment";
+      if (gap && !text.endsWith(" ")) text += " ";
       at = token.end;
-      if (token.kind === "punct" && token.value === ";") close();
-      else text += token.kind === "comment" ? " " : sql.slice(token.start, at);
+      if (token.kind === "punct" && token.value === ";") {
+         close();
+      } else if (token.kind !== "comment") {
+         if (start < 0) start = token.start;
+         text += sql.slice(token.start, token.end);
+      }
    }
-   text += sql.slice(at);
    close();
    return statements;
 }
 
-/** The `$tag$` opening a dollar-quoted string at `i`, if one does. */
+/**
+ * The `$tag$` opening a dollar-quoted string at `i`, if one does. As DuckDB
+ * reads a tag: empty, or a letter, `_` or any non-ASCII character (whitespace
+ * included) followed by those or digits; never a leading digit (`$1` is a
+ * parameter).
+ */
 function dollarTagAt(sql: string, i: number): string | undefined {
    let j = i + 1;
-   while (j < sql.length && sql[j] !== "$" && IDENT_CHAR.test(sql[j])) j++;
+   if (j < sql.length && /[0-9]/.test(sql[j])) return undefined;
+   while (j < sql.length && /[A-Za-z0-9_\u0080-\uffff]/.test(sql[j])) j++;
    return sql[j] === "$" ? sql.slice(i, j + 1) : undefined;
 }
 
 /**
  * Every word in `text`, read with no regard to comments, quotes or strings:
  * the lexer-independent view, so a refused name is found however the text
- * around it is quoted.
+ * around it is quoted. Split at whitespace as JavaScript or DuckDB reads it,
+ * so a word is found whichever of the two a character is.
  */
 function rawWords(text: string): string[] {
-   return text.toLowerCase().match(/[a-z0-9_$\u0080-￿]+/g) ?? [];
+   return (
+      text
+         .toLowerCase()
+         .match(/(?:(?![\s\u200b\u2060])[a-z0-9_$\u0080-\uffff])+/g) ?? []
+   );
 }
 
 /** A CREATE or DROP of a secret starting at `words[w]`, as `CREATE SECRET`/`DROP SECRET`. */

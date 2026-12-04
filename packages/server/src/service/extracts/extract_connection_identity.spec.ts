@@ -560,7 +560,8 @@ const MORE_CONFIGS: Record<string, ApiConnection | undefined> = {
  * A DuckDB connection's `setupSQL`, what it reads as datasets, and the
  * extract's address over it. A `;` or an `ATTACH` inside a block comment, an
  * `E'…'` string or a `$tag$` string is not a statement, and a line comment
- * ends at `\r` as at `\n`, as DuckDB reads them.
+ * ends at `\r` as at `\n`, as DuckDB reads them; a statement verb after a
+ * `;` inside a comment or string leaves the connection with no identity.
  */
 const SETUP_CASES: {
    setupSQL: string;
@@ -577,7 +578,7 @@ const SETUP_CASES: {
    {
       setupSQL: "-- note; ATTACH 'x.duckdb' AS x\nATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["ATTACH it cannot read"],
    },
    {
       setupSQL: "ATTACH 'a;b.duckdb' AS a",
@@ -602,12 +603,12 @@ const SETUP_CASES: {
    {
       setupSQL: "SET file_search_path='/x'; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["file_search_path"],
+      unread: ["SET file_search_path"],
    },
    {
       setupSQL: "/* setup; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["ATTACH it cannot read"],
    },
    {
       setupSQL: "/* lake */ ATTACH 'a.duckdb' AS a",
@@ -623,19 +624,19 @@ const SETUP_CASES: {
       setupSQL:
          "CREATE MACRO m() AS E'it\\'s; ATTACH ''x.duckdb'' AS x'; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["ATTACH it cannot read"],
    },
    {
       setupSQL:
          "CREATE MACRO m() AS $$x; ATTACH 'x.duckdb' AS x$$; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["ATTACH it cannot read"],
    },
    {
       setupSQL:
          "CREATE MACRO m() AS $body$x; SET file_search_path='/x'$body$; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["SET it cannot read"],
    },
    {
       setupSQL: "-- c\rATTACH 'a.duckdb' AS a",
@@ -645,6 +646,22 @@ const SETUP_CASES: {
 ];
 
 describe("pinned extract addresses", () => {
+   const duck = (setupSQL: string) => {
+      const found = connectionIdentityOf("origin", {
+         name: "origin",
+         type: "duckdb",
+         duckdbConnection: { setupSQL },
+      } as ApiConnection);
+      return "identity" in found
+         ? {
+              address: name({
+                 name: "origin",
+                 type: "duckdb",
+                 duckdbConnection: { setupSQL },
+              } as ApiConnection),
+           }
+         : found;
+   };
    const ADDRESSES: Record<string, string> = {
       postgres: "orders__x2490d7e162336638",
       postgresString: "orders__xfdc5ace253421e4a",
@@ -688,23 +705,29 @@ describe("pinned extract addresses", () => {
    }
 
    it("reads past a comment or string to the statement, as DuckDB does", () => {
-      const duck = (setupSQL: string) =>
-         name({
-            name: "origin",
-            type: "duckdb",
-            duckdbConnection: { setupSQL },
-         } as ApiConnection);
       const plain = duck("ATTACH 'a.duckdb' AS a");
       for (const setupSQL of [
-         "/* setup; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
-         "/* outer /* nested; */ ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
+         "/* lake */ ATTACH 'a.duckdb' AS a",
+         "/* outer /* nested */ still */ ATTACH 'a.duckdb' AS a",
          "ATTACH 'a.duckdb' /* the lake */ AS a",
-         "CREATE MACRO m() AS E'\\'; ATTACH ''x.duckdb'' AS x'; ATTACH 'a.duckdb' AS a",
-         "CREATE MACRO m() AS $$; ATTACH 'x.duckdb' AS x$$; ATTACH 'a.duckdb' AS a",
-         "CREATE MACRO m() AS $t$; SET file_search_path='/x'$t$; ATTACH 'a.duckdb' AS a",
+         "SELECT E'it\\'s'; ATTACH 'a.duckdb' AS a",
+         "SELECT $q$it's$q$; ATTACH 'a.duckdb' AS a",
+         "SELECT 1 AS \u2028$a$; ATTACH 'a.duckdb' AS a",
          "-- c\rATTACH 'a.duckdb' AS a",
+         "ATTACH\u00a0'a.duckdb'\u3000AS\ufeffa",
       ]) {
-         expect(duck(setupSQL)).toBe(plain);
+         expect(duck(setupSQL)).toEqual(plain);
+      }
+   });
+
+   it("fails closed on a statement verb it cannot read at a statement start", () => {
+      for (const setupSQL of [
+         "/* a; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
+         "SELECT 'a; USE x'; ATTACH 'a.duckdb' AS a",
+         "SELECT $$;\u00a0SET file_search_path='/x'$$",
+         "ATTACH 'a.duckdb' AS a; ATTACH",
+      ]) {
+         expect(duck(setupSQL)).toHaveProperty("missing");
       }
    });
 });

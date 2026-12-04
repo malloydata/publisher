@@ -62,7 +62,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
-import { duckdbStatementTexts } from "../duckdb_lockdown";
+import { duckdbStatements } from "../duckdb_lockdown";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -216,9 +216,17 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * The statements of DuckDB `setupSQL` that decide which database a fully
  * named table is: each `ATTACH` (its target, credentials dropped, and the
  * alias it attaches under) and each `USE`, in order. Read by statement, not
- * by value: a `CREATE SECRET` and its key never enter it. Statements are
- * split by the lexer the DuckDB lockdown reads SQL with, so a `;` or an
- * `ATTACH` inside a comment or string is never read as a statement.
+ * by value: a `CREATE SECRET` and its key never enter it.
+ *
+ * Statements are read as DuckDB runs them: split where Malloy splits
+ * `setupSQL` (at each `;` ending a line, each part run on its own), then by
+ * the lexer the DuckDB lockdown reads SQL with, which classifies whitespace
+ * as DuckDB does, so identity reads every statement DuckDB runs. As a
+ * backstop, a statement verb at a possible statement start that no read
+ * statement begins with leaves the connection with no identity.
+ *
+ * `unread` names what leaves it with none: a setting that may change what a
+ * name reads, or a statement verb it could not read.
  */
 export function setupSqlDatasets(
    setupSQL: string | undefined,
@@ -227,7 +235,17 @@ export function setupSqlDatasets(
    if (!setupSQL) return { datasets: [], unread: [] };
    const out: string[] = [];
    const unread: string[] = [];
-   for (const statement of duckdbStatementTexts(setupSQL)) {
+   const readAt = new Set<number>();
+   let offset = 0;
+   const statements = setupSQL.split(";\n").flatMap((part) => {
+      const found = duckdbStatements(part).map((s) => ({
+         ...s,
+         start: s.start + offset,
+      }));
+      offset += part.length + 2;
+      return found;
+   });
+   for (const { text: statement, start } of statements) {
       // A setting can change which file a name reads (`file_search_path`,
       // `home_directory`): only those known not to are read past; any other
       // leaves the connection with no identity, never its raw value.
@@ -236,8 +254,9 @@ export function setupSqlDatasets(
             statement,
          );
       if (setting) {
+         readAt.add(start);
          const name = (setting[1] ?? setting[2] ?? "").toLowerCase();
-         if (!DATA_NEUTRAL_SETTINGS.has(name)) unread.push(name);
+         if (!DATA_NEUTRAL_SETTINGS.has(name)) unread.push(`SET ${name}`);
          continue;
       }
       const attach =
@@ -245,6 +264,7 @@ export function setupSqlDatasets(
             statement,
          );
       if (attach) {
+         readAt.add(start);
          const target = (attach[1] ?? attach[2] ?? attach[3] ?? "").replace(
             /''/g,
             "'",
@@ -255,10 +275,28 @@ export function setupSqlDatasets(
          continue;
       }
       const use = /^use\s+([\w$."]+)/i.exec(statement);
-      if (use) out.push(`use ${use[1].toLowerCase()}`);
+      if (use) {
+         readAt.add(start);
+         out.push(`use ${use[1].toLowerCase()}`);
+      }
+   }
+   for (const verb of setupSQL.matchAll(STATEMENT_VERB)) {
+      const at = verb.index + verb[0].length - verb[1].length;
+      if (!readAt.has(at)) {
+         unread.push(`${verb[1].toUpperCase()} it cannot read`);
+      }
    }
    return { datasets: out, unread };
 }
+
+/**
+ * A verb of a statement identity reads, at a possible statement start: the
+ * text's start or a `;`, then any whitespace (JavaScript's or DuckDB's) or
+ * punctuation other than a quote or `$`. Generous on purpose: a match no read
+ * statement starts at refuses the identity.
+ */
+const STATEMENT_VERB =
+   /(?:^|;)(?:[\s\u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]|[!-#%&(-/:-@[-^`{-~])*(attach|set|reset|use|pragma)(?![A-Za-z0-9_$])/gi;
 
 /**
  * Settings that change how a session runs, never which file or table a name
@@ -474,9 +512,7 @@ function locatingFields(
          );
          if (setup.unread.length > 0) {
             return {
-               missing: setup.unread.map(
-                  (name) => `setupSQL without SET ${name}`,
-               ),
+               missing: setup.unread.map((what) => `setupSQL without ${what}`),
             };
          }
          return {

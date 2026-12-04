@@ -90,8 +90,8 @@ import {
 } from "./duckdb_fatal";
 import {
    duckDBInstanceId,
+   duckdbStatements,
    firstDuckDBWord,
-   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
 import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 
@@ -398,17 +398,9 @@ const ATTACHES = "attach";
  */
 export function attachesCatalog(sql: string): boolean {
    if (!sql.includes(";") && firstDuckDBWord(sql) !== ATTACHES) return false;
-   let atStart = true;
-   for (const token of tokenizeDuckDBSQL(sql)) {
-      if (token.kind === "comment") continue;
-      if (token.kind === "punct" && token.value === ";") {
-         atStart = true;
-      } else if (atStart) {
-         atStart = false;
-         if (token.kind === "word" && token.value === ATTACHES) return true;
-      }
-   }
-   return false;
+   return duckdbStatements(sql).some(
+      (statement) => firstDuckDBWord(statement.text) === ATTACHES,
+   );
 }
 
 /** The shared instance each native handle was opened on. */
