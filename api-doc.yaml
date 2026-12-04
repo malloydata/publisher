@@ -1071,16 +1071,10 @@ paths:
         remote's `originType` (#2218's L5); the client's own note and the forced
         confirmation cover it.
 
-        Fixed messages. A failure reaches the caller as `<conn> could not describe <q>: ` followed
-        by one of nine fixed messages: `the proxy names no remote connection`, `could not
+        Fixed messages. A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of eight fixed messages: `the proxy names no remote connection`, `could not
         connect to the remote`, `the remote did not answer within the describe's timeout`,
         `the remote answered more than it may`, `the remote does not describe extracts
-        (404): it predates extracts`, `the remote refused the extract query (400)`, `the
-        remote refused its connection as an origin`, `the remote answered <status>` and `the
-        remote answered something other than a description`. Each is
-        `extract-origin-unreachable` but the refused origin, a 400 whose `reason` is
-        `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, which maps instead to
-        `extract-origin-unsupported`, its
+        (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>` and `the remote answered something other than a description`, each `extract-origin-unreachable`. The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its
         message `<conn> is a <dialect> connection, which an extract cannot read from` and
         its why `a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck
         connection: DuckDB reads a file at bind time to learn its columns, so a describe
@@ -14780,8 +14774,7 @@ components:
             with a full generation). `extract-generation-unconfirmed` (in
             development: the build's transaction committed but its snapshot
             could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). Neither carries
-            `extractFinding`. An open set; absent for a failure that has
+            exist: the host builds the next generation). `extract-build-conflict` (in development: a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set; absent for a failure that has
             none.
         staleUpstreams:
           type: array
@@ -15396,12 +15389,7 @@ components:
         when generation N is already recorded, as a table or a snapshot, and
         that source's build fails (reported in `failures`). The check is made
         inside the commit, not only before it: each build of an address, full
-        or incremental, updates the address's row of `__publisher_extract_heads`
-        (a table in the destination schema, one row per address: `address`,
-        `generation`) to its new generation inside its transaction, and
-        DuckLake conflicts on that write, so two builds of one generation
-        number, on any tables, never both commit. Garbage collection never
-        drops that table or its rows. Each build tags its commit with its
+        or incremental, updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table, and two builds of one generation number, on any tables, never both commit; the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`). The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it. Each build tags its commit with its
         address and generation; that commit is the generation's `snapshot`. A
         build whose transaction committed but whose snapshot could not be
         confirmed fails, never retryable (v0 `code`
@@ -15730,7 +15718,7 @@ components:
               with `manifestGeneration` ahead of `generation` and `problem`
               saying so.
             * `not_built`: no table is bound here: the bound manifest names
-              no generation for the target, or names one this replica did not
+              no generation for the target, or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`), or names one this replica did not
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
@@ -15834,11 +15822,7 @@ components:
         `extract-watermark-unsupported` (a watermark of a type an incremental
         extract cannot bound exactly) refuse the extract at load.
 
-        `extract-merge-key-invalid` and `extract-generation-unconfirmed` are
-        not `ExtractFindingCode`s: each fails one build, as its
-        `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID` or
-        `EXTRACT_GENERATION_UNCONFIRMED`), with no `extractFinding`, never
-        retryable.
+        `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build, as its `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` or `EXTRACT_BUILD_CONFLICT`), with no `extractFinding`; the first two are never retryable, and `extract-build-conflict` is retryable.
 
         `extract-collation-order` is not an `ExtractFindingCode`: it is a
         notice, which refuses nothing and is never an `ExtractFinding`. It
