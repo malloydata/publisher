@@ -8,7 +8,6 @@ import {
    bundledPackages,
    consolePackages,
    cycloneDx,
-   runtimeLoads,
    unexpectedRuntimeLoads,
 } from "./bundle_contents";
 import { EXTERNALS } from "./externals";
@@ -131,14 +130,18 @@ for (const file of fs.readdirSync("./dist")) {
          `dist/${file} contains recordConnectionsAsForConformanceHarness, a test seam only the conformance harness may reach`,
       );
    }
-   const unlisted = unexpectedRuntimeLoads(code, EXTERNALS);
-   if (unlisted.length > 0) {
-      throw new Error(
-         `dist/${file} loads ${unlisted.join(", ")} at run time, but ${unlisted.length === 1 ? "it is" : "they are"} not external: bundle it, or add it to externals.ts (the image installs only externals)`,
-      );
-   }
-   // render is reached only through __require, so a renamed helper fails this.
-   const loads = runtimeLoads(code);
+   const { loads, named, baked } = unexpectedRuntimeLoads(code, EXTERNALS);
+   const problems = [
+      named.length > 0
+         ? `dist/${file} loads ${named.join(", ")} at run time, but ${named.length === 1 ? "it is" : "they are"} not external: bundle it, or add it to externals.ts (the image installs only externals)`
+         : "",
+      ...baked.map(
+         ({ name, literal }) =>
+            `dist/${file} holds the absolute path "${literal}", which reads ${name}. The package is bundled, so the image does not install it: if the path is never read at run time, add ${name} to PATH_LOADS_NOT_SHIPPED in bundle_contents.ts with the reason`,
+      ),
+   ].filter(Boolean);
+   if (problems.length > 0) throw new Error(problems.join("\n"));
+   // The canary trips if Bun's __require helper stops being a createRequire binding: render is reached only through it.
    if (
       file === "server.mjs" &&
       !["@malloydata/malloy", "@malloydata/render"].every((name) =>
@@ -152,7 +155,7 @@ for (const file of fs.readdirSync("./dist")) {
 }
 
 // Scanners read only node_modules, so this file is how they see the code
-// compiled into server.mjs and the Console. A SKIP_APP_BUNDLE build has no Console.
+// compiled into server.mjs and the Console. A build without dist/app has no Console.
 const sbomParts: [string, { name: string; version: string }[], string[]][] = [
    [
       "server bundle",

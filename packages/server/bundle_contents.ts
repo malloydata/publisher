@@ -17,7 +17,7 @@ export const PATH_LOADS_NOT_SHIPPED: ReadonlyMap<string, string> = new Map([
    ],
    [
       "ssh2",
-      "pagent.exe is the Windows SSH agent, never used in the Linux image",
+      "pagent.exe is the Windows SSH agent, never used in the Linux image, and poly1305.js bakes __dirname and __filename harmlessly because its wasm is an inline data: URI",
    ],
 ]);
 
@@ -33,16 +33,6 @@ const NPM_PACKAGES_IN_BUN_BUILTINS = new Set(["ws", "undici", "bun"]);
 
 const ARGUMENT = String.raw`(?:[^()]|\([^()]*\))*`;
 const LITERAL = String.raw`\(\s*["']([^"']+)["']\s*\)`;
-const BINDING =
-   /\b(?:var|let|const)\s+([\w$]+)\s*=\s*(?:\/\*[^*]*\*\/\s*)?(?:[\w$]+\.)?createRequire\d*\(/g;
-const DIRECT_LOADS = [
-   new RegExp(
-      String.raw`\bcreateRequire\d*\(${ARGUMENT}\)(?:\.resolve)?${LITERAL}`,
-      "g",
-   ),
-   new RegExp(String.raw`\bimport\.meta\.resolve${LITERAL}`, "g"),
-   new RegExp(String.raw`(?<![\w$.])import${LITERAL}`, "g"),
-];
 const ABSOLUTE_PATH = /["']((?:\/|[A-Za-z]:[\\/])[^"'\n]*)["']/g;
 
 /** The package a bare specifier or a path below node_modules names: `@s/b/x` is `@s/b`. */
@@ -51,15 +41,34 @@ function packageOf(specifier: string): string {
    return first.startsWith("@") ? `${first}/${second}` : first;
 }
 
-function scan(code: string): { named: Set<string>; baked: Set<string> } {
-   const named = new Set<string>();
-   const baked = new Set<string>();
+function scan(code: string): {
+   named: Set<string>;
+   baked: Map<string, string>;
+} {
+   // What `createRequire` is called in this output: Bun numbers its helper
+   // imports, and an `import { createRequire as cr }` stays `cr`.
+   const factories = [
+      "createRequire\\d*",
+      ...[...code.matchAll(/\bcreateRequire\s+as\s+([\w$]+)/g)].map(
+         ([, alias]) => alias.replaceAll("$", String.raw`\$`),
+      ),
+   ].join("|");
+   const call = String.raw`(?<![\w$.])(?:[\w$]+\.)?(?:${factories})\(${ARGUMENT}\)`;
 
-   // `var require2 = createRequire2(import.meta.url)` is how Bun emits a createRequire read.
+   // A binding holds a createRequire result, as in `var r = createRequire(u)` or,
+   // inside Bun's `__esm` wrappers, a bare `r = createRequire(u)` hoisted by `var r;`.
+   // A call on the result, as in `x = createRequire(u)("p")`, is not one.
+   const bindings = new RegExp(
+      String.raw`(?<![\w$.])([\w$]+)\s*=\s*(?:\/\*[^*]*\*\/\s*)?(?:[\w$]+\.)?(?:${factories})\(${ARGUMENT}\)(?!\s*[.(\[])`,
+      "g",
+   );
    const requires = new Set(["__require"]);
-   for (const [, name] of code.matchAll(BINDING)) requires.add(name);
+   for (const [, name] of code.matchAll(bindings)) requires.add(name);
+
    const loads = [
-      ...DIRECT_LOADS,
+      new RegExp(`${call}(?:\\.resolve)?${LITERAL}`, "g"),
+      new RegExp(String.raw`\bimport\.meta\.resolve${LITERAL}`, "g"),
+      new RegExp(String.raw`(?<![\w$.])import${LITERAL}`, "g"),
       ...[...requires].map(
          (name) =>
             new RegExp(
@@ -68,6 +77,7 @@ function scan(code: string): { named: Set<string>; baked: Set<string> } {
             ),
       ),
    ];
+   const named = new Set<string>();
    for (const pattern of loads) {
       for (const [, specifier] of code.matchAll(pattern)) {
          if (/^[./]|^[a-z][\w+.-]*:/i.test(specifier)) continue;
@@ -81,13 +91,14 @@ function scan(code: string): { named: Set<string>; baked: Set<string> } {
       }
    }
 
+   const baked = new Map<string, string>();
    const marker = "/node_modules/";
    for (const [, literal] of code.matchAll(ABSOLUTE_PATH)) {
       const file = literal.replace(/\\+/g, "/");
       const at = file.lastIndexOf(marker);
       if (at === -1) continue;
       const name = packageOf(file.slice(at + marker.length));
-      if (name && name !== "@") baked.add(name);
+      if (name && name !== "@" && !baked.has(name)) baked.set(name, literal);
    }
    return { named, baked };
 }
@@ -99,29 +110,37 @@ function scan(code: string): { named: Set<string>; baked: Set<string> } {
  */
 export function runtimeLoads(code: string): string[] {
    const { named, baked } = scan(code);
-   return [...new Set([...named, ...baked])].sort();
+   return [...new Set([...named, ...baked.keys()])].sort();
 }
 
 /**
- * The runtime loads that are neither in `externals` nor a baked path to a
- * package in PATH_LOADS_NOT_SHIPPED. The image installs only `externals`.
+ * The runtime loads of `code` (`loads`) and those the image does not cover:
+ * `named` ones that are not in `externals`, and `baked` paths to packages
+ * outside both `externals` and PATH_LOADS_NOT_SHIPPED (with the literal path).
  */
 export function unexpectedRuntimeLoads(
    code: string,
    externals: readonly string[],
-): string[] {
+): {
+   loads: string[];
+   named: string[];
+   baked: { name: string; literal: string }[];
+} {
    const { named, baked } = scan(code);
-   return [...new Set([...named, ...baked])]
-      .filter(
-         (name) =>
-            !externals.includes(name) &&
-            !(
-               baked.has(name) &&
+   const covered = (name: string): boolean => externals.includes(name);
+   return {
+      loads: [...new Set([...named, ...baked.keys()])].sort(),
+      named: [...named].filter((name) => !covered(name)).sort(),
+      baked: [...baked]
+         .filter(
+            ([name]) =>
                !named.has(name) &&
-               PATH_LOADS_NOT_SHIPPED.has(name)
-            ),
-      )
-      .sort();
+               !covered(name) &&
+               !PATH_LOADS_NOT_SHIPPED.has(name),
+         )
+         .map(([name, literal]) => ({ name, literal }))
+         .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+   };
 }
 
 type NamedPackage = { name: string; version: string };

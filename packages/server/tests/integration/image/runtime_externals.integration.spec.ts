@@ -72,9 +72,15 @@ describe("runtimeLoads", () => {
             'export const f = import.meta.resolve("target-f");',
          ].join("\n"),
       );
+      pkg(root, "alias-dep", { version: "1.0.0", type: "module" });
+      fs.writeFileSync(
+         path.join(root, "node_modules/alias-dep/index.js"),
+         'import { createRequire as cr } from "module";\nconst r = cr(import.meta.url);\nexport const i = r("target-i");\n',
+      );
+      // Required from the entry, esm-dep becomes one of Bun's lazy __esm wrappers.
       fs.writeFileSync(
          path.join(root, "entry.js"),
-         'import * as esm from "esm-dep";\nimport cjs from "cjs-dep";\nconsole.log(esm, cjs);\n',
+         'import * as alias from "alias-dep";\nimport cjs from "cjs-dep";\nconst esm = require("esm-dep");\nconsole.log(alias, cjs, esm);\n',
       );
       const built = await Bun.build({
          entrypoints: [path.join(root, "entry.js")],
@@ -83,7 +89,9 @@ describe("runtimeLoads", () => {
          external: ["ws"],
       });
       expect(built.success).toBe(true);
-      expect(runtimeLoads(await built.outputs[0].text())).toEqual([
+      const output = await built.outputs[0].text();
+      expect(output).toContain("__esm(");
+      expect(runtimeLoads(output)).toEqual([
          "cjs-dep",
          "target-a",
          "target-b",
@@ -91,8 +99,20 @@ describe("runtimeLoads", () => {
          "target-d",
          "target-e",
          "target-f",
+         "target-i",
          "ws",
       ]);
+   });
+
+   it("follows a createRequire result, however Bun names or hoists it, but not a call's result", () => {
+      const code = [
+         'import { createRequire as cr } from "node:module"',
+         'var r = cr(import.meta.url); r("alias-load")',
+         'var hoisted; hoisted = /* @__PURE__ */ createRequire2(import.meta.url); hoisted.resolve("hoisted-load")',
+         'const h = createRequire(u)("p"); h("span")',
+         'entry = loaded(x); entry("result-call")',
+      ].join(";\n");
+      expect(runtimeLoads(code)).toEqual(["alias-load", "hoisted-load", "p"]);
    });
 
    it("skips builtins, URL schemes, member calls and relative paths", () => {
@@ -121,10 +141,14 @@ describe("unexpectedRuntimeLoads", () => {
    it("allows externals, and baked paths only to packages the image leaves out", () => {
       const code =
          '__require("@malloydata/malloy"); var p = "/abs/node_modules/ssh2/x.exe"; var q = "/abs/node_modules/other/x.js";';
-      expect(unexpectedRuntimeLoads(code, EXTERNALS)).toEqual(["other"]);
+      expect(unexpectedRuntimeLoads(code, EXTERNALS)).toEqual({
+         loads: ["@malloydata/malloy", "other", "ssh2"],
+         named: [],
+         baked: [{ name: "other", literal: "/abs/node_modules/other/x.js" }],
+      });
       expect(
          unexpectedRuntimeLoads(`${code} __require("ssh2");`, EXTERNALS),
-      ).toEqual(["other", "ssh2"]);
+      ).toMatchObject({ named: ["ssh2"] });
    });
 });
 
@@ -261,6 +285,58 @@ describe("consolePackages", () => {
       expect(() => consolePackages({ appDir: root, sdkDir: root })).toThrow(
          /absent, needed by the Console \(packages\/app\), is not installed/,
       );
+   });
+});
+
+describe("the Console's SBOM list", () => {
+   const packages = path.resolve(import.meta.dir, "../../../..");
+   const SKIPPED =
+      /\.(spec|test)\.[cm]?[jt]sx?$|(^|\/)(test|__tests__)\/|components\/ReportBuilder\/testing\//;
+   const IMPORTS = [
+      /^\s*(?:import|export)\s+(?!type\b)[^'"]*?\bfrom\s*["']([^"']+)["']/gm,
+      /^\s*import\s*["']([^"']+)["']/gm,
+      /(?<![\w$.])import\(\s*["']([^"']+)["']\s*\)/g,
+   ];
+
+   /** The package name of each bare specifier the Console's source imports at run time. */
+   function importedPackages(dir: string): Set<string> {
+      const found = new Set<string>();
+      for (const entry of fs.readdirSync(path.join(dir, "src"), {
+         recursive: true,
+      }) as string[]) {
+         const file = norm(entry);
+         if (!/\.[cm]?[jt]sx?$/.test(file) || SKIPPED.test(file)) continue;
+         const code = fs
+            .readFileSync(path.join(dir, "src", entry), "utf8")
+            .replace(/\/\*[\s\S]*?\*\//g, "")
+            .replace(/^\s*\/\/.*$/gm, "");
+         for (const pattern of IMPORTS) {
+            for (const [, specifier] of code.matchAll(pattern)) {
+               if (/^[./]|^[a-z][\w+.-]*:/i.test(specifier)) continue;
+               const [first, second] = specifier.split("/");
+               found.add(first.startsWith("@") ? `${first}/${second}` : first);
+            }
+         }
+      }
+      return found;
+   }
+
+   it("leaves no package the sdk or app source imports out of the Console's SBOM list", () => {
+      const listed = new Set(
+         consolePackages({
+            appDir: path.join(packages, "app"),
+            sdkDir: path.join(packages, "sdk"),
+         }).map((pkg) => pkg.name),
+      );
+      const missing = ["sdk", "app"].flatMap((dir) =>
+         [...importedPackages(path.join(packages, dir))]
+            .filter(
+               (name) =>
+                  !name.startsWith("@malloy-publisher/") && !listed.has(name),
+            )
+            .map((name) => `${dir}: ${name}`),
+      );
+      expect(missing).toEqual([]);
    });
 });
 
