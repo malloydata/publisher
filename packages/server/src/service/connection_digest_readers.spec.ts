@@ -22,6 +22,7 @@ import {
 } from "./connection";
 import { assembleEnvironmentConnections } from "./connection_config";
 import type { CoreConnectionEntry } from "./dialects";
+import { installSettings } from "../test_helpers/settings_env";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -182,6 +183,44 @@ describe("a connection's digest read without opening it", () => {
          expect(Object.keys(read).sort()).toEqual(
             CONNECTIONS.map((c) => c.name!).sort(),
          );
+      } finally {
+         await live.releaseConnections();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   it("opens no DuckDB file: a file-backed connection's digest is read without creating its database", async () => {
+      restore = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "digest-readers-"));
+      const filed: ApiConnection[] = [
+         {
+            name: "filedb",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1;" },
+         } as ApiConnection,
+      ];
+      const assembled = assembleEnvironmentConnections(filed, dir);
+      const live = buildEnvironmentMalloyConfig(filed, dir);
+      try {
+         const [reader] = connectionDigestReaders(
+            assembled,
+            dir,
+            live.malloyConfig,
+         );
+         const digest = await reader!.digest();
+         // An open would have created the database file; the read did not.
+         expect(
+            fs.readdirSync(dir).filter((f) => f.includes("duckdb")),
+         ).toEqual([]);
+         // And it is the digest the live builder resolves.
+         const built = buildDuckDBConnection(
+            assembled.metadata.get("filedb")!,
+            assembled.pojo.connections["filedb"] as CoreConnectionEntry,
+         );
+         expect(digest).toBe(await built.getDigest());
+         await built.close().catch(() => undefined);
       } finally {
          await live.releaseConnections();
          fs.rmSync(dir, { recursive: true, force: true });
