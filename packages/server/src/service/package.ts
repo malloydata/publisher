@@ -138,6 +138,10 @@ import {
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import { withExtractPlan } from "./extracts/extract_plan";
+import {
+   agedStatuses,
+   mayStartStatusRead,
+} from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 
 /** How old `/status`'s extract states may be before a poll reads them again. */
@@ -2285,17 +2289,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private abandonedStatusRead: Promise<unknown> | undefined;
    /** Statuses reads abandoned at their bound that have not settled yet. */
    private hungStatusReads: number[] = [];
-
-   /**
-    * Whether two statuses reads hang (one hung read beside the current one
-    * at most), unless the oldest has hung past three ceilings: then a new
-    * read may start, so two reads that never settle cannot freeze /status.
-    */
-   private tooManyHungReads(): boolean {
-      if (this.hungStatusReads.length < 2) return false;
-      const oldest = Math.min(...this.hungStatusReads);
-      return Date.now() - oldest < 3 * EXTRACT_STATUS_ABANDON_MS;
-   }
+   /** Whether the last statuses read failed fast (not hung) since the cache was read. */
+   private statusReadFailedSince = false;
 
    /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
    public getExtractPlan(): readonly PlannedExtract[] {
@@ -2328,9 +2323,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!binder) return;
       if (this.extractStatusRefresh) return this.extractStatusRefresh;
       // A read abandoned at its bound may still be running: none starts
-      // beside it until its ceiling, and never while two hang (one hung
-      // read plus the current one at most).
-      if (this.abandonedStatusRead || this.tooManyHungReads()) return;
+      // beside it until its ceiling, and reads that hang are capped
+      // (extract_status_cache.ts).
+      if (
+         this.abandonedStatusRead ||
+         !mayStartStatusRead(
+            this.hungStatusReads,
+            Date.now(),
+            EXTRACT_STATUS_ABANDON_MS,
+         )
+      ) {
+         return;
+      }
+      let timedOutHere = false;
       // Bounded: a read that hangs (an unreachable catalog) must not hold
       // every later refresh behind it.
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2362,6 +2367,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                }
             });
             this.abandonedStatusRead = abandoned;
+            timedOutHere = true;
             reject(new Error("extract status read timed out"));
          }, EXTRACT_STATUS_TIMEOUT_MS);
       });
@@ -2373,8 +2379,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   bound: bound ?? this.extractStatusCache?.bound ?? "",
                   statuses,
                };
+               this.statusReadFailedSince = false;
             },
             (error: unknown) => {
+               // A read that failed fast, as against one that hangs.
+               if (!timedOutHere) this.statusReadFailedSince = true;
                logger.warn("Could not read the package's extract states", {
                   packageName: this.packageName,
                   code: errorCodeOf(error),
@@ -2416,15 +2425,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
       if (!cache || cache.statuses.length === 0) return undefined;
       if (cache.bound === bound) {
-         // States read long ago (reads hanging) say how old they are.
-         const age = Math.round((Date.now() - cache.at) / 1000);
-         if (Date.now() - cache.at <= 2 * EXTRACT_STATUS_TIMEOUT_MS) {
-            return cache.statuses;
-         }
-         return cache.statuses.map((s) => ({
-            ...s,
-            problem: `${s.problem ? `${s.problem}; ` : ""}these states were read ${age}s ago, and reading them again has not finished`,
-         }));
+         // States read long ago say how old they are, and why.
+         return agedStatuses(
+            cache.statuses,
+            Date.now() - cache.at,
+            2 * EXTRACT_STATUS_TIMEOUT_MS,
+            this.statusReadFailedSince,
+         );
       }
       // Read under other bound entries: a generation it reports may no
       // longer be the one bound. Until the read again lands, each reports

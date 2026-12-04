@@ -225,15 +225,17 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
    // its column could be cut, or meet another's.
    const checkOf = (i: number) => `__publisher_nan_${i}`;
    const q = (name: string) => quoteIdentifier(name, POSTGRES.type);
-   // Whether the value's type is a numeric at bottom: a numeric, a domain
-   // over one (followed to its base type), or an array of either (followed
-   // to its element type). Read only on a row whose value is NaN.
-   const numericAtBottom = (col: string) =>
+   // Whether a NaN value may not be held: true unless its type is proven a
+   // float at bottom (a float4 or float8, a domain over one followed to its
+   // base type, or an array of either followed to its element type). A
+   // chain not resolved within its depth fails closed. Read only on a row
+   // whose value is NaN.
+   const notFloatAtBottom = (col: string) =>
       `(WITH RECURSIVE __t(oid, typtype, typbasetype, typelem, typcategory, depth) AS (` +
       `SELECT oid, typtype, typbasetype, typelem, typcategory, 0 FROM pg_catalog.pg_type WHERE oid = pg_typeof(${col}) ` +
       `UNION ALL SELECT p.oid, p.typtype, p.typbasetype, p.typelem, p.typcategory, __t.depth + 1 FROM pg_catalog.pg_type p JOIN __t ` +
       `ON p.oid = CASE WHEN __t.typtype = 'd' THEN __t.typbasetype WHEN __t.typcategory = 'A' THEN __t.typelem END WHERE __t.depth < 8) ` +
-      `SELECT coalesce(bool_or(oid = 'pg_catalog.numeric'::regtype), false) FROM __t)`;
+      `SELECT NOT coalesce(bool_or(oid IN ('pg_catalog.float4'::regtype, 'pg_catalog.float8'::regtype)), false) FROM __t)`;
    // CASE evaluates in order: the type is read only for a NaN value (a
    // double's NaN equals a numeric's, so the type decides).
    const nanCheck = (c: ExtractColumn) => {
@@ -242,7 +244,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
          c.type === "array"
             ? `'NaN'::numeric = ANY(${col})`
             : `${col} = 'NaN'::numeric`;
-      return `CASE WHEN ${nan} THEN CASE WHEN ${numericAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
+      return `CASE WHEN ${nan} THEN CASE WHEN ${notFloatAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
    };
    const sql =
       `SELECT __o.*, ${watched
@@ -420,7 +422,7 @@ export async function buildExtracts(
                !(
                   error instanceof ExtractBuildRefusedError ||
                   arrivedUntaken(error) ||
-                  classifyBuildError(error) === false
+                  deterministic(error)
                ),
          };
       }
@@ -435,8 +437,31 @@ export async function buildExtracts(
  */
 function arrivedUntaken(error: unknown): boolean {
    return /\bConversion Error\b|does not match the schema/i.test(
-      errMessage(error),
+      withoutSqlEcho(errMessage(error)),
    );
+}
+
+/**
+ * `message` with the origin read's SQL echo (DuckDB's quoted `COPY (…) TO
+ * STDOUT …` of the extract's SQL) cut out: a literal in the extract's own
+ * SQL must not read as a marker that decides `retryable`.
+ */
+function withoutSqlEcho(message: string): string {
+   return message.replace(
+      /"?COPY \([\s\S]*\) TO STDOUT(?: \([^)]*\))?;?"?/g,
+      '"COPY (…)"',
+   );
+}
+
+/** Whether the existing classifier reads `error` as deterministic, its SQL echo cut out. */
+function deterministic(error: unknown): boolean {
+   if (!(error instanceof Error)) return classifyBuildError(error) === false;
+   const message = withoutSqlEcho(error.message);
+   if (message === error.message) return classifyBuildError(error) === false;
+   const copy = Object.create(Object.getPrototypeOf(error)) as Error;
+   Object.assign(copy, error);
+   Object.defineProperty(copy, "message", { value: message });
+   return classifyBuildError(copy) === false;
 }
 
 /** `order` as a full generation of the same number: what a standalone run reseeds with. */
@@ -874,7 +899,7 @@ async function landedWithoutReply(
    site: Site,
 ): Promise<boolean> {
    const { address } = order.planned;
-   let verdict: "own" | "other" | "none";
+   let verdict: "own" | "other" | "unconfirmed" | "none";
    try {
       verdict = await withDestinationSession(
          site,
@@ -898,15 +923,22 @@ async function landedWithoutReply(
                )) ?? [],
             );
             const mine = nonceOf(order);
-            if (
-               tagged.some((t) => t.nonce === mine && changing.has(t.snapshot))
-            ) {
+            const own = tagged.filter((t) => t.nonce === mine);
+            if (own.some((t) => changing.has(t.snapshot))) {
                return "own" as const;
             }
+            // Its own tag on a snapshot that did not change its table: what
+            // it committed cannot be read back.
+            if (own.length > 0) return "unconfirmed" as const;
             return "other" as const;
          },
       );
    } catch {
+      throw new ExtractUnconfirmedError(
+         unconfirmedMessage(address, order.generation),
+      );
+   }
+   if (verdict === "unconfirmed") {
       throw new ExtractUnconfirmedError(
          unconfirmedMessage(address, order.generation),
       );

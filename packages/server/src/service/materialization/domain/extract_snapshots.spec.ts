@@ -14,6 +14,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+   commitNonce,
    expirableSnapshots,
    expireSnapshotsSql,
    isBuildConflict,
@@ -135,6 +136,22 @@ describe("generations as snapshots of a DuckLake catalog", () => {
       expect((await read(1)) as unknown[]).toEqual([0, 1, 2]);
       expect((await read(3)) as unknown[]).toEqual([1, 2, 10, 11, 99]);
       await expect(read(2)).rejects.toThrow(/No snapshot found/);
+   });
+});
+
+describe("a build's nonce in its commit message", () => {
+   it("is read from the message a build writes, and from no other", () => {
+      expect(commitNonce("extract orders__x0123456789abcdef__g2")).toBe(
+         undefined,
+      );
+      expect(
+         commitNonce("extract orders__x0123456789abcdef__g2 build 4f1c-9a"),
+      ).toBe("4f1c-9a");
+      expect(commitNonce(null)).toBe(undefined);
+      expect(commitNonce(42)).toBe(undefined);
+      expect(tagCommitSql("lake", "a__x0123456789abcdef", 2, "n1")).toContain(
+         "'extract a__x0123456789abcdef__g2 build n1'",
+      );
    });
 });
 

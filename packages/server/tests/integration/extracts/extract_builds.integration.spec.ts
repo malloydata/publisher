@@ -806,6 +806,28 @@ describe.skipIf(!url)("extract builds", () => {
       });
    });
 
+   it("fails closed on a NaN whose type chain runs past the resolver's depth (nine domains deep)", async () => {
+      await origin.runSQL("CREATE DOMAIN d1 AS numeric(12,2)");
+      for (let i = 2; i <= 9; i++) {
+         await origin.runSQL(`CREATE DOMAIN d${i} AS d${i - 1}`);
+      }
+      await origin.runSQL(
+         "CREATE TABLE public.nan_deep (id bigint primary key, amount d9)",
+      );
+      await origin.runSQL("INSERT INTO public.nan_deep VALUES (1, 'NaN')");
+      const p = planned("nan_deep", {
+         sql: `SELECT base."id" AS "id", base."amount" AS "amount" FROM "public"."nan_deep" AS base`,
+         columns: [
+            { name: "id", type: "number" },
+            { name: "amount", type: "number" },
+         ],
+      });
+      expect((await build(p, 1)).failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+      });
+   });
+
    it("fails a value DuckDB cannot take on arrival, a 2-D array in a numeric[] column, as not retryable", async () => {
       await origin.runSQL(
          "CREATE TABLE public.twod (id bigint primary key, amounts numeric(12,2)[])",
