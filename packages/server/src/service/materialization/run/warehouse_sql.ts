@@ -669,6 +669,35 @@ export function watermarkTextSql(
 }
 
 /**
+ * A number watermark expression as TEXT, so the bound is the warehouse's own
+ * exact spelling (`canonicalBoundValue` in incremental_apply.ts keeps it as
+ * text). Not the driver's value: a driver may hand a BIGINT or DECIMAL back
+ * as a JS number, which rounds past 2^53 (9007199254740993 reads as …992).
+ */
+export function numberTextSql(dialect: string, expression: string): string {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "postgres":
+         return `CAST(${expression} AS TEXT)`;
+      case "standardsql":
+      case "databricks":
+         return `CAST(${expression} AS STRING)`;
+      case "mysql":
+         return `CAST(${expression} AS CHAR)`;
+      case "sqlserver":
+         return `CAST(${expression} AS VARCHAR(100))`;
+      case "duckdb":
+      case "snowflake":
+      case "trino":
+      case "presto":
+         return `CAST(${expression} AS VARCHAR)`;
+      default:
+         unregistered(knownDialect);
+         return `CAST(${expression} AS VARCHAR)`;
+   }
+}
+
+/**
  * The query reading the column names, in ordinal order, of the table whose
  * decoded path is `segments` (one row per column, `column_name`). Undefined
  * when the name gives no container to read the catalog in: every dialect but

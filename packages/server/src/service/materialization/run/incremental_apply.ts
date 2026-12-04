@@ -33,6 +33,7 @@ import {
    deltaColumnTypesSql,
    escapeSqlString,
    inOneTransaction,
+   numberTextSql,
    passesUnless,
    probeSelect,
    serverVersionSql,
@@ -135,13 +136,64 @@ export function renderSqlBound(
    }
 }
 
-/** A finite decimal, refused rather than pasted if it is anything else. */
+/**
+ * A number bound's text: a finite decimal (an exponent allowed), kept
+ * exactly as the warehouse spelled it. Never through a JS `Number`, which
+ * rounds an integer past 2^53 (9007199254740995 becomes …996) and so moves
+ * the range by a row. Refused rather than pasted if it is anything else.
+ */
+const DECIMAL_TEXT = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+
 function renderNumber(value: string): string {
-   const parsed = Number(value);
-   if (!Number.isFinite(parsed)) {
+   const text = value.trim().replace(/^\+/, "");
+   if (!DECIMAL_TEXT.test(text)) {
       throw new Error(`not a finite number: ${JSON.stringify(value)}`);
    }
-   return String(parsed);
+   return text;
+}
+
+/** A decimal's text as an exact `mantissa × 10^exponent`. */
+interface ExactDecimal {
+   mantissa: bigint;
+   exponent: number;
+}
+
+function exactDecimal(value: string): ExactDecimal {
+   const match = renderNumber(value).match(
+      /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([-+]?\d+))?$/,
+   )!;
+   const [, sign, whole, fraction = "", exponent = "0"] = match;
+   const scaled = Number(exponent) - fraction.length;
+   // No warehouse number column reaches this; it keeps 10n ** n bounded.
+   if (Math.abs(scaled) > 1000) {
+      throw new Error(`number out of range: ${JSON.stringify(value)}`);
+   }
+   return { mantissa: BigInt(`${sign}${whole}${fraction}`), exponent: scaled };
+}
+
+/** Two decimals over one exponent, so their mantissas add and compare. */
+function aligned(a: ExactDecimal, b: ExactDecimal): [bigint, bigint, number] {
+   const exponent = Math.min(a.exponent, b.exponent);
+   const scale = (d: ExactDecimal) =>
+      d.mantissa * 10n ** BigInt(d.exponent - exponent);
+   return [scale(a), scale(b), exponent];
+}
+
+/** An exact decimal as plain decimal text (no exponent). */
+function decimalText(mantissa: bigint, exponent: number): string {
+   if (exponent >= 0) {
+      return mantissa === 0n ? "0" : `${mantissa}${"0".repeat(exponent)}`;
+   }
+   const negative = mantissa < 0n;
+   const digits = (negative ? -mantissa : mantissa)
+      .toString()
+      .padStart(-exponent + 1, "0");
+   const point = digits.length + exponent;
+   const fraction = digits.slice(point).replace(/0+$/, "");
+   const text = fraction
+      ? `${digits.slice(0, point)}.${fraction}`
+      : digits.slice(0, point);
+   return negative && text !== "0" ? `-${text}` : text;
 }
 
 /**
@@ -281,9 +333,13 @@ export function lateRowsWindowStart(
    lookbackSeconds = 0,
 ): WatermarkBound | undefined {
    if (start.malloyType === "number") {
-      const width = Number(end.value) - Number(start.value);
-      return width > 0
-         ? canonicalBoundValue("number", Number(start.value) - width)
+      // start - (end - start), exactly.
+      const [s, e, exponent] = aligned(
+         exactDecimal(start.value),
+         exactDecimal(end.value),
+      );
+      return e > s
+         ? { malloyType: "number", value: decimalText(2n * s - e, exponent) }
          : undefined;
    }
    if (!isTimeWatermark(start.malloyType)) return undefined;
@@ -472,9 +528,14 @@ export async function probeMaxWatermark(
    malloyType: string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const column = quoteIdentifier(watermarkName, dialect);
+   // A number read as text, so a BIGINT or DECIMAL keeps every digit.
+   const max =
+      malloyType === "number"
+         ? numberTextSql(dialect, `MAX(${column})`)
+         : `MAX(${column})`;
    const sql = probeSelect(
       dialect,
-      `SELECT MAX(${column}) AS ${probeAlias("watermark_max", dialect)} ` +
+      `SELECT ${max} AS ${probeAlias("watermark_max", dialect)} ` +
          `FROM (${innerSelect}) AS __w`,
    );
    try {
@@ -580,7 +641,11 @@ export function compareBounds(a: WatermarkBound, b: WatermarkBound): number {
          `cannot compare a ${a.malloyType} bound to a ${b.malloyType} bound`,
       );
    }
-   if (a.malloyType === "number") return Number(a.value) - Number(b.value);
+   if (a.malloyType === "number") {
+      // Exactly: two integers past 2^53 a JS Number would call equal.
+      const [x, y] = aligned(exactDecimal(a.value), exactDecimal(b.value));
+      return x < y ? -1 : x > y ? 1 : 0;
+   }
    // A timestamp read back as text is spelled `YYYY-MM-DD HH:MM:SS`, one from
    // the run clock `YYYY-MM-DDTHH:MM:SS`: one spelling, so they compare.
    const text = (bound: WatermarkBound) =>

@@ -71,6 +71,30 @@ describe("renderSqlBound", () => {
       expect(renderSqlBound({ malloyType: "number", value: "42" })).toBe("42");
    });
 
+   it("renders a number bound from its exact text, never through a JS Number", () => {
+      // Past 2^53 a Number rounds 9007199254740995 to …996, which would move
+      // the range by a row: skipped or written twice.
+      for (const value of [
+         "9007199254740995",
+         "-9007199254740995",
+         "123456789012345678901234567890",
+         "0.1",
+         "12345.678901234567890123",
+         "1.5e-7",
+      ]) {
+         for (const dialect of [
+            "postgres",
+            "duckdb",
+            "snowflake",
+            "standardsql",
+         ]) {
+            expect(
+               renderSqlBound({ malloyType: "number", value }, dialect),
+            ).toBe(value);
+         }
+      }
+   });
+
    it("doubles a backslash only where it is an escape character", () => {
       // Snowflake and BigQuery read `\` in a single-quoted string as an escape,
       // so a value ending in one would swallow the closing quote. Postgres
@@ -185,6 +209,33 @@ describe("canonicalBoundValue", () => {
       });
    });
 
+   it("keeps a number's exact text, from a string, a bigint or a bignum", () => {
+      expect(canonicalBoundValue("number", "9007199254740995")).toEqual({
+         malloyType: "number",
+         value: "9007199254740995",
+      });
+      expect(canonicalBoundValue("number", 9007199254740995n)).toEqual({
+         malloyType: "number",
+         value: "9007199254740995",
+      });
+      // A driver's decimal type (a bignum) stringifies to its exact text.
+      const bignum = { toString: () => "12345.678901234567890123" };
+      expect(canonicalBoundValue("number", bignum)).toEqual({
+         malloyType: "number",
+         value: "12345.678901234567890123",
+      });
+      expect(canonicalBoundValue("number", " +42 ")).toEqual({
+         malloyType: "number",
+         value: "42",
+      });
+      expect(() => canonicalBoundValue("number", "NaN")).toThrow(
+         /finite number/,
+      );
+      expect(() => canonicalBoundValue("number", Infinity)).toThrow(
+         /finite number/,
+      );
+   });
+
    it("refuses a null watermark instead of producing an unbounded range", () => {
       expect(() => canonicalBoundValue("date", null)).toThrow(/null/);
    });
@@ -213,6 +264,41 @@ describe("deltaSelect", () => {
             `AS __d WHERE "order_date" >= DATE '2024-06-01' ` +
             `AND "order_date" < DATE '2024-07-01'`,
       );
+   });
+
+   it("bounds a watermark past 2^53 to the exact row", async () => {
+      const big = (n: string) => `CAST(${n} AS BIGINT)`;
+      const result = await duckdb.runSQL(
+         deltaSelect({
+            dialect: "duckdb",
+            sourceSQL:
+               `SELECT ${big("9007199254740994")} AS id UNION ALL ` +
+               `SELECT ${big("9007199254740995")} UNION ALL ` +
+               `SELECT ${big("9007199254740996")}`,
+            watermarkName: "id",
+            start: canonicalBoundValue("number", "9007199254740995"),
+            end: canonicalBoundValue("number", "9007199254740996"),
+         }),
+      );
+      expect(result.rows.map((r) => String(r.id))).toEqual([
+         "9007199254740995",
+      ]);
+   });
+
+   it("bounds a decimal watermark exactly", async () => {
+      const result = await duckdb.runSQL(
+         deltaSelect({
+            dialect: "duckdb",
+            sourceSQL:
+               "SELECT CAST(x AS DECIMAL(38, 20)) AS k FROM (VALUES " +
+               "('12345.67890123456789012'), ('12345.67890123456789013'), " +
+               "('12345.67890123456789014')) AS t(x)",
+            watermarkName: "k",
+            start: canonicalBoundValue("number", "12345.67890123456789013"),
+            end: canonicalBoundValue("number", "12345.67890123456789014"),
+         }),
+      );
+      expect(result.rows).toHaveLength(1);
    });
 
    it("leaves the range open above with no end, for a pair table's delta", () => {
@@ -537,6 +623,20 @@ describe("compareBounds", () => {
       const a = { malloyType: "number", value: "9" };
       const b = { malloyType: "number", value: "10" };
       expect(compareBounds(a, b)).toBeLessThan(0);
+   });
+
+   it("orders numbers exactly past 2^53 and through decimals", () => {
+      const n = (value: string) => ({ malloyType: "number", value });
+      expect(compareBounds(n("9007199254740995"), n("9007199254740996"))).toBe(
+         -1,
+      );
+      expect(compareBounds(n("9007199254740996"), n("9007199254740995"))).toBe(
+         1,
+      );
+      expect(compareBounds(n("0.30000000000000001"), n("0.3"))).toBe(1);
+      expect(compareBounds(n("1.50"), n("1.5"))).toBe(0);
+      expect(compareBounds(n("1e3"), n("999.9"))).toBe(1);
+      expect(compareBounds(n("-2"), n("-10"))).toBe(1);
    });
 
    it("orders fixed-width ISO text lexically", () => {

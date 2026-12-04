@@ -38,6 +38,7 @@ import { errMessage } from "../../../utils";
 import { errorCodeOf } from "../../../error_code";
 import { storageTablePath } from "../domain/storage_table_path";
 import { storedTypesAsBuilt } from "../stored_column_types";
+import { numberTextSql } from "./warehouse_sql";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    decimalTypeOf,
@@ -389,9 +390,13 @@ export function storageDeltaTarget(params: {
             // and one row crosses instead of streaming every row.
             const column = quoteIdentifier(watermarkColumn, sourceDialect);
             const alias = quoteIdentifier("watermark_max", sourceDialect);
+            // A number as text, so a BIGINT or DECIMAL keeps every digit.
+            const max =
+               lineage.watermarkType === "number"
+                  ? numberTextSql(sourceDialect, `MAX(${column})`)
+                  : `MAX(${column})`;
             const inner =
-               `SELECT MAX(${column}) AS ${alias} ` +
-               `FROM (${buildSQL}) AS __w`;
+               `SELECT ${max} AS ${alias} ` + `FROM (${buildSQL}) AS __w`;
             // NOT probeSelect(): its `row_to_json` wrapper is for Malloy's
             // PostgresConnection row rewrite, which this DuckDB session lacks.
             // Wrapping would make every probe read undefined and seed forever.
