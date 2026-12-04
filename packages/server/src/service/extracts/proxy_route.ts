@@ -28,8 +28,8 @@ import type {
    ExtractColumnRef,
    ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
+import { hasUrlScheme } from "../duckdb_lockdown";
 import { duckdbFileReadIn, tablesReadIn } from "./duckdb_describe";
-import { shownPath } from "./duckdb_read_identity";
 import { foldedTablePathParts } from "../quoting";
 import type { ExtractDescription } from "./extract_types";
 
@@ -136,6 +136,30 @@ const DUCKDB_FAMILY: Readonly<Record<string, string>> = {
    ducklake: "DuckLake",
    motherduck: "MotherDuck",
 };
+
+/**
+ * `path` for a message: a URL without its query or fragment, its userinfo
+ * shown as `<userinfo>` (so `abfss://<userinfo>@account/…` still says which
+ * URL it was, and never shows a credential).
+ */
+export function shownPath(path: string): string {
+   if (!hasUrlScheme(path)) return path;
+   try {
+      const u = new URL(path);
+      const userinfo = u.username !== "" || u.password !== "";
+      u.username = "";
+      u.password = "";
+      u.search = "";
+      u.hash = "";
+      return userinfo
+         ? `${u.protocol}//<userinfo>@${u.host}${u.pathname}`
+         : u.toString();
+   } catch {
+      return path
+         .replace(/[?#].*$/, "")
+         .replace(/\/\/[^/@]*@/, "//<userinfo>@");
+   }
+}
 
 /**
  * Why the route refuses an origin on a DuckDB-family connection of

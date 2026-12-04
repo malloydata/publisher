@@ -11,6 +11,7 @@ import {
    ORIGIN_REFUSED_MESSAGE,
    ORIGIN_TIMEOUT_MESSAGE,
    refusedDuckdbOrigin,
+   shownPath,
    relayedForProxy,
    shapesReadBy,
 } from "./proxy_route";
@@ -41,6 +42,12 @@ describe("the describe route's DuckDB refusal", () => {
          "https://<userinfo>@example.com/x.csv reads a file",
       );
       expect(refused).not.toMatch(/s3cr3t|pw/);
+      expect(
+         shownPath(
+            "abfss://container:key@account.dfs.core.windows.net/x.parquet?sig=1",
+         ),
+      ).toBe("abfss://<userinfo>@account.dfs.core.windows.net/x.parquet");
+      expect(shownPath("data/x.csv")).toBe("data/x.csv");
    });
 });
 

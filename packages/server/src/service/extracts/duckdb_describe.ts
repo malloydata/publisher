@@ -331,7 +331,7 @@ async function rows(
  * (`single_select.ts`: DuckDB's own parser, the connector's statement
  * separator refused, introspection names refused), before anything runs it.
  */
-export async function assertDuckdbOneSelect(
+async function assertDuckdbOneSelect(
    connectionName: string,
    sql: string,
 ): Promise<void> {
@@ -382,7 +382,7 @@ export async function duckdbFileReadIn(
 }
 
 /** A table a query reads: its parts as DuckDB's parse holds them, and where its name starts. */
-export interface TableRef {
+interface TableRef {
    readonly parts: string[];
    /** The byte offset in the SQL (UTF-8) where the table's name starts. */
    readonly location: number | undefined;
@@ -466,11 +466,11 @@ function literal(s: string): string {
 }
 
 /** A URL's scheme. */
-export const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const FILE_EXTENSION =
    /\.(parquet|csv|tsv|json|jsonl|ndjson|xlsx|txt|gz|zst|arrow|avro)$/i;
 /** A glob's characters. */
-export const GLOB_CHARS = /[*?[\]{}]/;
+const GLOB_CHARS = /[*?[\]{}]/;
 
 /** Whether one name names a file or a URL. */
 function nameIsFile(name: string): boolean {
@@ -493,13 +493,8 @@ export function namesFile(tablePath: string): boolean {
    return parts.some(nameIsFile) || nameIsFile(parts.join("."));
 }
 
-/** The file path a `.table()` path reads, its quoted parts joined unquoted. */
-export function filePathOf(tablePath: string): string {
-   return /["`]/.test(tablePath) ? tableParts(tablePath).join(".") : tablePath;
-}
-
 /** A table path's parts, unquoted: `db.schema.t` → [db, schema, t]. */
-export function tableParts(path: string): string[] {
+function tableParts(path: string): string[] {
    const parts = path.match(/"(?:[^"]|"")*"|[^.]+/g) ?? [path];
    return parts.map((p) =>
       p.startsWith('"') ? p.slice(1, -1).replace(/""/g, '"') : p.trim(),
