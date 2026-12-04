@@ -42,6 +42,8 @@ import { randomUUID } from "node:crypto";
 import { classifyBuildError } from "./build_failure_class";
 import { logger } from "../../../logger";
 import { POSTGRES } from "../../dialects/postgres";
+import { fromSubselect } from "../subselect";
+import { metadataCatalogRef } from "../../dialects/ducklake_catalog";
 import { errMessage } from "../../../utils";
 import { boundCatalogReads } from "../../managed_catalog_scope";
 import { renameIdentifiers } from "../../extracts/extract_binding";
@@ -74,13 +76,13 @@ import {
 } from "../domain/extract_snapshots";
 import {
    deltaPredicate,
-   deltaSql,
    markSql,
    watermarkType as watermarkTypeOf,
    type DeltaBound,
 } from "../domain/extract_watermark";
 import {
    bytewiseWatermarkSql,
+   extractDeltaSql as deltaSql,
    nonFiniteWatermarkSql,
    watermarkLiteralSql as watermarkLiteral,
 } from "./warehouse_sql";
@@ -246,10 +248,9 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
             : `${col} = 'NaN'::numeric`;
       return `CASE WHEN ${nan} THEN CASE WHEN ${notFloatAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
    };
-   const sql =
-      `SELECT __o.*, ${watched
-         .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
-         .join(", ")} ` + `FROM (${planned.sql}) AS __o`;
+   const sql = `SELECT __o.*, ${watched
+      .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
+      .join(", ")} ${fromSubselect(planned.sql, "__o")}`;
    const label = planned.label ?? planned.queryName;
    return {
       sql,
@@ -705,7 +706,13 @@ async function committedSnapshot(
          (t) => t.generation === generation,
       );
       const changing = new Set(
-         (await snapshotsChanging(run, alias, schema, table)) ?? [],
+         (await snapshotsChanging(
+            run,
+            alias,
+            schema,
+            table,
+            metadataCatalogRef(alias, undefined),
+         )) ?? [],
       );
       found = tagged.map((t) => t.snapshot).filter((s) => changing.has(s));
    } catch {
@@ -920,6 +927,7 @@ async function landedWithoutReply(
                   site.destinationName,
                   site.schema,
                   order.table,
+                  metadataCatalogRef(site.destinationName, undefined),
                )) ?? [],
             );
             const mine = nonceOf(order);
@@ -1163,7 +1171,13 @@ async function commitDelta(
             "base_snapshot_missing",
          );
       }
-      const head = await tableHead(run, alias, site.schema, order.table);
+      const head = await tableHead(
+         run,
+         alias,
+         site.schema,
+         order.table,
+         metadataCatalogRef(alias, undefined),
+      );
       if (head !== baseSnapshot) {
          throw new ExtractReseedError(
             `${order.table}'s head is snapshot ${String(head)}, not base generation ${base.generation}'s snapshot ${baseSnapshot}: an incremental generation extends the table's head; reseed with a full generation`,
@@ -1198,7 +1212,9 @@ async function commitDelta(
          `__extract_delta_${planned.address}_${order.generation}`,
          STORAGE_DIALECT,
       );
-      await session.runSQL(`CREATE TEMP TABLE ${staged} AS (${select})`);
+      await session.runSQL(
+         `CREATE TEMP TABLE ${staged} AS SELECT * ${fromSubselect(select, "__s")}`,
+      );
       try {
          // A delta that meets a value the copy cannot hold fails here,
          // before it writes anything.
@@ -1282,8 +1298,25 @@ async function commitDelta(
               unconfirmedMessage(planned.address, order.generation),
            );
    });
-   // The echoed high-water mark is the mark a next build derives: over
-   // finite values only.
+   return {
+      snapshot,
+      ...(await reachedAt(run, target, watermark, watermarkType, snapshot)),
+   };
+}
+
+/**
+ * What a committed delta reached, best-effort: the echoed high-water mark
+ * (the mark a next build derives: over finite values only), its row count
+ * and its columns. A failure leaves each out; it never fails the
+ * committed generation.
+ */
+async function reachedAt(
+   run: (sql: string) => Promise<Record<string, unknown>[]>,
+   target: string,
+   watermark: string,
+   watermarkType: string,
+   snapshot: number,
+): Promise<Omit<Written1, "snapshot">> {
    const finite = nonFiniteWatermarkSql(
       watermarkType,
       watermark,
@@ -1296,7 +1329,6 @@ async function commitDelta(
       () => [] as Record<string, unknown>[],
    );
    return {
-      snapshot,
       ...(reached?.hwm !== null && reached?.hwm !== undefined
          ? { watermark: String(reached.hwm) }
          : {}),
@@ -1402,6 +1434,7 @@ export async function autoExtractOrders(
                        name,
                        site.schema,
                        prior0.physicalTableName,
+                       metadataCatalogRef(name, undefined),
                     ).catch(() => undefined)
                   : undefined,
          }),

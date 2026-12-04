@@ -26,6 +26,7 @@ import { DUCKDB } from "../../dialects/duckdb";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect } from "../subselect";
+import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -2441,6 +2442,23 @@ export function bytewiseWatermarkSql(
          unregistered(knownDialect);
          return undefined;
    }
+}
+
+/**
+ * The rows of `selectSQL` (in its dialect) an extract's delta reads: those
+ * at or past `literal` on `column`, and every one whose watermark no mark
+ * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
+ * (every stored watermark NULL), every row. Wrapped by `fromSubselect`, so
+ * a trailing `--` comment or `;` in the extract's SQL cannot break it.
+ */
+export function extractDeltaSql(
+   selectSQL: string,
+   quotedColumn: string,
+   literal: string | undefined,
+   bound: DeltaBound = {},
+): string {
+   if (literal === undefined) return selectSQL;
+   return `SELECT * ${fromSubselect(selectSQL, "__d")} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
 }
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */

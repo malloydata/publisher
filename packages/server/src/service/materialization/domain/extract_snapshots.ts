@@ -69,10 +69,10 @@ export function readSnapshotTag(
 }
 
 /** A SQL string literal, for DuckDB. */
-export const sqlString = (value: string) => `'${value.replace(/'/g, "''")}'`;
+const sqlString = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** A double-quoted DuckDB identifier. */
-export const sqlIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
+const sqlIdent = (value: string) => `"${value.replace(/"/g, '""')}"`;
 
 /**
  * The statement that tags the transaction it runs in as generation
@@ -209,8 +209,16 @@ export async function tableHead(
    catalog: string,
    schema: string,
    table: string,
+   /** See {@link snapshotsChanging}. */
+   metadataCatalog?: string,
 ): Promise<number | undefined> {
-   const changes = await snapshotsChanging(run, catalog, schema, table);
+   const changes = await snapshotsChanging(
+      run,
+      catalog,
+      schema,
+      table,
+      metadataCatalog,
+   );
    return changes === undefined || changes.length === 0
       ? undefined
       : changes[changes.length - 1];
@@ -221,7 +229,8 @@ export async function tableHead(
  * first; undefined when the catalog names no such table, or more than one.
  * What tells a build's own commit apart from another tagged the same: the
  * table it changed. The table is found by name in the schema's id, read
- * from the catalog's metadata database (`__ducklake_metadata_<catalog>`);
+ * from the catalog's metadata database (`metadataCatalog`, its quoted
+ * reference, dialects/ducklake_catalog.ts `metadataCatalogRef`);
  * where that cannot be read, by name alone, and a name in two schemas
  * finds none.
  */
@@ -230,14 +239,21 @@ export async function snapshotsChanging(
    catalog: string,
    schema: string,
    table: string,
+   /** The catalog's metadata database, quoted; absent, the table is found by name alone. */
+   metadataCatalog?: string,
 ): Promise<number[] | undefined> {
-   const schemaIds = await run(
-      `SELECT list(schema_id::VARCHAR) AS l FROM ${sqlIdent(`__ducklake_metadata_${catalog}`)}.ducklake_schema WHERE schema_name = ${sqlString(schema)} AND end_snapshot IS NULL`,
-   )
-      .then(([row]) =>
-         Array.isArray(row?.l) ? (row.l as unknown[]).map(String) : undefined,
-      )
-      .catch(() => undefined);
+   const schemaIds =
+      metadataCatalog === undefined
+         ? undefined
+         : await run(
+              `SELECT list(schema_id::VARCHAR) AS l FROM ${metadataCatalog}.ducklake_schema WHERE schema_name = ${sqlString(schema)} AND end_snapshot IS NULL`,
+           )
+              .then(([row]) =>
+                 Array.isArray(row?.l)
+                    ? (row.l as unknown[]).map(String)
+                    : undefined,
+              )
+              .catch(() => undefined);
    const ids = (
       await run(
          `SELECT table_id, schema_id::VARCHAR AS schema_id FROM ducklake_table_info(${sqlString(catalog)}) WHERE table_name = ${sqlString(table)}`,

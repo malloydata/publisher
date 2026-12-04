@@ -264,6 +264,7 @@ describe.skipIf(!url)("extract builds", () => {
          "full_race",
          "lost_reply",
          "nonce_race",
+         "commented",
       ]) {
          await origin.runSQL(
             `CREATE TABLE public.${table} (id bigint primary key, updated_at timestamp, amount numeric(12,2))`,
@@ -804,6 +805,22 @@ describe.skipIf(!url)("extract builds", () => {
          reason:
             "nan_domain_extract.amounts holds NaN on pg, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN",
       });
+   });
+
+   it("builds an extract whose query ends in a -- comment, full and incremental", async () => {
+      const base = planned("commented");
+      const p = planned("commented", {
+         sql: `${base.sql}\n-- a trailing note`,
+         incremental: { watermark: "updated_at" },
+      });
+      const g1 = await build(p, 1);
+      expect(g1.failure).toBeUndefined();
+      await origin.runSQL(
+         "INSERT INTO public.commented VALUES (3, '2026-01-03', 3.30)",
+      );
+      const g2 = await build(p, 2, g1.entry);
+      expect(g2.failure).toBeUndefined();
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2, 3]);
    });
 
    it("fails closed on a NaN whose type chain runs past the resolver's depth (nine domains deep)", async () => {

@@ -5,13 +5,13 @@ import { describe, expect, it } from "bun:test";
 import { freshnessWindowSeconds } from "./freshness";
 import {
    deltaPredicate,
-   deltaSql,
    markSql,
    watermarkLookback,
    watermarkType,
 } from "./extract_watermark";
 import {
    bytewiseWatermarkSql,
+   extractDeltaSql as deltaSql,
    nonFiniteWatermarkSql,
    watermarkLiteralSql as watermarkLiteral,
 } from "../run/warehouse_sql";
@@ -102,9 +102,13 @@ describe("the mark and the delta", () => {
 
    it("keeps every NULL watermark in the delta", () => {
       expect(deltaSql("SELECT 1", '"wm"', "5")).toBe(
-         'SELECT * FROM (SELECT 1) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
       );
       expect(deltaSql("SELECT 1", '"wm"', undefined)).toBe("SELECT 1");
+      // A trailing comment or terminator cannot swallow the closing paren.
+      expect(deltaSql("SELECT 1 -- note;\n;", '"wm"', "5")).toBe(
+         'SELECT * FROM (\nSELECT 1 -- note\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+      );
    });
 
    it("marks over finite values only, and keeps every non-finite watermark in the delta", () => {

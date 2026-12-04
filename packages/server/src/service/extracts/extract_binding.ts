@@ -90,6 +90,7 @@ import {
    type BoundCatalogScope,
 } from "../connection_type";
 import { runInternalSQL } from "../duckdb_lockdown";
+import { metadataCatalogRef } from "../dialects/ducklake_catalog";
 import {
    type BoundReads,
    boundCatalogReads,
@@ -1772,6 +1773,7 @@ export class ExtractBoundConnection implements Connection {
             d.name,
             d.schema,
             table,
+            metadataCatalogRef(d.name, undefined),
          ).catch(() => undefined);
          changing.set(table, new Set(ids ?? []));
       }

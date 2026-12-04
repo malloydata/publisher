@@ -127,21 +127,6 @@ export function markSql(
    return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
 }
 
-/**
- * The rows of `selectSQL` (in its dialect) a delta reads: those at or past
- * `literal` on `column`, and every one whose watermark is NULL. With no
- * mark (every stored watermark NULL), every row.
- */
-export function deltaSql(
-   selectSQL: string,
-   quotedColumn: string,
-   literal: string | undefined,
-   bound: DeltaBound = {},
-): string {
-   if (literal === undefined) return selectSQL;
-   return `SELECT * FROM (${selectSQL}) AS __d WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
-}
-
 /** How a delta's bound reads its column, in the dialect it runs in. */
 export interface DeltaBound {
    /** The predicate for a non-finite watermark (NaN, ±Infinity), which is in every delta as a NULL is. */
