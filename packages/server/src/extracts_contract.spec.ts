@@ -277,7 +277,7 @@ describe("the extracts contract", () => {
             "any generation on that table included: an incremental generation shares its base's table",
          );
          expect(flat(fields.description)).toContain(
-            "Snapshot expiry spares exactly the snapshots that stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, the same as the drop rule: it expires an explicit list of the address's other snapshots, never everything older than a cut-off; and it does not spare every tagged snapshot, which would free nothing.",
+            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
          // Every generation, a full one included, carries its snapshot.
          expect(sorted(fields.required ?? [])).toEqual(
@@ -1039,7 +1039,7 @@ describe("the extracts contract", () => {
          "### Incremental extracts",
          "Readers read `<table> AT (VERSION => <snapshot>)`",
          "`extract.snapshot` (required on every generation)",
-         "it expires an explicit list of the address's other snapshots, never everything older than a cut-off",
+         "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
          "DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
@@ -1598,7 +1598,7 @@ describe("the extracts contract", () => {
          "and it then expires the snapshots of the generations it dropped, since a drop alone frees no files. Deltas superseded within a still-loaded version's table are kept.",
          // 2
          "**Every generation is read at its snapshot**, a full one included.",
-         "Snapshot expiry spares exactly the snapshots that stored or bound manifests name",
+         "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          // 5
          "In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing.",
          // 6
@@ -1720,10 +1720,10 @@ describe("the extracts contract", () => {
          );
          // M1, M2: expiry spares what manifests and serving replicas name.
          expect(fields).toContain(
-            "Snapshot expiry spares exactly the snapshots that stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, the same as the drop rule",
+            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
          expect(fields).toContain(
-            "never everything older than a cut-off; and it does not spare every tagged snapshot, which would free nothing.",
+            "Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas.",
          );
          // M3: the v0 route's checks, in the GC text.
          expect(fields).toContain(
@@ -1752,10 +1752,10 @@ describe("the extracts contract", () => {
             schemas.ExtractManifestFields.properties?.watermark?.description,
          );
          expect(watermark).toContain(
-            'A watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared `#(column) compare="exact"`',
+            'A watermark is a date, a timestamp, a timestamptz, a Malloy `number`, or a string declared `#(column) compare="exact"`',
          );
          expect(watermark).toContain(
-            "a `lookback=` that does not fit the type (a duration on a date, timestamp or timestamptz watermark, a number on an integer or decimal one, none on a string) and a naive timestamp watermark on a dialect whose session zone Publisher cannot pin to UTC",
+            "a `lookback=` that does not fit the type (a duration on a date, timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a dialect whose session zone Publisher cannot pin to UTC",
          );
          // L5: the auto note sits with the head check, not the failures list.
          expect(
@@ -1858,10 +1858,10 @@ describe("the extracts contract", () => {
       }
       const wm = row("| `extract-watermark-unsupported`");
       expect(wm).toContain(
-         'a watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared #(column) compare="exact"',
+         'a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"',
       );
       expect(wm).toContain(
-         "a date, timestamp or timestamptz watermark takes a duration, an integer or decimal one a number, and a string one none",
+         "a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none",
       );
       expect(wm).toContain(
          "whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly",
@@ -1993,6 +1993,41 @@ describe("the extracts contract", () => {
       ).toContain(
          "`<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`",
       );
+   });
+
+   it("P3 settlements: snapshot expiry split by who can see what, and number and BigQuery naive watermarks", () => {
+      const d = flat(docs);
+      const split =
+         "Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops";
+      for (const text of [
+         d,
+         flat(v0.ExtractManifestFields.description),
+         flat(v1.ExtractManifestFields.description),
+      ]) {
+         expect(text).toContain(split);
+         expect(text).not.toContain("does not spare every tagged snapshot");
+         expect(text).not.toContain("Snapshot expiry spares exactly");
+      }
+      for (const schemas of [v0, v1]) {
+         const watermark = flat(
+            schemas.ExtractManifestFields.properties?.watermark?.description,
+         );
+         expect(watermark).toContain(
+            "a timestamp, a timestamptz, a Malloy `number`, or a string",
+         );
+         expect(watermark).toContain(
+            "or on BigQuery when the plan does not know whether its origin type is `DATETIME` (a known `DATETIME` renders a `DATETIME` literal). A `number` bound is rendered from the value's exact text.",
+         );
+         expect(watermark).not.toContain("integer or");
+      }
+      for (const phrase of [
+         "a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact)",
+         "On BigQuery a naive `timestamp` watermark whose origin type the plan knows is `DATETIME` renders a `DATETIME` literal, and one whose origin type is not known refuses the extract at load",
+         "whose BigQuery type (DATETIME or TIMESTAMP) the plan does not know, so its bound cannot be written exactly",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(d).not.toContain("an integer or a decimal");
    });
 
    it("docs/extracts.md words every finding code with its class", () => {

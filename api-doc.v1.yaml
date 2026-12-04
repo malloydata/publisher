@@ -6434,12 +6434,7 @@ components:
         manifest bound to a loaded version names it AND no serving replica's
         `/status` reports it as an extract's `generation`, any generation on
         that table included: an incremental generation shares its base's
-        table. Snapshot expiry spares exactly the snapshots that stored or
-        bound manifests name and the `snapshot` every serving replica's
-        `/status` reports, the same as the drop rule: it expires an explicit
-        list of the address's other snapshots, never everything older than a
-        cut-off; and it does not spare every tagged snapshot, which would free
-        nothing. Publisher drops an extract's tables only (a) a failed
+        table. Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off. Publisher drops an extract's tables only (a) a failed
         build's tables it created itself, and (b) in `auto` mode, an auto
         run's tables once their version is archived or deleted and no other
         run and no stored or bound manifest names them; it then expires the
@@ -6508,13 +6503,12 @@ components:
             the base's mark is NULL, every row's watermark being NULL.
             Informational: the next delta starts from `max(<watermark column>)`
             read at the base snapshot, never from this. A watermark is a date,
-            a timestamp, a timestamptz, an integer or a decimal, or a string
+            a timestamp, a timestamptz, a Malloy `number`, or a string
             declared `#(column) compare="exact"`; any other type refuses the
             extract at load (`extract-watermark-unsupported`), as do a
             `lookback=` that does not fit the type (a duration on a date,
-            timestamp or timestamptz watermark, a number on an integer or
-            decimal one, none on a string) and a naive timestamp watermark on a
-            dialect whose session zone Publisher cannot pin to UTC. Publisher's own
+            timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
+            dialect whose session zone Publisher cannot pin to UTC, or on BigQuery when the plan does not know whether its origin type is `DATETIME` (a known `DATETIME` renders a `DATETIME` literal). A `number` bound is rendered from the value's exact text. Publisher's own
             rendering: a host echoes it unchanged and never parses it.
         upstreams:
           type: array
