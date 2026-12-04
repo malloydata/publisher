@@ -19,7 +19,9 @@ affected: it reloads the watched package.
 `E` is `python3 skills/eval-loop/scripts/eval.py`. `R <verb>` is
 `python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out <work>/opt`:
 the verb comes first, then the flags. Both run from a clone of this
-repository.
+repository. In zsh, a variable holding several flags reaches the command as
+one word (zsh does not split it), so pass `R exec -- EVAL …` flags literally,
+or from an array: `flags=(--count-rows --label s1); R exec -- EVAL simulate --set <set> "${flags[@]}"`.
 
     # 1. a truth package for the target, outside the target's folder
     python3 skills/eval-answer/scripts/init_truth_package.py \
