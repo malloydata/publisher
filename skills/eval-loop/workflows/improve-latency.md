@@ -96,9 +96,18 @@ effect is measured after a person publishes.
    in its own pull request. Never merge it. Rebuild it even when the run
    stopped early or kept nothing.
 
-After a person publishes it, a `measure-latency` with `--confirm
-<candidate>` measures the real effect, each build's real time, and whether
-every answer held on the same data.
+**The next step, offered in the reply.** A forecast is not a measurement,
+and production is not the only place to measure. Offer the person this:
+publish the candidate as a separate test package or version on a
+non-production host (for example `<target>_test` in a staging environment),
+let the host build its tables, then confirm there with `measure-latency`
+and `R measure --confirm <candidate>`, comparing against the untouched
+package on the same host replayed at the same time (`--baseline-package`,
+`measure-latency.md`). Only then publish to production.
+
+After it is published, a `measure-latency` with `--confirm <candidate>`
+measures the real effect, each build's real time, and whether every answer
+held on the same data.
 
 **Reply:** first, this run's page in the history app. Then the goal and
 limits used; each option with its p50 and p95 before → after, build time
