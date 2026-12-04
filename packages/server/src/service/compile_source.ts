@@ -491,10 +491,36 @@ async function openCompileContext(
          : pathToFileURL(modelPath);
    const virtualUri = virtualUrl.toString();
 
+   // Every package file compiles as the package compiles it: an extract
+   // target answered from its copy, never live (extracts/extract_binding.ts).
+   const binder = extractBinderOf(
+      (
+         versioned ?? (await host.loadPackageLocked(packageName))
+      ).getMalloyConfig(),
+   );
+   const asCompiled = async (url: URL, text: string): Promise<string> => {
+      if (!binder || url.protocol !== "file:") return text;
+      const relative = path
+         .relative(packagePath, fileURLToPath(url))
+         .replace(/\\/g, "/");
+      return binder.rerootedText(relative, text);
+   };
    const { fullSource, callerRegion } =
       scope === "append"
-         ? await appendToSavedModel(packagePath, modelPath, source, virtualUri)
-         : { fullSource: source ?? "", callerRegion: undefined };
+         ? await appendToSavedModel(
+              packagePath,
+              modelPath,
+              source,
+              virtualUri,
+              (text) => asCompiled(pathToFileURL(modelPath), text),
+           )
+         : {
+              fullSource:
+                 source === undefined
+                    ? ""
+                    : await asCompiled(virtualUrl, source),
+              callerRegion: undefined,
+           };
 
    // Serve the source for the virtual file, then the request's overlay, and
    // read everything else from disk; at "package" with no source, the virtual
@@ -507,7 +533,10 @@ async function openCompileContext(
          if (substitute && url.toString() === virtualUri) {
             return fullSource;
          }
-         return overlaid.get(overlayKey(url)) ?? diskReader.readURL(url);
+         const held = overlaid.get(overlayKey(url));
+         if (held !== undefined) return asCompiled(url, held);
+         const read = await diskReader.readURL(url);
+         return typeof read === "string" ? asCompiled(url, read) : read;
       },
    };
 
@@ -637,13 +666,14 @@ async function appendToSavedModel(
    modelPath: string,
    source: string | undefined,
    virtualUri: string,
+   /** The saved model's text as the package compiles it (its extract targets re-rooted). */
+   compiled: (text: string) => Promise<string> = async (text) => text,
 ): Promise<{ fullSource: string; callerRegion: CallerRegion }> {
    let modelContent = "";
    try {
       // Confined: a saved model that links out of the package is not read.
-      modelContent = await readPackageURL(
-         packagePath,
-         pathToFileURL(modelPath),
+      modelContent = await compiled(
+         await readPackageURL(packagePath, pathToFileURL(modelPath)),
       );
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.

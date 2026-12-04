@@ -1790,6 +1790,26 @@ export class ExtractBinder {
       );
    }
 
+   /**
+    * `text` (package file `modelPath`, as a compile on this thread reads it)
+    * with its extract targets re-rooted, as the load pool compiles it: under
+    * a what-if's scan when one is running, else the served one. Text the scan
+    * did not read is returned as it is.
+    */
+   async rerootedText(modelPath: string, text: string): Promise<string> {
+      const scoped = whatIf.getStore();
+      const scan =
+         (scoped?.binder === this ? scoped.scan : undefined) ??
+         (await this.current().catch(() => undefined));
+      if (!scan || scan.texts?.get(modelPath) !== text) return text;
+      if (!scan.rewrites?.get(modelPath)?.length) return text;
+      const files = await this.rerootedFiles({
+         ...scan,
+         rewrites: new Map([[modelPath, scan.rewrites.get(modelPath)!]]),
+      });
+      return files[0]?.source ?? text;
+   }
+
    /** The package files the served scan re-roots (extract targets answered from their copies). */
    rerootedModelPaths(): string[] {
       return [...(this.adopted?.rewrites?.keys() ?? [])];

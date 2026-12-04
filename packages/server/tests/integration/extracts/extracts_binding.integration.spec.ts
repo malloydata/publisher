@@ -870,6 +870,30 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          expect(JSON.stringify(model)).not.toContain("__publisher_extract");
          expect(JSON.stringify(model)).not.toMatch(/__x[0-9a-f]{16}/);
 
+         // compile_model shows the re-rooted SQL at every scope.
+         for (const body of [
+            { source: "run: q_names", scope: "append", includeSql: true },
+            {
+               // Caller text may not carry a gate: the model's, left out.
+               source: `${SHAPES.replace(/#\(authorize\)[^\n]*\n[^\n]*\n/, "")}\nrun: q_names\n`,
+               scope: "file",
+               includeSql: true,
+            },
+         ]) {
+            const compiled = await compile("shapes", "shapes.malloy", body);
+            expect([
+               body.scope,
+               compiled.status,
+               compiled.status === 200
+                  ? ""
+                  : JSON.stringify(compiled.body).slice(0, 900),
+            ]).toEqual([body.scope, 200, ""]);
+            expect(String(compiled.body.sql)).toMatch(
+               /credible\.extracts\.q_names__x[0-9a-f]{16}/,
+            );
+            expect(String(compiled.body.sql)).not.toContain("public.orders");
+         }
+
          // A gated extension of a re-rooted source is still gated.
          const gated = await run(
             "shapes",
