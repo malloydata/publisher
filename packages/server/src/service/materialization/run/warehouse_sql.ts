@@ -668,6 +668,56 @@ export function watermarkTextSql(
    }
 }
 
+/** The largest magnitude an INT64 literal holds. */
+const INT64_MAX = 2n ** 63n - 1n;
+
+/**
+ * A number bound's exact decimal `text` (checked by the caller) as a literal
+ * `dialect` reads exactly. A bare literal everywhere but BigQuery. There a
+ * bare integer literal is an INT64, invalid past 2^63, and a bare decimal a
+ * FLOAT64, which rounds one with more digits than a double holds: such a
+ * bound, read from a NUMERIC or BIGNUMERIC column, is spelled as the
+ * narrower of the two that holds it. Everything a bare literal already
+ * carried exactly stays bare.
+ */
+export function numberLiteralSql(text: string, dialect?: string): string {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "standardsql":
+         return bigQueryNumberLiteral(text);
+      case "duckdb":
+      case "postgres":
+      case "snowflake":
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return text;
+      default:
+         unregistered(knownDialect);
+         return text;
+   }
+}
+
+/** {@link numberLiteralSql} on BigQuery. */
+function bigQueryNumberLiteral(text: string): string {
+   if (/[eE]/.test(text)) return text;
+   const [whole, fraction = ""] = text.replace(/^-/, "").split(".");
+   if (fraction === "") {
+      const n = BigInt(text);
+      if (n <= INT64_MAX && n >= -INT64_MAX - 1n) return text;
+   } else if (String(Number(text)) === text) {
+      return text;
+   }
+   const integerDigits = whole.replace(/^0+/, "").length;
+   if (integerDigits <= 29 && fraction.length <= 9) return `NUMERIC '${text}'`;
+   if (integerDigits <= 38 && fraction.length <= 38) {
+      return `BIGNUMERIC '${text}'`;
+   }
+   return text;
+}
+
 /**
  * A number watermark expression as TEXT, the warehouse's own spelling, read
  * beside the driver's value (`numberFrontier` in incremental_apply.ts keeps

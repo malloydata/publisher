@@ -33,6 +33,7 @@ import {
    deltaColumnTypesSql,
    escapeSqlString,
    inOneTransaction,
+   numberLiteralSql,
    numberTextSql,
    passesUnless,
    probeSelect,
@@ -127,7 +128,7 @@ export function renderSqlBound(
       case "timestamp":
          return `TIMESTAMP '${secondsPrecision(bound.value)}'`;
       case "number":
-         return numberLiteral(renderNumber(bound.value), dialect);
+         return numberLiteralSql(renderNumber(bound.value), dialect);
       case "string":
          return `'${escapeSqlString(bound.value, dialect)}'`;
       default:
@@ -149,34 +150,6 @@ function renderNumber(value: string): string {
    const text = value.trim().replace(/^\+/, "");
    if (!DECIMAL_TEXT.test(text)) {
       throw new Error(`not a finite number: ${JSON.stringify(value)}`);
-   }
-   return text;
-}
-
-/** The largest magnitude an INT64 literal holds. */
-const INT64_MAX = 2n ** 63n - 1n;
-
-/**
- * A number bound's exact text as a literal `dialect` reads exactly. A bare
- * literal everywhere but BigQuery. There a bare integer literal is an INT64,
- * invalid past 2^63, and a bare decimal a FLOAT64, which rounds one with
- * more digits than a double holds: such a bound, read from a NUMERIC or
- * BIGNUMERIC column, is spelled as the narrower of the two that holds it.
- * Everything a bare literal already carried exactly stays bare, as it was.
- */
-function numberLiteral(text: string, dialect: string | undefined): string {
-   if (dialect !== "standardsql" || /[eE]/.test(text)) return text;
-   const [whole, fraction = ""] = text.replace(/^-/, "").split(".");
-   if (fraction === "") {
-      const n = BigInt(text);
-      if (n <= INT64_MAX && n >= -INT64_MAX - 1n) return text;
-   } else if (String(Number(text)) === text) {
-      return text;
-   }
-   const integerDigits = whole.replace(/^0+/, "").length;
-   if (integerDigits <= 29 && fraction.length <= 9) return `NUMERIC '${text}'`;
-   if (integerDigits <= 38 && fraction.length <= 38) {
-      return `BIGNUMERIC '${text}'`;
    }
    return text;
 }
