@@ -263,7 +263,7 @@ release tags by `generate_schema_history.ts` there.
 
    ```ts
    export const versionColumns: Migration = {
-      id: 20,
+      id: 21, // the next id after the last in MIGRATIONS
       name: "version_columns",
       compatibleWithPrior: true,
       statements: [
