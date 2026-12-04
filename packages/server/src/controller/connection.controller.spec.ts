@@ -36,7 +36,12 @@ import {
 } from "./connection.controller";
 import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
-import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
+import {
+   driverValue,
+   failingSnowflake,
+   fakeSnowflake,
+   snowflakeServerError,
+} from "../test_helpers/fake_snowflake";
 import type { ConnectionAdmin } from "../service/environment_ports";
 
 /**
@@ -2288,6 +2293,100 @@ describe("ConnectionController on a database that cannot be reached", () => {
       );
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(ConnectionError);
+   });
+});
+
+describe("ConnectionController on a Snowflake object the role cannot see", () => {
+   // A real Malloy Snowflake driver whose every statement fails the way
+   // Snowflake answers a role without USAGE on the schema: code 002003,
+   // which it also sends for an object that is absent. The warehouse answered
+   // and the connection is fine, so none of these is a 5xx: a 5xx counts
+   // against the router's error budget, and a caller retrying the lookup
+   // pages on-call.
+   afterEach(() => sinon.restore());
+
+   function controllerOnSnowflake(): ConnectionController {
+      const snowflake = failingSnowflake(() =>
+         snowflakeServerError(
+            "002003",
+            "02000",
+            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+         ),
+      );
+      const apiConnection = {
+         name: "warehouse",
+         type: "snowflake",
+         snowflakeConnection: { database: "SALES_DB" },
+      };
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: sinon.stub(),
+            getApiConnection: () => apiConnection,
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      const internals = controller as unknown as {
+         getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+         getApiConnectionForLookup: (...args: unknown[]) => unknown;
+      };
+      sinon
+         .stub(internals, "getMalloyConnection")
+         .resolves(snowflake as unknown as Connection);
+      sinon.stub(internals, "getApiConnectionForLookup").returns(apiConnection);
+      return controller;
+   }
+
+   it.each([
+      [
+         "the table lookup",
+         (c: ConnectionController) =>
+            c.getTable(
+               "env",
+               "warehouse",
+               "SALES_DB.FINANCE",
+               "SALES_DB.FINANCE.ORDERS",
+            ),
+      ],
+      [
+         "a table listing",
+         (c: ConnectionController) =>
+            c.listTables("env", "warehouse", "SALES_DB.FINANCE"),
+      ],
+      [
+         "a SQL source",
+         (c: ConnectionController) =>
+            c.getConnectionSqlSource(
+               "env",
+               "warehouse",
+               "SELECT * FROM SALES_DB.FINANCE.ORDERS",
+            ),
+      ],
+      [
+         "a SQL query",
+         (c: ConnectionController) =>
+            c.getConnectionQueryData(
+               "env",
+               "warehouse",
+               "SELECT * FROM SALES_DB.FINANCE.ORDERS",
+               "",
+               undefined,
+               undefined,
+               undefined,
+               {},
+            ),
+      ],
+   ])("answers %s 404 TABLE_NOT_FOUND, not a 5xx", async (_label, call) => {
+      const error = await call(controllerOnSnowflake()).then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(TableNotFoundError);
+      expect(internalErrorToHttpError(error as Error).json).toEqual({
+         code: 404,
+         message:
+            "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+         reason: "TABLE_NOT_FOUND",
+      });
    });
 });
 

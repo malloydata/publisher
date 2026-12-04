@@ -23,6 +23,7 @@ import {
    databaseAccessFailure,
    isConnectionFailure,
    isCredentialRejection,
+   snowflakeObjectMissing,
    statementRejection,
    UnconfiguredConnectionError,
    TableNotFoundError,
@@ -38,6 +39,7 @@ import {
    ServiceUnavailableError,
    SkillNotFoundError,
 } from "./errors";
+import { snowflakeServerError } from "./test_helpers/fake_snowflake";
 
 describe("internalErrorToHttpError", () => {
    it("maps ConnectionAuthError to 424 with a fixed message and no driver text", () => {
@@ -957,6 +959,64 @@ describe("statementRejection", () => {
       ]) {
          expect(statementRejection(error)).toBeUndefined();
       }
+   });
+});
+
+describe("snowflakeObjectMissing", () => {
+   // Built by the Snowflake SDK's own constructor, from the code, sqlState and
+   // wording a role without USAGE on a schema gets back from DESCRIBE TABLE.
+   const missingSchema = () =>
+      snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+      );
+
+   it("answers 404 TABLE_NOT_FOUND, naming the object but not the role", () => {
+      const classified = snowflakeObjectMissing(missingSchema());
+      expect(classified).toBeInstanceOf(TableNotFoundError);
+      expect(internalErrorToHttpError(classified!)).toEqual({
+         status: 404,
+         json: {
+            code: 404,
+            message:
+               "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+            reason: "TABLE_NOT_FOUND",
+         },
+      });
+   });
+
+   it("never passes on Snowflake's own text, which can name the role", () => {
+      const error = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized. Your primary role ANALYST_RO must have USAGE on it.",
+      );
+      const message = snowflakeObjectMissing(error)?.message;
+      expect(message).toBe(
+         "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+      );
+      expect(message).not.toContain("ANALYST_RO");
+   });
+
+   it("follows the cause chain a wrapper puts it behind", () => {
+      const wrapped = new Error("Failed to get tables", {
+         cause: missingSchema(),
+      });
+      expect(snowflakeObjectMissing(wrapped)).toBeInstanceOf(
+         TableNotFoundError,
+      );
+   });
+
+   it("leaves Snowflake's other compilation errors alone", () => {
+      // 001003 is a syntax error: the same type and family, but nothing is
+      // missing.
+      const syntax = snowflakeServerError(
+         "001003",
+         "42000",
+         "SQL compilation error:\nsyntax error line 1 at position 7 unexpected 'FORM'.",
+      );
+      expect(snowflakeObjectMissing(syntax)).toBeUndefined();
    });
 });
 
