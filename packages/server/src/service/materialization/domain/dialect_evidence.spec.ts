@@ -47,11 +47,11 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // nestedColumns: an ARRAY or STRUCT column read back as built.
    standardsql: 16,
    snowflake: 12,
-   databricks: 5,
-   trino: 0,
-   presto: 3,
-   mysql: 0,
-   sqlserver: 5,
+   databricks: 6,
+   trino: 1,
+   presto: 4,
+   mysql: 1,
+   sqlserver: 6,
 };
 
 const DIALECTS = Object.keys(CAPABILITIES) as DialectName[];

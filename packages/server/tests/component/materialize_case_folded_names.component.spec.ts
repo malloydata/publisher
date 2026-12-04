@@ -20,9 +20,12 @@
  *    `rename:` workaround.
  *
  * A dimension inherited from a base, or from a stored parent, is not in the
- * served copy's text, so into a `storage=` destination its source fails the
- * publish instead, with how to rename it ({@link PARENT_SHAPES}). On a
- * database tier that holds both names (DuckDB, Postgres) it builds as before.
+ * served copy's text, so where the table cannot hold both names (a
+ * `storage=` destination, or a DuckDB table, which renames the second) its
+ * source fails the publish instead, with how to rename it
+ * ({@link PARENT_SHAPES}). A Postgres table holds both, so there it builds,
+ * and each shape's dimension differs from its column so the test proves the
+ * two are stored apart.
  *
  * A shape not handled yet is listed in {@link KNOWN} for the tiers it fails
  * on, and its test is expected to fail there, so fixing it flips the test.
@@ -91,30 +94,36 @@ const SEED = (schema: string, collate: string) => [
 /** A base in another file, imported whole by the model. */
 const BASE_FILE = (schema: string) => `
 source: taxonomy_elsewhere is warehouse.table('${schema}.cf_taxonomy') extend {
-  dimension: scientific_name is SCIENTIFIC_NAME
+  dimension: scientific_name is upper(SCIENTIFIC_NAME)
 }
 `;
 
 /**
  * The sources that inherit a dimension named like a column but for case. On
- * a `storage=` tier each fails the publish; they are loaded one at a time
- * there, since one fails the whole package.
+ * a tier that folds case each fails the publish; they are loaded one at a
+ * time there, since one fails the whole package.
  */
 const PARENT_SHAPES = {
-   inherited: (m: string) => `${m}
+   inherited: (m: string, _tax: string) => `${m}
 source: inherited is taxonomy extend { primary_key: SPECIES_CODE }
 `,
-   inherited_import: (m: string) => `${m}
+   inherited_import: (m: string, _tax: string) => `${m}
 source: inherited_import is taxonomy_elsewhere extend { primary_key: SPECIES_CODE }
 `,
-   extended: (m: string) => `${m}
-source: extended is own_alias extend {
+   extended: (m: string, tax: string) => `${m}
+source: own_upper is ${tax} extend {
+  primary_key: SPECIES_CODE
+  dimension: scientific_name is upper(SCIENTIFIC_NAME)
+}
+
+${m}
+source: extended is own_upper extend {
   dimension: common_name is COMMON_NAME
 }
 `,
 };
 
-const MODEL = (schema: string, storage: string) => {
+const MODEL = (schema: string, storage: string, foldsCase: boolean) => {
    const tax = `warehouse.table('${schema}.cf_taxonomy')`;
    const obs = `warehouse.table('${schema}.cf_observations')`;
    const m = `#(materialize)${storage}`;
@@ -122,7 +131,7 @@ const MODEL = (schema: string, storage: string) => {
 import "base.malloy"
 
 source: taxonomy is ${tax} extend {
-  dimension: scientific_name is SCIENTIFIC_NAME
+  dimension: scientific_name is upper(SCIENTIFIC_NAME)
 }
 
 ${m}
@@ -166,8 +175,8 @@ source: timeframe is ${obs} extend {
   dimension: observed_at is OBSERVED_AT.day
 }
 
-${storage ? "" : PARENT_SHAPES.inherited(m)}
-${storage ? "" : PARENT_SHAPES.inherited_import(m)}
+${foldsCase ? "" : PARENT_SHAPES.inherited(m, tax)}
+${foldsCase ? "" : PARENT_SHAPES.inherited_import(m, tax)}
 
 ${m}
 source: keyed is ${tax} extend {
@@ -189,7 +198,7 @@ source: inlined is ${obs} extend {
   measure: birds is how_many.sum()
 }
 
-${storage ? "" : PARENT_SHAPES.extended(m)}
+${foldsCase ? "" : PARENT_SHAPES.extended(m, tax)}
 
 ${m}
 source: renamed is ${tax} extend {
@@ -246,7 +255,6 @@ const QUERIES: Record<string, string> = {
 const KNOWN: Partial<Record<string, Partial<Record<TierKey, string>>>> = {
    inlined_alias: {
       duckdb: "answers live, the joined dimension not stored",
-      postgres: "answers live, the joined dimension not stored",
       lake: "answers live, the joined dimension not stored",
    },
 };
@@ -360,10 +368,12 @@ const sourceOf = (query: string) => /^run: (\w+)/.exec(query)![1];
 
 for (const tier of tiers) {
    describe(`fields named like columns but for case (${tier.label})`, () => {
-      // On a storage= tier an inherited one fails the publish, so it is
-      // not in the model the other shapes are queried from.
+      // Only a Postgres table holds two names that differ by case. Where the
+      // table folds case an inherited one fails the publish, so it is not in
+      // the model the other shapes are queried from.
+      const foldsCase = tier.key !== "postgres";
       const queried = (name: string) =>
-         !(tier.storage && Object.hasOwn(PARENT_SHAPES, name));
+         !(foldsCase && Object.hasOwn(PARENT_SHAPES, name));
       let restore: () => void;
       let root: string;
       let env: Environment;
@@ -441,7 +451,7 @@ for (const tier of tiers) {
          writePackageFiles(
             path.join(envPath, PKG),
             {
-               "m.malloy": MODEL(tier.schema, tier.storage),
+               "m.malloy": MODEL(tier.schema, tier.storage, foldsCase),
                "base.malloy": BASE_FILE(tier.schema),
             },
             { manifest: { name: PKG, description: "fixture" } },
@@ -487,7 +497,7 @@ for (const tier of tiers) {
          await freshLoadPool();
       });
 
-      if (tier.storage) {
+      if (foldsCase) {
          for (const shape of Object.keys(
             PARENT_SHAPES,
          ) as (keyof typeof PARENT_SHAPES)[]) {
@@ -502,7 +512,7 @@ for (const tier of tiers) {
 import "base.malloy"
 
 source: taxonomy is ${tax} extend {
-  dimension: scientific_name is SCIENTIFIC_NAME
+  dimension: scientific_name is upper(SCIENTIFIC_NAME)
 }
 
 ${m}
@@ -511,7 +521,7 @@ source: own_alias is ${tax} extend {
   dimension: scientific_name is SCIENTIFIC_NAME
 }
 
-${PARENT_SHAPES[shape](m)}`,
+${PARENT_SHAPES[shape](m, tax)}`,
                      "base.malloy": BASE_FILE(tier.schema),
                   },
                   { manifest: { name, description: "fixture" } },

@@ -143,20 +143,23 @@ source: inherited_in_duckdb is named extend { primary_key: id }
             "order_date",
             "shout",
          ]);
-         // A DuckDB database table holds both names, so it still builds.
-         expect(columnsOf("inherited_in_duckdb")).toEqual([
-            "id",
-            "region",
-            "amount",
-            "order_date",
-            "AMOUNT",
-         ]);
+         // A DuckDB database table cannot hold both either: it renames the
+         // second column, so reading one name reads the other's value.
          expect(columnsOf("inherited")).toBeUndefined();
+         expect(columnsOf("inherited_in_duckdb")).toBeUndefined();
          const findings = (c.annotationFindings ?? []).filter(
             (f) => f.code === "materialize-invalid",
          );
-         expect(findings.map((f) => f.subject)).toEqual(["inherited"]);
-         expect(findings[0].message).toContain(
+         expect(findings.map((f) => f.subject).sort()).toEqual([
+            "inherited",
+            "inherited_in_duckdb",
+         ]);
+         expect(
+            findings.find((f) => f.subject === "inherited_in_duckdb")?.message,
+         ).toContain("a name a duckdb table treats as the same");
+         expect(
+            findings.find((f) => f.subject === "inherited")?.message,
+         ).toContain(
             '#(materialize) on source "inherited" is invalid: it inherits dimension "AMOUNT" from a source it extends, and its stored table would also hold column "amount", a name storage destination "lake" treats as the same, so it cannot be built. Rename the dimension where it is declared (for example "AMOUNT_value"), or, if it only renames the column, replace it there with `rename: AMOUNT is amount`.',
          );
       },

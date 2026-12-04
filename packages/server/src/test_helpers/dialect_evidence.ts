@@ -91,6 +91,9 @@ export const EVIDENCE: Readonly<
    Record<DialectName, Readonly<Partial<Record<keyof Capabilities, Evidence>>>>
 > = {
    duckdb: {
+      caseBlindColumnNames: duck(
+         "caseBlindColumnNames: a table renames a column named like another but for case",
+      ),
       incrementalTargetDml: duck(
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),
@@ -227,6 +230,7 @@ export const EVIDENCE: Readonly<
       },
    },
    databricks: {
+      caseBlindColumnNames: NO_DATABRICKS,
       relationProbe: NO_DATABRICKS,
       tableOwnership: NO_DATABRICKS,
       castsToIntegerType: NO_DATABRICKS,
@@ -234,6 +238,10 @@ export const EVIDENCE: Readonly<
       leafBudget: NO_DATABRICKS,
    },
    trino: {
+      caseBlindColumnNames: {
+         unverified:
+            "no Trino conformance test of two column names that differ only by case",
+      },
       relationProbe: trino(
          "relationProbe: a table's comment reads back through the relation probe",
       ),
@@ -246,11 +254,16 @@ export const EVIDENCE: Readonly<
       ),
    },
    presto: {
+      caseBlindColumnNames: NO_PRESTO,
       tableOwnership: NO_PRESTO,
       castsToIntegerType: NO_PRESTO,
       foldsTableNameCase: NO_PRESTO,
    },
    mysql: {
+      caseBlindColumnNames: {
+         unverified:
+            "no MySQL conformance test of two column names that differ only by case",
+      },
       catalogHidesTables: my(
          "catalogHidesTables: a table the session's grants do not cover is missing from its catalog",
       ),
@@ -260,6 +273,7 @@ export const EVIDENCE: Readonly<
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
    },
    sqlserver: {
+      caseBlindColumnNames: NO_SQLSERVER,
       relationProbe: NO_SQLSERVER,
       tableOwnership: NO_SQLSERVER,
       castsToIntegerType: NO_SQLSERVER,

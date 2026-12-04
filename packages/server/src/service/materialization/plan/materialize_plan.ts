@@ -452,6 +452,13 @@ export function materializeColumns(
       leftOut?: ReadonlySet<string>;
       /** Stored computed dimensions the probe cleared of the time zone. */
       zoneFree?: ReadonlySet<string>;
+      /**
+       * The table cannot hold two column names that differ only by case
+       * ({@link foldsColumnCase}): a computed dimension the source's own
+       * `extend` writes, named like another column but for case, is left
+       * out and computed at read.
+       */
+      foldsCase?: boolean;
    } = {},
 ): MaterializeColumn[] {
    const out: MaterializeColumn[] = [];
@@ -503,7 +510,21 @@ export function materializeColumns(
          ...(access ? { access } : {}),
       });
    }
-   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
+   return options.foldsCase
+      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
+      : out;
+}
+
+/**
+ * Whether the table a source builds cannot hold two column names that differ
+ * only by case: a `storage=` destination (DuckLake) never can, and on the
+ * database tier the dialect says ({@link Capabilities.caseBlindColumnNames}:
+ * BigQuery refuses the second, DuckDB renames it to `name_1`, so reading
+ * the name reads the other column). A Postgres or Snowflake table holds
+ * both, and stores them as before.
+ */
+function foldsColumnCase(storage: boolean, dialect: unknown): boolean {
+   return storage || capabilitiesOf(dialect).caseBlindColumnNames;
 }
 
 /**
@@ -546,10 +567,6 @@ function caseFoldedInheritedDecline(
    columns: readonly MaterializeColumn[],
    persist: { storage?: string },
 ): Declined | undefined {
-   const caseBlind =
-      persist.storage !== undefined ||
-      capabilitiesOf(def.dialect).caseBlindColumnNames;
-   if (!caseBlind) return undefined;
    const writesOwn = ownDeclarationWrites(def);
    const fieldOf = new Map<string, FieldLike>();
    for (const raw of def.fields ?? []) {
@@ -569,7 +586,7 @@ function caseFoldedInheritedDecline(
       const where =
          persist.storage !== undefined
             ? `storage destination "${persist.storage}"`
-            : "BigQuery";
+            : `a ${describeDialects(new Set([String(def.dialect)]))} table`;
       return new Declined(
          `it inherits dimension "${c.dimension}" from a source it extends, ` +
             `and its stored table would also hold column "${other.column}", ` +
@@ -732,6 +749,7 @@ function inlinedJoinColumns(
    join: SourceJoin,
    path: readonly string[] = [join.name],
    access?: "private" | "internal",
+   foldsCase = false,
 ): MaterializeColumn[] {
    const joined = map.joinedReadsOf(join);
    const reads = joined.fieldJoins;
@@ -766,7 +784,9 @@ function inlinedJoinColumns(
          ...(access ? { access } : {}),
       });
    }
-   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
+   return foldsCase
+      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
+      : out;
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
@@ -1972,7 +1992,11 @@ function planSource(
       free && !("malformed" in d.outcome) ? free : d;
    const inlined = inlinedJoinsOf(def, declaration, ctx.map);
    if (inlined instanceof Declined) return declined(inlined);
-   const stored = storedColumnsOf(def, inlined, ctx);
+   const foldsCase = foldsColumnCase(
+      declaredTier(def, ctx.contents) === "storage",
+      def.dialect,
+   );
+   const stored = storedColumnsOf(def, inlined, ctx, foldsCase);
    if (stored instanceof Declined) return declined(stored);
    const { columns } = stored;
    const terms = readTermsOf(def, columns, inlined.inline, ctx.givens);
@@ -1980,7 +2004,9 @@ function planSource(
    const placed = placedPersistOf(name, def, declaration);
    if (placed instanceof Declined) return declined(placed);
    const { persist } = placed;
-   const folded = caseFoldedInheritedDecline(def, columns, persist);
+   const folded = foldsCase
+      ? caseFoldedInheritedDecline(def, columns, persist)
+      : undefined;
    if (folded) return declined(folded);
    const layout = pairLayoutOf(def, ctx.map, {
       paths: inlined.paths,
@@ -2362,6 +2388,7 @@ function storedColumnsOf(
    def: PlannedDef,
    inlined: InlinedJoins,
    ctx: Pick<PlanContext, "map" | "probed">,
+   foldsCase: boolean,
 ): Staged<{
    columns: MaterializeColumn[];
    joinedColumns: MaterializeColumn[];
@@ -2387,8 +2414,12 @@ function storedColumnsOf(
       hasJoins: joins.length > 0,
       leftOut: new Set(dependence.leftOut.map((d) => d.dimension)),
       zoneFree: dependence.zoneFree,
+      foldsCase,
    });
-   const ownColumns = new Set(columns.map((c) => c.column.toLowerCase()));
+   // Names compare as the table compares them.
+   const nameOf = (column: string) =>
+      foldsCase ? column.toLowerCase() : column;
+   const ownColumns = new Set(columns.map((c) => nameOf(c.column)));
    const joinedColumns = [
       ...ones.flatMap((j) =>
          inlinedJoinColumns(
@@ -2396,6 +2427,7 @@ function storedColumnsOf(
             joins.find((x) => x.name === j) as SourceJoin,
             undefined,
             joinAccess.get(j),
+            foldsCase,
          ),
       ),
       ...paths.flatMap((p) =>
@@ -2405,13 +2437,12 @@ function storedColumnsOf(
                j,
                p.slice(0, k + 1).map((x) => x.name),
                joinAccess.get(p[0].name),
+               foldsCase,
             ),
          ),
       ),
    ];
-   const clash = joinedColumns.find((c) =>
-      ownColumns.has(c.column.toLowerCase()),
-   );
+   const clash = joinedColumns.find((c) => ownColumns.has(nameOf(c.column)));
    if (clash) {
       return new Declined(
          `the inlined column \`${clash.column}\` has the name of one of the ` +

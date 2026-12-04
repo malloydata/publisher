@@ -92,9 +92,11 @@ export interface Capabilities {
     */
    needsQualifiedTable: boolean;
    /**
-    * A database-tier table refuses two column names that differ only by case
-    * (BigQuery: column names ignore case). A `storage=` destination does on
-    * every dialect; a DuckDB or Postgres table holds both.
+    * A database-tier table cannot hold two column names that differ only by
+    * case: it refuses the second (BigQuery), or renames it (DuckDB stores
+    * `name_1`, so reading `name` reads the other column). A `storage=`
+    * destination cannot on any dialect. A Postgres or Snowflake table, whose
+    * quoted names keep their case, holds both.
     */
    caseBlindColumnNames: boolean;
    /**
@@ -290,6 +292,7 @@ const NONE: Capabilities = Object.freeze({
 export const CAPABILITIES: Record<DialectName, Capabilities> = {
    duckdb: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       incrementalTargetDml: true,
       merge: true,
       pairDelta: true,
@@ -406,6 +409,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    databricks: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -414,6 +418,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    trino: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -421,17 +426,20 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    presto: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
    }),
    mysql: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       catalogHidesTables: true,
       tableOwnership: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
