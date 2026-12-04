@@ -228,31 +228,10 @@ sequenceDiagram
     New->>DB: next boot reads the ledger, applies nothing
 ```
 
-| Migration | Release | Change |
-|---|---|---|
-| 0001 `drop_projects_schema` | 0.0.196 (#696) | drop a pre-rename `projects` schema (its data is lost, as it was before) |
-| 0002 `environments_packages_connections` | 0.0.196 (#503, #696) | `environments`, `packages`, `connections` |
-| 0003 `materializations` | 0.0.196 (#666) | `materializations`, the one-active-run index |
-| 0004 `materializations_manifest` | 0.0.206 | `materializations.manifest` |
-| 0005 `themes` | 0.0.220 (#786) | `themes` |
-| 0006 `entity_embeddings` | 0.0.232 (#923) | `entity_embeddings` |
-| 0007 `storage_destinations` | 0.0.236 (#950) | `storage_destinations` |
-| 0008 `incremental_ledger` | 0.0.239 (#977) | `incremental_ledger`, keyed on the package |
-| 0009 `incremental_ledger_by_table` | 0.0.240 (#983) | re-keyed on the table (dropped and recreated) |
-| 0010 `incremental_ledger_by_destination` | 0.0.250 (#1053) | the destination joins the key (dropped and recreated) |
-| 0011 `entity_embeddings_facet` | 0.2.4 (#1028) | `facet` joins the key (dropped and recreated) |
-| 0012 `keyphrases_and_summaries` | 0.9.4 (#1302) | `entity_keyphrases`, `source_summaries` |
-| 0013 `package_versions` | 0.11.0 (#1354) | `versions`, `packages.latest_version`, `materializations.version` |
-| 0014 `retrieval_catalog` | 0.12.0 (#1469) | the find, connect, judge engine's tables |
-| 0015 `workload_log` | 0.13.0 (#1603) | `workload_log` |
-| 0016 `versions_host_owned` | 0.15.0 (#1864) | `versions.host_owned`, filled once on older rows |
-| 0017 `dimension_value_reads` | 0.18.1 (#1908) | `dimension_value_reads` |
-| 0018 `drop_workload_log` | 0.18.8 (#2102) | drop `workload_log` |
-| 0019 `versions_restore_status` | 0.18.9 (#2035) | `versions.restore_status` |
-
 A table that was re-keyed is created at its original key and re-keyed by the later migration, so a fresh store
-replays the history exactly: `migrations.spec.ts` checks that migrations 1 to N on an empty store give exactly
-the schema the release in that row declared, and that a store built from each of those releases' DDL, with a
+replays the history exactly. Each of these migrations' files opens with the release and change it records, and `MIGRATIONS` in
+`src/storage/migrations/index.ts` lists them in order. `migrations.spec.ts` checks that migrations 1 to N on an empty store give exactly
+the schema the release that migration completes declared, and that a store built from each of those releases' DDL, with a
 row in every table, migrates to today's schema keeping every row a migration was not meant to drop.
 `tests/fixtures/stores/schema_history.json` holds each release's DDL and shape; it is generated from the
 release tags by `generate_schema_history.ts` there.
