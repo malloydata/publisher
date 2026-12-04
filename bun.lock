@@ -12,7 +12,7 @@
         "ssh2": "^1.17.0",
       },
       "devDependencies": {
-        "@malloydata/malloy-filter": "^0.0.441",
+        "@malloydata/malloy-filter": "^0.0.442",
         "@playwright/test": "^1.55.1",
         "@types/node": "^24.10.0",
         "@types/react": "^19.1.7",
@@ -90,7 +90,7 @@
       },
       "devDependencies": {
         "@eslint/js": "^8.57.0",
-        "@malloydata/malloy": "^0.0.441",
+        "@malloydata/malloy": "^0.0.442",
         "@modelcontextprotocol/sdk": "^1.32.2",
         "@types/bun": "^1.2.21",
         "@types/node": "^24.10.0",
@@ -117,11 +117,11 @@
       },
       "devDependencies": {
         "@happy-dom/global-registrator": "^21.0.4",
-        "@malloydata/malloy": "^0.0.441",
+        "@malloydata/malloy": "^0.0.442",
         "@malloydata/malloy-explorer": "0.0.338-dev260215172810",
-        "@malloydata/malloy-filter": "^0.0.441",
-        "@malloydata/malloy-query-builder": "^0.0.441",
-        "@malloydata/malloy-tag": "^0.0.441",
+        "@malloydata/malloy-filter": "^0.0.442",
+        "@malloydata/malloy-query-builder": "^0.0.442",
+        "@malloydata/malloy-tag": "^0.0.442",
         "@openapitools/openapi-generator-cli": "^2.40.1",
         "@shikijs/langs": "^1.16.3",
         "@shikijs/themes": "^1.16.3",
@@ -144,13 +144,13 @@
         "vite-plugin-svgr": "^4.3.0",
       },
       "peerDependencies": {
-        "@malloydata/malloy": "^0.0.441",
+        "@malloydata/malloy": "^0.0.442",
         "@malloydata/malloy-explorer": "0.0.338-dev260215172810",
-        "@malloydata/malloy-filter": "^0.0.441",
-        "@malloydata/malloy-interfaces": "^0.0.441",
-        "@malloydata/malloy-query-builder": "^0.0.441",
-        "@malloydata/malloy-tag": "^0.0.441",
-        "@malloydata/render": "^0.0.441",
+        "@malloydata/malloy-filter": "^0.0.442",
+        "@malloydata/malloy-interfaces": "^0.0.442",
+        "@malloydata/malloy-query-builder": "^0.0.442",
+        "@malloydata/malloy-tag": "^0.0.442",
+        "@malloydata/render": "^0.0.442",
         "@mui/icons-material": ">=7.1.1",
         "@mui/material": ">=7.1.1",
         "@mui/system": ">=7.1.1",
@@ -175,20 +175,20 @@
         "@duckdb/node-api": "1.5.5-r.4",
         "@google-cloud/bigquery": "^7.9.4",
         "@google-cloud/storage": "^7.22.0",
-        "@malloydata/db-bigquery": "^0.0.441",
-        "@malloydata/db-databricks": "^0.0.441",
-        "@malloydata/db-duckdb": "^0.0.441",
-        "@malloydata/db-mysql": "^0.0.441",
-        "@malloydata/db-postgres": "^0.0.441",
-        "@malloydata/db-publisher": "^0.0.441",
-        "@malloydata/db-snowflake": "^0.0.441",
-        "@malloydata/db-sqlserver": "^0.0.441",
-        "@malloydata/db-trino": "^0.0.441",
-        "@malloydata/malloy": "^0.0.441",
-        "@malloydata/malloy-filter": "^0.0.441",
-        "@malloydata/malloy-sql": "^0.0.441",
-        "@malloydata/malloy-tag": "^0.0.441",
-        "@malloydata/render-validator": "^0.0.441",
+        "@malloydata/db-bigquery": "^0.0.442",
+        "@malloydata/db-databricks": "^0.0.442",
+        "@malloydata/db-duckdb": "^0.0.442",
+        "@malloydata/db-mysql": "^0.0.442",
+        "@malloydata/db-postgres": "^0.0.442",
+        "@malloydata/db-publisher": "^0.0.442",
+        "@malloydata/db-snowflake": "^0.0.442",
+        "@malloydata/db-sqlserver": "^0.0.442",
+        "@malloydata/db-trino": "^0.0.442",
+        "@malloydata/malloy": "^0.0.442",
+        "@malloydata/malloy-filter": "^0.0.442",
+        "@malloydata/malloy-sql": "^0.0.442",
+        "@malloydata/malloy-tag": "^0.0.442",
+        "@malloydata/render-validator": "^0.0.442",
         "@modelcontextprotocol/sdk": "^1.32.2",
         "@opentelemetry/api": "^1.9.0",
         "@opentelemetry/auto-instrumentations-node": "^0.80.0",
@@ -261,14 +261,14 @@
     },
   },
   "patchedDependencies": {
-    "@malloydata/render@0.0.441": "patches/@malloydata%2Frender@0.0.441.patch",
+    "@malloydata/render@0.0.442": "patches/@malloydata%2Frender@0.0.442.patch",
   },
   "overrides": {
     "@malloydata/malloy-explorer": "0.0.338-dev260215172810",
-    "@malloydata/malloy-filter": "^0.0.441",
-    "@malloydata/malloy-interfaces": "^0.0.441",
-    "@malloydata/malloy-query-builder": "^0.0.441",
-    "@malloydata/malloy-tag": "^0.0.441",
+    "@malloydata/malloy-filter": "^0.0.442",
+    "@malloydata/malloy-interfaces": "^0.0.442",
+    "@malloydata/malloy-query-builder": "^0.0.442",
+    "@malloydata/malloy-tag": "^0.0.442",
     "axios": "^1.20.0",
     "basic-ftp": "^5.3.1",
     "concurrently": "^10.0.6",
@@ -630,43 +630,43 @@
 
     "@malloy-publisher/skills": ["@malloy-publisher/skills@workspace:packages/skills"],
 
-    "@malloydata/db-bigquery": ["@malloydata/db-bigquery@0.0.441", "", { "dependencies": { "@google-cloud/bigquery": "7.9.4", "@google-cloud/paginator": "5.0.2", "@malloydata/malloy": "0.0.441" } }, "sha512-N1WpUPmC7hD9SFPQ7n2E5DYOXEJAzuosijAhTDvzxamYYC6MXjJrQIFtKPGOJXGaIl0NcBExDj++CDB8YcjlOA=="],
+    "@malloydata/db-bigquery": ["@malloydata/db-bigquery@0.0.442", "", { "dependencies": { "@google-cloud/bigquery": "7.9.4", "@google-cloud/paginator": "5.0.2", "@malloydata/malloy": "0.0.442" } }, "sha512-nZ6UTAJ2Hs51BPE2dTtiDgM6MskFG456qFEp/bYkyhXU91PTV0NIDrBooXMSiRG+NLU6f1/E8znfSxwgdr8cLg=="],
 
-    "@malloydata/db-databricks": ["@malloydata/db-databricks@0.0.441", "", { "dependencies": { "@databricks/sql": "1.15.0", "@malloydata/malloy": "0.0.441", "@types/node": "^24.19.2" } }, "sha512-kYr17/Jao4o+v5ARuIV4sGg3BuElmCIrz4uddLig6/Jpw7jh/hNvVFTWjBqHj09vdjGiRSiud/hqCs6+aFbyYg=="],
+    "@malloydata/db-databricks": ["@malloydata/db-databricks@0.0.442", "", { "dependencies": { "@databricks/sql": "1.15.0", "@malloydata/malloy": "0.0.442", "@types/node": "^24.19.2" } }, "sha512-T7CX7KI28oqAgHGhDYYukyzeG/cTDn0/AvbdH94RCbli6V4siL0/rygPz5mKRVoaDg2bSyVDHbtz9fViKrHvWA=="],
 
-    "@malloydata/db-duckdb": ["@malloydata/db-duckdb@0.0.441", "", { "dependencies": { "@duckdb/duckdb-wasm": "1.33.1-dev57.0", "@duckdb/node-api": "1.5.5-r.4", "@malloydata/malloy": "0.0.441", "@motherduck/wasm-client": "0.6.6", "apache-arrow": "^17.0.0", "web-worker": "^1.5.0" } }, "sha512-uPvGEY0Sqv++x24HXGBwQJdHy1CF3sCciAjDf9oXeHjfNPVMricWFyDp6PIJ9OwNKzdPPwRhguKkflHDTSpUEg=="],
+    "@malloydata/db-duckdb": ["@malloydata/db-duckdb@0.0.442", "", { "dependencies": { "@duckdb/duckdb-wasm": "1.33.1-dev57.0", "@duckdb/node-api": "1.5.5-r.4", "@malloydata/malloy": "0.0.442", "@motherduck/wasm-client": "0.6.6", "apache-arrow": "^17.0.0", "web-worker": "^1.5.0" } }, "sha512-SEUDCbqNyhdQWYQd9QfaRlVsEpLBcPjZ9OA19pP7xF+HFWL2k3nqcWhrunaW2oGvYSvEYm8rGZUTLBDOggNqag=="],
 
-    "@malloydata/db-mysql": ["@malloydata/db-mysql@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441", "@types/node": "^24.19.2", "fastestsmallesttextencoderdecoder": "^1.0.22", "luxon": "^3.7.2", "mysql2": "^3.24.6" } }, "sha512-mVwNicxHXKtCW8edULPtCsG7h3MF7aXwSmrYCDtze9KtkwGXarLTo+u+n5/uIDjEqZOXgA0RDHLdlzB9OC7PiA=="],
+    "@malloydata/db-mysql": ["@malloydata/db-mysql@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442", "@types/node": "^24.19.2", "fastestsmallesttextencoderdecoder": "^1.0.22", "luxon": "^3.7.2", "mysql2": "^3.24.6" } }, "sha512-y5YVjAq2L7hPaIdrwMXtlMWMHaCrQMssm1LZNbZj+R8pJQhVV3SMyhZ1d7rc0ipBGgj7xEEsqsCndD0vm/MVpg=="],
 
-    "@malloydata/db-postgres": ["@malloydata/db-postgres@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441", "@types/pg": "^8.23.1", "pg": "^8.23.1", "pg-query-stream": "^4.17.1" } }, "sha512-/U95Cc9AVGuo+MHTWrEKDJM6TpdaGm7VJctk7KUnbLU7qQkEfrz8D786TBfr9y+Mb84XuR29sxzIe3P6HZUTpw=="],
+    "@malloydata/db-postgres": ["@malloydata/db-postgres@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442", "@types/pg": "^8.23.1", "pg": "^8.23.1", "pg-query-stream": "^4.17.1" } }, "sha512-myk5ivHczNQMiO8NafkJ2O1JEfDqf3e1/J6AjhtHykyCyRuXCMkF6LOAwAt9z09DeXEbQAflKg0spBxoCaRgPQ=="],
 
-    "@malloydata/db-publisher": ["@malloydata/db-publisher@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441", "axios": "^1.19.0" } }, "sha512-oSalK4V1t/WZc8zEI46hFX2uIlqXPj/NSqk14HPRiYaYSl5R6PbKUD53vi5Z9LvbQFbLnwkgHE7QTjkdcKH/7g=="],
+    "@malloydata/db-publisher": ["@malloydata/db-publisher@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442", "axios": "^1.19.0" } }, "sha512-9M5b/s9ogm7bkt4bWOYcWyZujeCJzSbagzJEHbKr3l7haXvP6QYGKFRHk+O5tV1zQlVZ9rD1vgrdDqr88kQH/A=="],
 
-    "@malloydata/db-snowflake": ["@malloydata/db-snowflake@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441", "generic-pool": "^3.9.0", "snowflake-sdk": "3.4.1", "toml": "^5.0.1" } }, "sha512-64RHX+tsPM0tmbsL3gDPhPDPCmZRLgNro3yvepOHdqi9ArGOuH4uxeAtGU6kZ5hb4weemki7STtWqdw1iL8PIA=="],
+    "@malloydata/db-snowflake": ["@malloydata/db-snowflake@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442", "generic-pool": "^3.9.0", "snowflake-sdk": "3.4.1", "toml": "^5.0.1" } }, "sha512-OOeQ8Z71MdmivUFH4pboLHuc4e9zqIBIogSIChq09jRlg1xBtt4BfaaCFidTy9v7GMQzPH0b8LfmMzxHk/VvKw=="],
 
-    "@malloydata/db-sqlserver": ["@malloydata/db-sqlserver@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441", "@types/node": "^24.19.2", "mssql": "^12.8.1" } }, "sha512-1Pj7Ke62ou+lD3z+vHh8GYPZiwpdRDmhubSHtS91dXoKYzHkUDlMvyiAS+JMWvauI8MPZCk06dJNf2iGG2acSg=="],
+    "@malloydata/db-sqlserver": ["@malloydata/db-sqlserver@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442", "@types/node": "^24.19.2", "mssql": "^12.8.1" } }, "sha512-T0waQkOmnNt7tCjmS+aBGM9RKbgRJhW8J2EN8XcfZdAc8/dLjT/L/MdNKdZQix2XeH0nQcm4kytmyjeB9Onm5Q=="],
 
-    "@malloydata/db-trino": ["@malloydata/db-trino@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441", "@prestodb/presto-js-client": "^1.1.0", "@trinodb/trino-js-client": "1.0.0", "luxon": "^3.7.2" } }, "sha512-6PZNNGsR1usqekPsbhZAQQ2nYox7y1uYpGh2hCq3T25zRM/GuxPjDn3aHGfc+OZdqVzmW5p/aPMah3OfNuBEvA=="],
+    "@malloydata/db-trino": ["@malloydata/db-trino@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442", "@prestodb/presto-js-client": "^1.1.0", "@trinodb/trino-js-client": "1.0.0", "luxon": "^3.7.2" } }, "sha512-Suc2G8quuh5bFDQefw/2ZnkKKOuq+qfP3hghaQeaSxXVoepIyY95SXcMc/mwLzE39Fv7f1tg9nYZJfB21OPq5Q=="],
 
-    "@malloydata/malloy": ["@malloydata/malloy@0.0.441", "", { "dependencies": { "@malloydata/malloy-filter": "0.0.441", "@malloydata/malloy-interfaces": "0.0.441", "@malloydata/malloy-tag": "0.0.441", "@noble/hashes": "^1.8.0", "antlr4ts": "^0.5.0-alpha.4", "assert": "^2.0.0", "jaro-winkler": "^0.2.8", "lodash": "^4.18.1", "luxon": "^3.7.2", "uuid": "^11.1.1" } }, "sha512-Cnxtqnv0WD3UXmcQ0e48nZLhke6v6sb2zAiFLpFcGAJik8ciuFot+LTQgBEQhPfwm0vb9q6/p+USSiEFK3lUQg=="],
+    "@malloydata/malloy": ["@malloydata/malloy@0.0.442", "", { "dependencies": { "@malloydata/malloy-filter": "0.0.442", "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/malloy-tag": "0.0.442", "@noble/hashes": "^1.8.0", "antlr4ts": "^0.5.0-alpha.4", "assert": "^2.0.0", "jaro-winkler": "^0.2.8", "lodash": "^4.18.1", "luxon": "^3.7.2", "uuid": "^11.1.1" } }, "sha512-DzS9SGpbcyGwCHvHKp88OhQMPCQpq4vMbVDaSqfxj92wGOUxpM//+nAZvCJzOe02dHgw/pvAkvKXa3R4wTptGw=="],
 
     "@malloydata/malloy-explorer": ["@malloydata/malloy-explorer@0.0.338-dev260215172810", "", { "dependencies": { "@dnd-kit/core": "^6.3.1", "@dnd-kit/sortable": "^10.0.0", "@dnd-kit/utilities": "^3.2.2", "@floating-ui/react-dom": "2.1.2", "@radix-ui/react-dialog": "^1.1.6", "@radix-ui/react-dropdown-menu": "^2.1.6", "@radix-ui/react-icons": "^1.3.2", "@radix-ui/react-popover": "^1.1.6", "@radix-ui/react-scroll-area": "^1.2.3", "@radix-ui/react-select": "^2.1.6", "@radix-ui/react-tabs": "^1.1.3", "@radix-ui/react-toast": "^1.2.14", "@radix-ui/react-tooltip": "^1.1.8", "@shikijs/core": "^3.2.1", "@shikijs/engine-javascript": "^3.2.1", "@shikijs/langs": "^3.2.1", "@shikijs/monaco": "^3.7.0", "@shikijs/themes": "^3.2.1", "@shikijs/types": "^3.2.1", "@stylexjs/stylex": "^0.10.1", "assert": "^2.1.0", "moment": "^2.30.1", "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "peerDependencies": { "@malloydata/malloy-filter": ">=0.0.338", "@malloydata/malloy-interfaces": ">=0.0.338", "@malloydata/malloy-query-builder": ">=0.0.338", "@malloydata/malloy-tag": ">=0.0.338", "@malloydata/render": ">=0.0.338", "monaco-editor-core": ">=0.52.2" }, "bin": { "malloy-packages": "scripts/malloy-packages.ts" } }, "sha512-UOqIwTSwT0a006WyEFX2j/YWl/eLAAuVaOY28M07WzqObPCZQC7VQtJwoQZV83rL9FIs4N5cGhUmjlMP+qvzUg=="],
 
-    "@malloydata/malloy-filter": ["@malloydata/malloy-filter@0.0.441", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-FoknLYczlwIQDzzhaAQy1sjmc7oKGRNOQK18iVlnDnEdv4acc9ASrc8EngPW49Ai3LhQP/S/U49T8oqod32nPw=="],
+    "@malloydata/malloy-filter": ["@malloydata/malloy-filter@0.0.442", "", { "dependencies": { "luxon": "^3.7.2" } }, "sha512-eEGw8LysRstLnlZt9PWDcRRmHvaWVK6u6XsbBznKJ8ZvHJVsVNxzpH336BanQ1klTP05yR/PZFjbTCBS762dgg=="],
 
-    "@malloydata/malloy-interfaces": ["@malloydata/malloy-interfaces@0.0.441", "", { "dependencies": { "@creditkarma/thrift-server-core": "^1.0.4" } }, "sha512-pPzaLDJWxqp538+dITLa4FjIcbYOOGU9u5kStqGxTrBJS5XZg41mHK7um0apaDZf2WdLxE0vJGL2gXJPEAoFqA=="],
+    "@malloydata/malloy-interfaces": ["@malloydata/malloy-interfaces@0.0.442", "", { "dependencies": { "@creditkarma/thrift-server-core": "^1.0.4" } }, "sha512-3Kcq+bjnAz0SryEJrw18X655PfkWg8Z+0vEZh6sTR4mtnd48hEKtOWbaU9js3/TcaULUtgW/4AQMH8Mq529BZA=="],
 
-    "@malloydata/malloy-query-builder": ["@malloydata/malloy-query-builder@0.0.441", "", { "dependencies": { "@malloydata/malloy-filter": "0.0.441", "@malloydata/malloy-interfaces": "0.0.441", "@malloydata/malloy-tag": "0.0.441" } }, "sha512-OIUW8kgiYOF+9GEumRK5uGEblE0HpKFB0tAS9r7qYGeJn9fhAZSlv5O7//4Yqs57kVht/bVExrdVZG3n5kzsQw=="],
+    "@malloydata/malloy-query-builder": ["@malloydata/malloy-query-builder@0.0.442", "", { "dependencies": { "@malloydata/malloy-filter": "0.0.442", "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/malloy-tag": "0.0.442" } }, "sha512-CbX/IqUIwvECEU8aWuhxJxY1+HOlSIz35xgOciY4QGYovGcRcplyZwAp43cJgNYwgBWzovDMUIOFR0iZLMLE7Q=="],
 
-    "@malloydata/malloy-sql": ["@malloydata/malloy-sql@0.0.441", "", { "dependencies": { "@malloydata/malloy": "0.0.441" } }, "sha512-Mgm4vijDqdLBFUTeXWqdumvQMaIr/u/nEOJ0JAztVp4f7FGtGncMO5JA7Slqy2y6BrZl3VAqYqedskDp54kQFA=="],
+    "@malloydata/malloy-sql": ["@malloydata/malloy-sql@0.0.442", "", { "dependencies": { "@malloydata/malloy": "0.0.442" } }, "sha512-M17CA517mrmt3WfzWHOuGtP8lkqp02G5YVZ6Z1K7D0cBoXqv3DDW4YVfgKFA/KaB29xwy7Jd6HQIbngm7ovdLw=="],
 
-    "@malloydata/malloy-tag": ["@malloydata/malloy-tag@0.0.441", "", { "dependencies": { "@malloydata/motly-ts-parser": "^0.9.1", "assert": "^2.0.0" } }, "sha512-Yx+fz20lHDl1aECcjuhkXg17Kl3RBLbqVsKRWphulIo77T1OVQ0QUg61k6ACIrUdRaoAsVfUenhHQiEJKAqUBA=="],
+    "@malloydata/malloy-tag": ["@malloydata/malloy-tag@0.0.442", "", { "dependencies": { "@malloydata/motly-ts-parser": "^0.9.1", "assert": "^2.0.0" } }, "sha512-vTZv+OmiJ6Ch9b9m0VEYFjdFACWIVcaLuVmO7mKO4v+4/B/xka6ifren31pv/HEPiaMI8762yCrHmYO5g34DwA=="],
 
     "@malloydata/motly-ts-parser": ["@malloydata/motly-ts-parser@0.9.1", "", {}, "sha512-D7wJCnF66NkYLdMHixZnHXBjssBNpSXJJ53Q5P1Kz5DqQfFNQ3Oe4DyQ1Tm9BAZqAiBLXavvTeOhsw3B61FWhQ=="],
 
-    "@malloydata/render": ["@malloydata/render@0.0.441", "", { "dependencies": { "@malloydata/malloy-interfaces": "0.0.441", "@malloydata/malloy-tag": "0.0.441", "@tanstack/solid-virtual": "^3.13.55", "lodash": "^4.18.1", "luxon": "^3.7.2", "solid-js": "^1.9.20", "ssf": "^0.11.2", "us-atlas": "^3.0.1", "vega": "^6.2.0", "vega-interpreter": "^2.3.2", "vega-lite": "^5.2.0" } }, "sha512-9uuacjKECVg+c0D3/MG7QbxlJH+dx4OR/H+3TdtM32iKErYAmVf32JpjsrXTWwSqdpQ3K7Fd3hn74NGuG1LvSQ=="],
+    "@malloydata/render": ["@malloydata/render@0.0.442", "", { "dependencies": { "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/malloy-tag": "0.0.442", "@tanstack/solid-virtual": "^3.13.55", "lodash": "^4.18.1", "luxon": "^3.7.2", "solid-js": "^1.9.20", "ssf": "^0.11.2", "us-atlas": "^3.0.1", "vega": "^6.2.0", "vega-interpreter": "^2.3.2", "vega-lite": "^5.2.0" } }, "sha512-UaNUReUjBxm3BSjB3DAG830LJRPyHMhTqDNWLAwGLtF4f6viOShqsvufQfRSlZDQbD46oIcc01os8Cp0e39uVw=="],
 
-    "@malloydata/render-validator": ["@malloydata/render-validator@0.0.441", "", { "dependencies": { "@malloydata/malloy-interfaces": "0.0.441", "@malloydata/render": "0.0.441" } }, "sha512-uqvPODItOvxQ+f1V/iZeFHRhMnzqZjidva5Ud0UuHF2aSqt/HkBgzN3y/3WvdnGAYsHHYq4ZAIYCJf895fBL3w=="],
+    "@malloydata/render-validator": ["@malloydata/render-validator@0.0.442", "", { "dependencies": { "@malloydata/malloy-interfaces": "0.0.442", "@malloydata/render": "0.0.442" } }, "sha512-FbMEx8jeubMkIVdvuwWRZ5zTqBn5kmhNO0NTkKy9PaxOkM5qD94l1nuXRRoLgf32B0TpvrlQI32itnBJjstcpg=="],
 
     "@microsoft/api-extractor": ["@microsoft/api-extractor@7.59.3", "", { "dependencies": { "@microsoft/api-extractor-model": "7.33.14", "@microsoft/tsdoc": "~0.17.0", "@microsoft/tsdoc-config": "~0.18.2", "@rushstack/node-core-library": "5.25.0", "@rushstack/rig-package": "0.7.3", "@rushstack/terminal": "0.24.6", "@rushstack/ts-command-line": "5.3.16", "diff": "~8.0.2", "minimatch": "10.2.3", "resolve": "~1.22.1", "semver": "~7.7.4", "source-map": "~0.6.1", "typescript": "5.9.3" }, "bin": { "api-extractor": "bin/api-extractor" } }, "sha512-L1w0pe8/Af3PhjT7JDSsYZAtwFQ3l5pw7QjiNiNFpHA32nvvwYpvHWPedu8ulaJYiNWdKKq7We0FLSfZt0mbFA=="],
 

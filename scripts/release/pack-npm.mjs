@@ -11,7 +11,9 @@
 // pack scripts (`prepack`) run, as `npm publish` would run them. Each
 // `workspace:*` dependency is rewritten to `^` the version that workspace
 // declares in this same checkout first (npm does not understand the protocol),
-// and the package.json is restored afterwards. Prints each tarball's path.
+// `gitHead` is set to the commit packed, which npm records only when it
+// publishes from a checkout and these tarballs are published as files, and the
+// package.json is restored afterwards. Prints each tarball's path.
 //
 // A release packs once, before it tags anything, and publishes these exact
 // files; publish-npm.mjs can then tell a version npm already has from a
@@ -71,11 +73,16 @@ function main(args) {
   mkdirSync(out, { recursive: true });
 
   const versions = workspaceVersions(process.cwd());
+  const gitHead = execFileSync("git", ["rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
   for (const dir of dirs) {
     const file = path.join(dir, "package.json");
     const before = readFileSync(file, "utf8");
     const { name, version } = JSON.parse(before);
-    writeFileSync(file, resolveWorkspaceRanges(before, versions));
+    const packed = JSON.parse(resolveWorkspaceRanges(before, versions));
+    packed.gitHead = gitHead;
+    writeFileSync(file, `${JSON.stringify(packed, null, 2)}\n`);
     try {
       // npm's own output, and its pack scripts', go to stderr: stdout is the
       // list of tarballs. So --json cannot be read, and the tarball's name is
