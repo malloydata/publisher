@@ -1167,9 +1167,14 @@ export class ExtractBoundConnection implements Connection {
          renames,
          this.args.destination!.schema.toLowerCase(),
       );
-      const scope = this.scope(
-         new Set([...renames.values()].map((r) => r.table)),
-      )!;
+      const scope = {
+         ...this.scope(new Set([...renames.values()].map((r) => r.table)))!,
+         snapshots: new Map(
+            [...renames.values()].flatMap((r) =>
+               r.snapshot !== undefined ? [[r.table, r.snapshot] as const] : [],
+            ),
+         ),
+      };
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;
