@@ -3762,17 +3762,22 @@ function planUpstreamTables(
  * table cannot hold a dimension it inherits beside a column named like it
  * but for case (`MaterializePlan.caseFoldClash`). Read once every stage has
  * refused what it refuses: a source refused for another reason is answered
- * live and never built, so its clash fails nothing.
+ * live and never built, so its clash fails nothing; so is one the plan
+ * left out because planning it failed.
  */
 function caseFoldClashFindings(
    tables: Readonly<Record<string, TablePlan>>,
    plan: BuildPlan | null,
 ): PackageAnnotationFinding[] {
-   const refused = new Set(Object.keys(plan?.refusedSources ?? {}));
+   // Refused, or left out because planning it failed: either way never built.
+   const unbuilt = new Set([
+      ...Object.keys(plan?.refusedSources ?? {}),
+      ...(plan?.omittedSources ?? []).map((o) => o.sourceID),
+   ]);
    return Object.entries(tables).flatMap(([sourceID, table]) => {
       const m = table.materialize;
       if (!m?.caseFoldClash) return [];
-      if (refused.has(sourceID)) return [];
+      if (unbuilt.has(sourceID)) return [];
       return [
          materializeRefusalFinding(
             {

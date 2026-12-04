@@ -241,9 +241,11 @@ source: own_private_in_lake is shouting include { public: *; private: region } e
    it(
       "answers live, rather than failing the publish, a clashing source a later stage refuses",
       async () => {
-         // DuckDB does not refresh incrementally, so the build plan refuses
-         // this source after its columns are planned, and it is answered
-         // live: it is never built, so its case clash fails nothing.
+         // DuckDB does not refresh incrementally, so the source is refused
+         // and answered live: it is never built, so its case clash must not
+         // fail the publish. (It is refused before its plan is recorded, so
+         // this does not reach caseFoldClashFindings' refused-source guard,
+         // which no model found so far reaches.)
          const { c } = await asLoaded.plan(`${BASE}
 source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
 
