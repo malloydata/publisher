@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   assertRefinementWhere,
+   assertTimezoneReads,
+   type ExtractQueryTarget,
+} from "./extracts/extract_query_checks";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
@@ -264,6 +269,11 @@ interface CompileContext extends CompileRequest {
     * own at "append").
     */
    viewTargets: ViewTarget[];
+   /**
+    * The extracts' targets as a query's checks read them, a named query
+    * target's declaration at the URL this compile names its file by.
+    */
+   extractQueryTargets: ExtractQueryTarget[];
 }
 
 export async function compileSource(
@@ -653,6 +663,11 @@ async function openCompileContext(
       pkg,
       gateModel,
       hasExactGateModel,
+      extractQueryTargets: (binder?.queryTargets() ?? []).map((t) =>
+         t.queryAt && scope === "append" && t.declaredBy.modelPath === modelName
+            ? { ...t, queryAt: { ...t.queryAt, url: virtualUri } }
+            : t,
+      ),
       viewTargets: (binder?.viewTargets() ?? []).map((t) => {
          // Named by this compile's URL for the file that declares it.
          const url =
@@ -1373,6 +1388,36 @@ async function compileVirtualFile(
                }
                throw error;
             }
+         }
+      }
+      // A query the copy would answer differently from live is refused as
+      // the query route refuses it (extracts/extract_query_checks.ts).
+      if (
+         scope === "append" &&
+         queryMaterializer &&
+         ctx.extractQueryTargets.length > 0
+      ) {
+         let compiled: { _query?: unknown; _modelDef?: ModelDef } | undefined;
+         try {
+            compiled = (await queryMaterializer.getPreparedQuery()) as {
+               _query?: unknown;
+               _modelDef?: ModelDef;
+            };
+         } catch {
+            // A query that does not compile reports why below.
+            compiled = undefined;
+         }
+         if (compiled) {
+            assertRefinementWhere(
+               compiled._query,
+               compiled._modelDef,
+               ctx.extractQueryTargets,
+            );
+            assertTimezoneReads(
+               compiled._query,
+               compiled._modelDef,
+               ctx.extractQueryTargets,
+            );
          }
       }
       if (includeSql && queryMaterializer) {

@@ -85,6 +85,7 @@ import {
    BadRequestError,
    ExtractSqlRefusedError,
    ExtractUnavailableError,
+   type ExtractTargetForm,
    type ExtractUnavailableReason,
 } from "../../errors";
 import {
@@ -130,6 +131,11 @@ import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
 import { duckdbString } from "../materialization/domain/duckdb_sql";
 import { originStateVerdict } from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
+import type { ExtractQueryTarget } from "./extract_query_checks";
+import {
+   extractQueryShape,
+   type ExtractQueryShape,
+} from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -250,6 +256,25 @@ function fieldColumns(
 }
 
 /** How a finding names its target: a query by name, a view as `s.v`. */
+/**
+ * `d`'s target in its declaration's form, as a refusal's body names it
+ * (`ExtractUnavailableDetails`): a named query, a view of a source, or a
+ * query-shaped source, and its file.
+ */
+export function extractTargetForm(d: ExtractDeclaration): ExtractTargetForm {
+   if (d.targetKind === "view" && d.sourceName && d.viewName) {
+      return {
+         sourceName: d.sourceName,
+         viewName: d.viewName,
+         modelPath: d.modelPath,
+      };
+   }
+   if (d.targetKind === "source" && d.sourceName) {
+      return { sourceName: d.sourceName, modelPath: d.modelPath };
+   }
+   return { queryName: d.queryName, modelPath: d.modelPath };
+}
+
 function targetLabel(d: ExtractDeclaration): string {
    return d.targetKind === "view" && d.sourceName && d.viewName
       ? `${d.sourceName}.${d.viewName}`
@@ -2019,10 +2044,7 @@ export class ExtractBoundConnection implements Connection {
       return new ExtractUnavailableError(
          reason,
          target.declared,
-         {
-            queryName: target.declaration.queryName,
-            modelPath: target.declaration.modelPath,
-         },
+         extractTargetForm(target.declaration),
          detail,
          facts,
       );
@@ -2466,6 +2488,7 @@ export class ExtractBinder {
             });
          }
       }
+      out.push(...this.filtersOutputWarnings());
       return out;
    }
 
@@ -2503,6 +2526,144 @@ export class ExtractBinder {
                modelPath: d.modelPath,
             };
          });
+   }
+
+   /** Each scan's declarations' shapes, by declaration (extract_target_shape.ts). */
+   private readonly shapes = new WeakMap<
+      ExtractScan,
+      Map<ExtractDeclaration, ExtractQueryShape | undefined>
+   >();
+
+   /**
+    * Read what each of `scan`'s extract queries' copies hold, from each
+    * query compiled on its own: once per scan, at the compile that binds it.
+    * A query that does not compile has no shape, and every check that reads
+    * one fails closed.
+    */
+   private async readShapes(scan: ExtractScan): Promise<void> {
+      if (this.shapes.has(scan)) return;
+      const byDeclaration = new Map<
+         ExtractDeclaration,
+         ExtractQueryShape | undefined
+      >();
+      this.shapes.set(scan, byDeclaration);
+      for (const d of scan.declarations) {
+         try {
+            const runtime = new Runtime({
+               urlReader: {
+                  readURL: async () => {
+                     throw new Error(
+                        "an extract query compiles from its own text",
+                     );
+                  },
+               },
+               connections: this.connectionsFor(scan),
+            });
+            const model = await runtime.loadModel(d.compileText).getModel();
+            const def = (model._modelDef.contents as Record<string, unknown>)[
+               d.compileQueryName
+            ];
+            byDeclaration.set(
+               d,
+               def && typeof def === "object"
+                  ? extractQueryShape(
+                       def as Record<string, unknown>,
+                       model._modelDef,
+                    )
+                  : undefined,
+            );
+         } catch {
+            byDeclaration.set(d, undefined);
+         }
+      }
+   }
+
+   /** The served scan, or a running what-if's. */
+   private scopedScan(): ExtractScan | undefined {
+      const scoped = whatIf.getStore();
+      return (
+         (scoped?.binder === this ? scoped.scan : undefined) ?? this.adopted
+      );
+   }
+
+   /**
+    * The served scan's targets as a query's checks read them
+    * (extract_query_checks.ts): each with its target form, where a call of
+    * it is, and its copy's shape. Empty before a scan is served.
+    */
+   queryTargets(): ExtractQueryTarget[] {
+      const scan = this.scopedScan();
+      if (!scan) return [];
+      const shapes = this.shapes.get(scan);
+      return scan.declarations.map((d) => {
+         const url = pathToFileURL(
+            nodePath.join(this.pkg.packagePath, d.modelPath),
+         ).href;
+         const shape = shapes?.get(d);
+         return {
+            declaredBy: {
+               target: `${d.connection}.${d.target}`,
+               ...extractTargetForm(d),
+            },
+            connection: d.connection,
+            table: d.target.toLowerCase(),
+            kind: d.targetKind,
+            ...(d.targetKind === "query"
+               ? { queryAt: { url, line: d.at.line } }
+               : {}),
+            ...(d.targetKind === "view" && d.generatedQuery
+               ? { generatedQuery: d.generatedQuery }
+               : {}),
+            ...(shape ? { shape } : {}),
+         };
+      });
+   }
+
+   /**
+    * The served scan's `extract-refinement-filters-output` warnings: each
+    * named query or view target whose own stages use a construct a
+    * refinement's `where:` runs after on the copy where live it runs before
+    * (docs/extracts.md, "Refinements"), as the `warn` line form,
+    * `<file>:<line>: [extract-refinement-filters-output] <message>`, 1-based.
+    */
+   private filtersOutputWarnings(): {
+      code: string;
+      modelPath: string;
+      subject: string;
+      message: string;
+   }[] {
+      const scan = this.adopted;
+      const shapes = scan ? this.shapes.get(scan) : undefined;
+      if (!scan || !shapes) return [];
+      const out: {
+         code: string;
+         modelPath: string;
+         subject: string;
+         message: string;
+      }[] = [];
+      for (const d of scan.declarations) {
+         if (d.targetKind === "source") continue;
+         const shape = shapes.get(d);
+         if (!shape || shape.filtersOutput.length === 0) continue;
+         const constructs = shape.filtersOutput;
+         const listed =
+            constructs.length === 1
+               ? constructs[0]
+               : `${constructs.slice(0, -1).join(", ")} and ${constructs.at(-1)}`;
+         const what =
+            d.targetKind === "view"
+               ? `view ${d.sourceName}.${d.viewName}`
+               : `query ${d.queryName}`;
+         const source =
+            d.targetKind === "view" ? (d.sourceName ?? shape.head) : shape.head;
+         out.push({
+            code: "extract-refinement-filters-output",
+            modelPath: d.modelPath,
+            subject: d.queryName,
+            message: `${d.modelPath}:${d.at.line + 1}: [extract-refinement-filters-output] ${what} uses ${listed}: a refinement of it filters the stored output, not ${source}'s rows, so it can answer differently from live.`,
+         });
+      }
+      return out;
    }
 
    /**
@@ -3049,6 +3210,9 @@ export class ExtractBinder {
    async rerootedFiles(
       scan: ExtractScan,
    ): Promise<{ modelPath: string; source: string }[]> {
+      // What each copy holds, for the checks a query's call of a target is
+      // held to and the load's warnings.
+      await this.readShapes(scan);
       // A named query's re-root carries its output's notes and ordering.
       const carried = new Map<object, string>();
       for (const d of scan.declarations) {

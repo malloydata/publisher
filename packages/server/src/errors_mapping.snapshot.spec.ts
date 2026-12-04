@@ -55,6 +55,7 @@ import {
    ExtractRefinementRefusedError,
    ExtractSqlRefusedError,
    ExtractTargetRefusedError,
+   ExtractTimezoneRefusedError,
    ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
@@ -629,7 +630,44 @@ const CASES: Array<[string, () => unknown]> = [
       "ExtractRefinementRefusedError",
       () =>
          new ExtractRefinementRefusedError(
-            "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+            "it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined",
+            {
+               target: "credible.by_name",
+               sourceName: "orders",
+               viewName: "by_name",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError where",
+      () =>
+         new ExtractRefinementRefusedError(
+            "its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead",
+            {
+               target: "credible.orders_q",
+               queryName: "orders_q",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError no target",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A query may not name __publisher_x…: those names are the extracts compile's own",
+         ),
+   ],
+   [
+      "ExtractTimezoneRefusedError",
+      () =>
+         new ExtractTimezoneRefusedError(
+            {
+               target: "credible.daily",
+               sourceName: "daily",
+               modelPath: "sales.malloy",
+            },
+            "day",
          ),
    ],
    [

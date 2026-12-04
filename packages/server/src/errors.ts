@@ -177,6 +177,10 @@ export type ErrorReason =
    // 400: a refinement of an extract's target that its stored copy cannot
    // answer; the message names what it needs in the target's model names.
    | "EXTRACT_REFINEMENT_REFUSED"
+   // 400: a `timezone:` query reading a stored zone-dependent truncation of
+   // an extract's copy, held in the build's zone; the message and
+   // `extract.field` name the field. Not retried.
+   | "EXTRACT_TIMEZONE_REFUSED"
    // 400: the extract describe route refuses a DuckDB, DuckLake or
    // MotherDuck connection before anything binds: DuckDB reads files at
    // bind, and the route never reads one. Retrying unchanged fails the same.
@@ -764,6 +768,62 @@ export class ExtractTargetRefusedError extends BadRequestError {
 export class ExtractRefinementRefusedError extends BadRequestError {
    override get kind(): "extract_refinement_refused" {
       return "extract_refinement_refused";
+   }
+
+   /**
+    * With `declaredBy`, `detail` is what the refinement needs, and the
+    * message is the contract's (`EXTRACT_REFINEMENT_REFUSED: the extract
+    * into <target> (<what> in <file>) cannot answer: …`), the body carrying
+    * `extract`; without, `detail` is the whole message (a refusal that names
+    * no one target).
+    */
+   constructor(
+      detail: string,
+      readonly declaredBy?: ExtractDeclaredBy,
+   ) {
+      super(
+         declaredBy
+            ? extractRefusalMessage(
+                 "EXTRACT_REFINEMENT_REFUSED",
+                 declaredBy,
+                 detail,
+              )
+            : detail,
+      );
+   }
+
+   /** The error body's `extract`, when the refusal names its target. */
+   details(): ExtractUnavailableDetails | undefined {
+      return this.declaredBy ? detailsOf(this.declaredBy) : undefined;
+   }
+}
+
+/**
+ * A query that sets `timezone:` (its own, or a source's) and reads a stored
+ * zone-dependent truncation of an extract's copy (a `ts.day` its build held
+ * in the build's zone), which cannot be carried to read time
+ * (docs/extracts.md, "The EXTRACT_* errors"). 400 with `reason`
+ * `EXTRACT_TIMEZONE_REFUSED`; the message and the body's `extract.field`
+ * name the field, in model names. Never answered live, and never retried.
+ */
+export class ExtractTimezoneRefusedError extends BadRequestError {
+   override get kind(): "extract_timezone_refused" {
+      return "extract_timezone_refused";
+   }
+
+   constructor(
+      readonly declaredBy: ExtractDeclaredBy,
+      /** The stored zone-dependent field the query read, in model names. */
+      readonly field: string,
+   ) {
+      super(
+         extractRefusalMessage("EXTRACT_TIMEZONE_REFUSED", declaredBy, field),
+      );
+   }
+
+   /** The error body's `extract`, with `field`. */
+   details(): ExtractUnavailableDetails {
+      return { ...detailsOf(this.declaredBy), field: this.field };
    }
 }
 
@@ -1992,25 +2052,33 @@ const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
 };
 
 /**
- * A query that reads an extract's target (`credible.table('orders')` in a
- * package that declares `#(extract) into="credible.orders"`) refused because
- * the extract's table cannot answer it: an extract is never answered live,
- * from its origin or from a same-named table of the managed database. 409,
- * with the reason: the extract's state refuses the query, and the same query
- * succeeds once the state changes. Names the target as the model writes it
- * and the extract query, never a physical table.
+ * The target an extract refusal names, in its declaration's form: exactly
+ * one of a named query (`queryName`), a view of a source (`sourceName` and
+ * `viewName`) or a query-shaped source (`sourceName` alone), and the file
+ * that declares it. Never a physical table.
  */
+export interface ExtractTargetForm {
+   modelPath: string;
+   queryName?: string;
+   sourceName?: string;
+   viewName?: string;
+}
+
+/** An extract, as a refusal names it: its target (`<connection>.<name>`) and its declaration. */
+export interface ExtractDeclaredBy extends ExtractTargetForm {
+   /** `<connection>.<name>`, as `into=` names it. */
+   target: string;
+}
+
 /**
  * The error body's `extract` with an `EXTRACT_*` reason (the extracts
  * contract's `ExtractUnavailableDetails`): the extract that refused the
- * query, and by reason, its refusing finding's code, or its age and the
- * expired generation, its `dataAsOf` and the declaration's `freshness.max`.
- * Never a physical table.
+ * query, in its declaration's form, and by reason, its refusing finding's
+ * code, its age and the expired generation, its `dataAsOf` and the
+ * declaration's `freshness.max`, or the stored field a `timezone:` query
+ * read. Never a physical table.
  */
-export interface ExtractUnavailableDetails {
-   target: string;
-   queryName: string;
-   modelPath: string;
+export interface ExtractUnavailableDetails extends ExtractDeclaredBy {
    /** With `EXTRACT_REFUSED`: the refusing finding's code. */
    findingCode?: string;
    /** With `EXTRACT_EXPIRED`: the expired generation. */
@@ -2019,8 +2087,75 @@ export interface ExtractUnavailableDetails {
    dataAsOf?: string;
    /** With `EXTRACT_EXPIRED`: the declaration's `freshness.max`, in seconds. */
    freshnessMaxSeconds?: number;
+   /** With `EXTRACT_TIMEZONE_REFUSED`: the stored zone-dependent field, in model names. */
+   field?: string;
 }
 
+/** Every reason an extract refusal carries, each with its phrase. */
+type ExtractRefusalReason =
+   | ExtractUnavailableReason
+   | "EXTRACT_REFINEMENT_REFUSED"
+   | "EXTRACT_TIMEZONE_REFUSED";
+
+/** What each extract refusal's reason says, in its message. */
+const EXTRACT_REFUSAL_PHRASES: Record<ExtractRefusalReason, string> = {
+   ...EXTRACT_UNAVAILABLE_PHRASES,
+   EXTRACT_REFINEMENT_REFUSED:
+      "a refinement of it cannot be answered from its stored copy",
+   EXTRACT_TIMEZONE_REFUSED:
+      "a timezone: query reads a stored truncation its copy holds in the build's zone",
+};
+
+/** `<what>` in an extract refusal: `query <q>`, `view <source>.<view>` or `source <source>`. */
+function extractWhat(form: ExtractTargetForm): string {
+   if (form.sourceName && form.viewName) {
+      return `view ${form.sourceName}.${form.viewName}`;
+   }
+   if (form.queryName) return `query ${form.queryName}`;
+   return `source ${form.sourceName ?? ""}`;
+}
+
+/**
+ * The contract's message for an extract refusal: `<reason>: the extract into
+ * <target> (<what> in <file>) cannot answer: <phrase>[ (<detail>)]. Its
+ * readers are answered only from its own table, never from its origin or
+ * from another table of <connection>.`
+ */
+function extractRefusalMessage(
+   reason: ExtractRefusalReason,
+   declaredBy: ExtractDeclaredBy,
+   detail?: string,
+): string {
+   return (
+      `${reason}: the extract into ${declaredBy.target} (${extractWhat(declaredBy)} in ${declaredBy.modelPath}) cannot answer: ` +
+      `${EXTRACT_REFUSAL_PHRASES[reason]}${detail ? ` (${detail})` : ""}. ` +
+      `Its readers are answered only from its own table, never from its origin or from another table of ${declaredBy.target.split(".")[0]}.`
+   );
+}
+
+/** The body's `extract` for `declaredBy`: its target and its one target form. */
+function detailsOf(declaredBy: ExtractDeclaredBy): ExtractUnavailableDetails {
+   const { target, modelPath, queryName, sourceName, viewName } = declaredBy;
+   return {
+      target,
+      ...(sourceName && viewName
+         ? { sourceName, viewName }
+         : queryName
+           ? { queryName }
+           : { sourceName: sourceName ?? "" }),
+      modelPath,
+   };
+}
+
+/**
+ * A query that reads an extract's target (`credible.table('orders')` in a
+ * package that declares `#(extract) into="credible.orders"`) refused because
+ * the extract's table cannot answer it: an extract is never answered live,
+ * from its origin or from a same-named table of the managed database. 409,
+ * with the reason: the extract's state refuses the query, and the same query
+ * succeeds once the state changes. Names the target as the model writes it
+ * and its declaration, never a physical table.
+ */
 export class ExtractUnavailableError extends Error {
    get kind(): "extract_unavailable" {
       return "extract_unavailable";
@@ -2030,8 +2165,8 @@ export class ExtractUnavailableError extends Error {
       readonly reason: ExtractUnavailableReason,
       /** `<connection>.<name>`, as `into=` names it. */
       readonly target: string,
-      /** The extract query, and the file that declares it. */
-      readonly declaredBy: { queryName: string; modelPath: string },
+      /** The target's declaration, in its form, and the file that declares it. */
+      readonly declaredBy: ExtractTargetForm,
       /** Why, beyond the reason: a refusal's finding, a table's age. */
       readonly detail?: string,
       /** The body's details by reason ({@link ExtractUnavailableDetails}). */
@@ -2040,20 +2175,14 @@ export class ExtractUnavailableError extends Error {
          "findingCode" | "generation" | "dataAsOf" | "freshnessMaxSeconds"
       > = {},
    ) {
-      super(
-         `${reason}: the extract into ${target} (query ${declaredBy.queryName} in ${declaredBy.modelPath}) cannot answer: ` +
-            `${EXTRACT_UNAVAILABLE_PHRASES[reason]}${detail ? ` (${detail})` : ""}. ` +
-            `Its readers are answered only from its own table, never from its origin or from another table of ${target.split(".")[0]}.`,
-      );
+      super(extractRefusalMessage(reason, { ...declaredBy, target }, detail));
       this.name = "ExtractUnavailableError";
    }
 
    /** The error body's `extract`. */
    details(): ExtractUnavailableDetails {
       return {
-         target: this.target,
-         queryName: this.declaredBy.queryName,
-         modelPath: this.declaredBy.modelPath,
+         ...detailsOf({ ...this.declaredBy, target: this.target }),
          ...this.facts,
       };
    }
@@ -2640,6 +2769,7 @@ type BadRequestKind =
    | "extract_sql_refused"
    | "extract_target_refused"
    | "extract_refinement_refused"
+   | "extract_timezone_refused"
    | "extract_describe_origin_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
@@ -2679,6 +2809,7 @@ interface ErrorByKind {
    extract_sql_refused: ExtractSqlRefusedError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
+   extract_timezone_refused: ExtractTimezoneRefusedError;
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
@@ -2791,6 +2922,7 @@ const ERROR_CLASSES: {
    extract_sql_refused: ExtractSqlRefusedError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
+   extract_timezone_refused: ExtractTimezoneRefusedError,
    extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
@@ -3097,9 +3229,23 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          ],
       },
    },
+   extract_timezone_refused: {
+      status: 400,
+      reason: "EXTRACT_TIMEZONE_REFUSED",
+      extract: (error) => error.details(),
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way.",
+         ],
+      },
+   },
    extract_refinement_refused: {
       status: 400,
       reason: "EXTRACT_REFINEMENT_REFUSED",
+      extract: (error) => error.details(),
       // Raised as a query runs, never while its model is set up.
       mcpSetup: "resource",
       mcp: {

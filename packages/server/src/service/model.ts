@@ -3832,6 +3832,8 @@ export class Model {
    /** What the query pipeline reads from this model; each read is live. */
    private servingPort(): ModelServingHost {
       return {
+         extractQueryTargets: () =>
+            extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

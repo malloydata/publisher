@@ -22,7 +22,10 @@
  * never run live. A caller may not name a generated query itself.
  */
 
-import { ExtractRefinementRefusedError } from "../../errors";
+import {
+   ExtractRefinementRefusedError,
+   type ExtractDeclaredBy,
+} from "../../errors";
 import { stripMalloyCommentsAndLiterals } from "../malloy_lexer_core";
 import { quotedIdentifier } from "../malloy_text";
 import { extractRunViewCall, malloyIdentifiers } from "../query_text";
@@ -120,7 +123,8 @@ function targetCalled(
    );
    if (named) {
       throw refused(
-         `${source} -> ${view} could not be told apart from ${named.sourceName}.${named.viewName}, an extract's target declared in the same file, which is answered only from its stored copy and never live: give the view another name, or call the target as run: ${named.sourceName} -> ${named.viewName}`,
+         `${source} -> ${view} could not be told apart from ${named.sourceName}.${named.viewName}, declared in the same file: give the view another name, or call the target as run: ${named.sourceName} -> ${named.viewName}`,
+         named,
       );
    }
    return undefined;
@@ -143,19 +147,38 @@ export function refinementRefused(
    const needs = error.message
       .split("\n")[0]
       .replaceAll(target.generatedQuery, target.viewName);
-   return new ExtractRefinementRefusedError(
-      `A refinement of ${target.sourceName} -> ${target.viewName}, an extract's target, does not compile against its stored copy: ${needs}`,
+   return refused(
+      `it does not compile against ${target.sourceName} -> ${target.viewName}'s outputs: ${needs}`,
+      target,
    );
 }
 
-function refused(message: string): ExtractRefinementRefusedError {
-   return new ExtractRefinementRefusedError(message);
+/** A view target as a refusal names it: its target, source, view and file. */
+function declaredByOf(t: ViewTarget): ExtractDeclaredBy {
+   return {
+      target: t.declared,
+      sourceName: t.sourceName,
+      viewName: t.viewName,
+      modelPath: t.modelPath ?? "",
+   };
+}
+
+/** The refusal, naming `target` when it is known (the contract's form), else in `message` alone. */
+function refused(
+   message: string,
+   target?: ViewTarget,
+): ExtractRefinementRefusedError {
+   return new ExtractRefinementRefusedError(
+      message,
+      target ? declaredByOf(target) : undefined,
+   );
 }
 
 function notThroughExtension(t: ViewTarget, called: string) {
    return refused(
       // malloy-text: a message naming the author's own source and view, never compiled
-      `${called} -> ${t.viewName} calls ${t.sourceName}.${t.viewName}, an extract's target, through ${called}, which is not ${t.sourceName}: its stored copy holds ${t.sourceName}'s rows, not ${called}'s, and the view is never run live. Call it as run: ${t.sourceName} -> ${t.viewName}, or read the extract through its target's .table()`,
+      `${called} -> ${t.viewName} calls it through ${called}, which is not ${t.sourceName}: its stored copy holds ${t.sourceName}'s rows, not ${called}'s. Call it as run: ${t.sourceName} -> ${t.viewName}, or read the extract through its target's .table()`,
+      t,
    );
 }
 
@@ -191,7 +214,8 @@ export function rerootViewCall(
    const inScope = (t: ViewTarget) => {
       if (!contents[t.generatedQuery]) {
          throw refused(
-            `${t.sourceName} -> ${t.viewName} is an extract's target, answered only from its stored copy, which this model does not import: import the file that declares ${t.sourceName} whole, or run the query in it`,
+            `this model does not import its stored copy: import the file that declares ${t.sourceName} whole, or run the query in it`,
+            t,
          );
       }
    };
@@ -234,7 +258,8 @@ export function rerootViewCall(
       const last = [...query.matchAll(head)].at(-1);
       if (!last || last.index === undefined) {
          throw refused(
-            `${call.source} -> ${call.view} is an extract's target, and this query's call of it could not be read as one: write it as run: ${call.source} -> ${call.view}, with any refinement or later stage after it`,
+            `this query's call of it could not be read as one: write it as run: ${call.source} -> ${call.view}, with any refinement or later stage after it`,
+            called.target,
          );
       }
       query =
@@ -256,7 +281,8 @@ export function rerootViewCall(
             continue;
          }
          throw refused(
-            `This query uses ${t.sourceName}.${t.viewName}, an extract's target, other than as a call at its head (a nest, a call through another source or an extended or parenthesised head, or a definition calling it): it is answered only from its stored copy, never live. Call it as run: ${t.sourceName} -> ${t.viewName}, with any refinement or later stage after it`,
+            `this query uses it other than as a call at its head (a nest, a call through another source or an extended or parenthesised head, or a definition calling it), which would run it live. Call it as run: ${t.sourceName} -> ${t.viewName}, with any refinement or later stage after it`,
+            t,
          );
       }
    }
