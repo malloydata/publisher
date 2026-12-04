@@ -250,9 +250,16 @@ function isJson(v: unknown, parents: unknown[] = []): boolean {
    );
 }
 
-// A givens.set's `givens`: a JSON object, not an array or a scalar.
-function isJsonObject(v: unknown): v is Record<string, unknown> {
-   return typeof v === "object" && v !== null && !Array.isArray(v) && isJson(v);
+// The JSON copy of a givens.set's `givens`; undefined unless it is a JSON object and still one once its toJSON has run.
+function jsonObjectCopy(v: unknown): Record<string, unknown> | undefined {
+   if (!isPlainObject(v) || !isJson(v)) return undefined;
+   try {
+      const json = JSON.stringify(v) as string | undefined;
+      const copy: unknown = json === undefined ? undefined : JSON.parse(json);
+      return isPlainObject(copy) ? copy : undefined;
+   } catch {
+      return undefined;
+   }
 }
 
 function isEnvelope(m: unknown): m is PublisherEnvelope & {
@@ -745,21 +752,19 @@ export function createDataAppBridge(
                reject(new PublisherBridgeError("Publisher bridge: destroyed"));
                return;
             }
-            const given =
-               type === "givens.set"
-                  ? (payload as { givens?: unknown } | null | undefined)?.givens
-                  : undefined;
-            if (given !== undefined && !isJsonObject(given)) {
-               reject(
-                  new TypeError(
-                     "DataAppBridge.send: givens.set givens must be a JSON object",
-                  ),
+            if (type === "givens.set") {
+               // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
+               const copy = jsonObjectCopy(
+                  isPlainObject(payload) ? payload.givens : undefined,
                );
-               return;
-            }
-            // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
-            const copy = given && JSON.parse(JSON.stringify(given));
-            if (copy) {
+               if (!copy) {
+                  reject(
+                     new TypeError(
+                        "DataAppBridge.send: givens.set needs givens, a JSON object",
+                     ),
+                  );
+                  return;
+               }
                payload = {
                   ...(payload as object),
                   givens: copy,

@@ -246,7 +246,9 @@ what `opts` held at the call, its `givens` and `filterParams` copied then, so ev
 a change made in place does not reach it. The held givens are the exception, read once the
 wait is over, since the wait is how the host's givens ride the first query. A key
 of `opts.givens` set to `undefined` stays a key: it hides the held given of that
-name for that query, which then goes out without it.
+name for that query, which then goes out without it, and its `query.ran` reports the
+givens the request sent, without it. A function or a symbol is dropped, as a copy
+through JSON drops it, and hides nothing; a key named `__proto__` is an ordinary given.
 
 **Givens and the page's store.** A page that holds filter state can keep it in
 the runtime: `Publisher.setGivens({ region: "EMEA" })` merges into a store that
@@ -425,10 +427,11 @@ or `--trust-page-context-header`; default off), the request header
 and `apiBase`, overrides those fields in the injected block. It cannot override
 `hostOrigins`: those come from `frameAncestors` alone, so one setting decides
 both the CSP and who the bus talks to.
-Each value is validated: a name is a string of 1 to 256 characters with no control
-character, and not `.` or `..` (a gateway may serve Publisher under names of its
-own, spaces and accents included; those two would climb out of the path the runtime
-builds), and `apiBase`
+Each value is validated: a name is a string of 1 to 256 characters that is not only
+whitespace, is well-formed text (no lone surrogate, which would make the runtime's
+URL encoding throw), has no control character, and is not `.` or `..` (a gateway may
+serve Publisher under names of its own, spaces and accents included; those two would
+climb out of the path the runtime builds), and `apiBase`
 is a path starting with a single `/` (no scheme, `//`, backslash, `?`, `#`, `..`
 segment or control character). One bad field makes
 the whole header invalid: it is ignored, a warning is logged, and the page is
@@ -702,8 +705,10 @@ sends, merged in order (a `null` removing a key), replaced whole by a
 object that holds only what JSON carries as it is: strings, finite numbers, booleans,
 `null`, and dense arrays and plain objects of them. Anything else (`undefined`, a
 `Date`, `Map`, class instance or any other object that is not a plain object or an
-array, a sparse array, `NaN`, `Infinity`, a bigint, a function, a cycle, or `givens`
-itself an array or a scalar) is refused before anything is held: the `send` rejects
+array, a sparse array, `NaN`, `Infinity`, a bigint, a function, a cycle, `givens`
+itself an array or a scalar or missing, a payload that is not an object, or an object
+whose `toJSON` turns the patch into anything but an object) is refused before anything
+is held: the `send` rejects
 with a `TypeError` at once, and the next bind carries what was held before. A host's
 `{ region: undefined }` is refused, where the page's own `setGivens` drops the key.
 The patch is copied at the `send`, so a change made to it afterwards reaches neither
@@ -770,7 +775,7 @@ call that names anything else throws a `TypeError`:
 | `hello` (reply, the bind) | host → page | `{ kind: "bind", token?, givens }` | The one reply to the proof; `token` is bare, with no `Bearer `, and `givens` is `{}` when the host holds none |
 | `hello.seen` | page → host | `{ n }` | Event on the link's port, to a later hello from the linked host; `n` is the newest hello the page has seen |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
-| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. The host's `send` refuses givens that are not a plain JSON object (a value that is `undefined`, a `Date`, `NaN`, a bigint, a function or a cycle, among others, or `givens` itself an array or a scalar) with a `TypeError`, and copies the patch at the call. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
+| `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. The host's `send` refuses givens that are not a plain JSON object (a value that is `undefined`, a `Date`, `NaN`, a bigint, a function or a cycle, among others, `givens` itself an array, a scalar or missing, or a `toJSON` that turns the patch into anything but an object) with a `TypeError`, and copies the patch at the call. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled`, kept, and applied when the page first takes `givens.set` |
 | `givens.changed` | page → host | `{ givens }` | The whole store, once the page has set it, when it differs from what the link was last told (the bind's givens are the baseline); never for a store the page has not set |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`; sent again if the queued one was dropped before a host heard it. The query still rejects as usual |
@@ -821,7 +826,8 @@ with an `Error` (carrying `.code`) for an error reply or a timeout, and rejects
 if the payload cannot be cloned; a `givens.set` whose givens are not a plain JSON
 object (strings, finite numbers, booleans, `null`, and dense arrays and plain objects
 of them: not `undefined`, a `Date`, `Map` or class instance, a sparse array, `NaN`, a
-bigint, a function, a cycle, or an array or scalar in place of the object) rejects
+bigint, a function, a cycle, an array or scalar in place of the object, no `givens`
+at all, or a `toJSON` that turns the patch into anything but an object) rejects
 with a `TypeError` at once; the patch is copied at the call. A `send` waits until the page's link has seen the
 host's newest hello, so a send made after the iframe's load goes to the document
 that load made: queued sends flush once the link has seen that hello, at the proof

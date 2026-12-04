@@ -309,7 +309,7 @@ const fill = (v: unknown, subs: Record<string, string>): unknown => {
    }
    return v;
 };
-// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY", "$SPARSE", "$INSTANCE" and "$CYCLE" (an object holding itself), whatever its depth: values a host's givens.set refuses, though most can be cloned.
+// A payload's "$UNCLONEABLE" (a function), "$BIGINT", "$UNDEFINED", "$DATE", "$NAN", "$INFINITY", "$SPARSE", "$INSTANCE", "$TOJSON" (an object whose non-enumerable toJSON returns a string) and "$CYCLE" (an object holding itself), whatever its depth: values a host's givens.set refuses, though most can be cloned.
 const nonJson = (v: unknown): unknown => {
    if (v === "$UNCLONEABLE") return () => {};
    if (v === "$BIGINT") return 1n;
@@ -319,6 +319,9 @@ const nonJson = (v: unknown): unknown => {
    if (v === "$INFINITY") return Infinity;
    if (v === "$SPARSE") return new Array(2);
    if (v === "$INSTANCE") return new (class Given {})();
+   if (v === "$TOJSON") {
+      return Object.defineProperty({ a: 1 }, "toJSON", { value: () => "text" });
+   }
    if (v === "$CYCLE") {
       const loop: Json = {};
       loop.self = loop;

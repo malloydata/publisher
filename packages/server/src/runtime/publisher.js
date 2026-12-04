@@ -149,21 +149,18 @@
          }
          return true;
       }
-      return (
-         hasPlainPrototype(v) &&
-         Object.keys(v).every(function (k) {
-            return inner(v[k]);
-         })
-      );
+      return hasPlainPrototype(v) && Object.values(v).every(inner);
    }
-   // A givens.set's `givens`: a JSON object, not an array or a scalar.
-   function isJsonObject(v) {
-      return (
-         typeof v === "object" &&
-         v !== null &&
-         !Array.isArray(v) &&
-         isJson(v, [])
-      );
+   // The JSON copy of a givens.set's `givens`; undefined unless it is a JSON object and still one once its toJSON has run.
+   function jsonObjectCopy(v) {
+      if (!isPlainObject(v) || !isJson(v, [])) return undefined;
+      try {
+         var json = JSON.stringify(v);
+         var copy = json === undefined ? undefined : JSON.parse(json);
+         return isPlainObject(copy) ? copy : undefined;
+      } catch (_e) {
+         return undefined;
+      }
    }
    // The server-injected context; null when the page predates it or it is malformed.
    function readPageContext() {
@@ -659,12 +656,16 @@
    function cloneGivens(g) {
       return JSON.parse(JSON.stringify(g));
    }
-   // A copy per key that keeps a key set to undefined (or a function), which hides a held given for one query.
+   // A copy per key that keeps a key set to undefined, which hides a held given for one query; a function or a symbol is dropped as a JSON copy drops it. No prototype, so a key named __proto__ stays an own property.
    function copyOwnGivens(g) {
-      var out = {};
+      var out = Object.create(null);
       Object.keys(g).forEach(function (k) {
+         if (g[k] === undefined) {
+            out[k] = undefined;
+            return;
+         }
          var json = JSON.stringify(g[k]);
-         out[k] = json === undefined ? undefined : JSON.parse(json);
+         if (json !== undefined) out[k] = JSON.parse(json);
       });
       return out;
    }
@@ -1139,10 +1140,14 @@
       var heldGivens = isOwnPackage && Object.keys(givensStore).length > 0;
       if (ownGivens || heldGivens) {
          body.givens = Object.assign(
-            {},
+            Object.create(null),
             heldGivens ? givensStore : null,
             ownGivens,
          );
+         // A key set to undefined hid its held given; it is not sent, so query.ran does not report it.
+         Object.keys(body.givens).forEach(function (k) {
+            if (body.givens[k] === undefined) delete body.givens[k];
+         });
       }
       var versionId =
          requestedVersion || (isOwnPackage ? await pinnedVersion() : undefined);
@@ -1762,19 +1767,19 @@
                   reject(new Error("Publisher.embed: destroyed"));
                   return;
                }
-               var given =
-                  type === "givens.set" && payload ? payload.givens : undefined;
-               if (given !== undefined && !isJsonObject(given)) {
-                  reject(
-                     new TypeError(
-                        "Publisher.embed send: givens.set givens must be a JSON object",
-                     ),
+               if (type === "givens.set") {
+                  // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
+                  var copy = jsonObjectCopy(
+                     isPlainObject(payload) ? payload.givens : undefined,
                   );
-                  return;
-               }
-               // One copy, held and posted alike, so a change the caller makes after the send reaches neither.
-               if (given) {
-                  var copy = cloneGivens(given);
+                  if (!copy) {
+                     reject(
+                        new TypeError(
+                           "Publisher.embed send: givens.set needs givens, a JSON object",
+                        ),
+                     );
+                     return;
+                  }
                   payload = Object.assign({}, payload, { givens: copy });
                   holdGivens(copy);
                }

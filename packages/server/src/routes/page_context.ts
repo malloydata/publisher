@@ -63,10 +63,11 @@ export function parsePageContextHeader(
    for (const key of ["environment", "package"] as const) {
       const value = fields[key];
       if (value === undefined) continue;
-      // A gateway may serve Publisher under names of its own (spaces and accents included); only `.` and `..` would climb out of the path the runtime builds.
+      // A gateway may serve Publisher under names of its own (spaces and accents included); only `.` and `..` would climb out of the path the runtime builds, and a lone surrogate makes its encodeURIComponent throw.
       if (
          typeof value !== "string" ||
-         value === "" ||
+         value.trim() === "" ||
+         !value.isWellFormed() ||
          value === "." ||
          value === ".." ||
          value.length > MAX_NAME_CHARS ||

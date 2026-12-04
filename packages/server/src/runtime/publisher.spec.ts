@@ -2442,7 +2442,38 @@ describe("request options", () => {
             name,
             JSON.parse(page.fetched.at(-1)!.init.body).givens,
          ]).toEqual([name, { year: 2024 }]);
+         if (h) {
+            const ran = page.postedOfType("query.ran").at(-1)!.msg.payload;
+            expect(Object.keys(ran.givens)).toEqual(["year"]);
+         }
       }
+   });
+
+   it("drop a function or a symbol in opts.givens as a copy through JSON does, so it hides nothing the page holds", async () => {
+      const page = bootPlain();
+      page.Publisher.setGivens({ region: "EMEA", year: 2024 });
+      await page.Publisher.query("m.malloy", "run: x", {
+         givens: { region: () => "no", tag: Symbol("x"), year: 2025 },
+      });
+      expect(JSON.parse(page.fetched.at(-1)!.init.body).givens).toEqual({
+         region: "EMEA",
+         year: 2025,
+      });
+   });
+
+   it("keep a key named __proto__ as an own given, through the copy and the merge", async () => {
+      const page = bootPlain();
+      page.Publisher.setGivens({ year: 2024 });
+      const own = JSON.parse('{"__proto__": {"x": 1}, "region": "EMEA"}');
+      await page.Publisher.query("m.malloy", "run: x", { givens: own });
+      const body = page.fetched.at(-1)!.init.body as string;
+      const sent = JSON.parse(body).givens;
+      expect(Object.keys(sent).sort()).toEqual(["__proto__", "region", "year"]);
+      expect(Object.getOwnPropertyDescriptor(sent, "__proto__")!.value).toEqual(
+         {
+            x: 1,
+         },
+      );
    });
 
    it("are read when a package read is made too: the version and the limit of model() and packageResource()", async () => {

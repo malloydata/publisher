@@ -126,6 +126,17 @@ describe("parsePageContextHeader", () => {
       });
    });
 
+   it("refuses a name of only whitespace and one that is not well formed text, a lone surrogate escaped in the header's JSON included", () => {
+      invalid({ environment: " " });
+      invalid({ package: "\t\u00a0" });
+      invalid({ environment: "a\ud800" });
+      invalid('{"package":"x\\udc00y"}');
+      expect(override({ package: "a b " })).toEqual({ package: "a b " });
+      expect(override({ environment: "\ud83d\ude00" })).toEqual({
+         environment: "\ud83d\ude00",
+      });
+   });
+
    it("serves the names a gateway's own registry allows, which the routes' name rule does not: spaces, accents, a leading dot", () => {
       for (const name of ["a b", "caf\u00e9", ".hidden", "a/b", "<b>"]) {
          expect(override({ environment: name, package: name })).toEqual({
