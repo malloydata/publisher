@@ -7,8 +7,10 @@
  * runs a sweep may treat as abandoned. The plan's numbers (publisher-v1.md,
  * "Concurrency and leases"): renewed every 30 s, valid for 2 min.
  *
- * Pure apart from the default clock and the pid probe, both injectable so a
- * spec decides what time it is and who is alive.
+ * Pure apart from its defaults (the clock, `os.hostname()`, `process.pid` and
+ * a boot id drawn once per process), each overridable in
+ * `createRunLeasePolicy`, so a spec decides what time it is and which process
+ * it is.
  */
 
 import { randomUUID } from "node:crypto";

@@ -1735,6 +1735,19 @@ export class Environment {
       }
       try {
          const resident = this.packages.get(packageName);
+         // A package whose load failed is reported by its error
+         // (getFailedPackages, /status `loadErrors`), never listed beside
+         // it: a read that does not load leaves it out, as the load it
+         // replaced did by throwing. A failure can be recorded while the
+         // package stays registered, so its phase does not say so.
+         if (
+            !load &&
+            resident === undefined &&
+            !this.loadsInFlight.has(packageName) &&
+            this.lifecycle.failures().has(packageName)
+         ) {
+            return undefined;
+         }
          // A versioned package is listed as its latest; every other
          // package from its single slot below.
          if (

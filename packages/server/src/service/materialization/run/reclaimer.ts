@@ -1472,7 +1472,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async (): Promise<void> => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
