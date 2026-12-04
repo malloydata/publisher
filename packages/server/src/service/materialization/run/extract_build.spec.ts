@@ -469,6 +469,98 @@ describe("a commit whose reply was lost", () => {
          spy.mockRestore();
       }
    });
+
+   it("is extract-generation-unconfirmed when its own tag holds a snapshot that did not change its table", async () => {
+      let nonce = "";
+      const spy = onTaggedCommit(async (run) => {
+         await run("ROLLBACK");
+         // This build's tag, on a commit that wrote some other table.
+         await run("BEGIN TRANSACTION");
+         await run("CREATE TABLE lake.main.elsewhere AS SELECT 1 AS a");
+         await run(tagCommitSql("lake", ADDRESS, 1, nonce));
+         await run("COMMIT");
+         throw new Error("server closed the connection unexpectedly");
+      });
+      const original = spy.getMockImplementation()!;
+      spy.mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         nonce = / build (\S+)'/.exec(sql)?.[1] ?? nonce;
+         return original.call(this, sql, ...rest);
+      } as typeof original);
+      try {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         expect(failed.failure).toMatchObject({
+            code: "extract-generation-unconfirmed",
+            retryable: false,
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+});
+
+describe("a destination's configured metadata schema", () => {
+   const configured = async (attached: string, named: string) => {
+      lake.restore();
+      lake = await fileLake("lake", { attached, configured: named });
+   };
+
+   it("builds a full generation, reading its table's id in that schema", async () => {
+      await configured("meta", "meta");
+      const g1 = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(g1.failure).toBeUndefined();
+      expect(typeof g1.entry.extract?.snapshot).toBe("number");
+   });
+
+   it("extends a generation, its head read in that schema", async () => {
+      await configured("meta", "meta");
+      const p = planned({ incremental: { watermark: "updated_at" } });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const later = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 3.30::DECIMAL(12,2))) t(id, updated_at, amount)`;
+      const g2 = await build(
+         p,
+         2,
+         context(() => later),
+         g1,
+      );
+      expect(g2.failure).toBeUndefined();
+      expect(g2.entry.extract?.base).toEqual({ generation: 1 });
+      // The range at or past the mark (row 2's) is replaced by what the
+      // stubbed origin answers: row 3 alone.
+      expect(await ids(`${ADDRESS}__g1`, g2.entry.extract!.snapshot!)).toEqual([
+         1, 3,
+      ]);
+   });
+
+   it("fails closed, unconfirmed and not retryable, when the configured schema is not the attached one", async () => {
+      await configured("meta", "other");
+      const failed = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(failed.failure).toMatchObject({
+         code: "extract-generation-unconfirmed",
+         retryable: false,
+      });
+   });
 });
 
 describe("a standalone run's extract orders", () => {

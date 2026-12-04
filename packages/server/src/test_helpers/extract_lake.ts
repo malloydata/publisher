@@ -32,16 +32,26 @@ export interface FileLake {
    restore(): void;
 }
 
-export async function fileLake(name = "lake"): Promise<FileLake> {
+export async function fileLake(
+   name = "lake",
+   /**
+    * The catalog's metadata schema: `attached`, the one its tables are
+    * kept in; `configured`, the one the destination's config names.
+    */
+   metadata: { attached?: string; configured?: string } = {},
+): Promise<FileLake> {
    const dir = mkdtempSync(join(tmpdir(), "extract-lake-"));
    const data = join(dir, "data");
    mkdirSync(data, { recursive: true });
    const catalogFile = join(dir, "catalog.ducklake");
+   const metadataSchema = metadata.attached
+      ? `, METADATA_SCHEMA '${metadata.attached}'`
+      : "";
    const attach = async (session: DuckDBConnection, alias: string) => {
       await session.runSQL("INSTALL ducklake");
       await session.runSQL("LOAD ducklake");
       await session.runSQL(
-         `ATTACH 'ducklake:${catalogFile}' AS "${alias}" (DATA_PATH '${data}/')`,
+         `ATTACH 'ducklake:${catalogFile}' AS "${alias}" (DATA_PATH '${data}/'${metadataSchema})`,
       );
       lockdown.allowForLockdown(session, data);
    };
@@ -62,6 +72,9 @@ export async function fileLake(name = "lake"): Promise<FileLake> {
       ducklakeConnection: {
          catalog: {
             postgresConnection: { host: "h", databaseName: "d", userName: "u" },
+            ...(metadata.configured
+               ? { metadataSchema: metadata.configured }
+               : {}),
          },
          storage: { bucketUrl: `${data}/` },
       },
