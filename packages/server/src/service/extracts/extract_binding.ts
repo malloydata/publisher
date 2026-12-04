@@ -1250,10 +1250,11 @@ export class ExtractBoundConnection implements Connection {
       const entries = d ? this.args.manifestEntries() : [];
       return targets.map(({ target, refusal }) => {
          const declaration = target.declaration;
+         const { modelPath, ...form } = extractTargetForm(declaration);
          const base = {
             target: target.declared,
-            queryName: declaration.queryName,
-            modelPath: declaration.modelPath,
+            ...form,
+            modelPath,
             address: target.address,
          };
          const max = declaration.freshnessMax
@@ -1279,7 +1280,7 @@ export class ExtractBoundConnection implements Connection {
                   location: {
                      file: declaration.modelPath,
                      line: declaration.at.line,
-                     queryName: declaration.queryName,
+                     ...form,
                   },
                   message: refusal.message,
                   why: refusal.why ?? "",
@@ -3336,6 +3337,9 @@ export class ExtractBinder {
             connection: d.connection,
             address: target.address,
             queryName: d.queryName,
+            targetKind: d.targetKind,
+            ...(d.sourceName ? { sourceName: d.sourceName } : {}),
+            ...(d.viewName ? { viewName: d.viewName } : {}),
             label: targetLabel(d),
             modelPath: d.modelPath,
             line: d.at.line,
@@ -3449,7 +3453,7 @@ export class ExtractBinder {
          connections: this.connectionsFor(scan),
       });
       // malloy-text: the extract's own model, as its declaration's scan wrote it
-      const text = `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.queryName)}\n`;
+      const text = `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.compileQueryName)}\n`;
       const model = await runtime.loadModel(text).getModel();
       return new PersistSource(
          model.getExploreByName(EXTRACT_BUILD_SOURCE),

@@ -25,7 +25,8 @@
  *
  * A real server process over a DuckLake catalog in Postgres (the managed
  * database `credible`, also its storage destination) and a Postgres origin.
- * A standalone run builds every extract's first generation.
+ * A standalone run plans and builds every extract's first generation, a
+ * view target's and a query-shaped source's (with its extension) included.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -295,56 +296,6 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
    const toolText = (result: unknown) =>
       JSON.stringify((result as { content?: unknown }).content ?? result);
 
-   /** The address the server bound `target` to (its log line), qualified. */
-   function boundTable(target: string): string {
-      for (const line of server!.output().split("\n")) {
-         if (!line.includes("Extract target bound")) continue;
-         if (!line.includes(`"packageName":"${PKG}"`)) continue;
-         if (!line.includes(`"target":"${target}"`)) continue;
-         const table = /"table":"([^"]+)"/.exec(line)?.[1];
-         if (table) return table;
-      }
-      throw new Error(`no binding of ${target} in the server log`);
-   }
-
-   /**
-    * Generation 1 of `target`, written by hand as its build writes one, in a
-    * commit tagged with its address and generation; its manifest entry.
-    * (Phase 3 does not yet plan a view or a query-shaped source target.)
-    */
-   async function buildByHand(
-      target: string,
-      columns: string,
-      values: string,
-   ): Promise<Record<string, unknown>> {
-      const qualified = boundTable(target);
-      const address = qualified.split(".")[2];
-      const table = `${qualified}__g1`;
-      const tag = JSON.stringify({
-         publisherExtract: { address, generation: 1 },
-      });
-      const done = await asHost([
-         "BEGIN TRANSACTION",
-         `CALL credible.set_commit_message('malloy-publisher', 'extract', extra_info => '${tag}')`,
-         `CREATE TABLE ${table} (${columns})`,
-         `INSERT INTO ${table} VALUES ${values}`,
-         "COMMIT",
-         "SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('credible')",
-      ]);
-      return {
-         sourceEntityId: address,
-         physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
-         dataAsOf: new Date().toISOString(),
-         extract: {
-            target,
-            address,
-            generation: 1,
-            snapshot: Number(done[0].s),
-         },
-      };
-   }
-
    beforeAll(async () => {
       const parsed = new URL(url!);
       pg = {
@@ -401,47 +352,19 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(status);
       }, 180_000);
       expect(status).toBe("MANIFEST_FILE_READY");
+      // Every target kind was planned and built: a named query, a view, a
+      // query-shaped source with an extension.
       const ran = await get(`/materializations/${String(started.body.id)}`);
-      const entries = {
-         ...((ran.body.manifest as { entries?: Record<string, unknown> })
-            ?.entries ?? {}),
-      };
-      expect(Object.keys(entries).length).toBe(2);
-      // The view and the query-shaped source, by hand; bound with the run's
-      // own entries, as a host binds a manifest.
-      for (const entry of [
-         await buildByHand(
-            "credible.s_by_acct",
-            "account_id BIGINT, total DECIMAL(38,2), n BIGINT",
-            "(1, 150.35, 2), (2, 10.00, 1)",
-         ),
-         await buildByHand(
-            "credible.s_src",
-            "id BIGINT, account_id BIGINT, name VARCHAR, amount DECIMAL(12,2)",
-            "(1, 1, 'Acme', 100.25), (2, 1, 'Acme', 50.10), (3, 2, 'Globex', 10.00)",
-         ),
-      ]) {
-         entries[String(entry.sourceEntityId)] = entry;
-      }
-      const file = path.join(packageDir, "manifest.json");
-      fs.writeFileSync(
-         file,
-         JSON.stringify({
-            builtAt: new Date().toISOString(),
-            strict: false,
-            entries,
-         }),
-      );
-      const bound = await fetch(`${base()}/packages/${PKG}`, {
-         method: "PATCH",
-         headers: { "content-type": "application/json" },
-         body: JSON.stringify({ name: PKG, manifestLocation: file }),
-      });
-      expect([
-         bound.status,
-         ((await bound.json()) as { manifestBindingStatus?: string })
-            .manifestBindingStatus,
-      ]).toEqual([200, "bound"]);
+      const entries = Object.values(
+         (ran.body.manifest as { entries?: Record<string, unknown> })
+            ?.entries ?? {},
+      ) as { extract?: { target?: string } }[];
+      expect(entries.map((e) => e.extract?.target).sort()).toEqual([
+         "credible.s_by_acct",
+         "credible.s_daily",
+         "credible.s_orders",
+         "credible.s_src",
+      ]);
 
       // The origin gains a row the build never read.
       await origin((c) =>
@@ -580,11 +503,59 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          expect(plan.status).toBe(200);
          const sources = (plan.body.sources ?? {}) as Record<
             string,
-            { neverLive?: boolean; extract?: unknown }
+            {
+               neverLive?: boolean;
+               origin?: string;
+               extract?: Record<string, unknown>;
+            }
          >;
          const extracts = Object.values(sources).filter((s) => s.extract);
-         // Phase 3 plans named query targets; each is never live.
-         expect(extracts.length).toBe(2);
+         expect(
+            extracts
+               .map((s) => {
+                  const { target, queryName, sourceName, viewName } =
+                     s.extract!;
+                  return {
+                     origin: s.origin,
+                     target,
+                     queryName,
+                     sourceName,
+                     viewName,
+                  };
+               })
+               .sort((x, y) =>
+                  String(x.target).localeCompare(String(y.target)),
+               ),
+         ).toEqual([
+            {
+               origin: "view",
+               target: "credible.s_by_acct",
+               queryName: undefined,
+               sourceName: "s_base",
+               viewName: "s_by_acct",
+            },
+            {
+               origin: "query",
+               target: "credible.s_daily",
+               queryName: "s_daily",
+               sourceName: undefined,
+               viewName: undefined,
+            },
+            {
+               origin: "query",
+               target: "credible.s_orders",
+               queryName: "s_orders",
+               sourceName: undefined,
+               viewName: undefined,
+            },
+            {
+               origin: "persist",
+               target: "credible.s_src",
+               queryName: undefined,
+               sourceName: "s_src",
+               viewName: undefined,
+            },
+         ]);
          for (const s of Object.values(sources)) {
             expect(s.neverLive === true).toBe(s.extract !== undefined);
          }

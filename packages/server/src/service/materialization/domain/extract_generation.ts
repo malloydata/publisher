@@ -67,7 +67,14 @@ export interface PlannedExtract {
    connection: string;
    /** `<name>__x<16 hex>`, lower case. */
    address: string;
+   /** How its target is named: a named query's name, `s.v` for a view, `s` for a query-shaped source. */
    queryName: string;
+   /** What it annotates: a named query, a view, or a query-shaped source; absent, a named query. */
+   targetKind?: "query" | "view" | "source";
+   /** A view's or a query-shaped source's source. */
+   sourceName?: string;
+   /** A view target's view. */
+   viewName?: string;
    /** How a message names it: its query, or a view as `s.v`; absent, `queryName`. */
    label?: string;
    /** Package-relative path of the file that declares it. */
@@ -298,7 +305,7 @@ export function extractManifestEntry(
    return {
       sourceEntityId: planned.sourceEntityId,
       sourceName: planned.queryName,
-      origin: "query",
+      origin: extractOriginOf(planned),
       materializedTableId: order.instruction.materializedTableId,
       physicalTableName: order.table,
       connectionName: planned.originConnection,
@@ -312,12 +319,53 @@ export function extractManifestEntry(
    };
 }
 
+/**
+ * The target's form, as the wire names it (`ExtractPlan`, a finding's
+ * `location`, `/status`): exactly one of `queryName`, `sourceName` and
+ * `viewName`, or `sourceName`.
+ */
+export function extractTargetFormOf(
+   planned: Pick<
+      PlannedExtract,
+      "queryName" | "targetKind" | "sourceName" | "viewName"
+   >,
+):
+   | { queryName: string }
+   | { sourceName: string; viewName: string }
+   | { sourceName: string } {
+   if (
+      planned.targetKind === "view" &&
+      planned.sourceName &&
+      planned.viewName
+   ) {
+      return { sourceName: planned.sourceName, viewName: planned.viewName };
+   }
+   if (planned.targetKind === "source" && planned.sourceName) {
+      return { sourceName: planned.sourceName };
+   }
+   return { queryName: planned.queryName };
+}
+
+/**
+ * The plan's mechanism for an extract (`origin` in v0): `query` for a named
+ * query, `view` for a view, `persist` for a query-shaped source.
+ */
+export function extractOriginOf(
+   planned: Pick<PlannedExtract, "targetKind">,
+): "query" | "view" | "persist" {
+   return planned.targetKind === "view"
+      ? "view"
+      : planned.targetKind === "source"
+        ? "persist"
+        : "query";
+}
+
 /** An extract's plan entry's `extract` block (`ExtractPlan`). */
 export function extractPlanWire(planned: PlannedExtract): ExtractPlanWire {
    return {
       target: planned.target,
       address: planned.address,
-      queryName: planned.queryName,
+      ...extractTargetFormOf(planned),
       modelPath: planned.modelPath,
       exactCompare: [...planned.exactCompare],
    };
@@ -335,7 +383,7 @@ export function extractFindingOf(
       location: {
          file: planned.modelPath,
          line: planned.line,
-         queryName: planned.queryName,
+         ...extractTargetFormOf(planned),
       },
       message: refusal.message,
       why: refusal.why ?? "",
