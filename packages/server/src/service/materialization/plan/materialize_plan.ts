@@ -574,9 +574,9 @@ function caseFoldedInheritedDecline(
       const dimension = storableDimension(field);
       if (dimension !== undefined) fieldOf.set(dimension, field);
    }
-   // A table that renames the second name keeps both columns; reading the
-   // dimension's name then reads the column, which is right only when the
-   // dimension is that column under another case.
+   // A table that renames the second name keeps both columns; reading
+   // either name then reads one of them, which is right only when the two
+   // hold the same values: one is the other under another case.
    const renames =
       persist.storage === undefined &&
       capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
@@ -590,18 +590,32 @@ function caseFoldedInheritedDecline(
          (d) => d !== c && d.column.toLowerCase() === folded,
       );
       if (!other) continue;
-      if (renames && isBareReferenceTo(field, other.column)) continue;
+      const otherField = fieldOf.get(other.dimension);
+      if (
+         renames &&
+         (isBareReferenceTo(field, other.column) ||
+            (otherField !== undefined &&
+               isBareReferenceTo(otherField, c.dimension)))
+      ) {
+         continue;
+      }
       const where =
          persist.storage !== undefined
             ? `storage destination "${persist.storage}"`
             : `a ${describeDialects(new Set([String(def.dialect)]))} table`;
+      // `rename:` renames a column, so it is advice only when the other
+      // name is one.
+      const rename = other.computed
+         ? ""
+         : `, or, if it only renames the column, replace it there with ` +
+           `\`rename: ${c.dimension} is ${other.column}\``;
       return new Declined(
          `it inherits dimension "${c.dimension}" from a source it extends, ` +
-            `and its stored table would also hold column "${other.column}", ` +
+            `and its stored table would also hold ` +
+            `${other.computed ? "dimension" : "column"} "${other.column}", ` +
             `a name ${where} treats as the same, so it cannot be built. ` +
             `Rename the dimension where it is declared (for example ` +
-            `"${c.dimension}_value"), or, if it only renames the column, ` +
-            `replace it there with \`rename: ${c.dimension} is ${other.column}\``,
+            `"${c.dimension}_value")${rename}`,
          { malformed: MATERIALIZE_INVALID_CODE },
       );
    }

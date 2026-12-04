@@ -139,6 +139,17 @@ source: alias_in_duckdb is renamed_only extend { primary_key: id }
 
 #(materialize) storage="lake"
 source: alias_in_lake is renamed_only extend { primary_key: id }
+
+source: twins is orders_raw extend {
+  dimension: LOUD is upper(region)
+  dimension: loud is LOUD
+}
+
+#(materialize)
+source: twins_in_duckdb is twins extend { primary_key: id }
+
+#(materialize) storage="lake"
+source: twins_in_lake is twins extend { primary_key: id }
 `);
          const columnsOf = (name: string) =>
             generatedPlans(c)
@@ -162,7 +173,21 @@ source: alias_in_lake is renamed_only extend { primary_key: id }
             "alias_in_lake",
             "inherited",
             "inherited_in_duckdb",
+            "twins_in_lake",
          ]);
+         // Either side being the other under another case is as harmless.
+         expect(columnsOf("twins_in_duckdb")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "LOUD",
+            "loud",
+         ]);
+         // The other name is a dimension, so `rename:` is no advice.
+         const twins = findings.find((f) => f.subject === "twins_in_lake");
+         expect(twins?.message).toContain('would also hold dimension "loud"');
+         expect(twins?.message).not.toContain("rename:");
          // A DuckDB table keeps the second name as `amount_1`, so a dimension
          // that is the column under another case reads the right values:
          // it builds as on main. A storage= table refuses the pair.
