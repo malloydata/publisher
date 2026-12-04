@@ -2,11 +2,123 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import type { ManifestEntry } from "../materialization/domain/types";
 import {
    agedStatuses,
+   ExtractStatusCache,
    MAX_HUNG_STATUS_READS,
    mayStartStatusRead,
 } from "./extract_status_cache";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A cache over reads the spec answers, on short clocks. */
+function harness() {
+   const pending: {
+      resolve: (s: never[]) => void;
+      reject: (e: Error) => void;
+   }[] = [];
+   const failures: unknown[] = [];
+   let entries: ManifestEntry[] = [];
+   const cache = new ExtractStatusCache(
+      {
+         statuses: () =>
+            new Promise((resolve, reject) =>
+               pending.push({ resolve: resolve as never, reject }),
+            ),
+         boundEntries: () => entries,
+         readFailed: (error) => failures.push(error),
+      },
+      { staleMs: 5, timeoutMs: 20, abandonMs: 40 },
+   );
+   return {
+      cache,
+      pending,
+      failures,
+      bind: (e: ManifestEntry[]) => {
+         entries = e;
+      },
+   };
+}
+
+const BOUND = {
+   target: "credible.orders",
+   modelPath: "m.malloy",
+   address: "orders__x0123456789abcdef",
+   state: "bound" as const,
+   physicalTableName: "orders__x0123456789abcdef__g1",
+   generation: 1,
+   snapshot: 3,
+};
+
+describe("an extract status cache", () => {
+   it("answers nothing until a read lands, then what it read", async () => {
+      const h = harness();
+      expect(h.cache.now()).toBeUndefined();
+      expect(h.pending).toHaveLength(1);
+      h.pending[0].resolve([BOUND] as never);
+      await sleep(1);
+      expect(h.cache.now()).toEqual([BOUND]);
+   });
+
+   it("reads under new bound entries report the generation they name, not yet verified", async () => {
+      const h = harness();
+      h.cache.now();
+      h.pending[0].resolve([BOUND] as never);
+      await sleep(1);
+      h.bind([
+         {
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            extract: {
+               target: "credible.orders",
+               address: BOUND.address,
+               generation: 2,
+               snapshot: 5,
+            },
+         } as ManifestEntry,
+      ]);
+      expect(h.cache.now()).toEqual([
+         {
+            target: BOUND.target,
+            modelPath: BOUND.modelPath,
+            address: BOUND.address,
+            state: "not_built",
+            manifestGeneration: 2,
+            problem:
+               "the bound manifest names generation 2, not yet verified on this replica",
+         },
+      ]);
+   });
+
+   it("abandons a read at its bound, and starts none beside it until it settles or its ceiling passes", async () => {
+      const h = harness();
+      h.cache.now();
+      await sleep(30);
+      // Abandoned at 20ms: told, and no second read while it may still run.
+      expect(h.failures).toHaveLength(1);
+      h.cache.now();
+      expect(h.pending).toHaveLength(1);
+      await sleep(50);
+      // Past its ceiling: a new read starts.
+      h.cache.now();
+      expect(h.pending).toHaveLength(2);
+   });
+
+   it("says a read failed fast since, beside states read long ago", async () => {
+      const h = harness();
+      h.cache.now();
+      h.pending[0].resolve([BOUND] as never);
+      await sleep(1);
+      await sleep(10);
+      h.cache.now();
+      h.pending[1].reject(new Error("catalog unreachable"));
+      await sleep(45);
+      const [status] = h.cache.now()!;
+      expect(status.problem).toMatch(
+         /^these states were read \d+s ago, and could not be read again since$/,
+      );
+   });
+});
 
 const ABANDON = 60_000;
 const NOW = 10_000_000;

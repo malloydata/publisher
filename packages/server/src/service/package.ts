@@ -138,18 +138,8 @@ import {
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import { withExtractPlan } from "./extracts/extract_plan";
-import {
-   agedStatuses,
-   mayStartStatusRead,
-} from "./extracts/extract_status_cache";
+import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
-
-/** How old `/status`'s extract states may be before a poll reads them again. */
-const EXTRACT_STATUS_STALE_MS = 1000;
-/** How long one read of the extract states may take before it is abandoned. */
-const EXTRACT_STATUS_TIMEOUT_MS = 10_000;
-/** How long an abandoned read of the extract states holds off the next one. */
-const EXTRACT_STATUS_ABANDON_MS = 60_000;
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
@@ -2275,23 +2265,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The extracts the served models declare, as their binding plans them. */
    private extractPlan: readonly PlannedExtract[] = [];
 
-   /** See {@link extractStatusesNow}. */
-   private extractStatusCache:
-      | {
-           at: number;
-           /** The bound entries the states were read under. */
-           bound: string;
-           statuses: components["schemas"]["ExtractStatus"][];
-        }
-      | undefined;
-   private extractStatusRefresh: Promise<void> | undefined;
-   /** A statuses read abandoned at its bound, while it still runs. */
-   private abandonedStatusRead: Promise<unknown> | undefined;
-   /** Statuses reads abandoned at their bound that have not settled yet. */
-   private hungStatusReads: number[] = [];
-   /** Whether the last statuses read failed fast (not hung) since the cache was read. */
-   private statusReadFailedSince = false;
-
    /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
    public getExtractPlan(): readonly PlannedExtract[] {
       return this.extractPlan;
@@ -2317,158 +2290,38 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       await this.refreshExtractStatuses();
    }
 
-   /** Read each extract's state on this replica again, for `/status`. */
-   public async refreshExtractStatuses(bound?: string): Promise<void> {
-      const binder = extractBinderOf(this.malloyConfig);
-      if (!binder) return;
-      if (this.extractStatusRefresh) return this.extractStatusRefresh;
-      // A read abandoned at its bound may still be running: none starts
-      // beside it until its ceiling, and reads that hang are capped
-      // (extract_status_cache.ts).
-      if (
-         this.abandonedStatusRead ||
-         !mayStartStatusRead(
-            this.hungStatusReads,
-            Date.now(),
-            EXTRACT_STATUS_ABANDON_MS,
-         )
-      ) {
-         return;
-      }
-      let timedOutHere = false;
-      // Bounded: a read that hangs (an unreachable catalog) must not hold
-      // every later refresh behind it.
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const read = binder.statuses();
-      const timedOut = new Promise<never>((_, reject) => {
-         timer = setTimeout(() => {
-            // Counted as hung until it settles, by when it started.
-            const started = Date.now() - EXTRACT_STATUS_TIMEOUT_MS;
-            this.hungStatusReads.push(started);
-            void read
-               .catch(() => undefined)
-               .finally(() => {
-                  const at = this.hungStatusReads.indexOf(started);
-                  if (at >= 0) this.hungStatusReads.splice(at, 1);
-               });
-            // Waited on until it ends, or until a ceiling: a read that never
-            // returns must not stop refreshes for good.
-            let ceiling: ReturnType<typeof setTimeout> | undefined;
-            const abandoned: Promise<unknown> = Promise.race([
-               read.catch(() => undefined),
-               new Promise<void>((resolve) => {
-                  ceiling = setTimeout(resolve, EXTRACT_STATUS_ABANDON_MS);
-                  ceiling.unref?.();
-               }),
-            ]).finally(() => {
-               clearTimeout(ceiling);
-               if (this.abandonedStatusRead === abandoned) {
-                  this.abandonedStatusRead = undefined;
-               }
-            });
-            this.abandonedStatusRead = abandoned;
-            timedOutHere = true;
-            reject(new Error("extract status read timed out"));
-         }, EXTRACT_STATUS_TIMEOUT_MS);
+   /** `/status`'s extract states, made once the package binds extracts. */
+   private extractStatusCache: ExtractStatusCache | undefined;
+
+   private extractStatuses(): ExtractStatusCache | undefined {
+      if (!extractBinderOf(this.malloyConfig)) return undefined;
+      this.extractStatusCache ??= new ExtractStatusCache({
+         statuses: async () =>
+            (await extractBinderOf(this.malloyConfig)?.statuses()) ?? [],
+         boundEntries: () => this.mz.boundTables().boundExtractEntries(),
+         readFailed: (error) =>
+            logger.warn("Could not read the package's extract states", {
+               packageName: this.packageName,
+               code: errorCodeOf(error),
+            }),
       });
-      this.extractStatusRefresh = Promise.race([read, timedOut])
-         .then(
-            (statuses) => {
-               this.extractStatusCache = {
-                  at: Date.now(),
-                  bound: bound ?? this.extractStatusCache?.bound ?? "",
-                  statuses,
-               };
-               this.statusReadFailedSince = false;
-            },
-            (error: unknown) => {
-               // A read that failed fast, as against one that hangs.
-               if (!timedOutHere) this.statusReadFailedSince = true;
-               logger.warn("Could not read the package's extract states", {
-                  packageName: this.packageName,
-                  code: errorCodeOf(error),
-               });
-            },
-         )
-         .finally(() => {
-            clearTimeout(timer);
-            this.extractStatusRefresh = undefined;
-         });
-      return this.extractStatusRefresh;
+      return this.extractStatusCache;
+   }
+
+   /** Read each extract's state on this replica again, for `/status`. */
+   public async refreshExtractStatuses(): Promise<void> {
+      await this.extractStatuses()?.refresh();
    }
 
    /**
     * Each extract target's state on this replica, for `/status`
-    * (`ExtractStatus`), or undefined when the package declares none. `/status`
-    * is answered from memory, so this is the state last read, read again in
-    * the background once it is a second old: a bind or a build refreshes it
-    * at once, and a poll converges within one more.
+    * (`ExtractStatus`), or undefined when the package declares none
+    * (extracts/extract_status_cache.ts).
     */
    public extractStatusesNow():
       | components["schemas"]["ExtractStatus"][]
       | undefined {
-      if (!extractBinderOf(this.malloyConfig)) return undefined;
-      const cache = this.extractStatusCache;
-      // A bind that changed the entries is read again at once.
-      const bound = JSON.stringify(
-         this.mz
-            .boundTables()
-            .boundExtractEntries()
-            .map((e) => [e.physicalTableName, e.dataAsOf, e.extract]),
-      );
-      if (
-         !cache ||
-         cache.bound !== bound ||
-         Date.now() - cache.at > EXTRACT_STATUS_STALE_MS
-      ) {
-         void this.refreshExtractStatuses(bound);
-      }
-      if (!cache || cache.statuses.length === 0) return undefined;
-      if (cache.bound === bound) {
-         // States read long ago say how old they are, and why.
-         return agedStatuses(
-            cache.statuses,
-            Date.now() - cache.at,
-            2 * EXTRACT_STATUS_TIMEOUT_MS,
-            this.statusReadFailedSince,
-         );
-      }
-      // Read under other bound entries: a generation it reports may no
-      // longer be the one bound. Until the read again lands, each reports
-      // the generation the bound entries name now, as not yet verified here.
-      const named = new Map(
-         this.mz
-            .boundTables()
-            .boundExtractEntries()
-            .flatMap((e) =>
-               e.extract ? [[e.extract.address, e.extract.generation]] : [],
-            ),
-      );
-      return cache.statuses.map((s) => {
-         if (s.state === "refused") return s;
-         const {
-            physicalTableName: _t,
-            storageDestinationName: _d,
-            generation: _g,
-            dataAsOf: _a,
-            snapshot: _s,
-            manifestGeneration: _m,
-            problem: _p,
-            expiresAt: _e,
-            ...rest
-         } = s;
-         const generation = named.get(s.address);
-         return {
-            ...rest,
-            state: "not_built" as const,
-            ...(generation !== undefined
-               ? {
-                    manifestGeneration: generation,
-                    problem: `the bound manifest names generation ${generation}, not yet verified on this replica`,
-                 }
-               : {}),
-         };
-      });
+      return this.extractStatuses()?.now();
    }
 
    /** The plan of a package that declares no persist source. */
