@@ -1382,6 +1382,46 @@ query: flaky_extract is pg.table('main.src_orders') -> { select: id }
          "extract-origin-unreachable",
       ]);
    });
+
+   it("reuses the address it last had only while every other input of it is unchanged", async () => {
+      let reachable = true;
+      const text = (
+         k: number,
+      ) => `source: base is pg.table('main.src_orders') extend { dimension: k is ${k} }
+#(extract) into="credible.inputs"
+query: inputs_extract is base -> { select: id, k }
+`;
+      const dir = writePackage("inputs", { "i.malloy": text(1) });
+      const binder = new ExtractBinder(
+         { packageName: "inputs", packagePath: dir },
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (!reachable) throw new Error("the origin is down");
+            return origin;
+         },
+      );
+      const manifest = manifestOf(binder);
+      const first = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const address = [...first.addresses][0];
+      await generation(address, 1, "SELECT 1::INTEGER AS id, 1::INTEGER AS k");
+      manifest.push(entryOf("credible.inputs", address, 1));
+      reachable = false;
+      // An ancestor's text changed while the origin is down: another
+      // address, which cannot be named, so it is refused.
+      fs.writeFileSync(path.join(dir, "i.malloy"), text(2));
+      const rescanned = await binder.scan();
+      await binder.adopt(rescanned);
+      const later = (await binder.lookup("credible")) as ExtractBoundConnection;
+      expect([...later.addresses]).not.toEqual([address]);
+      const error = await failureOf(
+         later.runSQL(
+            `SELECT 1 FROM credible.extracts.${[...later.addresses][0]}`,
+         ),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain("extract-origin-unreachable");
+   });
 });
 
 describe("what an extract-bound connection's statement check refuses", () => {

@@ -427,6 +427,31 @@ async function packageFilesIdentity(
    return { identity: JSON.stringify(out) };
 }
 
+/**
+ * Every input of a declaration's address but connection `without`'s
+ * identity: what an address remembered for an unreachable `without` must
+ * still match.
+ */
+function addressInputsKey(
+   d: ExtractDeclaration,
+   identities: Readonly<Record<string, string>>,
+   files: readonly string[],
+   without: string,
+): string {
+   return JSON.stringify([
+      d.modelPath,
+      d.connection,
+      d.target.toLowerCase(),
+      d.queryText,
+      d.ancestors.map((a) => [a.modelPath, a.name, a.text]),
+      without,
+      Object.entries(identities)
+         .filter(([c]) => c !== without)
+         .sort(([a], [b]) => (a < b ? -1 : 1)),
+      [...files].sort(),
+   ]);
+}
+
 /** A SQL string literal. */
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -2073,6 +2098,8 @@ export class ExtractBinder {
          >();
          /** A connection whose lookup threw: why, an origin that cannot be reached. */
          let unreachable: ExtractRefusal | undefined;
+         /** The connections whose lookup threw. */
+         const failed = new Set<string>();
          for (const c of d.readsConnections) {
             configs.set(
                c,
@@ -2083,6 +2110,7 @@ export class ExtractBinder {
                         | undefined,
                   }),
                   (error: unknown) => {
+                     failed.add(c);
                      unreachable ??= {
                         code: "extract-origin-unreachable",
                         message: `${c} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
@@ -2111,22 +2139,6 @@ export class ExtractBinder {
          // reached: a finding of the origin's state, never of the author's
          // configuration. With the address this declaration last had here,
          // a bound generation outlasts it (settled 29).
-         const lastAddress = this.lastAddresses.get(
-            `${d.modelPath}\u0000${d.queryText}`,
-         );
-         if (refusals.length === 0 && unreachable) {
-            if (lastAddress) {
-               targets.set(d.target.toLowerCase(), {
-                  declaration: d,
-                  declared: `${name}.${d.target}`,
-                  address: lastAddress,
-                  qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${lastAddress}`,
-                  originState: unreachable,
-               });
-               continue;
-            }
-            refusals.push(unreachable);
-         }
          // Built for no caller: a query that reads a given or a gated
          // source is refused before its identity is asked.
          if (refusals.length === 0 && d.callerDependent) {
@@ -2140,6 +2152,8 @@ export class ExtractBinder {
             // key keeps the extract's table (extract_connection_identity.ts).
             // One that does not resolve, or has none, is never hashed: the
             // address would move when it did.
+            // One whose lookup threw is unreachable: decided below.
+            if (failed.has(c)) continue;
             const config = configs.get(c);
             const found = config
                ? connectionIdentityOf(c, config.config, this.env.root)
@@ -2179,6 +2193,30 @@ export class ExtractBinder {
                }
             }
          }
+         // An unreachable origin: with every other input of its address what
+         // it was when this declaration last had one here (its text, its
+         // ancestors, into=, the other connections' identities, its files),
+         // that address; a bound generation at it outlasts the finding
+         // (settled 29). Per process: a restart remembers none, and refuses.
+         if (refusals.length === 0 && unreachable) {
+            const lastAddress =
+               failed.size === 1
+                  ? this.lastAddresses.get(
+                       addressInputsKey(d, identities, files, [...failed][0]),
+                    )
+                  : undefined;
+            if (lastAddress) {
+               targets.set(d.target.toLowerCase(), {
+                  declaration: d,
+                  declared: `${name}.${d.target}`,
+                  address: lastAddress,
+                  qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${lastAddress}`,
+                  originState: unreachable,
+               });
+               continue;
+            }
+            refusals.push(unreachable);
+         }
          // A refused extract has no address; its readers compile to a name
          // no build writes, and fail EXTRACT_REFUSED.
          const address =
@@ -2192,10 +2230,14 @@ export class ExtractBinder {
                     files,
                  });
          if (refusals.length === 0) {
-            this.lastAddresses.set(
-               `${d.modelPath}\u0000${d.queryText}`,
-               address,
-            );
+            // Kept once per connection, without that connection's identity,
+            // for the compile at which it cannot be reached.
+            for (const c of d.readsConnections) {
+               this.lastAddresses.set(
+                  addressInputsKey(d, identities, files, c),
+                  address,
+               );
+            }
          }
          targets.set(d.target.toLowerCase(), {
             declaration: d,
