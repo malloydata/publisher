@@ -501,7 +501,40 @@ export class MaterializationController {
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
+         // An extract's generation, mode and starting entries
+         // (`ExtractInstruction`), checked against the extract's plan by
+         // the run's create (domain/extract_generation.ts).
+         ...(instruction.extract !== undefined
+            ? { extract: this.extractInstructionShape(instruction.extract) }
+            : {}),
       };
+   }
+
+   /** An `ExtractInstruction`'s shape: an object, its entries objects; the rest is the create's check. */
+   private extractInstructionShape(
+      raw: unknown,
+   ): NonNullable<BuildInstruction["extract"]> {
+      const isObject = (v: unknown): v is Record<string, unknown> =>
+         typeof v === "object" && v !== null && !Array.isArray(v);
+      if (!isObject(raw)) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract' must be an object, as extract: {generation: <n>}",
+         );
+      }
+      if (raw.base !== undefined && !isObject(raw.base)) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract.base' must be an object, as base: {generation: <n>, entry: {…}}",
+         );
+      }
+      if (
+         raw.upstreams !== undefined &&
+         (!Array.isArray(raw.upstreams) || !raw.upstreams.every(isObject))
+      ) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract.upstreams' must be a list of manifest entries",
+         );
+      }
+      return raw as unknown as NonNullable<BuildInstruction["extract"]>;
    }
 
    /**
@@ -637,6 +670,27 @@ export class MaterializationController {
          environmentName,
          packageName,
          connectionName,
+         tableName,
+         options,
+      );
+   }
+
+   /**
+    * `drop-storage-materialized-table`: drop one table a run of the package
+    * built in a storage destination, when Publisher can prove it is the
+    * package's and unused (MaterializationService.dropStorageMaterializedTable).
+    */
+   async dropStorageMaterializedTable(
+      environmentName: string,
+      packageName: string,
+      destinationName: string,
+      tableName: string,
+      options: { materializationId?: string; versionId?: VersionRef } = {},
+   ): Promise<void> {
+      await this.materializationService.dropStorageMaterializedTable(
+         environmentName,
+         packageName,
+         destinationName,
          tableName,
          options,
       );

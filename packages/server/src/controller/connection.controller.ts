@@ -16,6 +16,7 @@ import {
 } from "../config";
 import {
    BadRequestError,
+   ExtractDescribeOriginRefusedError,
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
@@ -62,6 +63,16 @@ import {
    withoutCatalogSuggestions,
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
+import {
+   describeExtractColumns,
+   type ExtractDescription,
+} from "../service/extracts/describe_extract";
+import { extractDescribeRequestOf } from "../service/extracts/describe_request";
+import {
+   duckdbOriginRefusal,
+   relayedForProxy,
+   shapesReadBy,
+} from "../service/extracts/proxy_route";
 import {
    meterStatement,
    responseBytes,
@@ -1052,6 +1063,78 @@ export class ConnectionController {
          // 502 and a thrown string keeps its message.
          throw classifyDriverFailure(error);
       }
+   }
+
+   /**
+    * An extract query's columns described on this server's connection, for
+    * a `publisher` proxy whose remote it is (service/extracts/
+    * proxy_describe.ts): the connection's own describe, judged under the
+    * caller's options. The caller's SQL is held to what `sqlSource` holds
+    * it to (one SELECT on a locked or managed connection, in scope), and the
+    * query's shape is read only for its table columns, named as tables are.
+    */
+   public async describeExtract(
+      environmentName: string,
+      connectionName: string,
+      body: unknown,
+   ): Promise<ExtractDescription> {
+      let request;
+      try {
+         request = extractDescribeRequestOf(body);
+      } catch (error) {
+         throw new BadRequestError((error as Error).message);
+      }
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const singleSelect = this.singleSelectKind(environment, connectionName);
+      if (singleSelect) {
+         await assertSingleSelect(connectionName, request.sql, singleSelect);
+      }
+      if (singleSelect === "managed database") {
+         await assertManagedCatalogScope(
+            connectionName,
+            request.sql,
+            this.configuredManagedSchemas(environment, connectionName),
+         );
+      }
+      const malloyConnection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+      );
+      // A DuckDB-family origin is refused before anything binds: DuckDB
+      // reads files at bind, and the environment's instance is locked with
+      // its setup's paths allowed (service/extracts/proxy_route.ts).
+      const refused = await duckdbOriginRefusal(
+         malloyConnection,
+         connectionName,
+         this.getApiConnectionForLookup(environment, connectionName)?.type,
+         request.sql,
+      );
+      if (refused !== undefined) {
+         throw new ExtractDescribeOriginRefusedError(refused);
+      }
+      const described = await describeExtractColumns(
+         malloyConnection,
+         {
+            sql: request.sql,
+            columns: await shapesReadBy(
+               request.sql,
+               malloyConnection.dialectName,
+               request.columns,
+            ),
+         },
+         {
+            ...(request.target !== undefined ? { target: request.target } : {}),
+            ...(request.file !== undefined ? { file: request.file } : {}),
+            exactCompare: request.exactCompare ?? [],
+            ...(request.timeoutMs !== undefined
+               ? { timeoutMs: request.timeoutMs }
+               : {}),
+         },
+      );
+      return relayedForProxy(connectionName, described);
    }
 
    /**

@@ -166,6 +166,17 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
+   // 400: SQL a query runs on a connection the package extracts into reads
+   // past what that connection's extracts may read; the query itself is
+   // wrong, and is not retried (docs/extracts.md).
+   | "EXTRACT_SQL_REFUSED"
+   // 400: a refinement of an extract's target that its stored copy cannot
+   // answer; the message names what it needs in the target's model names.
+   | "EXTRACT_REFINEMENT_REFUSED"
+   // 400: the extract describe route refuses a DuckDB, DuckLake or
+   // MotherDuck connection before anything binds: DuckDB reads files at
+   // bind, and the route never reads one. Retrying unchanged fails the same.
+   | "EXTRACT_DESCRIBE_ORIGIN_REFUSED"
    // 409: a materialization run conflicts with another run or the package's
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
@@ -191,6 +202,11 @@ export type ErrorReason =
    // a retry once the table is built succeeds. The body's `unbuiltReason`
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
+   // 409: a query read an extract whose table cannot answer it; never
+   // answered live. The reason says why: not built here, refused when the
+   // package loaded, or older than its freshness.max=. The same query
+   // succeeds once the extract's state changes.
+   | ExtractUnavailableReason
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    // 503 when it failed on a transient database error: retry the same call.
@@ -500,6 +516,8 @@ export interface HttpErrorAnswer {
       refusalReason?: string;
       /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
       unbuiltReason?: IndexSourceUnbuiltReason;
+      /** With an `EXTRACT_*` reason: the extract that refused the query. */
+      extract?: ExtractUnavailableDetails;
       problems?: ReturnType<typeof toQueryTextProblem>[];
    };
 }
@@ -554,6 +572,8 @@ export function internalErrorToHttpError(
    if (refusalReason !== undefined) answer.json.refusalReason = refusalReason;
    const unbuiltReason = row.unbuiltReason?.(error);
    if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
+   const extract = row.extract?.(error);
+   if (extract !== undefined) answer.json.extract = extract;
    return headers ? { ...answer, headers } : answer;
 }
 
@@ -684,12 +704,51 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 }
 
 /**
+ * The extract describe route refuses a DuckDB-family origin (DuckDB,
+ * DuckLake, MotherDuck) before anything binds. 400 with `reason`
+ * `EXTRACT_DESCRIBE_ORIGIN_REFUSED`; the message names the file the SQL
+ * reads, when its parse finds one.
+ */
+export class ExtractDescribeOriginRefusedError extends BadRequestError {
+   override get kind(): "extract_describe_origin_refused" {
+      return "extract_describe_origin_refused";
+   }
+}
+
+/**
  * A build refused before it wrote, because its table's `name=` is held by
  * something that is not this package's (`table-owned-elsewhere`), or by
  * something it cannot read (`table-ownership-unverified`). 400 with
  * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
  * the kebab-case code a run's failure record carries (an open string).
  */
+/**
+ * A statement a query runs on a connection the package extracts into,
+ * refused before it ran: it reads past what that connection's extracts may
+ * read (another package's extract, the catalog, a schema the managed
+ * connection does not read, a session-disclosing function, anything but one
+ * SELECT). 400 with `reason` `EXTRACT_SQL_REFUSED`; the message names what
+ * it read. The package still loads; only the query is refused.
+ */
+export class ExtractSqlRefusedError extends BadRequestError {
+   override get kind(): "extract_sql_refused" {
+      return "extract_sql_refused";
+   }
+}
+
+/**
+ * A query refining or reshaping a call of an extract's target that its
+ * stored copy cannot answer (docs/extracts.md, "Refinements"). 400 with
+ * `reason` `EXTRACT_REFINEMENT_REFUSED`; the message names what the
+ * refinement needs in the target's model names, never the re-root or a
+ * physical table. The query is never answered live.
+ */
+export class ExtractRefinementRefusedError extends BadRequestError {
+   override get kind(): "extract_refinement_refused" {
+      return "extract_refinement_refused";
+   }
+}
+
 export class TableOwnershipError extends BadRequestError {
    override get kind(): "table_ownership" {
       return "table_ownership";
@@ -1895,6 +1954,93 @@ export class IndexSourceUnbuiltError extends Error {
    }
 }
 
+/**
+ * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
+ * `EXTRACT_NOT_BUILT`, no table for the target here (not built, or not yet
+ * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
+ * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
+ * is older than its `freshness.max=`.
+ */
+export type ExtractUnavailableReason =
+   | "EXTRACT_NOT_BUILT"
+   | "EXTRACT_REFUSED"
+   | "EXTRACT_EXPIRED";
+
+/** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
+const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
+   EXTRACT_NOT_BUILT: "it has no built table here yet",
+   EXTRACT_REFUSED: "it was refused when the package loaded",
+   EXTRACT_EXPIRED: "its table is older than its freshness.max=",
+};
+
+/**
+ * A query that reads an extract's target (`credible.table('orders')` in a
+ * package that declares `#(extract) into="credible.orders"`) refused because
+ * the extract's table cannot answer it: an extract is never answered live,
+ * from its origin or from a same-named table of the managed database. 409,
+ * with the reason: the extract's state refuses the query, and the same query
+ * succeeds once the state changes. Names the target as the model writes it
+ * and the extract query, never a physical table.
+ */
+/**
+ * The error body's `extract` with an `EXTRACT_*` reason (the extracts
+ * contract's `ExtractUnavailableDetails`): the extract that refused the
+ * query, and by reason, its refusing finding's code, or its age and the
+ * expired generation, its `dataAsOf` and the declaration's `freshness.max`.
+ * Never a physical table.
+ */
+export interface ExtractUnavailableDetails {
+   target: string;
+   queryName: string;
+   modelPath: string;
+   /** With `EXTRACT_REFUSED`: the refusing finding's code. */
+   findingCode?: string;
+   /** With `EXTRACT_EXPIRED`: the expired generation. */
+   generation?: number;
+   /** With `EXTRACT_EXPIRED`: its manifest entry's `dataAsOf`, which its age is measured from. */
+   dataAsOf?: string;
+   /** With `EXTRACT_EXPIRED`: the declaration's `freshness.max`, in seconds. */
+   freshnessMaxSeconds?: number;
+}
+
+export class ExtractUnavailableError extends Error {
+   get kind(): "extract_unavailable" {
+      return "extract_unavailable";
+   }
+
+   constructor(
+      readonly reason: ExtractUnavailableReason,
+      /** `<connection>.<name>`, as `into=` names it. */
+      readonly target: string,
+      /** The extract query, and the file that declares it. */
+      readonly declaredBy: { queryName: string; modelPath: string },
+      /** Why, beyond the reason: a refusal's finding, a table's age. */
+      readonly detail?: string,
+      /** The body's details by reason ({@link ExtractUnavailableDetails}). */
+      readonly facts: Pick<
+         ExtractUnavailableDetails,
+         "findingCode" | "generation" | "dataAsOf" | "freshnessMaxSeconds"
+      > = {},
+   ) {
+      super(
+         `${reason}: the extract into ${target} (query ${declaredBy.queryName} in ${declaredBy.modelPath}) cannot answer: ` +
+            `${EXTRACT_UNAVAILABLE_PHRASES[reason]}${detail ? ` (${detail})` : ""}. ` +
+            `Its readers are answered only from its own table, never from its origin or from another table of ${target.split(".")[0]}.`,
+      );
+      this.name = "ExtractUnavailableError";
+   }
+
+   /** The error body's `extract`. */
+   details(): ExtractUnavailableDetails {
+      return {
+         target: this.target,
+         queryName: this.declaredBy.queryName,
+         modelPath: this.declaredBy.modelPath,
+         ...this.facts,
+      };
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -2473,6 +2619,9 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
+   | "extract_sql_refused"
+   | "extract_refinement_refused"
+   | "extract_describe_origin_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -2508,6 +2657,9 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
+   extract_sql_refused: ExtractSqlRefusedError;
+   extract_refinement_refused: ExtractRefinementRefusedError;
+   extract_describe_origin_refused: ExtractDescribeOriginRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -2563,6 +2715,7 @@ interface ErrorByKind {
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
+   extract_unavailable: ExtractUnavailableError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -2615,6 +2768,9 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
+   extract_sql_refused: ExtractSqlRefusedError,
+   extract_refinement_refused: ExtractRefinementRefusedError,
+   extract_describe_origin_refused: ExtractDescribeOriginRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -2670,6 +2826,7 @@ const ERROR_CLASSES: {
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
+   extract_unavailable: ExtractUnavailableError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -2769,6 +2926,8 @@ export interface ErrorMapping<E> {
    reason?: ErrorReason | ((error: E) => ErrorReason | undefined);
    /** The HTTP body's `refusalReason`, beside `reason: MATERIALIZATION_REFUSED`. */
    refusalReason?: (error: E) => string | undefined;
+   /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
+   extract?: (error: E) => ExtractUnavailableDetails | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -2873,6 +3032,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   extract_describe_origin_refused: {
+      status: 400,
+      reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. A publisher proxy's extract origin is never a DuckDB, DuckLake or MotherDuck connection: DuckDB reads files when it describes a query.",
+         ],
+      },
+   },
    build_instructions_invalid: {
       status: 400,
       reason: "BUILD_INSTRUCTIONS_INVALID",
@@ -2880,6 +3049,30 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
+         ],
+      },
+   },
+   extract_sql_refused: {
+      status: 400,
+      reason: "EXTRACT_SQL_REFUSED",
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. The query runs SQL on a connection the package extracts into that reads past what its extracts may read; the message names what it read. Query the package's sources instead, and read an extract through its target's .table().",
+         ],
+      },
+   },
+   extract_refinement_refused: {
+      status: 400,
+      reason: "EXTRACT_REFINEMENT_REFUSED",
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way.",
          ],
       },
    },
@@ -3268,6 +3461,26 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             error.unbuiltReason === "refused"
                ? "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
                : "Retry once the source's table is built.",
+         ],
+      },
+   },
+   extract_unavailable: {
+      status: 409,
+      reason: (error) => error.reason,
+      extract: (error) => error.details(),
+      // Raised as a query runs, never while its model is set up; were it,
+      // its reason is the caller's to read, not an internal fault.
+      mcpSetup: "resource",
+      // Deferred, not broken: an extract answers only from its own table.
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+            error.reason === "EXTRACT_NOT_BUILT"
+               ? "Retry once the extract is built."
+               : error.reason === "EXTRACT_EXPIRED"
+                 ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+                 : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
          ],
       },
    },

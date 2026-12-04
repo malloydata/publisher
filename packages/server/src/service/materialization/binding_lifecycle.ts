@@ -2006,6 +2006,18 @@ export class BindingLifecycle implements BoundTables {
       return this.databaseEntries;
    }
 
+   /** Every bound storage entry: its `storage=` tables and extract generations. */
+   boundStorageEntries(): readonly ManifestEntry[] {
+      return Object.values(this.storageEntries);
+   }
+
+   /** The bound storage entries that name an extract's generation. */
+   boundExtractEntries(): readonly ManifestEntry[] {
+      return Object.values(this.storageEntries).filter(
+         (entry) => entry.extract !== undefined,
+      );
+   }
+
    /**
     * Drop the passed key checks bound for these content addresses: a run is
     * about to write their tables, so what a check found over the rows before

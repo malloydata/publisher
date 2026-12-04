@@ -123,10 +123,12 @@ import {
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
+   snapshotsChanging,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import type { ExtractEnvironment } from "./extracts/extract_binding";
 import { resolvePatchedSettings } from "./package_patch";
 import { environmentResource, packageResource } from "../api_resource";
 import { parsePackageName, type PackageName, VersionRef } from "./identity";
@@ -1446,6 +1448,21 @@ export class Environment {
       return this.destinationMalloyConfig.malloyConfig;
    }
 
+   /**
+    * What a package's extract binding reads of this environment, each call
+    * live: a destination list swap or rebuild needs no reload of a package,
+    * and a statement already running keeps the generation it started on.
+    */
+   public extractEnvironment(): ExtractEnvironment {
+      return {
+         environmentName: this.environmentName,
+         destinations: () => this.namedDestinations(),
+         destinationConfig: () => this.getStorageDestinationMalloyConfig(),
+         root: this.environmentPath,
+         snapshotsChanging,
+      };
+   }
+
    /** The stored destinations could not be read; see {@link destinationsAuthoritative}. */
    public markStorageDestinationsUnknown(): void {
       this.destinationsAuthoritative = false;
@@ -1886,6 +1903,7 @@ export class Environment {
             boundManifestDigest: binding.boundManifestDigest,
          }),
          ...materializationDigestOf(loaded),
+         ...extractStatusesOf(loaded),
       };
    }
 
@@ -3435,6 +3453,7 @@ export class Environment {
             // Absent when nothing is bound from storage, so set either way.
             storageServeBindings: operational.storageServeBindings,
             ...materializationDigestOf(pkg),
+            ...extractStatusesOf(pkg),
          };
       } catch (error) {
          logger.error("Could not describe a package for /status", {
@@ -3637,6 +3656,7 @@ export class Environment {
             false,
             {
                versionId: version.versionId,
+               extracts: this.extractEnvironment(),
                database: manifest?.then(
                   (fetched) => fetched.tableNameManifest,
                   () => undefined,
@@ -4420,7 +4440,10 @@ export class Environment {
                      packagePath,
                      () => this.malloyConfig.malloyConfig,
                      false,
-                     refreshSchemas ? { refreshSchemas } : {},
+                     {
+                        extracts: this.extractEnvironment(),
+                        ...(refreshSchemas ? { refreshSchemas } : {}),
+                     },
                   );
                   this.attachDestinationServeConfig(created);
                   await this.commitLoadedPackage(packageName, created, {
@@ -4633,7 +4656,10 @@ export class Environment {
                packagePath,
                () => this.malloyConfig.malloyConfig,
                false,
-               refreshSchemas ? { refreshSchemas } : {},
+               {
+                  extracts: this.extractEnvironment(),
+                  ...(refreshSchemas ? { refreshSchemas } : {}),
+               },
             );
             this.attachDestinationServeConfig(addedPackage);
             await this.commitLoadedPackage(packageName, addedPackage, {
@@ -4840,6 +4866,7 @@ export class Environment {
          true,
          {
             dryRun: options.dryRun,
+            extracts: this.extractEnvironment(),
             ...(options.versionId !== undefined
                ? { versionId: options.versionId }
                : {}),
@@ -7281,6 +7308,28 @@ function reportSimulationFinished(args: SimulationReport): void {
       timedOut,
       durationMs: args.durationMs,
    });
+}
+
+/**
+ * A loaded copy's extract targets as this replica serves them, for its
+ * `/status` entry (`extracts`); nothing when it is not loaded or declares
+ * none. Reporting only: one that cannot be read is logged, never fails the
+ * poll.
+ */
+function extractStatusesOf(pkg: Package | undefined): {
+   extracts?: ApiPackageStatusEntry["extracts"];
+} {
+   if (!pkg) return {};
+   try {
+      const extracts = pkg.extractStatusesNow();
+      return extracts ? { extracts } : {};
+   } catch (error) {
+      logger.warn("Could not read the package's extract states", {
+         packageName: pkg.getPackageName(),
+         code: errorCodeOf(error),
+      });
+      return {};
+   }
 }
 
 /**
