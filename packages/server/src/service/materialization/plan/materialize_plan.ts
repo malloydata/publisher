@@ -566,6 +566,7 @@ function caseFoldedInheritedDecline(
    def: PlannedDef,
    columns: readonly MaterializeColumn[],
    persist: { storage?: string },
+   map: SourceMap,
 ): Declined | undefined {
    const writesOwn = ownDeclarationWrites(def);
    const fieldOf = new Map<string, FieldLike>();
@@ -580,13 +581,22 @@ function caseFoldedInheritedDecline(
    const renames =
       persist.storage === undefined &&
       capabilitiesOf(def.dialect).renamesCaseFoldedColumn;
-   // A private field a base declares is never stored: no source extending
-   // the base can select it, so its build copy drops it. It clashes with
-   // nothing in the table.
+   // A field private in the source this one extends is never stored: no
+   // extension can select it, so its build copy drops it, and it clashes
+   // with nothing in the table. One this source makes private itself
+   // (`include { private: x }`) is lifted by its build copy and stored. A
+   // base that does not resolve here counts as keeping it, so a clash is
+   // never missed.
+   const baseFields = new Map<string, FieldLike>();
+   for (const raw of map.node(def.sourceID)?.base?.def?.fields ?? []) {
+      const field = raw as FieldLike;
+      const dimension = storableDimension(field);
+      if (dimension !== undefined) baseFields.set(dimension, field);
+   }
    const stored = columns.filter((c) => {
       if (c.access !== "private") return true;
-      const field = fieldOf.get(c.dimension);
-      return field !== undefined && writesOwn(field);
+      const inBase = baseFields.get(c.dimension);
+      return !(inBase !== undefined && hiddenAccess(inBase) === "private");
    });
    for (const c of stored) {
       // An inlined join's columns are the joined source's, not inherited.
@@ -2058,7 +2068,7 @@ function planSource(
    // Last: a source another stage refuses is answered live, so it does not
    // fail the publish for a clash its table would never meet.
    const folded = foldsCase
-      ? caseFoldedInheritedDecline(def, columns, persist)
+      ? caseFoldedInheritedDecline(def, columns, persist, ctx.map)
       : undefined;
    if (folded) return folded;
    const { pair, pairBlocks, pairFullRefresh } = layout;

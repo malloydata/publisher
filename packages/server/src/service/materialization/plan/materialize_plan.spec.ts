@@ -116,7 +116,8 @@ source: orders is orders_raw extend {
          // `REGION` and `region`; the served copy computes an own dimension
          // left out at read, but holds no base's definition to compute, so
          // an inherited one fails the publish with how to rename it.
-         const c = await compiled(`${BASE}
+         const c = await compiled(`##! experimental { access_modifiers }
+${BASE}
 source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
 
 #(materialize) storage="lake"
@@ -155,6 +156,11 @@ source: hidden_base is orders_raw extend { private dimension: REGION is upper(re
 
 #(materialize) storage="lake"
 source: hidden_in_lake is hidden_base extend { primary_key: id }
+
+source: shouting is orders_raw extend { dimension: REGION is upper(region) }
+
+#(materialize) storage="lake"
+source: own_private_in_lake is shouting include { public: *; private: region } extend { primary_key: id }
 `);
          const columnsOf = (name: string) =>
             generatedPlans(c)
@@ -178,8 +184,12 @@ source: hidden_in_lake is hidden_base extend { primary_key: id }
             "alias_in_lake",
             "inherited",
             "inherited_in_duckdb",
+            "own_private_in_lake",
             "twins_in_lake",
          ]);
+         // A column the source makes private itself is lifted by its build
+         // copy and stored, so it still clashes.
+         expect(columnsOf("own_private_in_lake")).toBeUndefined();
          // Either side being the other under another case is as harmless.
          expect(columnsOf("twins_in_duckdb")).toEqual([
             "id",
