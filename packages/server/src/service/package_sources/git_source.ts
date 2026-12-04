@@ -15,7 +15,7 @@ import {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
-import { parseGitHubUrl } from "./github_url";
+import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 import type { PackageFetchOptions, PackageSource } from "./types";
 
 /** A `https://github.com/...` or `git@github.com:...` location. */
@@ -47,11 +47,21 @@ export class GitPackageSource implements PackageSource {
          throw new Error(`Invalid GitHub URL: ${githubUrl}`);
       }
       const { owner, repoName, packagePath } = githubInfo;
+      // A `/tree/<ref>` location is cloned at that branch or tag; without one,
+      // at the repository's default branch.
+      const ref = gitHubTreeRef(githubUrl);
+      const cloneOptions = ref
+         ? { ...GIT_CLONE_OPTIONS, "--branch": ref }
+         : GIT_CLONE_OPTIONS;
       // `packagePath` is captured with a leading `/`; strip it so the
-      // value is a relative segment usable with `safeJoinUnderRoot`.
-      const cleanPackagePath = (
-         packagePath?.replace("/tree/main", "") || ""
-      ).replace(/^\/+/, "");
+      // value is a relative segment usable with `safeJoinUnderRoot`. A
+      // location that is only the repository at a ref has no package path:
+      // its last segment is the ref.
+      const repositoryAtRef =
+         ref !== undefined && /\/tree\/[^/]+\/?$/.test(githubUrl);
+      const cleanPackagePath = repositoryAtRef
+         ? ""
+         : (packagePath?.replace("/tree/main", "") || "").replace(/^\/+/, "");
 
       await fs.promises.rm(absoluteDirPath, {
          recursive: true,
@@ -59,33 +69,67 @@ export class GitPackageSource implements PackageSource {
       });
       await fs.promises.mkdir(absoluteDirPath, { recursive: true });
       const repoUrl = `https://github.com/${owner}/${repoName}`;
-      const reporter = new CloneProgressReporter(
-         cloneProgressLabel(`${owner}/${repoName}`, progressContext),
-      );
-
-      await new Promise<void>((resolve, reject) => {
-         this.git({
-            progress: (event) => reporter.onProgress(event),
-         }).clone(repoUrl, absoluteDirPath, GIT_CLONE_OPTIONS, (err) => {
-            reporter.done();
-            if (err) {
-               err.message = stripGitProgressNoise(err.message);
-               if (err.stack) {
-                  // V8 captures the message into the stack at construction,
-                  // so the spew survives there unless stripped too.
-                  err.stack = stripGitProgressNoise(err.stack);
+      const clone = (options: typeof cloneOptions) => {
+         const reporter = new CloneProgressReporter(
+            cloneProgressLabel(`${owner}/${repoName}`, progressContext),
+         );
+         return new Promise<void>((resolve, reject) => {
+            this.git({
+               progress: (event) => reporter.onProgress(event),
+            }).clone(repoUrl, absoluteDirPath, options, (err) => {
+               reporter.done();
+               if (err) {
+                  err.message = stripGitProgressNoise(err.message);
+                  if (err.stack) {
+                     // V8 captures the message into the stack at construction,
+                     // so the spew survives there unless stripped too.
+                     err.stack = stripGitProgressNoise(err.stack);
+                  }
+                  reject(err);
+                  return;
                }
-               const errorData = extractErrorDataFromError(err);
-               logger.error(
-                  `Failed to clone GitHub repository "${repoUrl}"`,
-                  errorData,
-               );
-               reject(err);
-               return;
-            }
-            resolve();
+               resolve();
+            });
          });
-      });
+      };
+
+      try {
+         await clone(cloneOptions);
+      } catch (err) {
+         // git clones a branch or a tag by name, never a commit. A location
+         // naming a ref the repository does not have (a commit, a deleted
+         // branch, `tree/main` on a repository whose default is `master`)
+         // loaded from the default branch before refs were honored, and still
+         // does, with a warning.
+         const notFound =
+            ref !== undefined &&
+            err instanceof Error &&
+            /Remote branch .* not found/.test(err.message);
+         if (!notFound) {
+            logger.error(
+               `Failed to clone GitHub repository "${repoUrl}"`,
+               extractErrorDataFromError(err),
+            );
+            throw err;
+         }
+         logger.warn(
+            `"${ref}" in ${githubUrl} is not a branch or a tag of ${owner}/${repoName}; serving its default branch instead`,
+         );
+         await fs.promises.rm(absoluteDirPath, {
+            recursive: true,
+            force: true,
+         });
+         await fs.promises.mkdir(absoluteDirPath, { recursive: true });
+         try {
+            await clone(GIT_CLONE_OPTIONS);
+         } catch (fallbackErr) {
+            logger.error(
+               `Failed to clone GitHub repository "${repoUrl}"`,
+               extractErrorDataFromError(fallbackErr),
+            );
+            throw fallbackErr;
+         }
+      }
 
       if (!cleanPackagePath) {
          logger.info(

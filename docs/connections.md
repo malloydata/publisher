@@ -650,7 +650,18 @@ or a managed database's failover.
   its previous binding (its files never change). A rebind before a run rewrites the tables
   several versions share takes the version out of service on any failure instead, so it never
   reads rows another definition built; it loads again, from the store, when next read.
-- A **manifest bind**: the package serves as it did (`bind_failed`).
+- A **manifest bind**: the package serves as it did (`bind_failed`). That includes a bind whose
+  read of the columns of a table it serves from a stored table now fails on a transient error:
+  the bind applies nothing, so the tables bound before keep serving rather than answering live,
+  and the whole bind is tried again (a new bind of a different manifest, not a retry, starts a window of its own). A
+  refusable bind (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`)
+  answers 503 `MANIFEST_BIND_FAILED` with `Retry-After` instead, with nothing applied, and is the
+  caller's to send again. A table served live now binds as before, answering live until a read
+  of it succeeds.
+- A configured package's **boot publish** (the first load outside watch mode), from a local
+  directory or a remote location (GitHub, `gs://`, `s3://`): until the window passes it is a load
+  not yet done. A remote one is published again from the copy boot fetched, so the location is
+  not fetched again, and that copy is removed once it publishes or fails for another reason.
 - A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
   built from, on a transient error: that stored table keeps serving, and the table is read
   again in the background (and at the next manifest bind or rebind). A read that finds its
