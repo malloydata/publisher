@@ -31,7 +31,8 @@ export interface StaleCompileError {
  * Where one package is in its life in an environment. Exactly one per name.
  *
  * - `configured`: registered from config or the database, not loaded here yet.
- *   It is listed, and the first listing or request loads it.
+ *   It is listed, not serving, and the first request loads it (listing never
+ *   loads).
  * - `loading`: a load, reload or reinstall holds the package lock and is
  *   building a copy. A reload keeps the previous copy resident meanwhile.
  * - `serving`: a load committed (or a version loaded); the package answers.

@@ -147,9 +147,9 @@ export class StorageManager {
          return;
       }
       // Not fatal: the store works without it. A failed sweep leaves the
-      // interrupted runs holding their build slots, which refuses builds of
-      // those packages until a later restart's sweep settles them; failing
-      // the boot would take every package down instead.
+      // interrupted runs holding their build slots, refusing builds of those
+      // packages until the periodic tick's retry settles them; failing the
+      // boot would take every package down instead.
       let openSweepDone = false;
       try {
          await failInterruptedMaterializations(connection, lease);
@@ -177,10 +177,11 @@ export class StorageManager {
    }
 
    /**
-    * Fail, every `LEASE_SWEEP_INTERVAL_MS`, the runs whose lease lapsed, so a
-    * run whose owner stopped renewing (gone, or unable to reach the store for a
-    * whole validity) frees its slot without a restart. A run hung in an await
-    * inside this live process keeps renewing and keeps its slot.
+    * Fail, every `LEASE_SWEEP_INTERVAL_MS`, the runs whose lease lapsed and
+    * that this process does not track: the open sweep has already failed what
+    * a gone owner left, so these are this boot's runs no lifecycle runs (one
+    * whose settle threw, or a create aborted before it started). A run hung in
+    * an await inside this process keeps renewing and keeps its slot.
     * Until the open-time sweep has succeeded once, each tick retries it
     * instead, which also settles the runs written without a lease. A failed
     * tick is counted, logged and retried at the next.

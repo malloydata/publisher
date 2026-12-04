@@ -1233,7 +1233,7 @@ export class EnvironmentStore
          environmentInstance.restoreUnversionedBindingsFromLocalStore();
 
          // Registered as configured, not serving: none is loaded yet, and
-         // the first listing or request loads each.
+         // the first request for each loads it (listing never loads).
          const packages = await repository.listPackages(dbEnvironment.id);
          packages.forEach((pkg) => {
             environmentInstance.registerConfiguredPackage(pkg.name);

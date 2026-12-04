@@ -9,6 +9,14 @@ import type {
 /** Slots kept at once. A history holds manifests, so the count is bounded. */
 const MAX_SLOTS = 64;
 
+/**
+ * Runs kept across every slot. A run carries its whole manifest, so a long
+ * history is large (about 12 KB a run measured): this bounds the memory, not
+ * only the number of packages. A history longer than this is never kept and
+ * is read from the store each time, as before the cache.
+ */
+const MAX_RUNS = 2_000;
+
 interface Slot {
    generation: number;
    /** The full history, newest first, once loaded for this generation. */
@@ -35,6 +43,13 @@ const slotKey = (environmentId: string, packageName: string): string =>
  */
 export class RunHistoryCache {
    private readonly slots = new Map<string, Slot>();
+   private readonly maxSlots: number;
+   private readonly maxRuns: number;
+
+   constructor(bounds: { maxSlots?: number; maxRuns?: number } = {}) {
+      this.maxSlots = bounds.maxSlots ?? MAX_SLOTS;
+      this.maxRuns = bounds.maxRuns ?? MAX_RUNS;
+   }
    private epoch = 0;
    /** Reads of the store, for tests and metrics. */
    storeReads = 0;
@@ -66,7 +81,7 @@ export class RunHistoryCache {
          this.slots.delete(key);
          this.slots.set(key, slot);
       }
-      const runs = await this.runsOf(slot, load);
+      const runs = await this.runsOf(key, slot, load);
       if (options?.version === undefined) return runs.slice();
       return runs.filter((m) =>
          options.includeUnversioned
@@ -76,6 +91,7 @@ export class RunHistoryCache {
    }
 
    private async runsOf(
+      key: string,
       slot: Slot,
       load: () => Promise<Materialization[]>,
    ): Promise<Materialization[]> {
@@ -84,7 +100,10 @@ export class RunHistoryCache {
       if (slot.loading?.generation !== generation) {
          this.storeReads++;
          const promise = load().then((runs) => {
-            if (slot.generation === generation) slot.runs = runs;
+            if (slot.generation === generation && runs.length <= this.maxRuns) {
+               slot.runs = runs;
+               this.evictBeyondRuns(key);
+            }
             return runs;
          });
          const loading = { generation, promise };
@@ -114,8 +133,20 @@ export class RunHistoryCache {
       }
    }
 
+   /** Drop the least recently used kept histories until the runs kept fit. */
+   private evictBeyondRuns(keep: string): void {
+      let kept = 0;
+      for (const slot of this.slots.values()) kept += slot.runs?.length ?? 0;
+      for (const [key, slot] of this.slots) {
+         if (kept <= this.maxRuns) return;
+         if (key === keep || !slot.runs) continue;
+         kept -= slot.runs.length;
+         slot.runs = undefined;
+      }
+   }
+
    private evictBeyondBound(keep: string): void {
-      while (this.slots.size > MAX_SLOTS) {
+      while (this.slots.size > this.maxSlots) {
          const oldest = this.slots.keys().next().value as string;
          if (oldest === keep) return;
          // An evicted slot's in-flight load must not be kept: bump it.

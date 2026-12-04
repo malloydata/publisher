@@ -290,10 +290,11 @@ export class MaterializationRepository {
    }
 
    /**
-    * Settle as FAILED the runs whose lease has lapsed: their owner's process
-    * stopped renewing (it is gone, or could not reach the store for a whole
-    * validity). A run hung in an await inside a live process keeps renewing,
-    * so it is not settled here. Runs without a lease are left, since nothing
+    * Settle as FAILED the runs whose lease has lapsed and that this process
+    * does not track: with what a gone owner left already failed at open,
+    * these are this boot's runs no lifecycle runs (one whose settle threw, or
+    * a create aborted before it started). A run hung in an await inside this
+    * process keeps renewing, so it is not settled here. Runs without a lease are left, since nothing
     * says they are abandoned (only the store-open sweep settles those), and so
     * are runs this process tracks. Called periodically. Returns the runs it
     * settled.

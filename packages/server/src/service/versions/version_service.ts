@@ -1338,6 +1338,20 @@ export class VersionService<P = unknown> {
       const host = this.requireHost();
       const store = this.requireStore();
       const finish = async (): Promise<boolean> => {
+         // Re-checked under the lock: a publish that started after the
+         // delete's transaction, or a first publish that took this lock
+         // first and recreated the package, now owns the folder and the
+         // registration. Leave both, as removePackageIfEmpty does.
+         if ((this.publishesInFlight.get(packageName) ?? 0) > 0) {
+            this.packagesToRemove.add(packageName);
+            return false;
+         }
+         if (
+            (await this.registry.listVersions(this.environmentId, packageName))
+               .length > 0
+         ) {
+            return false;
+         }
          this.forgetPackage(packageName);
          await store.removePackage(packageName);
          host.packageRemoved?.(packageName, purgeAttempted);

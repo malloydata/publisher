@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A run in this process keeps its lease alive and a stop settles it: a run
- * stuck in an await that ignores its abort is recorded CANCELLED by the stop
- * after a grace (freeing its slot), and a run whose lease was taken from it
- * aborts itself at its next renewal. Over the real run store, with the
- * clock and timers the spec drives.
+ * A run in this process keeps its lease alive while it runs. A stop only
+ * aborts it: the run records CANCELLED itself as it unwinds, and keeps its
+ * slot until then (a stuck one is warned about after a grace, never settled
+ * by the stop). A run whose lease was taken from it aborts itself at its next
+ * renewal; failed renewals and a committed run are left alone. Over the real
+ * run store, with the clock and timers the spec drives.
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -271,6 +272,26 @@ describe("a run's heartbeat", () => {
       await new Promise((r) => setTimeout(r, 20));
       // The next tick runs again: the in-flight flag was reset.
       expect(() => timers.fireIntervals()).not.toThrow();
+   });
+
+   it("goes on through renewals that fail, however long the store stays unreachable", async () => {
+      const timers = new ManualTimers();
+      const failing = Object.create(repository) as ResourceRepository;
+      failing.renewMaterializationLease = async () => {
+         throw new Error("store unreachable");
+      };
+      const lifecycle = new RunLifecycle(() => failing, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      lifecycle.runInBackground(run.id, () => new Promise<void>(() => {}));
+      for (let tick = 0; tick < 6; tick++) {
+         clock.ms += LEASE_RENEW_INTERVAL_MS;
+         timers.fireIntervals();
+         await new Promise((r) => setTimeout(r, 5));
+      }
+      // Six failed renewals span more than a lease's validity.
+      expect(
+         lifecycle.runningAbortControllers.get(run.id)!.signal.aborted,
+      ).toBe(false);
    });
 
    it("aborts the run when its lease was taken from it", async () => {

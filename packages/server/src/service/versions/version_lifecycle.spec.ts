@@ -557,6 +557,36 @@ describe("delete", () => {
       ).toBe(true);
    });
 
+   it("keeps a first publish that takes the package lock between a last-version delete's commit and its folder removal", async () => {
+      let armed = false;
+      const base = host();
+      const racing: typeof base = {
+         ...base,
+         withPackageLock: async (pkg, fn) => {
+            if (armed) {
+               // The delete committed and is about to take the lock: a first
+               // publish of the package gets there first.
+               armed = false;
+               await publish(svc, "2.0.0");
+            }
+            return base.withPackageLock(pkg, fn);
+         },
+      };
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         racing,
+      );
+      await publish(svc, "1.0.0");
+      armed = true;
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(false);
+      const v2 = await svc.getVersion(PKG, "2.0.0");
+      expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+      expect(fs.existsSync(path.join(envPath, PKG, v2.dirName))).toBe(true);
+   });
+
    it("deletes the package with its only version", async () => {
       const svc = service();
       await publish(svc, "1.0.0");

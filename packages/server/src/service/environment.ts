@@ -3258,8 +3258,8 @@ export class Environment {
     * memory: no package metadata is built, nothing is read from the database
     * and nothing is loaded. The same entries {@link serialize} with
     * `operational`, plus {@link listVersionEntries}, would give, except that a
-    * package registered from config and not loaded yet is not listed (that
-    * listing would load it).
+    * package registered from config and not loaded yet is not listed here
+    * (`/status` reports only what is in memory).
     */
    public describeForStatus(
       options: Pick<PackageListingOptions, "includeLoading"> = {},
@@ -6345,8 +6345,8 @@ export class Environment {
 
    /**
     * Register a package configured for this environment (from the config file
-    * or the database) before it is loaded: it is listed, and its first
-    * listing or request loads it.
+    * or the database) before it is loaded: it is listed, not serving, and its
+    * first request loads it (listing never loads).
     */
    public registerConfiguredPackage(packageName: string): void {
       this.transition(packageName, { type: "configure" });

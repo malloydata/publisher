@@ -69,11 +69,6 @@ export function parseBooleanParam(value: unknown): BooleanParam {
    return { ok: false };
 }
 
-/**
- * The 400 message for a value {@link parseBooleanParam} refused, shared by the
- * modern and legacy routes. Names the caller's own method and path so the
- * suggested fix can be pasted.
- */
 /** The 400 for a `limit` the API spec does not allow, naming the route. */
 export function invalidLimitMessage(
    value: unknown,
@@ -86,6 +81,11 @@ export function invalidLimitMessage(
    );
 }
 
+/**
+ * The 400 message for a value {@link parseBooleanParam} refused, shared by the
+ * modern and legacy routes. Names the caller's own method and path so the
+ * suggested fix can be pasted.
+ */
 export function invalidBooleanMessage(
    name: string,
    value: unknown,

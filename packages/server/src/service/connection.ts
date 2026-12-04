@@ -120,7 +120,6 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
-import { DUCKDB } from "./dialects/duckdb";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
@@ -3244,24 +3243,6 @@ function withoutStandingSessions(
 }
 
 /**
- * A plain DuckDB connection's digest, as `DuckDBConnection.getDigest()` spells
- * it from its options (`@malloydata/db-duckdb`), without constructing one,
- * which opens its file. connection_digest_readers.spec.ts holds it to the
- * driver's own.
- */
-export function duckDBDigestOf(options: {
-   databasePath?: string;
-   workingDirectory?: string;
-   setupSQL?: unknown;
-}): string {
-   return makeDigest(
-      DUCKDB.attributes!.dialectName,
-      options.databasePath ?? ":memory:",
-      options.workingDirectory,
-      typeof options.setupSQL === "string" ? options.setupSQL : undefined,
-   );
-}
-/**
  * How each of an environment's connections' digests is read for
  * connection_digest_peers.ts, without opening it: its `fingerprint` from
  * config; a DuckDB-backed one's (plain, MotherDuck, Azure-attached, DuckLake)
@@ -3318,31 +3299,6 @@ export function connectionDigestReaders(
                   duckDBDigestUnopened(
                      m,
                      assembled.pojo.connections[name] as CoreConnectionEntry,
-                  ),
-            },
-         ];
-      }
-      if (
-         !m.proxy &&
-         connectionDialectOf(m.apiConnection.type)?.attributes?.dialectName ===
-            DUCKDB.attributes!.dialectName
-      ) {
-         // Spelled from the options its live builder takes, never
-         // constructed: a DuckDB connection opens its file in its constructor
-         // (MotherDuck logs in), and that open, outside the scope of the
-         // package that uses the file, would make the package's own open of
-         // it a refused second open (DuckDBFileScopeConflictError).
-         return [
-            {
-               name,
-               family,
-               digest: async () =>
-                  duckDBDigestOf(
-                     entryToDuckDBOptions(
-                        name,
-                        assembled.pojo.connections[name] as CoreConnectionEntry,
-                        m.workingDirectory,
-                     ),
                   ),
             },
          ];

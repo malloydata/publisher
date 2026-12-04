@@ -35,7 +35,6 @@ import { runFailureReported } from "./run_telemetry";
 import {
    trackedRunIds,
    LEASE_RENEW_INTERVAL_MS,
-   LEASE_VALIDITY_MS,
 } from "../../../storage/duckdb/run_lease";
 
 /**
@@ -108,7 +107,6 @@ export class RunLifecycle {
       private readonly timers: RunTimers = realTimers,
       private readonly options: {
          renewIntervalMs?: number;
-         leaseValidityMs?: number;
          stopWarnMs?: number;
       } = {},
    ) {}
@@ -234,13 +232,13 @@ export class RunLifecycle {
    /**
     * Keep `id`'s lease alive while it runs here. A renewal that finds the run
     * no longer active (stopped, or failed by a sweep after its lease lapsed)
-    * aborts the run: it no longer owns its slot. A run that cannot renew for
-    * a whole lease validity aborts itself too, since a sweep may now fail it.
+    * aborts the run: it no longer owns its slot. A renewal that fails (the
+    * store unreachable) is logged and retried at the next tick, and the run
+    * goes on: the only sweep that could fail it spares the runs this process
+    * tracks, so aborting it would protect nothing.
     * Returns the function that ends the heartbeat.
     */
    private heartbeat(id: string, abortController: AbortController): () => void {
-      const validityMs = this.options.leaseValidityMs ?? LEASE_VALIDITY_MS;
-      let lastRenewedAt = this.timers.now();
       let renewing = false;
       return this.timers.every(
          this.options.renewIntervalMs ?? LEASE_RENEW_INTERVAL_MS,
@@ -253,10 +251,7 @@ export class RunLifecycle {
             Promise.resolve()
                .then(() => this.repository().renewMaterializationLease(id))
                .then(async (held) => {
-                  if (held) {
-                     lastRenewedAt = this.timers.now();
-                     return;
-                  }
+                  if (held) return;
                   // A run that committed (MANIFEST_FILE_READY) is no longer
                   // renewed but still owns what it is finishing: its rebind
                   // and reclaim. Only a run settled by someone else (a sweep
@@ -275,9 +270,6 @@ export class RunLifecycle {
                      runId: id,
                      code: errorCodeOf(err),
                   });
-                  if (this.timers.now() - lastRenewedAt >= validityMs) {
-                     abortController.abort();
-                  }
                })
                .finally(() => {
                   renewing = false;

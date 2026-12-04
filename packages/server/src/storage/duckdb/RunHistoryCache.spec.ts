@@ -212,6 +212,32 @@ describe("RunHistoryCache", () => {
       );
    });
 
+   it("never keeps a history longer than its run bound, reading it from the store each time", async () => {
+      const cache = new RunHistoryCache({ maxRuns: 3 });
+      const long = () =>
+         Promise.resolve([
+            ...runs("a"),
+            ...runs("b"),
+            ...runs("c"),
+            ...runs("d"),
+         ]);
+      await cache.read("e", "p", long);
+      await cache.read("e", "p", long);
+      expect(cache.storeReads).toBe(2);
+   });
+
+   it("drops the least recently used histories when the runs kept pass the bound", async () => {
+      const cache = new RunHistoryCache({ maxRuns: 3 });
+      const two = () => Promise.resolve([...runs("a"), ...runs("b")]);
+      await cache.read("e", "first", two);
+      // Keeping both would hold four runs: the first, least recently used, goes.
+      await cache.read("e", "second", two);
+      await cache.read("e", "second", two);
+      expect(cache.storeReads).toBe(2);
+      await cache.read("e", "first", two);
+      expect(cache.storeReads).toBe(3);
+   });
+
    it("keeps a bounded number of slots", async () => {
       const cache = new RunHistoryCache();
       let loads = 0;
