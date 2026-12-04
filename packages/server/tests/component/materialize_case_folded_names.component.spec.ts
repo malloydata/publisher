@@ -2,18 +2,30 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `#(materialize)` source with a dimension whose name equals one of its
- * columns' once case is ignored (`scientific_name is SCIENTIFIC_NAME`), as a
- * model that names its fields after its columns has. DuckDB, BigQuery and a
- * `storage=` destination ignore the case of a column's name, so a table
- * holding both is refused. Each source builds, serves from its table, and
- * answers what live does, the plain one and the one that joins another on
- * such a column (`join_one: species with SPECIES_CODE` beside
- * `species_code is SPECIES_CODE`).
+ * `#(materialize)` sources whose fields are named like their columns but
+ * for case (`scientific_name is SCIENTIFIC_NAME`), as a model that names its
+ * fields after its columns has. DuckDB, BigQuery and a `storage=`
+ * destination ignore the case of a column's name, so a table cannot hold
+ * both names. Each shape below is one source, and each must build, serve
+ * its query from its table, and answer what live does:
+ *
+ *  - a dimension the source's own `extend` writes, plain, as a join key,
+ *    reversed (`FAMILY is family`), computed (`upper(COMMON_NAME)`), two
+ *    computed ones colliding with each other, private, and a timeframe;
+ *  - one inherited from a base, in the same file and in an imported one;
+ *  - a join on such a key, the joined source's primary key being one, and an
+ *    `inline=` join whose joined source has one;
+ *  - an extension of a stored source that adds one;
+ *  - and, for collateral damage, a source with no collision and the
+ *    `rename:` workaround.
+ *
+ * A shape not handled yet is listed in {@link KNOWN} for the tiers it fails
+ * on, and its test is expected to fail there, so fixing it flips the test.
  *
  * A DuckDB warehouse on the database tier always runs. Postgres, on the
  * database tier and into a DuckLake `storage=` destination, runs when
- * `PUBLISHER_TEST_POSTGRES_URL` names a server.
+ * `PUBLISHER_TEST_POSTGRES_URL` names a server; CI runs it in the
+ * connection integration job.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -43,64 +55,193 @@ const ENV = "e1";
 const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
+type TierKey = "duckdb" | "postgres" | "lake";
+
 /**
  * `collate` makes Postgres compare the strings as the stored table does, so
  * grouping by one is served (a collation the table does not keep is answered
  * live, which is another guard's business).
  */
 const SEED = (schema: string, collate: string) => [
-   `CREATE TABLE ${schema}.cf_taxonomy AS SELECT "SPECIES_CODE"${collate} AS "SPECIES_CODE", "SCIENTIFIC_NAME"${collate} AS "SCIENTIFIC_NAME" FROM (VALUES
-      ('amecro', 'Corvus brachyrhynchos'), ('blujay', 'Cyanocitta cristata')
-    ) AS t("SPECIES_CODE", "SCIENTIFIC_NAME")`,
-   `CREATE TABLE ${schema}.cf_observations AS SELECT id, "SPECIES_CODE"${collate} AS "SPECIES_CODE", how_many FROM (VALUES
-      (1, 'amecro', 3), (2, 'amecro', 1), (3, 'blujay', 2), (4, 'nosuch', 5)
-    ) AS t(id, "SPECIES_CODE", how_many)`,
+   `CREATE TABLE ${schema}.cf_taxonomy AS SELECT
+      "SPECIES_CODE"${collate} AS "SPECIES_CODE",
+      "SCIENTIFIC_NAME"${collate} AS "SCIENTIFIC_NAME",
+      "COMMON_NAME"${collate} AS "COMMON_NAME",
+      family${collate} AS family
+    FROM (VALUES
+      ('amecro', 'Corvus brachyrhynchos', 'American Crow', 'Corvidae'),
+      ('blujay', 'Cyanocitta cristata', 'Blue Jay', 'Corvidae'),
+      ('norcar', 'Cardinalis cardinalis', 'Northern Cardinal', 'Cardinalidae')
+    ) AS t("SPECIES_CODE", "SCIENTIFIC_NAME", "COMMON_NAME", family)`,
+   `CREATE TABLE ${schema}.cf_observations AS SELECT
+      id, "SPECIES_CODE"${collate} AS "SPECIES_CODE", how_many, "OBSERVED_AT"
+    FROM (VALUES
+      (1, 'amecro', 3, TIMESTAMP '2026-01-01 08:30:00'),
+      (2, 'amecro', 1, TIMESTAMP '2026-01-01 17:45:00'),
+      (3, 'blujay', 2, TIMESTAMP '2026-01-02 09:00:00'),
+      (4, 'nosuch', 5, TIMESTAMP '2026-01-03 12:00:00')
+    ) AS t(id, "SPECIES_CODE", how_many, "OBSERVED_AT")`,
 ];
 
-const MODEL = (
-   schema: string,
-   storage: string,
-) => `##! experimental { persistence }
-#(materialize)${storage}
-source: species is warehouse.table('${schema}.cf_taxonomy') extend {
+/** A base in another file, imported whole by the model. */
+const BASE_FILE = (schema: string) => `
+source: taxonomy_elsewhere is warehouse.table('${schema}.cf_taxonomy') extend {
+  dimension: scientific_name is SCIENTIFIC_NAME
+}
+`;
+
+const MODEL = (schema: string, storage: string) => {
+   const tax = `warehouse.table('${schema}.cf_taxonomy')`;
+   const obs = `warehouse.table('${schema}.cf_observations')`;
+   const m = `#(materialize)${storage}`;
+   return `##! experimental { persistence }
+import "base.malloy"
+
+source: taxonomy is ${tax} extend {
+  dimension: scientific_name is SCIENTIFIC_NAME
+}
+
+${m}
+source: own_alias is ${tax} extend {
   primary_key: SPECIES_CODE
   dimension: scientific_name is SCIENTIFIC_NAME
 }
 
-#(materialize)${storage}
-source: observations is warehouse.table('${schema}.cf_observations') extend {
+${m}
+source: join_key is ${obs} extend {
   primary_key: id
-  join_one: species with SPECIES_CODE
+  join_one: own_alias with SPECIES_CODE
   dimension: species_code is SPECIES_CODE
   measure: birds is how_many.sum()
 }
 
-#(materialize) inline=["species"]${storage}
-source: observations_inline is warehouse.table('${schema}.cf_observations') extend {
+${m}
+source: reverse_case is ${tax} extend {
+  dimension: FAMILY is family
+}
+
+${m}
+source: expression is ${tax} extend {
+  dimension: common_name is upper(COMMON_NAME)
+}
+
+${m}
+source: two_computed is ${tax} extend {
+  dimension: label is lower(COMMON_NAME)
+  dimension: LABEL is upper(COMMON_NAME)
+}
+
+${m}
+source: hidden is ${tax} extend {
+  private dimension: scientific_name is SCIENTIFIC_NAME
+  dimension: sci_upper is upper(scientific_name)
+}
+
+${m}
+source: timeframe is ${obs} extend {
+  dimension: observed_at is OBSERVED_AT.day
+}
+
+${m}
+source: inherited is taxonomy extend { primary_key: SPECIES_CODE }
+
+${m}
+source: inherited_import is taxonomy_elsewhere extend { primary_key: SPECIES_CODE }
+
+${m}
+source: keyed is ${tax} extend {
+  dimension: species_code is SPECIES_CODE
+  primary_key: species_code
+}
+
+${m}
+source: keyed_join is ${obs} extend {
   primary_key: id
-  join_one: species with SPECIES_CODE
+  join_one: keyed with SPECIES_CODE
   measure: birds is how_many.sum()
 }
-`;
 
-const QUERIES = {
-   species:
-      "run: species -> { group_by: SPECIES_CODE, scientific_name, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
-   observations:
-      "run: observations -> { group_by: species_code, SPECIES_CODE, species.scientific_name; aggregate: birds; order_by: species_code }",
-   observations_inline:
-      "run: observations_inline -> { group_by: SPECIES_CODE, species.SPECIES_CODE, species.SCIENTIFIC_NAME; aggregate: birds; order_by: SPECIES_CODE }",
+#(materialize) inline=["own_alias"]${storage}
+source: inlined is ${obs} extend {
+  primary_key: id
+  join_one: own_alias with SPECIES_CODE
+  measure: birds is how_many.sum()
+}
+
+${m}
+source: extended is own_alias extend {
+  dimension: common_name is COMMON_NAME
+}
+
+${m}
+source: renamed is ${tax} extend {
+  rename: scientific_name is SCIENTIFIC_NAME
+  primary_key: SPECIES_CODE
+}
+
+${m}
+source: control is ${tax} extend {
+  primary_key: SPECIES_CODE
+  dimension: sci is SCIENTIFIC_NAME
+}
+`;
+};
+
+/** One query per shape, reading the field named like a column and the column. */
+const QUERIES: Record<string, string> = {
+   own_alias:
+      "run: own_alias -> { group_by: SPECIES_CODE, scientific_name, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
+   join_key:
+      "run: join_key -> { group_by: species_code, SPECIES_CODE, own_alias.scientific_name; aggregate: birds; order_by: species_code }",
+   reverse_case:
+      "run: reverse_case -> { group_by: SPECIES_CODE, FAMILY, family; order_by: SPECIES_CODE }",
+   expression:
+      "run: expression -> { group_by: SPECIES_CODE, common_name, COMMON_NAME; order_by: SPECIES_CODE }",
+   two_computed:
+      "run: two_computed -> { group_by: SPECIES_CODE, label, LABEL; order_by: SPECIES_CODE }",
+   hidden:
+      "run: hidden -> { group_by: SPECIES_CODE, sci_upper, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
+   timeframe:
+      "run: timeframe -> { group_by: id, observed_at, OBSERVED_AT; order_by: id }",
+   inherited:
+      "run: inherited -> { group_by: SPECIES_CODE, scientific_name, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
+   inherited_import:
+      "run: inherited_import -> { group_by: SPECIES_CODE, scientific_name, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
+   keyed_join:
+      "run: keyed_join -> { group_by: keyed.species_code, keyed.SPECIES_CODE; aggregate: birds; order_by: species_code }",
+   inlined:
+      "run: inlined -> { group_by: SPECIES_CODE, own_alias.SCIENTIFIC_NAME; aggregate: birds; order_by: SPECIES_CODE }",
+   inlined_alias:
+      "run: inlined -> { group_by: SPECIES_CODE, own_alias.scientific_name; aggregate: birds; order_by: SPECIES_CODE }",
+   extended:
+      "run: extended -> { group_by: SPECIES_CODE, scientific_name, common_name, COMMON_NAME; order_by: SPECIES_CODE }",
+   renamed:
+      "run: renamed -> { group_by: SPECIES_CODE, scientific_name; order_by: SPECIES_CODE }",
+   control:
+      "run: control -> { group_by: SPECIES_CODE, sci, SCIENTIFIC_NAME; order_by: SPECIES_CODE }",
 };
 
 /**
- * An inlined join's stored columns hold the joined source's column, not its
- * dimension named like it, which the served copy has no join to compute: a
- * query reading the dimension answers live.
+ * The shapes not handled yet, by tier, each with what happens instead. A
+ * test listed here is expected to fail on that tier.
  */
-const INLINED_DIMENSION =
-   "run: observations_inline -> { group_by: SPECIES_CODE, species.scientific_name; aggregate: birds; order_by: SPECIES_CODE }";
+const KNOWN: Partial<Record<string, Partial<Record<TierKey, string>>>> = {
+   inherited: { lake: "its build fails, the base's dimension stored too" },
+   inherited_import: {
+      lake: "its build fails, the base's dimension stored too",
+   },
+   extended: {
+      lake: "its chained build fails with a duplicate entry in REPLACE list",
+   },
+   inlined_alias: {
+      duckdb: "answers live, the joined dimension not stored",
+      postgres: "answers live, the joined dimension not stored",
+      lake: "answers live, the joined dimension not stored",
+   },
+};
 
 interface Tier {
+   key: TierKey;
    label: string;
    schema: string;
    collate: string;
@@ -112,8 +253,9 @@ interface Tier {
    }>;
 }
 
-function postgresTier(label: string, toLake: boolean): Tier {
+function postgresTier(key: TierKey, label: string, toLake: boolean): Tier {
    return {
+      key,
       label,
       schema: "public",
       collate: ' COLLATE "C"',
@@ -176,6 +318,7 @@ function postgresTier(label: string, toLake: boolean): Tier {
 
 const tiers: Tier[] = [
    {
+      key: "duckdb",
       label: "DuckDB, database tier",
       schema: "main",
       collate: "",
@@ -191,14 +334,21 @@ const tiers: Tier[] = [
    },
    ...(POSTGRES_URL
       ? [
-           postgresTier("Postgres, database tier", false),
-           postgresTier("Postgres into a DuckLake storage destination", true),
+           postgresTier("postgres", "Postgres, database tier", false),
+           postgresTier(
+              "lake",
+              "Postgres into a DuckLake storage destination",
+              true,
+           ),
         ]
       : []),
 ];
 
+/** The source a query runs on: the first name after `run:`. */
+const sourceOf = (query: string) => /^run: (\w+)/.exec(query)![1];
+
 for (const tier of tiers) {
-   describe(`a dimension named like a column but for case (${tier.label})`, () => {
+   describe(`fields named like columns but for case (${tier.label})`, () => {
       let restore: () => void;
       let root: string;
       let env: Environment;
@@ -218,10 +368,13 @@ for (const tier of tiers) {
                { query } as never,
                QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
             );
+         const servedBy = (
+            result.path as { servedBy?: { kind?: string } } | undefined
+         )?.servedBy;
          return {
             rows: JSON.parse(JSON.stringify(result.compactResult)) as unknown,
-            kind: (result.path as { servedBy?: { kind?: string } } | undefined)
-               ?.servedBy?.kind,
+            kind: servedBy?.kind,
+            path: result.path,
          };
       };
       const build = async (opts: object): Promise<Materialization> => {
@@ -244,6 +397,23 @@ for (const tier of tiers) {
             await new Promise((r) => setTimeout(r, 20));
          }
       };
+      /**
+       * The run's failed build for one source, if any. A run that builds some
+       * of its sources still settles ready, so each failure is read off the
+       * manifest's `failures`, filed under one of the sources sharing its
+       * table: its reason names the source it built.
+       */
+      const failureOf = (source: string): string | undefined => {
+         const failures = Object.values(
+            (built.manifest as { failures?: Record<string, unknown> })
+               ?.failures ?? {},
+         ) as { sourceName?: string; reason?: string }[];
+         return failures.find(
+            (f) =>
+               f.sourceName === source ||
+               (f.reason ?? "").includes(`source '${source}'`),
+         )?.reason;
+      };
 
       beforeAll(async () => {
          restore = installSettings({
@@ -255,7 +425,10 @@ for (const tier of tiers) {
          fs.mkdirSync(envPath);
          writePackageFiles(
             path.join(envPath, PKG),
-            { "m.malloy": MODEL(tier.schema, tier.storage) },
+            {
+               "m.malloy": MODEL(tier.schema, tier.storage),
+               "base.malloy": BASE_FILE(tier.schema),
+            },
             { manifest: { name: PKG, description: "fixture" } },
          );
          db = new DuckDBConnection(":memory:");
@@ -275,8 +448,9 @@ for (const tier of tiers) {
             c.destinations as never[],
          );
          const warehouse = await env.getMalloyConnection("warehouse");
-         for (const sql of SEED(tier.schema, tier.collate))
+         for (const sql of SEED(tier.schema, tier.collate)) {
             await warehouse.runSQL(sql);
+         }
          await env.addPackage(PKG);
          pkg = await env.getPackage(parsePackageName(PKG), false);
          service = serviceOverEnvironment(
@@ -286,7 +460,6 @@ for (const tier of tiers) {
          for (const [name, query] of Object.entries(QUERIES)) {
             live[name] = (await ask(query)).rows;
          }
-         live.inlinedDimension = (await ask(INLINED_DIMENSION)).rows;
          built = await build({});
       }, 300_000);
       afterAll(async () => {
@@ -298,33 +471,18 @@ for (const tier of tiers) {
          await freshLoadPool();
       });
 
-      it("builds every source", () => {
-         expect([built.status, built.error]).toEqual([
-            "MANIFEST_FILE_READY",
-            null,
-         ]);
-         const entries =
-            (built.manifest as { entries?: Record<string, unknown> })
-               ?.entries ?? {};
-         expect(
-            Object.values(entries)
-               .map((e) => (e as { sourceName?: string }).sourceName)
-               .sort(),
-         ).toEqual(["observations", "observations_inline", "species"]);
-      });
-
-      for (const name of Object.keys(QUERIES) as (keyof typeof QUERIES)[]) {
-         it(`serves ${name} from its table, equal to live`, async () => {
-            const served = await ask(QUERIES[name]);
+      for (const [name, query] of Object.entries(QUERIES)) {
+         const known = KNOWN[name]?.[tier.key];
+         const test = known ? it.failing : it;
+         test(`${name}: builds, serves from its table, equal to live${known ? ` (known: ${known})` : ""}`, async () => {
+            expect(failureOf(sourceOf(query))).toBeUndefined();
+            const served = await ask(query);
+            if (served.kind !== "materialized" && !known) {
+               console.log(`${tier.key} ${name}`, JSON.stringify(served.path));
+            }
             expect(served.kind).toBe("materialized");
             expect(served.rows).toEqual(live[name]);
          });
       }
-
-      it("answers an inlined join's dimension named like its column live", async () => {
-         const answer = await ask(INLINED_DIMENSION);
-         expect(answer.kind).toBe("live");
-         expect(answer.rows).toEqual(live.inlinedDimension);
-      });
    });
 }
