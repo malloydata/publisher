@@ -277,7 +277,7 @@ describe("the extracts contract", () => {
             "any generation on that table included: an incremental generation shares its base's table",
          );
          expect(flat(fields.description)).toContain(
-            "Snapshot expiry spares exactly the snapshots that stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, the same as the drop rule: it expires an explicit list of the address's other snapshots, never everything older than a cut-off; and it does not spare every tagged snapshot, which would free nothing.",
+            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
          // Every generation, a full one included, carries its snapshot.
          expect(sorted(fields.required ?? [])).toEqual(
@@ -996,7 +996,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "An extract reads from every connection type but MotherDuck",
          "DuckLake is an origin only for a chained extract",
-         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL, by the URL alone with any userinfo stripped",
+         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
          "| `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |",
          "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
@@ -1039,7 +1039,7 @@ describe("the extracts contract", () => {
          "### Incremental extracts",
          "Readers read `<table> AT (VERSION => <snapshot>)`",
          "`extract.snapshot` (required on every generation)",
-         "it expires an explicit list of the address's other snapshots, never everything older than a cut-off",
+         "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
          "DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
@@ -1187,7 +1187,7 @@ describe("the extracts contract", () => {
          "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
       );
       expect(d).toContain(
-         "every build of an address, full or incremental, updating its row of `__publisher_extract_heads` inside its transaction, a write DuckLake conflicts on, so two builds of one generation number, on any tables, never both commit",
+         "every build of an address, full or incremental, updating the one row of its head table `<address>__head` inside its transaction (DuckLake conflicts per table)",
       );
       expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
@@ -1266,7 +1266,7 @@ describe("the extracts contract", () => {
          propertyOf(v1.SourceFailure, "reason")?.description,
       );
       expect(v1Reason).toContain(
-         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID` and `EXTRACT_GENERATION_UNCONFIRMED`.",
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
       );
       expect(v1Reason).toContain(
          "a client treats a reason it does not know as a generic build failure",
@@ -1475,7 +1475,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "| Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |",
          "| Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |",
-         "**Local DuckDB and DuckLake origins** are described by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it.",
+         "**Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared.",
          "| SQL Server | `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs. The route accepts only a batch whose first result set it describes, and refuses one the procedure reports an error for. | `sp_describe_first_result_set` |",
          "| BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |",
          "| Trino | `PREPARE` | `DESCRIBE OUTPUT` |",
@@ -1512,7 +1512,7 @@ describe("the extracts contract", () => {
             "extract-generation-unconfirmed",
          );
          expect(flat(schemas.ExtractFindingCode.description)).toContain(
-            "`extract-merge-key-invalid` and `extract-generation-unconfirmed` are not `ExtractFindingCode`s: each fails one build",
+            "`extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build",
          );
          // 2: every generation is read at its snapshot.
          expect(
@@ -1536,7 +1536,7 @@ describe("the extracts contract", () => {
          const instruction = flat(schemas.ExtractInstruction.description);
          // 6: write-once across tables, checked inside the commit.
          expect(instruction).toContain(
-            "each build of an address, full or incremental, updates the address's row of `__publisher_extract_heads`",
+            "updates the one row of the address's head table, `<address>__head`",
          );
          // 5, 9: auto mode reseeds; orchestrated fails and the host reseeds.
          expect(instruction).toContain(
@@ -1598,11 +1598,11 @@ describe("the extracts contract", () => {
          "and it then expires the snapshots of the generations it dropped, since a drop alone frees no files. Deltas superseded within a still-loaded version's table are kept.",
          // 2
          "**Every generation is read at its snapshot**, a full one included.",
-         "Snapshot expiry spares exactly the snapshots that stored or bound manifests name",
+         "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          // 5
          "In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing.",
          // 6
-         "each build of an address, full or incremental, updates the address's row of `__publisher_extract_heads`",
+         "updates the one row of the address's head table, `<address>__head`",
          // 7
          "**NULL watermarks.** A row whose watermark is NULL is in every delta.",
          "When the base's high-water mark is NULL (every row's watermark is NULL), the delta is the whole origin, a range replace deletes every row first, and the entry carries no `extract.watermark`.",
@@ -1610,7 +1610,7 @@ describe("the extracts contract", () => {
          "A `timestamptz` bound is always written as an explicit UTC instant literal in each dialect's syntax.",
          "its bound rendered from the exact text of the value, never through a JavaScript `Number`",
          "the build pins the origin session's time zone to UTC, and a naive `timestamp` watermark on a dialect whose session zone Publisher cannot pin refuses the extract at load",
-         'a string, only when the column is declared `#(column) compare="exact"`, so the origin and the copy order it alike',
+         'a string, only when the column is declared `#(column) compare="exact"` and the origin compares it bytewise, so the origin and the copy order it alike',
          // 9
          "every key is non-null and unique within the delta",
          // 10
@@ -1720,10 +1720,10 @@ describe("the extracts contract", () => {
          );
          // M1, M2: expiry spares what manifests and serving replicas name.
          expect(fields).toContain(
-            "Snapshot expiry spares exactly the snapshots that stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, the same as the drop rule",
+            "A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops: it spares the snapshots stored or bound manifests name and the `snapshot` every serving replica's `/status` reports, and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          );
          expect(fields).toContain(
-            "never everything older than a cut-off; and it does not spare every tagged snapshot, which would free nothing.",
+            "Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas.",
          );
          // M3: the v0 route's checks, in the GC text.
          expect(fields).toContain(
@@ -1742,20 +1742,20 @@ describe("the extracts contract", () => {
          );
          // M6: the conflict object.
          expect(instruction).toContain(
-            "updates the address's row of `__publisher_extract_heads` (a table in the destination schema, one row per address: `address`, `generation`) to its new generation inside its transaction",
+            "updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction",
          );
          expect(instruction).toContain(
-            "Garbage collection never drops that table or its rows.",
+            "The head table is created in its own commit, a racing create's loser carrying on, and garbage collection never drops it.",
          );
          // M7: lookback by type, the zone rule, and the full type list.
          const watermark = flat(
             schemas.ExtractManifestFields.properties?.watermark?.description,
          );
          expect(watermark).toContain(
-            'A watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared `#(column) compare="exact"`',
+            'A watermark is a date, a timestamp, a timestamptz, a Malloy `number`, or a string declared `#(column) compare="exact"`',
          );
          expect(watermark).toContain(
-            "a `lookback=` that does not fit the type (a duration on a date, timestamp or timestamptz watermark, a number on an integer or decimal one, none on a string) and a naive timestamp watermark on a dialect whose session zone Publisher cannot pin to UTC",
+            "a `lookback=` that does not fit the type (a duration on a date, timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a dialect whose session zone Publisher cannot pin to UTC",
          );
          // L5: the auto note sits with the head check, not the failures list.
          expect(
@@ -1842,8 +1842,8 @@ describe("the extracts contract", () => {
       // The docs, item by item.
       for (const phrase of [
          "The instruction's table name must be, for the plan's `address`, `<address>__g<generation>` for a full generation and `base.entry`'s table (`<address>__g<k>`) for an incremental one",
-         "That table, in the destination schema, holds one row per address (`address`, `generation`), and DuckLake conflicts on the write",
-         "Garbage collection never drops the table or its rows.",
+         "DuckLake detects conflicts per table, not per row, so each address has its own table",
+         "The head table is created in its own commit; when two creates race, the loser carries on with the table the winner made. Garbage collection never drops it.",
          "In `auto` mode the run reports that failure and moves on: the next build is generation N+1, and it is a full generation.",
          "That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why",
          "it refuses `TABLE_IN_USE` while a run of a loaded (not archived or deleted) version names the table, so the runs of archived versions in an incremental chain do not block a drop",
@@ -1858,10 +1858,10 @@ describe("the extracts contract", () => {
       }
       const wm = row("| `extract-watermark-unsupported`");
       expect(wm).toContain(
-         'a watermark is a date, a timestamp, a timestamptz, an integer or a decimal, or a string declared #(column) compare="exact"',
+         'a watermark is a date, a timestamp, a timestamptz, a number, or a string declared #(column) compare="exact"',
       );
       expect(wm).toContain(
-         "a date, timestamp or timestamptz watermark takes a duration, an integer or decimal one a number, and a string one none",
+         "a date, timestamp or timestamptz watermark takes a duration, a number one a number, and a string one none",
       );
       expect(wm).toContain(
          "whose session time zone Publisher cannot pin to UTC, so its bound cannot be read exactly",
@@ -1903,8 +1903,8 @@ describe("the extracts contract", () => {
          // 3: every relayed fix needs confirmation.
          "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
          // 6: fixed messages, the mapping, detail logged only.
-         "`could not connect to the remote`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>`, `the remote answered more than it may` and `the remote answered something other than a description`",
-         "Only a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED` maps instead to `extract-origin-unsupported`",
+         "followed by one of eight fixed messages: `the proxy names no remote connection`, `could not connect to the remote`, `the remote did not answer within the describe's timeout`, `the remote answered more than it may`, `the remote does not describe extracts (404): it predates extracts`, `the remote refused the extract query (400)`, `the remote answered <status>` and `the remote answered something other than a description`, each `extract-origin-unreachable`.",
+         "a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees",
          "Every other failure maps to `extract-origin-unreachable`.",
          "The detail (the URL, with its userinfo and query dropped, a status, a body excerpt, a driver's text) is logged on the client's server only, never handed on.",
          "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
@@ -1919,7 +1919,7 @@ describe("the extracts contract", () => {
       // 7: a URL's identity drops userinfo and refuses a query or fragment.
       const d = flat(docs);
       expect(d).toContain(
-         "a file read by URL, by the URL alone with any userinfo stripped, as a warehouse table is by its name, and a URL with a query string or a fragment refused (`extract-origin-unsupported`)",
+         "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
       );
       expect(d).not.toContain("by the URL only");
       const unsupported = flat(
@@ -1934,7 +1934,411 @@ describe("the extracts contract", () => {
          "Retrying fails the same; extract from the data's own warehouse, or on the remote itself",
       );
       expect(d).toContain(
-         "a DuckDB file read by URL identified by the URL alone, its userinfo stripped and a query string or fragment refused as `extract-origin-unsupported`",
+         "a DuckDB file read by URL identified as the identity table above says",
+      );
+   });
+
+   it("the cast families, relayed notes, table references, URL parsing and the DuckDB budget (#2218 at d46d4a2ee)", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const texts = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+         d,
+      ];
+      for (const text of texts) {
+         for (const rule of [
+            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p) or float (`float8` only).",
+            "`extract-type-unmapped` a text or numeric cast, and `float8` only when the relayed column's `originType` is `real` or `float4`; `extract-numeric-unconstrained` a numeric cast only; `extract-collation-unacknowledged` a text cast only; any other code no `set_query_column` at all.",
+            "A cast that does not fit fails the whole describe as `extract-origin-unreachable`.",
+            "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
+            "`widens to float8: the extract holds the double nearest each value, so 0.1 reads 0.10000000149011612`",
+            "`the extract holds the value at the cast's precision and scale: digits past the scale are rounded at the origin, and a value past the precision cannot be held`",
+            'A fix that only declares `compare="exact"` gets the client\'s default compare note, `the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently`. Every relayed fix needs confirmation.',
+         ]) {
+            expect(text).toContain(flat(rule));
+         }
+      }
+      const refs =
+         "on Postgres when its parts, folded as Postgres folds them (a plain identifier lower-cased, a quoted one as written), equal a table the SQL's parse reads, folded the same way";
+      const bigquery =
+         "a two-part path matching only in the connection's resolved project (none while the project is a `{{projectId}}` placeholder)";
+      for (const schemas of [v0, v1]) {
+         const text = flat(schemas.ExtractColumnRef.description);
+         expect(text).toContain(refs);
+         expect(text).toContain(bigquery);
+         expect(text).toContain("on any other dialect never.");
+      }
+      expect(d).toContain(refs);
+      expect(d).toContain(bigquery);
+      expect(d).toContain(
+         "A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.",
+      );
+      expect(
+         flat(
+            docs
+               .split("\n")
+               .find((l) => l.startsWith("| `extract-origin-unsupported`")),
+         ),
+      ).toContain(
+         "`<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`",
+      );
+   });
+
+   it("P3 settlements: snapshot expiry split by who can see what, and number and BigQuery naive watermarks", () => {
+      const d = flat(docs);
+      const split =
+         "Snapshot expiry is split, since a Publisher server cannot see a host's stored manifests or other replicas. A server spares every tagged snapshot except those of generations it dropped itself (`auto` mode's version reclaim). In orchestrated mode the host expires the rest under the rule it applies to table drops";
+      for (const text of [
+         d,
+         flat(v0.ExtractManifestFields.description),
+         flat(v1.ExtractManifestFields.description),
+      ]) {
+         expect(text).toContain(split);
+         expect(text).not.toContain("does not spare every tagged snapshot");
+         expect(text).not.toContain("Snapshot expiry spares exactly");
+      }
+      for (const schemas of [v0, v1]) {
+         const watermark = flat(
+            schemas.ExtractManifestFields.properties?.watermark?.description,
+         );
+         expect(watermark).toContain(
+            "a timestamp, a timestamptz, a Malloy `number`, or a string",
+         );
+         expect(watermark).toContain(
+            "On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '\u2026+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '\u2026'`.",
+         );
+         expect(watermark).not.toContain("integer or");
+      }
+      for (const phrase of [
+         "a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact)",
+         "On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '\u2026+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '\u2026'` bound; any other BigQuery type is refused by its type",
+         "a Malloy `number` column, its bound rendered from the exact text of the value",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(d).not.toContain("an integer or a decimal");
+   });
+
+   it("the final review's fixes (A1, A4–A9, L5)", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const describes = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+      ];
+      const all = [
+         d,
+         ...describes,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      // Superseded texts stay gone.
+      for (const text of all) {
+         for (const gone of [
+            "`prepare()`",
+            "keeps the remote's note",
+            "A relayed cast fix's `note` is always the client's own",
+            "expiry that spares exactly",
+            '#2218 writes "a DuckDB connection"',
+            "neither hashed nor dropped` For",
+            "is a timestamp without a time zone on <conn>, whose BigQuery type",
+         ]) {
+            expect(text).not.toContain(gone);
+         }
+      }
+      // A1: the local DuckDB describe, and what is owed before the load hook.
+      for (const phrase of [
+         "Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared.",
+         "waits for the statement to finish, with no upper bound, then reports the timeout",
+         "Before the load-time hook calls the DuckDB describe: a dedicated connection, with FILE_SEARCH_PATH and TimeZone set GLOBAL before the instance locks, and an interrupt at the budget.",
+         // A5
+         "the split expiry (a server spares every tagged snapshot but those of generations it dropped itself; in orchestrated mode the host expires the rest under its table-drop rule)",
+         // A7
+         "when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment)",
+         // A8
+         "so it is neither hashed nor dropped`. For a URL that does not parse,",
+         // A9
+         "A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark.",
+         "so it is neither hashed nor dropped`. For a URL that does not parse,",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      // A4, L5: which edits relay, and every note the client's own.
+      for (const text of [d, ...describes]) {
+         for (const rule of [
+            "A `set_column_compare` edit is relayed only under `extract-collation-unacknowledged` (`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy), and a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`.",
+            "Every edit's `column` is an asked name and the root of the finding's `location.column`, and a fix holds at most one `set_query_column`.",
+            "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
+            "The `float8` gate trusts the remote's `originType` (#2218's L5); the client's own note and the forced confirmation cover it.",
+         ]) {
+            expect(text).toContain(rule);
+         }
+         expect(text).toContain(
+            "(`<file>` shown without its userinfo, query or fragment)",
+         );
+      }
+      // A9 in both specs.
+      for (const schemas of [v0, v1]) {
+         expect(flat(schemas.ExtractInstruction.description)).toContain(
+            "A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark",
+         );
+      }
+   });
+
+   it("the last texts from #2218 at 9e761c80a: URL identity, the proxy messages, the compare rule, BigQuery watermarks", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const describes = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+      ];
+      const all = [
+         d,
+         ...describes,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      for (const text of all) {
+         for (const gone of [
+            "scheme and host lower-cased, characters percent-encoded",
+            "one of six fixed messages",
+            "`extract-collation-unacknowledged` and `extract-watermark-unsupported`, and a cast",
+            "the plan does not know",
+            "whose origin type the plan knows",
+         ]) {
+            expect(text).not.toContain(gone);
+         }
+      }
+      // A3: a URL's identity.
+      for (const phrase of [
+         "a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`)",
+         "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
+         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "`<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`",
+         "`<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      // A2 and the compare rule, in the docs and both describe routes.
+      for (const text of [d, ...describes]) {
+         for (const rule of [
+            "A failure reaches the caller as `<conn> could not describe <q>: ` followed by one of eight fixed messages",
+            "`the proxy names no remote connection`",
+            "`the remote did not answer within the describe's timeout`",
+            "the client logs `the remote refused its connection as an origin`",
+            "The refused origin, a 400 whose `reason` is `EXTRACT_DESCRIBE_ORIGIN_REFUSED`, is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`, its message `<conn> is a <dialect> connection, which an extract cannot read from`",
+            "`the origin refused the extract query's describe or could not be reached; the remote's log has the detail`",
+            "`extract-watermark-unsupported` is a load-time check of the annotation, which no describe produces, so it never crosses the proxy",
+            "a cast in the same fix must be a text cast: `text`, `STRING` or `VARCHAR`",
+            "`the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently`",
+            '`casts to text and declares the column compare="exact": the copy compares the stored values exactly, which can answer differently from the origin\'s comparison`',
+         ]) {
+            expect(text).toContain(rule);
+         }
+      }
+      // BigQuery watermarks (Malloy 0.0.441's standardsql dialect).
+      expect(d).toContain(
+         "On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '…+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '…'` bound; any other BigQuery type is refused by its type",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            "On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`.",
+         );
+      }
+   });
+
+   it("P3's latest round and the final pass's Lows: head tables, build conflicts, bytewise string watermarks, /status, eight messages", () => {
+      type Op = { operationId?: string; description?: string };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const op = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const d = flat(docs);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      const describes = [
+         flat(op("api-doc.yaml", "post-extract-describe")?.description),
+         flat(op("api-doc.v1.yaml", "describe-extract")?.description),
+      ];
+      const all = [
+         d,
+         ...describes,
+         JSON.stringify(v0).replace(/\\n|\s+/g, " "),
+         JSON.stringify(v1).replace(/\\n|\s+/g, " "),
+      ];
+      for (const text of all) {
+         for (const gone of [
+            "__publisher_extract_heads",
+            "one of nine fixed messages",
+            "never normalized",
+            "Each is `extract-origin-unreachable` but the refused origin",
+            "is <origin type> on <conn>, which an incremental",
+         ]) {
+            expect(text).not.toContain(gone);
+         }
+      }
+      // 1: one head table per address.
+      expect(d).toContain(
+         "updates the one row of the address's head table, `<address>__head` in the destination schema (`generation`), to its new generation inside its transaction. DuckLake detects conflicts per table, not per row, so each address has its own table",
+      );
+      for (const schemas of [v0, v1]) {
+         const instruction = flat(schemas.ExtractInstruction.description);
+         expect(instruction).toContain(
+            "DuckLake detects conflicts per table, not per row, so each address has its own table",
+         );
+         expect(instruction).toContain(
+            "the loser fails, retryable (v0 `code` `extract-build-conflict`; v1 `reason` `EXTRACT_BUILD_CONFLICT`)",
+         );
+      }
+      // 2: the build-conflict failure, retryable.
+      expect(row("| `extract-build-conflict`")).toContain(
+         "| build failure | `EXTRACT_BUILD_CONFLICT` | `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again` |",
+      );
+      expect(d).toContain(
+         "`extract-build-conflict` is retryable (v0 `retryable: true`)",
+      );
+      expect(propertyOf(v1.SourceFailure, "reason")?.enum).toContain(
+         "EXTRACT_BUILD_CONFLICT",
+      );
+      expect(
+         flat(propertyOf(v1.SourceFailure, "reason")?.description),
+      ).toContain(
+         "`EXTRACT_BUILD_CONFLICT` (in development: a concurrent build of the address committed first, so nothing was written; retryable",
+      );
+      expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
+         "`extract-build-conflict` (in development: a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`)",
+      );
+      // 3, 4: bytewise string watermarks; the message names the type.
+      expect(d).toContain(
+         "The bound is compared bytewise at the origin: Postgres `COLLATE \"C\"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is.",
+      );
+      expect(d).toContain(
+         "On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.",
+      );
+      const wm = row("| `extract-watermark-unsupported`");
+      expect(wm).toContain(
+         '`<q>\'s watermark="<column>" is a string on <conn>, whose comparison Publisher cannot make bytewise, so its bound would not select the rows its bytewise copy replaces`',
+      );
+      expect(wm).toContain(
+         "`<type>` is the origin type when one is known, otherwise the Malloy type",
+      );
+      // 5: /status under different bound entries.
+      expect(row("| `not_built` |")).toContain(
+         "`the bound manifest names generation <n>, not yet verified on this replica`",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(schemas.ExtractStatus.properties?.state?.description),
+         ).toContain(
+            "or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`)",
+         );
+      }
+      // L2, L3.
+      for (const text of [d, ...describes]) {
+         expect(text).toContain("followed by one of eight fixed messages");
+         expect(text).toContain(
+            "is not one the caller sees: the client logs `the remote refused its connection as an origin` and maps it to `extract-origin-unsupported`",
+         );
+      }
+      expect(d).toContain(
+         "never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+      );
+      // The bytewise string rule on the wire, in both specs.
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            "BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`).",
+         );
+      }
+   });
+
+   it("P3's re-review: UTF8-only Postgres string watermarks, NaN in a numeric, head tables in the listing", () => {
+      const d = flat(docs);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      expect(d).toContain(
+         "On Postgres this holds only when the server's `server_encoding` is UTF8, since only then does `COLLATE \"C\"` byte order match DuckDB's code-point order; on any other encoding a string watermark refuses the extract at load.",
+      );
+      expect(row("| `extract-watermark-unsupported`")).toContain(
+         '`<q>\'s watermark="<column>" is a string on <conn>, whose server_encoding is <encoding>, not UTF8, so COLLATE "C" does not order it as its copy\'s code points do and its bound would not select the rows its bytewise copy replaces`',
+      );
+      const precision = row("| `extract-precision-lost`");
+      expect(precision).toContain(
+         "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
+      );
+      expect(precision).toContain("none (`fix: []`) for NaN");
+      expect(d).toContain(
+         "the fourth build failure (a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold)",
+      );
+      expect(d).toContain(
+         "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
+      );
+      expect(d).toContain(
+         "**Garbage collection.** A host never drops a `*__head` table, which its listing of the destination shows beside the generation tables.",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(
+               schemas.ExtractManifestFields.properties?.watermark?.description,
+            ),
+         ).toContain(
+            'Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB\'s code-point order',
+         );
+         expect(flat(schemas.ExtractInstruction.description)).toContain(
+            "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
+         );
+      }
+      expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
+         "or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold",
+      );
+      expect(
+         flat(propertyOf(v1.SourceFailure, "reason")?.description),
+      ).toContain(
+         "or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold",
       );
    });
 
@@ -1955,6 +2359,7 @@ describe("the extracts contract", () => {
          "extract-reader-stored",
          "extract-merge-key-invalid",
          "extract-generation-unconfirmed",
+         "extract-build-conflict",
       ];
       for (const code of codes) {
          expect(docs).toMatch(
