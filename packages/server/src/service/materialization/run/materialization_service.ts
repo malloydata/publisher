@@ -1795,6 +1795,9 @@ export class MaterializationService {
                ].map((s) => s.toLowerCase()),
             ),
          originConnection: (name) => target.pkg.getMalloyConnection(name),
+         ...(target.pkg.describeExtractOrigin
+            ? { describeOrigin: target.pkg.describeExtractOrigin }
+            : {}),
          signal: run.signal,
          now: () => new Date(),
          // auto mode reseeds an incremental build that cannot extend its
