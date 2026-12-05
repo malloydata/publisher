@@ -14,6 +14,7 @@ import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
+import { SNOWFLAKE } from "../../dialects/snowflake";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -26,6 +27,7 @@ import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { duckdbOriginRead } from "./duckdb_origin_read";
+import { snowflakeOriginRead } from "./snowflake_origin_read";
 import {
    ExtractBuildFindingError,
    ExtractBuildRefusedError,
@@ -67,6 +69,14 @@ export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The passthrough origin types whose read is built from the query's columns
+ * as the origin describes them at build, each cast to its described type.
+ */
+export const DESCRIBED_PASSTHROUGHS: ReadonlySet<string> = new Set([
+   SNOWFLAKE.type,
+]);
+
+/**
  * How one origin's rows are read exactly: the SQL the origin runs around a
  * query, which may add check columns the build reads and drops, and the
  * findings a row of those checks' first values fails the build with.
@@ -96,6 +106,12 @@ export interface ExtractOriginRead {
     * name, each witness's value on a flagged row.
     */
    findings(row: Record<string, unknown>): ExtractFinding[];
+   /**
+    * The DuckDB SELECT over what a passthrough delivered (`relation`) that
+    * the build stores, checks and witnesses kept; absent, the rows as
+    * delivered.
+    */
+   select?(relation: string): string;
 }
 
 /** Every column `read` adds beside the extract's own: its checks and witnesses. */
@@ -197,6 +213,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
    [DUCKDB.type, duckdbOriginRead],
+   [SNOWFLAKE.type, snowflakeOriginRead],
    [SQLSERVER.type, sqlserverOriginRead],
 ]);
 

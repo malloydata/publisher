@@ -63,6 +63,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
+import { snowflakeSettingName } from "./snowflake_table_path";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -204,9 +205,9 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
       ...(a.snowflakeConnection
          ? {
               snowflake: [
-                 a.snowflakeConnection.account,
-                 a.snowflakeConnection.database,
-                 a.snowflakeConnection.schema,
+                 snowflakeAccountName(a.snowflakeConnection.account),
+                 snowflakeSettingName(a.snowflakeConnection.database),
+                 snowflakeSettingName(a.snowflakeConnection.schema),
               ],
            }
          : {}),
@@ -357,6 +358,34 @@ function urlsWithoutCredentials(value: unknown): unknown {
    return value;
 }
 
+/**
+ * A Snowflake account setting as the account it names: lower-cased, its
+ * userinfo ({@link withoutCredentials}), scheme,
+ * `.snowflakecomputing.com` host suffix and any path dropped, and
+ * `.privatelink` (a network route to the same account) dropped. Undefined
+ * for an unset or blank setting. An account reachable under two identifiers
+ * (its locator and its organization name) still reads as two: that keeps
+ * two tables where one would do, never one where two are needed.
+ */
+export function snowflakeAccountName(
+   account: string | null | undefined,
+): string | undefined {
+   if (account === undefined || account === null) return undefined;
+   const trimmed = account.trim();
+   const name = (
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+         ? withoutCredentials(trimmed)
+         : trimmed
+   )
+      .toLowerCase()
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
+      .replace(/^[^/]*@/, "")
+      .replace(/[/?#].*$/, "")
+      .replace(/\.snowflakecomputing\.com$/, "")
+      .replace(/\.privatelink$/, "");
+   return name === "" ? undefined : name;
+}
+
 /** The types already warned about, so an unknown one logs once. */
 const warned = new Set<string>();
 
@@ -408,14 +437,17 @@ function locatingFields(
       }
       case "snowflake": {
          const s = config.snowflakeConnection;
+         // As Snowflake resolves them, so two spellings of one dataset
+         // (`acme-xy` and `ACME-XY.snowflakecomputing.com`; `sales` and
+         // `SALES`) name one extract, and `"sales"` (exact) another.
          const fields = {
-            account: s?.account,
-            database: s?.database,
-            schema: s?.schema,
+            account: snowflakeAccountName(s?.account),
+            database: snowflakeSettingName(s?.database),
+            schema: snowflakeSettingName(s?.schema),
          };
          return (
             requires(
-               { account: s?.account, database: s?.database },
+               { account: fields.account, database: fields.database },
                "snowflake",
                "set its account and database (a schema-qualified name resolves its database there, else in the user's default)",
             ) ?? { fields }

@@ -10,7 +10,7 @@
  * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
  * Each dialect that describes is one {@link OriginDescriber} in
- * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, SQL Server): it reads the
+ * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, Snowflake, SQL Server): it reads the
  * origin's types, and {@link judgeExtractColumns} judges them the same for
  * every dialect. A `publisher` proxy is described by its remote
  * (`proxy_describe.ts`). MotherDuck and any other origin is refused with
@@ -63,6 +63,11 @@ import {
    proxyConfigOf,
    type RelayTable,
 } from "./proxy_describe";
+import {
+   describeSnowflake,
+   SNOWFLAKE_CAST_TYPES,
+   SNOWFLAKE_TEMPLATES,
+} from "./snowflake_describe";
 
 export type {
    ExtractDescribedColumn,
@@ -124,6 +129,12 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
    duckdb: {
       describe: describeDuckdbColumns,
       castTypes: DUCKDB_CAST_TYPES,
+   },
+   snowflake: {
+      describe: describeSnowflake,
+      castTypes: SNOWFLAKE_CAST_TYPES,
+      templates: SNOWFLAKE_TEMPLATES,
+      comparisons: ["unsupported"],
    },
    sqlserver: {
       describe: describeSqlServerColumns,
