@@ -25,6 +25,7 @@ import {
    allowForLockdown,
    azureAllowPrefix,
    differsOnlyInLockedSetup,
+   contextDependentCharIn,
    duckdbStatements,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
@@ -1104,49 +1105,57 @@ describe("azureAllowPrefix", () => {
 });
 
 describe("duckdbStatements", () => {
-   it("splits at each ; outside strings, quoted names and comments", () => {
-      const sql = [
-         "SET threads=4;;",
-         "ATTACH 'a;b' /* c; */ AS \"x;y\";",
-         "SELECT E'\\'; still', $q$ ; $q$ -- end; here",
-         "\r;  ",
-      ].join("\n");
-      expect(duckdbStatements(sql)).toEqual([
-         { text: "SET threads=4", start: 0 },
-         { text: "ATTACH 'a;b' AS \"x;y\"", start: sql.indexOf("ATTACH") },
-         {
-            text: "SELECT E'\\'; still', $q$ ; $q$",
-            start: sql.indexOf("SELECT"),
-         },
-      ]);
-   });
+   const words = (sql: string) =>
+      duckdbStatements(sql).map((tokens) => tokens.map((t) => t.value));
 
-   it("reads whitespace as DuckDB does, not as JavaScript does", () => {
+   it("splits at each ; outside strings, quoted names and comments, dropping comments", () => {
       expect(
-         duckdbStatements(
-            "USE\u00a0a;\u3000SET\u200bx=1;\ufeffSELECT 1 AS \u2028b",
+         words(
+            [
+               "SET threads=4;;",
+               "ATTACH 'a;b' /* c; */ AS \"x;y\";",
+               "SELECT E'\\'; still', $q$ ; $q$ -- end; here",
+               "\r;  ",
+            ].join("\n"),
          ),
       ).toEqual([
-         { text: "USE a", start: 0 },
-         { text: "SET x=1", start: 7 },
-         { text: "SELECT 1 AS \u2028b", start: 16 },
+         ["set", "threads", "=", "4"],
+         ["attach", "a;b", "as", "x;y"],
+         ["select", "'; still", ",", " ; "],
       ]);
    });
 
    it("reads $1 as a parameter, never the start of a dollar string", () => {
-      expect(duckdbStatements("SELECT $1$; USE b").map((s) => s.text)).toEqual([
-         "SELECT $1$",
-         "USE b",
+      expect(words("SELECT $1$; USE b")).toEqual([
+         ["select", "$", "1", "$"],
+         ["use", "b"],
       ]);
    });
 
    it("runs an unterminated string or comment to the end", () => {
-      expect(
-         duckdbStatements("USE a; SELECT 'x; y").map((s) => s.text),
-      ).toEqual(["USE a", "SELECT 'x; y"]);
-      expect(duckdbStatements("USE a; /* x; y").map((s) => s.text)).toEqual([
-         "USE a",
+      expect(words("USE a; SELECT 'x; y")).toEqual([
+         ["use", "a"],
+         ["select", "x; y"],
       ]);
+      expect(words("USE a; /* x; y")).toEqual([["use", "a"]]);
+   });
+});
+
+describe("contextDependentCharIn", () => {
+   it("finds non-ASCII whitespace, U+1680, U+2028, U+2029 and NUL; nothing ASCII", () => {
+      for (const c of [
+         "\u00a0",
+         "\u200b",
+         "\u3000",
+         "\ufeff",
+         "\u1680",
+         "\u2028",
+         "\u2029",
+         "\0",
+      ]) {
+         expect(contextDependentCharIn(`SELECT 1 AS x${c}y`)).toBe(c);
+      }
+      expect(contextDependentCharIn("SELECT\t1\r\n;\vé")).toBeUndefined();
    });
 });
 

@@ -2,128 +2,90 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The DuckDB lexer (duckdb_lockdown.ts) and the statements read from it,
- * checked against DuckDB itself: whitespace and identifier characters, and
- * every ATTACH, SET and USE a DuckDB connection's setupSQL runs is one an
- * extract's connection identity reads.
+ * The statements read from DuckDB SQL (duckdb_lockdown.ts), checked against
+ * DuckDB itself: every ATTACH, SET and USE a DuckDB connection's setupSQL
+ * runs is one an extract's connection identity reads, target and alias, or
+ * the identity is refused; and every ATTACH DuckDB runs is one
+ * `attachesCatalog` sees.
  */
 
-import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { attachesCatalog } from "./duckdb_hard_close";
-import { tokenizeDuckDBSQL } from "./duckdb_lockdown";
+import { setupSqlParts } from "./duckdb_lockdown";
 import { setupSqlDatasets } from "./extracts/extract_connection_identity";
 
-let instance: DuckDBInstance;
-let connection: DuckDBConnection;
-
-beforeAll(async () => {
-   instance = await DuckDBInstance.create(":memory:");
-   connection = await instance.connect();
-});
+const dir = fs.realpathSync(
+   fs.mkdtempSync(path.join(os.tmpdir(), "lexer-differential-")),
+);
 
 afterAll(() => {
-   connection.closeSync();
-   instance.closeSync();
+   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function runs(sql: string): Promise<boolean> {
-   try {
-      await connection.run(sql);
-      return true;
-   } catch {
-      return false;
-   }
-}
+/** DuckDB's whitespace outside ASCII, and the characters JavaScript's `\s` adds. */
+const UNICODE = [
+   "\u00a0",
+   "\u2000",
+   "\u200b",
+   "\u202f",
+   "\u205f",
+   "\u2060",
+   "\u3000",
+   "\ufeff",
+   "\u1680",
+   "\u2028",
+   "\u2029",
+];
 
-/** Every space DuckDB reads, the characters JavaScript's `\s` adds, and a sample of the rest. */
-function candidates(): string[] {
-   const codes = new Set<number>();
-   for (let cp = 1; cp < 0x100; cp++) codes.add(cp);
-   for (let cp = 0x2000; cp < 0x2070; cp++) codes.add(cp);
-   for (const cp of [0x1680, 0x180e, 0x3000, 0x3001, 0xfeff, 0xfffd]) {
-      codes.add(cp);
-   }
-   for (let cp = 0x100; cp < 0xd800; cp += 251) codes.add(cp);
-   return [...codes].map((cp) => String.fromCharCode(cp));
-}
-
-describe("the lexer reads characters as DuckDB does", () => {
-   it("whitespace: exactly the characters DuckDB skips between words", async () => {
-      const differ: string[] = [];
-      for (const c of candidates()) {
-         // An ASCII operator also lets `SELECT<c>1` run; only space is asked here.
-         if (/[!-~]/.test(c)) continue;
-         const tokens = tokenizeDuckDBSQL(`SELECT${c}1`);
-         const lexerSpace = tokens.length === 2 && tokens[0].value === "select";
-         // A vertical tab is skipped at a statement's start and refused
-         // elsewhere; the lexer reads it as whitespace everywhere.
-         const duckdbSpace =
-            c === "\v" ? await runs(`\vSELECT 1`) : await runs(`SELECT${c}1`);
-         if (lexerSpace !== duckdbSpace) {
-            differ.push(c.charCodeAt(0).toString(16));
-         }
-      }
-      expect(differ).toEqual([]);
-   });
-
-   it("identifiers: a non-ASCII character continues one unless DuckDB reads it as space", async () => {
-      const differ: string[] = [];
-      for (const c of candidates()) {
-         if (c < "\u0080") continue;
-         const tokens = tokenizeDuckDBSQL(`x${c}y`);
-         const lexerIdent = tokens.length === 1 && tokens[0].kind === "word";
-         let duckdbIdent = false;
-         try {
-            const reader = await connection.runAndReadAll(`SELECT 1 AS x${c}y`);
-            duckdbIdent = reader.columnNames()[0] === `x${c}y`;
-         } catch {
-            duckdbIdent = false;
-         }
-         if (lexerIdent !== duckdbIdent) {
-            differ.push(c.charCodeAt(0).toString(16));
-         }
-      }
-      expect(differ).toEqual([]);
-   });
-});
-
-/** Characters the two classifications disagree on, and DuckDB's own spaces. */
-const AWKWARD = [" ", " ", "​", " ", " ", "⁠", "　", "﻿", " ", " ", " ", "\v"];
-
-/** `payload` placed where a lexer that misreads a construct would not see it. */
+/** `payload` placed where a reader that misreads a construct would not see it. */
 function hidden(payload: string): string[] {
    const out = [
       `SELECT $1$;\n${payload};\nSELECT $1$`,
       `SELECT $1$ AS x; ${payload}`,
       `SELECT 1 -- c\r; ${payload}`,
       `-- c\r${payload}`,
+      `\v${payload}`,
+      `SELECT 1;\v${payload}`,
       `/* a /* b */ ${payload}; */ SELECT 1`,
       `/* a /* b */ c */ ${payload}`,
       `SELECT E'x\\';${payload};'`,
       `SELECT E'x\\''; ${payload}`,
       `SELECT $t$x$t$; ${payload}`,
       `SELECT $t$;\n${payload};\n$t$`,
+      `SELECT $é$ ; $é$; ${payload}`,
       `/* c;\n${payload};\n*/`,
       `SELECT 'a;\n${payload};\n'`,
       `-- c;\n${payload}`,
+      // A comment with a letter in it between the `;` and the statement.
+      `SELECT 1;/*z*/${payload}`,
+      `SELECT 1;--z\n${payload}`,
+      `SELECT 1;/* set */\n${payload}`,
    ];
-   for (const c of AWKWARD) {
+   for (const c of UNICODE) {
       out.push(
          `SELECT 1 AS ${c}$a$;\n${payload};\nSELECT 1 AS ${c}$a$`,
          `SELECT 1 AS ${c}$a$; ${payload}; SELECT 1 AS ${c}$a$`,
          `SELECT varchar${c}$a$${c}$a$;\n${payload};\nSELECT varchar${c}$a$${c}$a$`,
          `SELECT 1;${c}${payload}`,
          payload.replace(/ /g, c),
+         // A space DuckDB reads as whitespace or not, by what came before.
+         `/* ' */ SELECT 1 AS x${c}$a$;/*z*/${payload};/* '' */SELECT 1 AS y${c}$a$`,
+         `SELECT E'\\'';\nSELECT 1 AS x${c}$a$;/*z*/${payload};SELECT E'\\'', 1 AS y${c}$a$`,
       );
    }
    return out;
 }
 
 /**
- * What `setupSQL` did on a fresh DuckDB, run as Malloy runs it: split at each
- * `;` ending a line, each part run on its own, stopping at the first failure.
+ * What `setupSQL` did on a fresh DuckDB, run as Malloy runs it (each part on
+ * its own, stopping at the first failure): each attached database as
+ * `attach <path> as <alias>`, whether a USE moved off the default, and
+ * whether `file_search_path` was set.
  */
 async function executed(setupSQL: string): Promise<{
    attached: string[];
@@ -133,10 +95,7 @@ async function executed(setupSQL: string): Promise<{
    const db = await DuckDBInstance.create(":memory:");
    const c = await db.connect();
    try {
-      for (const part of setupSQL
-         .split(";\n")
-         .map((p) => p.trim())
-         .filter((p) => p !== "")) {
+      for (const part of setupSqlParts(setupSQL)) {
          try {
             await c.run(part);
          } catch {
@@ -144,14 +103,16 @@ async function executed(setupSQL: string): Promise<{
          }
       }
       const rows = async (sql: string) =>
-         (await c.runAndReadAll(sql)).getRows().map((r) => String(r[0]));
+         (await c.runAndReadAll(sql)).getRows().map((r) => r.map(String));
       return {
-         attached: (await rows("SELECT database_name FROM duckdb_databases()"))
-            .filter((name) => !["memory", "system", "temp"].includes(name))
-            .map((name) => name.toLowerCase()),
-         used: (await rows("SELECT current_database()"))[0] !== "memory",
+         attached: (
+            await rows("SELECT database_name, path FROM duckdb_databases()")
+         )
+            .filter(([name]) => !["memory", "system", "temp"].includes(name))
+            .map(([name, file]) => `attach ${file} as ${name.toLowerCase()}`),
+         used: (await rows("SELECT current_database()"))[0][0] !== "memory",
          searchPath:
-            (await rows("SELECT current_setting('file_search_path')"))[0] !==
+            (await rows("SELECT current_setting('file_search_path')"))[0][0] !==
             "",
       };
    } finally {
@@ -162,7 +123,7 @@ async function executed(setupSQL: string): Promise<{
 
 describe("an extract's identity reads every statement DuckDB's setup runs", () => {
    it("Malloy splits setupSQL at each ; ending a line, even inside a string", async () => {
-      const split = async (setupSQL: string) => {
+      const runs = async (setupSQL: string) => {
          const malloy = new MalloyDuckDBConnection({
             name: "split",
             databasePath: ":memory:",
@@ -177,17 +138,23 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
             await malloy.close();
          }
       };
-      expect(await split("SELECT 'a;b'")).toBe(true);
-      expect(await split("SELECT 'a;\nb'")).toBe(false);
+      expect(await runs("SELECT 'a;b'")).toBe(true);
+      expect(await runs("SELECT 'a;\nb'")).toBe(false);
    });
 
+   const evil = `ATTACH '${dir}/evil.db' AS evil`;
    const cases = [
-      ...hidden("ATTACH ':memory:' AS evil"),
+      ...hidden(evil),
       ...hidden("SET file_search_path='/x'"),
-      ...hidden("USE evil").map((sql) => `ATTACH ':memory:' AS evil;\n${sql}`),
+      ...hidden(`ATTACH OR REPLACE '${dir}/other.db' AS evil`).map(
+         (sql) => `${evil};\n${sql}`,
+      ),
+      ...hidden("USE evil").map((sql) => `${evil};\n${sql}`),
+      `ATTACH '${dir}/a.db' AS "My DB";\nUSE "My DB"`,
+      `ATTACH '${dir}/a.db' AS x;\nATTACH OR REPLACE '${dir}/b.db' AS x`,
    ];
 
-   it(`reads, or refuses, all ${cases.length} hidden statements`, async () => {
+   it(`reads, target and alias, or refuses, all ${cases.length} cases`, async () => {
       const missed: string[] = [];
       let ran = 0;
       for (const setupSQL of cases) {
@@ -196,9 +163,7 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
          const read = setupSqlDatasets(setupSQL);
          if (read.unread.length > 0) continue;
          const covered =
-            did.attached.every((alias) =>
-               read.datasets.some((d) => d.endsWith(` as ${alias}`)),
-            ) &&
+            did.attached.every((attach) => read.datasets.includes(attach)) &&
             (!did.used || read.datasets.some((d) => d.startsWith("use "))) &&
             !did.searchPath;
          if (!covered) missed.push(JSON.stringify(setupSQL));
@@ -208,10 +173,55 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
       expect(ran).toBeGreaterThan(cases.length / 2);
    });
 
-   it("reads an ATTACH wherever DuckDB runs one, for the hard-close check too", async () => {
+   it("keeps the identity of ordinary commented setupSQL", async () => {
+      for (const [setupSQL, datasets] of [
+         [
+            "-- set up the warehouse\nATTACH 'wh.db' AS wh (READ_ONLY);\nUSE wh",
+            ["attach wh.db as wh", "use wh"],
+         ],
+         [
+            "-- Use the lake catalog\nATTACH 'lake.db' AS lake",
+            ["attach lake.db as lake"],
+         ],
+         [
+            "/* attach the shared catalog */\nATTACH 'cat.db' AS cat",
+            ["attach cat.db as cat"],
+         ],
+         ["-- Attach: warehouse\nATTACH 'wh.db' AS wh", ["attach wh.db as wh"]],
+         [
+            "ATTACH 'wh.db' AS wh; -- read only; use wh for all tables\nUSE wh",
+            ["attach wh.db as wh", "use wh"],
+         ],
+         [
+            "ATTACH 'wh.db' AS wh;\nCOMMENT ON TABLE wh.orders IS 'one row per order; use order_id';\nUSE wh",
+            ["attach wh.db as wh", "use wh"],
+         ],
+         [
+            "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT * FROM read_csv('x.csv', delim=';', header=true)",
+            ["attach wh.db as wh"],
+         ],
+         [
+            "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT 'a; set b' AS note",
+            ["attach wh.db as wh"],
+         ],
+         ["INSTALL httpfs;\nLOAD httpfs;\n-- settings\nSET threads=4", []],
+         [
+            "SET threads = 4; -- tune; set memory too\nSET memory_limit='2GB'",
+            [],
+         ],
+         ["SELECT 1; -- (set later)", []],
+      ] as const) {
+         expect(setupSqlDatasets(setupSQL)).toEqual({
+            datasets: [...datasets],
+            unread: [],
+         });
+      }
+   });
+
+   it("sees an ATTACH wherever DuckDB runs one, for the hard-close check too", async () => {
       const missed: string[] = [];
       // One text, run whole: no `;` ends a line.
-      for (const sql of hidden("ATTACH ':memory:' AS evil")) {
+      for (const sql of hidden(evil)) {
          const text = sql.replace(/;\n/g, "; ");
          const did = await executed(text);
          if (did.attached.length > 0 && !attachesCatalog(text)) {

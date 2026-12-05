@@ -82,6 +82,7 @@ import {
    recordInstancePin,
    relativeReadEntries,
    runAsOperatorSetup,
+   setupSqlParts,
 } from "./duckdb_lockdown";
 
 /** A connection's settings, as `@malloydata/db-duckdb` normalized them. */
@@ -535,13 +536,9 @@ export function installDuckDBInstanceSharing(): void {
       this: DuckDBConnectionInternals,
    ): Promise<void> {
       if (isInstanceLocked(this)) {
-         // Malloy's own split (duckdb_connection.ts, splitSetupSQL).
          const setupSQL = this.normalized.setupSQL ?? "";
          await runAsOperatorSetup(async () => {
-            for (const statement of setupSQL
-               .split(";\n")
-               .map((part) => part.trim())
-               .filter((part) => part !== "")) {
+            for (const statement of setupSqlParts(setupSQL)) {
                await this.runDuckDBQuery(statement);
             }
          });

@@ -89,6 +89,7 @@ import {
    type WatchedStep,
 } from "./duckdb_fatal";
 import {
+   contextDependentCharIn,
    duckDBInstanceId,
    duckdbStatements,
    firstDuckDBWord,
@@ -395,11 +396,14 @@ const ATTACHES = "attach";
  * Whether any statement in `sql` attaches a catalog, read from each
  * statement's leading verb (ATTACH only ever runs as one). A single statement
  * that does not start with ATTACH (a column named "attach") is never lexed.
+ * Text holding a character DuckDB reads differently by context
+ * (`contextDependentCharIn`) is taken to attach one.
  */
 export function attachesCatalog(sql: string): boolean {
+   if (contextDependentCharIn(sql) !== undefined) return true;
    if (!sql.includes(";") && firstDuckDBWord(sql) !== ATTACHES) return false;
    return duckdbStatements(sql).some(
-      (statement) => firstDuckDBWord(statement.text) === ATTACHES,
+      ([first]) => first.kind === "word" && first.value === ATTACHES,
    );
 }
 

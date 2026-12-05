@@ -62,7 +62,12 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
-import { duckdbStatements } from "../duckdb_lockdown";
+import {
+   contextDependentCharIn,
+   duckdbStatements,
+   setupSqlParts,
+   type Token,
+} from "../duckdb_lockdown";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -219,89 +224,153 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * by value: a `CREATE SECRET` and its key never enter it.
  *
  * Statements are read as DuckDB runs them: split where Malloy splits
- * `setupSQL` (at each `;` ending a line, each part run on its own), then by
- * the lexer the DuckDB lockdown reads SQL with, which classifies whitespace
- * as DuckDB does, so identity reads every statement DuckDB runs. As a
- * backstop, a statement verb at a possible statement start that no read
- * statement begins with leaves the connection with no identity.
+ * `setupSQL`, then by the lexer the DuckDB lockdown reads SQL with, and each
+ * classified by its first word. Comments and strings never start one.
+ * `setupSQL` holding a character DuckDB reads as whitespace in one place and
+ * as part of a word in another is not read at all.
  *
- * `unread` names what leaves it with none: a setting that may change what a
- * name reads, or a statement verb it could not read.
+ * `unread` names what leaves the connection with no identity: such a
+ * character, a setting that may change what a name reads, or an `ATTACH`,
+ * `USE`, `SET`, `RESET` or `PRAGMA` it cannot read.
  */
 export function setupSqlDatasets(
    setupSQL: string | undefined,
    localRoot?: string,
 ): { datasets: string[]; unread: string[] } {
    if (!setupSQL) return { datasets: [], unread: [] };
-   const out: string[] = [];
+   const odd = contextDependentCharIn(setupSQL);
+   if (odd !== undefined) {
+      const code = odd
+         .charCodeAt(0)
+         .toString(16)
+         .toUpperCase()
+         .padStart(4, "0");
+      return {
+         datasets: [],
+         unread: [
+            `U+${code}, which DuckDB reads as whitespace in some places and not in others`,
+         ],
+      };
+   }
+   const datasets: string[] = [];
    const unread: string[] = [];
-   const readAt = new Set<number>();
-   let offset = 0;
-   const statements = setupSQL.split(";\n").flatMap((part) => {
-      const found = duckdbStatements(part).map((s) => ({
-         ...s,
-         start: s.start + offset,
-      }));
-      offset += part.length + 2;
-      return found;
-   });
-   for (const { text: statement, start } of statements) {
-      // A setting can change which file a name reads (`file_search_path`,
-      // `home_directory`): only those known not to are read past; any other
-      // leaves the connection with no identity, never its raw value.
-      const setting =
-         /^(?:set|reset)\s+(?:(?:global|session|local)\s+)?([\w.]+)|^pragma\s+([\w.]+)/i.exec(
-            statement,
-         );
-      if (setting) {
-         readAt.add(start);
-         const name = (setting[1] ?? setting[2] ?? "").toLowerCase();
-         if (!DATA_NEUTRAL_SETTINGS.has(name)) unread.push(`SET ${name}`);
-         continue;
-      }
-      const attach =
-         /^attach\s+(?:database\s+)?(?:if\s+not\s+exists\s+)?(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)"|(\S+))(?:\s+as\s+("?[\w$]+"?))?/i.exec(
-            statement,
-         );
-      if (attach) {
-         readAt.add(start);
-         const target = (attach[1] ?? attach[2] ?? attach[3] ?? "").replace(
-            /''/g,
-            "'",
-         );
-         out.push(
-            `attach ${localPath(withoutCredentials(target), localRoot)} as ${(attach[4] ?? "").toLowerCase()}`,
-         );
-         continue;
-      }
-      const use = /^use\s+([\w$."]+)/i.exec(statement);
-      if (use) {
-         readAt.add(start);
-         out.push(`use ${use[1].toLowerCase()}`);
+   for (const part of setupSqlParts(setupSQL)) {
+      for (const tokens of duckdbStatements(part)) {
+         const read = readStatement(tokens, part, localRoot);
+         if ("dataset" in read) datasets.push(read.dataset);
+         if ("unread" in read) unread.push(read.unread);
       }
    }
-   for (const verb of setupSQL.matchAll(STATEMENT_VERB)) {
-      const at = verb.index + verb[0].length - verb[1].length;
-      if (!readAt.has(at)) {
-         unread.push(`${verb[1].toUpperCase()} it cannot read`);
-      }
-   }
-   return { datasets: out, unread };
+   return { datasets, unread };
 }
 
 /**
- * A verb of a statement identity reads, at a possible statement start: the
- * text's start or a `;`, then any whitespace (JavaScript's or DuckDB's) or
- * punctuation other than a quote or `$`. Generous on purpose: a match no read
- * statement starts at refuses the identity.
+ * The first words of the statements, other than `ATTACH`, `USE`, `SET`,
+ * `RESET` and `PRAGMA`, that identity reads past; undefined reads past
+ * every one.
  */
-const STATEMENT_VERB =
-   /(?:^|;)(?:[\s\u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]|[!-#%&(-/:-@[-^`{-~])*(attach|set|reset|use|pragma)(?![A-Za-z0-9_$])/gi;
+const READ_PAST: ReadonlySet<string> | undefined = undefined;
+
+/** Words that may stand between `ATTACH` and its target. */
+const ATTACH_MODIFIERS = new Set([
+   "database",
+   "or",
+   "replace",
+   "if",
+   "not",
+   "exists",
+]);
+
+/** One statement of `sql` (its tokens), read for identity. */
+function readStatement(
+   tokens: Token[],
+   sql: string,
+   localRoot: string | undefined,
+): { dataset: string } | { unread: string } | Record<string, never> {
+   const word = (i: number) =>
+      tokens[i]?.kind === "word" ? tokens[i].value : undefined;
+   const verb = word(0) ?? "";
+   const cannot = { unread: `${verb.toUpperCase()} it cannot read` };
+   switch (verb) {
+      case "set":
+      case "reset":
+      case "pragma": {
+         // A setting can change which file a name reads (`file_search_path`,
+         // `home_directory`): only those known not to are read past; any
+         // other leaves the connection with no identity, never its raw value.
+         let i = 1;
+         if (verb !== "pragma" && SET_SCOPES.has(word(i) ?? "")) i++;
+         const name = dottedName(tokens, i);
+         if (!name) return cannot;
+         return DATA_NEUTRAL_SETTINGS.has(name.name)
+            ? {}
+            : { unread: `${verb.toUpperCase()} ${name.name}` };
+      }
+      case "attach": {
+         let i = 1;
+         while (ATTACH_MODIFIERS.has(word(i) ?? "")) i++;
+         const target = literalText(tokens[i], sql);
+         if (target === undefined) return cannot;
+         i++;
+         let alias = "";
+         if (word(i) === "as") {
+            if (word(i + 1) === undefined) return cannot;
+            alias = word(i + 1)!;
+            i += 2;
+         }
+         if (i < tokens.length && !isPunct(tokens[i], "(")) return cannot;
+         return {
+            dataset: `attach ${localPath(withoutCredentials(target), localRoot)} as ${alias}`,
+         };
+      }
+      case "use": {
+         const name = dottedName(tokens, 1);
+         if (!name || name.end !== tokens.length) return cannot;
+         return { dataset: `use ${name.name}` };
+      }
+      default:
+         return READ_PAST === undefined || READ_PAST.has(verb) ? {} : cannot;
+   }
+}
+
+function isPunct(token: Token | undefined, value: string): boolean {
+   return token?.kind === "punct" && token.value === value;
+}
+
+/** `SET`'s scope words, before the setting's name. */
+const SET_SCOPES = new Set(["global", "session", "local"]);
+
+/** The name `a.b.c` starting at token `i`, lower case, and the index past it. */
+function dottedName(
+   tokens: Token[],
+   i: number,
+): { name: string; end: number } | undefined {
+   if (tokens[i]?.kind !== "word") return undefined;
+   const parts = [tokens[i].value];
+   let end = i + 1;
+   while (isPunct(tokens[end], ".") && tokens[end + 1]?.kind === "word") {
+      parts.push(tokens[end + 1].value);
+      end += 2;
+   }
+   return { name: parts.join("."), end };
+}
+
+/** The text of a string literal or quoted name, as written; undefined for any other token. */
+function literalText(
+   token: Token | undefined,
+   sql: string,
+): string | undefined {
+   if (token?.kind === "string") return token.value;
+   if (token?.kind === "word" && sql[token.start] === '"') {
+      return sql.slice(token.start + 1, token.end - 1).replace(/""/g, '"');
+   }
+   return undefined;
+}
 
 /**
  * Settings that change how a session runs, never which file or table a name
- * reads. A strict allowlist: any other `SET` in a DuckDB connection's
- * `setupSQL` leaves it with no identity.
+ * reads. A strict allowlist: any other `SET`, `RESET` or `PRAGMA` in a
+ * DuckDB connection's `setupSQL` leaves it with no identity.
  */
 const DATA_NEUTRAL_SETTINGS: ReadonlySet<string> = new Set([
    "threads",

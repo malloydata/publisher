@@ -895,7 +895,7 @@ export class DuckDBStatementRefusedError extends Error {
  * (`start` inclusive, `end` exclusive). Comments are kept, as text the gate
  * re-reads.
  */
-type Token = {
+export type Token = {
    kind: "word" | "string" | "comment" | "punct";
    value: string;
    start: number;
@@ -1067,38 +1067,50 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
 }
 
 /**
- * The statements of `sql`, split at each `;` the lexer reads as punctuation
- * (never one inside a string, quoted name or comment). Each is its source
- * text with a single space wherever DuckDB reads whitespace or a comment,
- * trimmed, and `start`, the index in `sql` of its first token. Empty
- * statements are dropped.
+ * The statements of `sql`, each as its tokens with comments dropped, split
+ * at each `;` the lexer reads as punctuation (never one inside a string,
+ * quoted name or comment). Empty statements are dropped.
  */
-export function duckdbStatements(
-   sql: string,
-): { text: string; start: number }[] {
-   const statements: { text: string; start: number }[] = [];
-   let text = "";
-   let start = -1;
-   let at = 0;
-   const close = () => {
-      const trimmed = text.trim();
-      if (trimmed !== "") statements.push({ text: trimmed, start });
-      text = "";
-      start = -1;
-   };
+export function duckdbStatements(sql: string): Token[][] {
+   const statements: Token[][] = [[]];
    for (const token of tokenizeDuckDBSQL(sql)) {
-      const gap = token.start > at || token.kind === "comment";
-      if (gap && !text.endsWith(" ")) text += " ";
-      at = token.end;
-      if (token.kind === "punct" && token.value === ";") {
-         close();
-      } else if (token.kind !== "comment") {
-         if (start < 0) start = token.start;
-         text += sql.slice(token.start, token.end);
+      if (token.kind === "punct" && token.value === ";") statements.push([]);
+      else if (token.kind !== "comment") statements.at(-1)!.push(token);
+   }
+   return statements.filter((statement) => statement.length > 0);
+}
+
+/**
+ * The parts Malloy runs a DuckDB connection's `setupSQL` as, each on its
+ * own: split at each `;` that ends a line (Malloy's `splitSetupSQL`), even
+ * one inside a string or comment.
+ */
+export function setupSqlParts(setupSQL: string): string[] {
+   return setupSQL
+      .split(";\n")
+      .map((part) => part.trim())
+      .filter((part) => part !== "");
+}
+
+/**
+ * A character DuckDB reads as whitespace in one place and as part of a word
+ * in another, or that this lexer cannot follow: non-ASCII whitespace, which
+ * DuckDB folds to a space in a pass that does not read comments or strings,
+ * U+1680, U+2028, U+2029 and NUL. Undefined when `sql` holds none.
+ */
+export function contextDependentCharIn(sql: string): string | undefined {
+   for (const c of sql) {
+      if (
+         c === "\0" ||
+         c === "\u1680" ||
+         c === "\u2028" ||
+         c === "\u2029" ||
+         (c >= "\u0080" && DUCKDB_SPACE.test(c))
+      ) {
+         return c;
       }
    }
-   close();
-   return statements;
+   return undefined;
 }
 
 /**

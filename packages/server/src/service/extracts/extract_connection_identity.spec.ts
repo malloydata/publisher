@@ -560,8 +560,7 @@ const MORE_CONFIGS: Record<string, ApiConnection | undefined> = {
  * A DuckDB connection's `setupSQL`, what it reads as datasets, and the
  * extract's address over it. A `;` or an `ATTACH` inside a block comment, an
  * `E'…'` string or a `$tag$` string is not a statement, and a line comment
- * ends at `\r` as at `\n`, as DuckDB reads them; a statement verb after a
- * `;` inside a comment or string leaves the connection with no identity.
+ * ends at `\r` as at `\n`, as DuckDB reads them.
  */
 const SETUP_CASES: {
    setupSQL: string;
@@ -578,7 +577,7 @@ const SETUP_CASES: {
    {
       setupSQL: "-- note; ATTACH 'x.duckdb' AS x\nATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["ATTACH it cannot read"],
+      address: "orders__x248d13b8b1553e0c",
    },
    {
       setupSQL: "ATTACH 'a;b.duckdb' AS a",
@@ -587,8 +586,8 @@ const SETUP_CASES: {
    },
    {
       setupSQL: 'ATTACH "a.duckdb" AS "A"',
-      datasets: ['attach a.duckdb as "a"'],
-      address: "orders__x803e59a9bdda6e93",
+      datasets: ["attach a.duckdb as a"],
+      address: "orders__x248d13b8b1553e0c",
    },
    {
       setupSQL: "ATTACH 'it''s.duckdb' AS a",
@@ -608,7 +607,7 @@ const SETUP_CASES: {
    {
       setupSQL: "/* setup; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["ATTACH it cannot read"],
+      address: "orders__x248d13b8b1553e0c",
    },
    {
       setupSQL: "/* lake */ ATTACH 'a.duckdb' AS a",
@@ -624,19 +623,19 @@ const SETUP_CASES: {
       setupSQL:
          "CREATE MACRO m() AS E'it\\'s; ATTACH ''x.duckdb'' AS x'; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["ATTACH it cannot read"],
+      address: "orders__x248d13b8b1553e0c",
    },
    {
       setupSQL:
          "CREATE MACRO m() AS $$x; ATTACH 'x.duckdb' AS x$$; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["ATTACH it cannot read"],
+      address: "orders__x248d13b8b1553e0c",
    },
    {
       setupSQL:
          "CREATE MACRO m() AS $body$x; SET file_search_path='/x'$body$; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["SET it cannot read"],
+      address: "orders__x248d13b8b1553e0c",
    },
    {
       setupSQL: "-- c\rATTACH 'a.duckdb' AS a",
@@ -712,22 +711,66 @@ describe("pinned extract addresses", () => {
          "ATTACH 'a.duckdb' /* the lake */ AS a",
          "SELECT E'it\\'s'; ATTACH 'a.duckdb' AS a",
          "SELECT $q$it's$q$; ATTACH 'a.duckdb' AS a",
-         "SELECT 1 AS \u2028$a$; ATTACH 'a.duckdb' AS a",
+         "SELECT 1;/* set */ATTACH 'a.duckdb' AS a",
+         "-- set up the lake\nATTACH 'a.duckdb' AS a",
          "-- c\rATTACH 'a.duckdb' AS a",
-         "ATTACH\u00a0'a.duckdb'\u3000AS\ufeffa",
+         'ATTACH "a.duckdb" AS "A"',
       ]) {
          expect(duck(setupSQL)).toEqual(plain);
       }
    });
 
-   it("fails closed on a statement verb it cannot read at a statement start", () => {
-      for (const setupSQL of [
-         "/* a; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
-         "SELECT 'a; USE x'; ATTACH 'a.duckdb' AS a",
-         "SELECT $$;\u00a0SET file_search_path='/x'$$",
-         "ATTACH 'a.duckdb' AS a; ATTACH",
+   it("refuses setupSQL with a character DuckDB reads as whitespace in some places only", () => {
+      for (const c of [
+         "\u00a0",
+         "\u200b",
+         "\u3000",
+         "\ufeff",
+         "\u1680",
+         "\u2028",
+         "\u2029",
+         "\0",
       ]) {
-         expect(duck(setupSQL)).toHaveProperty("missing");
+         expect(
+            duck(`ATTACH 'a.duckdb' AS a; SELECT 1 AS x${c}y`),
+         ).toHaveProperty("missing");
       }
+   });
+
+   it("reads an ATTACH's target past OR REPLACE, IF NOT EXISTS and DATABASE, and a quoted alias whole", () => {
+      expect(
+         setupSqlDatasets(
+            "ATTACH OR REPLACE 'a.db' AS x;\nATTACH DATABASE IF NOT EXISTS 'b.db' AS \"my db\";\nUSE \"my db\"",
+         ),
+      ).toEqual({
+         datasets: ["attach a.db as x", "attach b.db as my db", "use my db"],
+         unread: [],
+      });
+      expect(duck("ATTACH OR REPLACE 'a.db' AS x")).not.toEqual(
+         duck("ATTACH OR REPLACE 'b.db' AS x"),
+      );
+   });
+
+   it("refuses an ATTACH, USE, SET, RESET or PRAGMA it cannot read, by its own verb", () => {
+      expect(
+         setupSqlDatasets(
+            [
+               "ATTACH 'a' || '.db' AS x",
+               "ATTACH getvariable('p') AS x",
+               "USE (x)",
+               "SET VARIABLE p = 'a.db'",
+               "RESET file_search_path",
+               "PRAGMA enable_external_access",
+               "PRAGMA threads=4",
+            ].join(";\n"),
+         ).unread,
+      ).toEqual([
+         "ATTACH it cannot read",
+         "ATTACH it cannot read",
+         "USE it cannot read",
+         "SET variable",
+         "RESET file_search_path",
+         "PRAGMA enable_external_access",
+      ]);
    });
 });
