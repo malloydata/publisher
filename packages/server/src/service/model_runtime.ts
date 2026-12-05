@@ -57,6 +57,14 @@ export async function createModelRuntime(
    options?: {
       buildManifest?: BuildManifest["entries"];
       overlay?: ReadonlyMap<string, string>;
+      /**
+       * Overlay keys whose text is read as written, never re-rooted. Each
+       * must be an `overlay` entry Publisher generated from re-rooted text
+       * (a variant's file at an author file's URL, declaring_file_variant.ts),
+       * never author or request text. A key the overlay does not hold is
+       * read from disk and re-rooted as any other file is.
+       */
+      written?: ReadonlySet<string>;
    },
 ): Promise<{
    runtime: Runtime;
@@ -151,7 +159,11 @@ export async function createModelRuntime(
          const contents = await inner.readURL(url);
          const text =
             typeof contents === "string" ? contents : contents.contents;
-         const compiled = await asCompiled(url, text);
+         const key = overlayKey(url);
+         const compiled =
+            overlay?.has(key) && options?.written?.has(key)
+               ? text
+               : await asCompiled(url, text);
          if (
             modelText === undefined &&
             url.toString() === modelURL.toString()
