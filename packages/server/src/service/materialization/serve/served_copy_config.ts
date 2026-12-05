@@ -21,6 +21,10 @@ import { randomBytes } from "crypto";
 import { type Connection, MalloyConfig } from "@malloydata/malloy";
 import { toMalloyConfig, type ModelConnectionInput } from "../../model_runtime";
 import {
+   extractRerooterOf,
+   registerExtractRerooter,
+} from "../../extracts/extract_rerooter";
+import {
    bindServedCopyMetering,
    destinationGenerationSources,
 } from "../../served_copy_metering";
@@ -157,6 +161,11 @@ export function servedCopyConfig(
          return base.connections.lookupConnection(name);
       },
    }));
+   // The copy serves its own copies of the package's files: a file holding
+   // an extract note the load never bound is refused, and every other text
+   // is read as it is.
+   const guard = extractRerooterOf(base)?.unboundGuard?.();
+   if (guard) registerExtractRerooter(config, guard);
    const sources = destinationGenerationSources(destinations);
    if (sources) {
       bindServedCopyMetering(config.connections, (name) => {
