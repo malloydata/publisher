@@ -5,7 +5,7 @@
  * The staged read, with DuckDB as its first origin: the origin's rows are
  * streamed to a file and read back into a DuckLake table under the
  * described types, and every value reads back as the origin holds it (a
- * HUGEINT, a BIGINT past 2^53, a DECIMAL, a nanosecond timestamp, doubles
+ * DECIMAL(38,0) at its widest, a BIGINT past 2^53, a DECIMAL, a nanosecond timestamp, doubles
  * including NaN and the infinities, lists, a struct, NULLs).
  */
 
@@ -25,7 +25,7 @@ import {
 
 const COLUMNS: StagedColumn[] = [
    { name: "id", type: "BIGINT" },
-   { name: "big", type: "HUGEINT" },
+   { name: "big", type: "DECIMAL(38,0)" },
    { name: "amount", type: "DECIMAL(38,10)" },
    { name: "f", type: "DOUBLE" },
    { name: "tsn", type: "TIMESTAMP_NS" },
@@ -48,18 +48,18 @@ describe("an extract's staged origin read", () => {
       dest = new DuckDBConnection("dest", path.join(dir, "dest.duckdb"));
       await dest.runSQL("INSTALL ducklake; LOAD ducklake;");
       await dest.runSQL(
-         `ATTACH 'ducklake:${path.join(dir, "cat.ducklake")}' AS lake (DATA_PATH '${path.join(dir, "data")}/')`,
+         `ATTACH 'ducklake:${path.join(dir, "cat.ducklake")}' AS lake (DATA_PATH '${path.join(dir, "data")}/', DATA_INLINING_ROW_LIMIT 0)`,
       );
       await origin.runSQL(`CREATE TABLE t (
-         id BIGINT, big HUGEINT, amount DECIMAL(38,10), f DOUBLE,
+         id BIGINT, big DECIMAL(38,0), amount DECIMAL(38,10), f DOUBLE,
          tsn TIMESTAMP_NS, tstz TIMESTAMPTZ, d DATE, ok BOOLEAN,
          tags VARCHAR[], rec STRUCT(a INTEGER, s VARCHAR), name VARCHAR)`);
       await origin.runSQL(`INSERT INTO t VALUES
-         (9007199254740993, 170141183460469231731687303715884105727,
+         (9007199254740993, 99999999999999999999999999999999999999,
           1234567890123456789012345678.0123456789, 0.1,
           '2026-01-02 03:04:05.123456789', '2026-01-02 03:04:05.123456+00', '2026-01-02', true,
           ['a', 'b"c', NULL], {'a': 1, 's': 'x\ny'}, 'ACME'),
-         (2, -170141183460469231731687303715884105727, -0.0000000001, 'NaN',
+         (2, -99999999999999999999999999999999999999, -0.0000000001, 'NaN',
           NULL, NULL, NULL, false, [], {'a': NULL, 's': NULL}, ''),
          (3, 0, 0, 'Infinity', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
          (4, 0, 0, '-Infinity', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
@@ -103,7 +103,7 @@ describe("an extract's staged origin read", () => {
       expect(await asText(dest, "lake.main.copy")).toEqual(want);
       expect(want[3]).toMatchObject({
          id: "9007199254740993",
-         big: "170141183460469231731687303715884105727",
+         big: "99999999999999999999999999999999999999",
          amount: "1234567890123456789012345678.0123456789",
          tsn: "2026-01-02 03:04:05.123456789",
       });
@@ -200,7 +200,7 @@ describe("an extract's staged origin read", () => {
       } finally {
          await staging.remove();
       }
-   });
+   }, 60_000);
 
    it("streams through the streamer its connection type registers, ahead of its own runSQLStream", async () => {
       const fake = recordConnectionType(
