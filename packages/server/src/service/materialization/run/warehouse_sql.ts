@@ -2481,6 +2481,11 @@ export function nonFiniteWatermarkSql(
             ? `${column}::FLOAT IN ('NaN'::FLOAT, 'inf'::FLOAT, '-inf'::FLOAT)`
             : undefined;
       case "databricks":
+         // A DOUBLE or FLOAT may hold them; a decimal casts to a finite
+         // double. Dates and timestamps are always finite.
+         return numeric
+            ? `(isnan(CAST(${column} AS DOUBLE)) OR abs(CAST(${column} AS DOUBLE)) = double('Infinity'))`
+            : undefined;
       case "trino":
       case "presto":
       case "mysql":

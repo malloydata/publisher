@@ -33,6 +33,7 @@ import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { connectionTypeOf } from "../connection_type";
+import { databricksRowStream } from "./databricks_origin_read";
 import { quoteIdentifier, sqlStringLiteral } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -127,7 +128,9 @@ export interface StagedOrigin {
  * connection does not stream (`runSQLStream`) or whose rows it does not
  * give exactly. Each registers here with one entry.
  */
-export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map();
+export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map([
+   ["databricks", databricksRowStream],
+]);
 
 /** `origin`'s own `runSQLStream`, when its connection has one. */
 function ownStream(origin: Connection): OriginRowStream | undefined {

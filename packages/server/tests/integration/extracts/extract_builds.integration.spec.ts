@@ -24,6 +24,7 @@
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
+import type { Connection } from "@malloydata/malloy";
 import {
    afterAll,
    beforeAll,
@@ -49,6 +50,7 @@ import {
 } from "../../../src/service/materialization/run/extract_build";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
 import { recordConnectionType } from "../../../src/service/connection_type";
+import { databricksExactSelect } from "../../../src/service/extracts/databricks_origin_read";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -1344,6 +1346,156 @@ describe.skipIf(!url)("extract builds", () => {
          }
       } finally {
          await duck.close();
+      }
+   });
+
+   it("builds from a Databricks origin through its exact read, from the driver's recorded answers", async () => {
+      // DESCRIBE QUERY's answer and the rows the exact read's SQL returns,
+      // as the driver hands them over: every decimal, bigint and timestamp
+      // already text, written so at the origin.
+      const describeRows = [
+         { col_name: "id", data_type: "bigint", comment: null },
+         { col_name: "updated_at", data_type: "timestamp", comment: null },
+         { col_name: "amount", data_type: "decimal(38,10)", comment: null },
+         { col_name: "ratio", data_type: "double", comment: null },
+         { col_name: "tags", data_type: "array<bigint>", comment: null },
+         {
+            col_name: "info",
+            data_type: "struct<a:decimal(20,5),t:timestamp>",
+            comment: null,
+         },
+      ];
+      const rows = [
+         {
+            id: "9223372036854775807",
+            updated_at: "0001-01-01 00:00:00.000001",
+            amount: "1234567890123456789012345678.0123456789",
+            ratio: "NaN",
+            tags: ["9223372036854775807", "-9223372036854775808"],
+            info: {
+               a: "123456789012345.12345",
+               t: "2024-02-29 23:59:59.999999",
+            },
+         },
+         {
+            id: "2",
+            updated_at: "2026-01-02 00:00:00.000000",
+            amount: "-0.0000000001",
+            ratio: "1.0E-10",
+            tags: [],
+            info: null,
+         },
+      ];
+      const sent: string[] = [];
+      const dbx = recordConnectionType(
+         {
+            name: "dbx",
+            dialectName: "databricks",
+            async runSQL(sql: string) {
+               sent.push(sql);
+               return { rows: describeRows, totalRows: describeRows.length };
+            },
+         } as unknown as Connection,
+         "databricks",
+      );
+      const config: ApiConnection = {
+         name: "dbx",
+         type: "databricks",
+         databricksConnection: {
+            host: "adb-1.net",
+            path: "/sql/1.0/w",
+            token: "t",
+         },
+      };
+      const p = planned("dbx_orders", {
+         originConnection: "dbx",
+         originDialect: "databricks",
+         sql: "SELECT base.`id` AS `id`, base.`updated_at` AS `updated_at`, base.`amount` AS `amount`, base.`ratio` AS `ratio`, base.`tags` AS `tags`, base.`info` AS `info` FROM `main`.`sales`.`orders` AS base",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "updated_at", type: "timestamp" },
+            { name: "amount", type: "number" },
+            { name: "ratio", type: "number" },
+            { name: "tags", type: "array", elementType: "number" },
+            { name: "info", type: "record" },
+         ],
+      });
+      const streamed: { sql: string; config?: string }[] = [];
+      const saved = context;
+      context = {
+         ...context,
+         environment: {
+            ...context.environment,
+            getApiConnection: (name) =>
+               name === "dbx"
+                  ? config
+                  : saved.environment.getApiConnection(name),
+         },
+         // Production's exact read; only the driver is recorded.
+         originStreams: new Map([
+            [
+               "databricks",
+               (_connection, c, sql) => {
+                  streamed.push({ sql, config: c?.type });
+                  return (async function* () {
+                     yield* rows;
+                  })();
+               },
+            ],
+         ]),
+         originConnection: async (name) => {
+            if (name !== "dbx") throw new Error(`no connection ${name}`);
+            return dbx;
+         },
+      };
+      try {
+         const g1 = await build(p, 1);
+         expect(g1.failure).toBeUndefined();
+         expect(sent).toEqual([`DESCRIBE QUERY ${p.sql}\n`]);
+         expect(streamed).toEqual([
+            {
+               sql: databricksExactSelect(
+                  p.sql,
+                  describeRows.map((r) => ({
+                     name: r.col_name,
+                     originType: r.data_type,
+                  })),
+               ),
+               config: "databricks",
+            },
+         ]);
+         expect(g1.entry.schema).toEqual([
+            { name: "id", type: "BIGINT" },
+            { name: "updated_at", type: "TIMESTAMP" },
+            { name: "amount", type: "DECIMAL(38,10)" },
+            { name: "ratio", type: "DOUBLE" },
+            { name: "tags", type: "BIGINT[]" },
+            { name: "info", type: "STRUCT(a DECIMAL(20,5), t TIMESTAMP)" },
+         ]);
+         expect(
+            await lake([
+               `SELECT id::VARCHAR AS id, updated_at::VARCHAR AS updated_at, amount::VARCHAR AS amount, ratio::VARCHAR AS ratio, tags::VARCHAR AS tags, info::VARCHAR AS info FROM credible.extracts.${p.address}__g1 ORDER BY id DESC`,
+            ]),
+         ).toEqual([
+            {
+               id: "9223372036854775807",
+               updated_at: "0001-01-01 00:00:00.000001",
+               amount: "1234567890123456789012345678.0123456789",
+               ratio: "nan",
+               tags: "[9223372036854775807, -9223372036854775808]",
+               info: "{'a': 123456789012345.12345, 't': '2024-02-29 23:59:59.999999'}",
+            },
+            {
+               id: "2",
+               updated_at: "2026-01-02 00:00:00",
+               amount: "-0.0000000001",
+               ratio: "1e-10",
+               tags: "[]",
+               info: null,
+            },
+         ]);
+      } finally {
+         context = saved;
       }
    });
 

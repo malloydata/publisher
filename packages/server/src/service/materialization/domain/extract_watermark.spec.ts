@@ -126,6 +126,12 @@ describe("the mark and the delta", () => {
       expect(nonFiniteWatermarkSql("timestamp", "`ts`", "standardsql")).toBe(
          undefined,
       );
+      expect(nonFiniteWatermarkSql("number", "`wm`", "databricks")).toBe(
+         "(isnan(CAST(`wm` AS DOUBLE)) OR abs(CAST(`wm` AS DOUBLE)) = double('Infinity'))",
+      );
+      expect(nonFiniteWatermarkSql("date", "`d`", "databricks")).toBe(
+         undefined,
+      );
       expect(nonFiniteWatermarkSql("string", '"s"', "postgres")).toBe(
          undefined,
       );

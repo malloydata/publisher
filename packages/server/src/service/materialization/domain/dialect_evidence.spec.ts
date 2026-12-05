@@ -49,7 +49,9 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // nestedColumns: an ARRAY or STRUCT column read back as built.
    standardsql: 17,
    snowflake: 14,
-   databricks: 5,
+   // naiveWatermarkExact: the extract build session's UTC pin, checked on
+   // every build and by the opt-in live run, not by a conformance probe.
+   databricks: 6,
    trino: 0,
    presto: 3,
    mysql: 0,

@@ -430,6 +430,9 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      // An extract's build reads on a session it pins to UTC and checks
+      // (extracts/databricks_origin_read.ts).
+      naiveWatermarkExact: true,
       leafBudget: 120,
    }),
    trino: Object.freeze({

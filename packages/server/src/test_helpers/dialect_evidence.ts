@@ -251,6 +251,7 @@ export const EVIDENCE: Readonly<
       tableOwnership: NO_DATABRICKS,
       castsToIntegerType: NO_DATABRICKS,
       foldsTableNameCase: NO_DATABRICKS,
+      naiveWatermarkExact: NO_DATABRICKS,
       leafBudget: NO_DATABRICKS,
    },
    trino: {
