@@ -19,7 +19,6 @@ import { installDuckDBStatementGate } from "../duckdb_statement_gate";
 import { removeStaleBuildDirs } from "../materialization";
 import {
    assertStagingSpace,
-   OriginChangedDuringReadError,
    SPACE_CHECK_BYTES,
    stagedSelect,
    stageOriginRead,
@@ -311,7 +310,6 @@ describe("an extract's staged origin read", () => {
             runSQLStream: () => {
                throw new Error("its own stream is not read");
             },
-            runSQL: async () => ({ rows: [{ n: 2 }] }),
          },
          "fakedb",
       );
@@ -325,8 +323,12 @@ describe("an extract's staged origin read", () => {
                sql: string,
             ) {
                asked.push(`${connection.name} (${config?.type}): ${sql}`);
-               yield { id: "9007199254740993", amount: "12.3400000001" };
-               yield { id: "2", amount: null };
+               yield {
+                  id: "9007199254740993",
+                  amount: "12.3400000001",
+                  __publisher_total: 2,
+               };
+               yield { id: "2", amount: null, __publisher_total: 2 };
             },
          ],
       ]);
@@ -346,7 +348,10 @@ describe("an extract's staged origin read", () => {
             { streams: streams as never },
          );
          expect(rows).toBe(2);
-         expect(asked).toEqual(["fake (fakedb): SELECT id, amount FROM t"]);
+         expect(asked).toHaveLength(1);
+         expect(asked[0]).toStartWith(
+            "fake (fakedb): SELECT __publisher_read.*, COUNT(*) OVER () AS __publisher_total FROM (\nSELECT id, amount FROM t\n) AS __publisher_read",
+         );
          const read = await dest.runSQL(
             `SELECT id::VARCHAR AS id, amount::VARCHAR AS amount FROM (${select}) ORDER BY id`,
             { rowLimit: 10 },
@@ -448,15 +453,10 @@ describe("an extract's staged origin read", () => {
       }
    }, 60_000);
 
-   it("fails a read the origin counts differently, as retryable, writing nothing", async () => {
-      const short = recordConnectionType(
-         {
-            name: "short",
-            runSQL: async () => ({ rows: [{ n: 3 }] }),
-         },
-         "shortdb",
-      );
+   it("fails a stream that ends before the total its own statement counted", async () => {
+      const short = recordConnectionType({ name: "short" }, "shortdb");
       const staging = await stagingDirectory();
+      const asked: string[] = [];
       try {
          await expect(
             stageOriginRead(
@@ -468,15 +468,58 @@ describe("an extract's staged origin read", () => {
                   streams: new Map([
                      [
                         "shortdb",
-                        async function* () {
-                           yield { id: 1 };
-                           yield { id: 2 };
+                        async function* (
+                           _c: unknown,
+                           _config: unknown,
+                           sql: string,
+                        ) {
+                           asked.push(sql);
+                           yield { id: 1, __publisher_total: 3 };
+                           yield { id: 2, __publisher_total: 3 };
                         },
                      ],
                   ]) as never,
                },
             ),
-         ).rejects.toBeInstanceOf(OriginChangedDuringReadError);
+         ).rejects.toThrow(
+            "short streamed 2 rows of a read whose own total is 3: the stream ended early, so nothing is written",
+         );
+         // One statement: the read with its window total, never a second count.
+         expect(asked).toHaveLength(1);
+         expect(asked[0]).toContain("COUNT(*) OVER () AS __publisher_total");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("carries the total of a multi-stage query in the same statement, and stages none of it", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            { connection: origin },
+            "WITH a AS (SELECT i FROM range(5) r(i)), b AS (SELECT i * 2 AS id FROM a WHERE i > 0) SELECT id FROM b",
+            [{ name: "id", type: "BIGINT" }],
+            staging.dir,
+         );
+         expect(rows).toBe(4);
+         expect(
+            (await dest.runSQL(`SELECT * FROM (${select}) ORDER BY id`)).rows,
+         ).toEqual([{ id: "2" }, { id: "4" }, { id: "6" }, { id: "8" }]);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("reads a sample once, so its own total agrees with its rows", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { rows } = await stageOriginRead(
+            { connection: origin },
+            "SELECT i AS id FROM range(1000) r(i) WHERE random() < 0.5",
+            [{ name: "id", type: "BIGINT" }],
+            staging.dir,
+         );
+         expect(rows).toBeGreaterThan(0);
       } finally {
          await staging.remove();
       }
