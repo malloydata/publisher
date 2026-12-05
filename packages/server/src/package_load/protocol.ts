@@ -183,6 +183,13 @@ export interface LoadPackageRequest {
     */
    rewrites?: { modelPath: string; source: string }[];
    /**
+    * Set when the package has an extract binding: the files its extract scan
+    * read, each with its text's digest (extracts/extract_scan.ts,
+    * `boundExtractFiles`). The compile refuses any other text it reads that
+    * holds an extract note.
+    */
+   extractBound?: { modelPath: string; sha256: string }[];
+   /**
     * The stored sources over extract readers the package's extract scan
     * found (`extract-reader-stored`): the worker's plan refuses each alone.
     */

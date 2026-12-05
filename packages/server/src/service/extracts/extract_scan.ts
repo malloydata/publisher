@@ -38,6 +38,7 @@
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
+import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -354,6 +355,31 @@ export function declaresExtract(text: string): boolean {
       .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
       .map((token) => ({ text: token.text ?? "", at }));
    return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
+}
+
+/** A file's text digest, as {@link boundExtractFiles} names it. */
+export function extractTextDigest(text: string): string {
+   return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * The files `scan` read, each with its text's digest. A compile that reads
+ * any other text holding an extract note refuses it
+ * ({@link unboundExtractMessage}): whatever way the compile reached the
+ * file, a declaration the scan did not bind is never compiled live.
+ */
+export function boundExtractFiles(
+   scan: ExtractScan,
+): { modelPath: string; sha256: string }[] {
+   return [...(scan.texts ?? [])].map(([modelPath, text]) => ({
+      modelPath,
+      sha256: extractTextDigest(text),
+   }));
+}
+
+/** Why a compile refuses `modelPath`, whose extract note the load did not bind. */
+export function unboundExtractMessage(modelPath: string): string {
+   return `${modelPath}: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package`;
 }
 
 /**

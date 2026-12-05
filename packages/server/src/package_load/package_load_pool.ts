@@ -104,6 +104,7 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import { extractBinderOf } from "../service/extracts/extract_binding";
+import { boundExtractFiles } from "../service/extracts/extract_scan";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -341,6 +342,8 @@ export interface LoadPackageJob {
    rewrites?: { modelPath: string; source: string }[];
    /** See {@link LoadPackageRequest.extractReaderStored}. */
    extractReaderStored?: LoadPackageRequest["extractReaderStored"];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -756,6 +759,9 @@ export class PackageLoadPool {
          ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
          ...(qj.request.extractReaderStored
             ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
+         ...(qj.request.extractBound
+            ? { extractBound: qj.request.extractBound }
             : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
@@ -1844,6 +1850,7 @@ async function compileConnections(request: LoadPackageJob): Promise<{
       request: {
          ...request,
          ...(rewrites.length > 0 ? { rewrites } : {}),
+         extractBound: boundExtractFiles(scan),
          ...(readerStored.length > 0
             ? { extractReaderStored: readerStored }
             : {}),
