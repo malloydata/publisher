@@ -75,6 +75,7 @@ import {
    type ExtractOriginReads,
 } from "./extract_origin_read";
 import { buildStagedGeneration } from "./extract_staged_build";
+import type { OriginDescribe } from "../host";
 import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import {
    buildSourceIntoStorage,
@@ -102,6 +103,11 @@ export interface ExtractBuildContext {
     * Absent: none is.
     */
    originConnection?(name: string): Promise<Connection>;
+   /**
+    * How an origin with no passthrough describes the query at build
+    * (extract_staged_build.ts). Absent: no such origin is built.
+    */
+   describeOrigin?: OriginDescribe;
    /**
     * A generation of upstream `target` (lower case) the run neither wrote
     * nor was given: a standalone run's newest of it. Absent: none.
@@ -308,6 +314,11 @@ async function buildFromOrigin(
    );
    const staged = connectionTypeOf(connection);
    if (connection && staged && STAGED_ORIGINS.has(staged)) {
+      if (!context.describeOrigin) {
+         throw new ExtractBuildRefusedError(
+            `its origin ${planned.originConnection} is described at build, which this run cannot`,
+         );
+      }
       return buildStagedGeneration(
          order,
          site,
@@ -317,6 +328,7 @@ async function buildFromOrigin(
          },
          staged,
          nonce,
+         context.describeOrigin,
          {
             ...(context.signal ? { signal: context.signal } : {}),
             ...(context.originReads
