@@ -20,9 +20,10 @@
  * `decimal(p,s)` is `DECIMAL(p,s)`, and `decimal(p,0)` `BIGINT` to 18 digits
  * and `HUGEINT` past them; `money` and `smallmoney` are `DECIMAL(19,4)` and
  * `DECIMAL(10,4)`, their exact fixed scale; `float` is `DOUBLE` and `real`
- * `FLOAT`. `date` is `DATE`; `datetime`, `smalldatetime` and `datetime2` are
+ * `FLOAT`. `date` is `DATE`; `smalldatetime` and `datetime2` are
  * `TIMESTAMP`, `datetimeoffset` `TIMESTAMP WITH TIME ZONE`, the offset not
- * kept. A `datetime2` or `datetimeoffset` declares 100-nanosecond precision
+ * kept. A `datetime` counts 1/300-second ticks, which no microsecond
+ * timestamp holds: it is refused with a cast to `datetime2(3)`. A `datetime2` or `datetimeoffset` declares 100-nanosecond precision
  * by default, where DuckDB holds microseconds: the type maps, and a value
  * with a digit past the microsecond fails the build
  * (`extract-precision-lost`). Text of every kind is `VARCHAR`, the driver
@@ -44,6 +45,7 @@ import type { DescribeDeadline } from "./describe_timeout";
 import {
    type CastFamily,
    decimalType,
+   type OriginCast,
    type OriginColumn,
    originColumn,
    type OriginType,
@@ -79,6 +81,17 @@ const TEXT_CAST_TYPE = "nvarchar(max)";
 /** The type of every cast a SQL Server fix writes, by what it does to the value. */
 export const SQLSERVER_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
    [TEXT_CAST_TYPE]: "text",
+   "datetime2(3)": "timestamp",
+};
+
+/**
+ * A `datetime`'s fix: it counts 1/300-second ticks (`.003` is 3.333 ms),
+ * which no microsecond timestamp holds, so it is cast to `datetime2(3)`.
+ */
+const DATETIME_CAST: OriginCast = {
+   cast: '::"datetime2(3)"',
+   changesValues: true,
+   note: "the extract holds each value at the millisecond, as SQL Server rounds a datetime's 1/300-second ticks when it converts one (.0033333 to .003)",
 };
 
 /** The integer types: Malloy reads each as an integer. */
@@ -97,7 +110,6 @@ const EXACT: Readonly<Record<string, string>> = {
    float: "DOUBLE",
    real: "FLOAT",
    date: "DATE",
-   datetime: "TIMESTAMP",
    smalldatetime: "TIMESTAMP",
    datetime2: "TIMESTAMP",
    datetimeoffset: "TIMESTAMP WITH TIME ZONE",
@@ -239,6 +251,9 @@ export function sqlserverOriginType(row: SqlServerDescribedRow): OriginType {
          origin,
          fix: textCastFix(TEXT_CAST_TYPE, note),
       };
+   }
+   if (base === "datetime") {
+      return { kind: "unmapped", origin, fix: DATETIME_CAST };
    }
    if (NO_FIX.has(base)) return { kind: "unmapped", origin };
    return { kind: "unmapped", origin, fix: textCastFix(TEXT_CAST_TYPE) };

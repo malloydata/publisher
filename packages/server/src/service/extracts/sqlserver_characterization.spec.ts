@@ -210,7 +210,7 @@ describe.skipIf(!host)("SQL Server describe, live", () => {
          f: "DOUBLE",
          r: "FLOAT",
          dt: "DATE",
-         dtm: "TIMESTAMP",
+         dtm: null,
          sdt: "TIMESTAMP",
          dt2: "TIMESTAMP",
          dt2_3: "TIMESTAMP",
@@ -234,6 +234,7 @@ describe.skipIf(!host)("SQL Server describe, live", () => {
       expect(
          description.findings.map((f) => [f.location.column, f.code]),
       ).toEqual([
+         ["dtm", "extract-type-unmapped"],
          ["nvc_140", "extract-collation-unacknowledged"],
          ["g", "extract-type-unmapped"],
          ["t", "extract-type-unmapped"],

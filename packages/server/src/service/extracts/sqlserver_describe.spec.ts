@@ -70,7 +70,6 @@ describe("SQL Server describe", () => {
          row("f", "float"),
          row("r", "real"),
          row("dt", "date"),
-         row("dtm", "datetime"),
          row("dt2", "datetime2(7)"),
          row("dto", "datetimeoffset(7)"),
       ]);
@@ -93,7 +92,6 @@ describe("SQL Server describe", () => {
          ["f", "DOUBLE"],
          ["r", "FLOAT"],
          ["dt", "DATE"],
-         ["dtm", "TIMESTAMP"],
          ["dt2", "TIMESTAMP"],
          ["dto", "TIMESTAMP WITH TIME ZONE"],
       ]);
@@ -126,6 +124,7 @@ describe("SQL Server describe", () => {
 
    it("refuses the types no DuckDB type holds as Malloy reads them, with a cast where one spells it", async () => {
       const { c } = connection([
+         row("dtm", "datetime"),
          row("g", "uniqueidentifier"),
          row("t", "time(7)"),
          row("vb", "varbinary(16)"),
@@ -144,6 +143,7 @@ describe("SQL Server describe", () => {
             ),
          ]),
       ).toEqual([
+         ["dtm", "extract-type-unmapped", ['dtm::"datetime2(3)"']],
          ["g", "extract-type-unmapped", ['g::"nvarchar(max)"']],
          ["t", "extract-type-unmapped", ['t::"nvarchar(max)"']],
          ["vb", "extract-type-unmapped", []],

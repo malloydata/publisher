@@ -34,7 +34,7 @@ const described = (
       ["big", "bigint"],
       ["ratio", "float"],
       ["at", "datetime2(7)"],
-      ["legacy_at", "datetime"],
+      ["legacy_at", "smalldatetime"],
       ["zoned", "datetimeoffset(7)"],
       ["day", "date"],
       ["name", "nvarchar(20)"],

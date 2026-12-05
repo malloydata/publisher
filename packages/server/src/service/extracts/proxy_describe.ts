@@ -511,6 +511,8 @@ function castNote(
          return "the extract holds the value at the cast's precision and scale: digits past the scale are rounded at the origin, and a value past the precision cannot be held";
       case "float":
          return "widens to float8: the extract holds the double nearest each value";
+      case "timestamp":
+         return "the extract holds the value at the cast's precision, as the origin rounds it";
    }
 }
 

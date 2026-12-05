@@ -8,7 +8,7 @@
  *
  * The connector's rows are not exact as it decodes them: a `decimal`,
  * `numeric`, `money` or `bigint` arrives as a JavaScript number, rounded
- * past 2^53, and a `datetime2`, `datetimeoffset`, `datetime` or `date` as
+ * past 2^53, and a `datetime2`, `datetimeoffset`, `smalldatetime` or `date` as
  * a `Date`, cut to the millisecond. So the read renders each such column
  * as text at the origin, which the staged load casts into the column's
  * described type: a decimal or `bigint` as its digits, `money` with all
@@ -52,7 +52,6 @@ const RENDERED: Readonly<Record<string, string>> = {
    bigint: "CONVERT(nvarchar(64), {})",
    money: "CONVERT(nvarchar(64), {}, 2)",
    smallmoney: "CONVERT(nvarchar(64), {}, 2)",
-   datetime: "CONVERT(nvarchar(40), {}, 126)",
    smalldatetime: "CONVERT(nvarchar(40), {}, 126)",
    datetime2: "CONVERT(nvarchar(40), {}, 126)",
    datetimeoffset: "CONVERT(nvarchar(40), {}, 126)",
