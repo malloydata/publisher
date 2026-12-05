@@ -248,8 +248,8 @@ describe("snowflakeOriginType", () => {
 
    /** The mapping table, as the PR states it. */
    it.each([
-      ["NUMBER(38,0)", "DECIMAL(38,0)"],
-      ["NUMBER(19,0)", "DECIMAL(19,0)"],
+      ["NUMBER(38,0)", "BIGINT"],
+      ["NUMBER(19,0)", "BIGINT"],
       ["NUMBER(18,0)", "BIGINT"],
       ["NUMBER(1,0)", "BIGINT"],
       ["NUMBER(12,2)", "DECIMAL(12,2)"],
@@ -405,7 +405,7 @@ describe("describeSnowflakeColumns", () => {
       expect(
          Object.fromEntries(judged.columns.map((c) => [c.name, c.duckdbType])),
       ).toEqual({
-         id: "DECIMAL(38,0)",
+         id: "BIGINT",
          small: "BIGINT",
          amount: "DECIMAL(12,2)",
          score: "DOUBLE",

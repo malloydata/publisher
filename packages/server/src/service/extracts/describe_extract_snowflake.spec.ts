@@ -223,7 +223,7 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
          if (s.sql.includes(body)) expect(s.describeOnly).toBe(true);
       }
       expect(typesOf(d)).toEqual({
-         ID: "DECIMAL(38,0)",
+         ID: "BIGINT",
          AMOUNT: "DECIMAL(12,2)",
          NAME: "VARCHAR",
          EMAIL: undefined,
@@ -424,7 +424,7 @@ describe.skipIf(!LIVE)(
          const d = await describeLive("projection");
          expect(d.findings).toEqual([]);
          expect(typesOf(d)).toEqual({
-            O_ORDERKEY: "DECIMAL(38,0)",
+            O_ORDERKEY: "BIGINT",
             O_TOTALPRICE: "DECIMAL(12,2)",
             O_ORDERSTATUS: "VARCHAR",
             O_ORDERDATE: "DATE",

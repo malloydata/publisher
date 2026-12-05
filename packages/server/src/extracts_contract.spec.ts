@@ -1446,7 +1446,7 @@ describe("the extracts contract", () => {
       );
       // Snowflake integers, and the collation example by axis.
       expect(d).toContain(
-         "`NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `DECIMAL(p,0)` when it is 19 to 38: DuckLake (on DuckDB 1.5.5) stores a `HUGEINT` as a Parquet DOUBLE, which loses every digit past 2^53 and cannot hold the type's maximum.",
+         "`NUMBER(p,0)` maps to `BIGINT` for every `p` up to 38, so its Malloy type stays `bigint` and a query on the copy answers exactly, as live does. A build that meets a value outside the signed 64-bit range fails with `extract-precision-lost`",
       );
       const collation = flat(
          docs
@@ -1494,7 +1494,7 @@ describe("the extracts contract", () => {
          "Postgres collations read without a temp view (the spike's `CREATE TEMP VIEW`)",
          "URL files through the proxy only by a per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private addresses refused after DNS resolution and on every redirect",
          'a generic error ("could not read <url>") that never echoes the remote\'s response text',
-         "copies as `DECIMAL(p,0)`, which Malloy's DuckDB dialect types `number`, where the origin is `bigint` (accepted for this release; a Malloy dialect change follows)",
+         "`NUMBER(p,0)` with `p` from 19 to 38 copied as `BIGINT`, a value outside the signed 64-bit range failing its build with `extract-precision-lost`",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -2324,7 +2324,13 @@ describe("the extracts contract", () => {
       );
       const precision = row("| `extract-precision-lost`");
       expect(precision).toContain(
-         "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
+         "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it;",
+      );
+      expect(precision).toContain(
+         "on a Snowflake integer, `<path> holds <value> on <conn>, a <origin type> outside the signed 64-bit range; the extract stores integers as BIGINT`",
+      );
+      expect(precision).toContain(
+         "on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`",
       );
       expect(precision).toContain("none (`fix: []`) for NaN");
       expect(d).toContain(

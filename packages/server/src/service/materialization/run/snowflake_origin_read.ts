@@ -26,8 +26,11 @@
  *    (the value's type and text on a flagged row): one per timestamp for a
  *    digit past the microsecond, and one per TZ for an instant outside years
  *    1 to 9999 (9999-12-31 at a negative offset is UTC year 10000), which the
- *    copy and its watermark cannot hold. A flagged row fails the build with
- *    `extract-precision-lost`, before it commits.
+ *    copy and its watermark cannot hold; and one per integer of more than
+ *    18 digits (described as BIGINT, as Malloy reads it) for a value outside
+ *    the signed 64-bit range, stored as NULL until the check refuses it. A
+ *    flagged row fails the build with `extract-precision-lost`, before it
+ *    commits, so a copy never holds a rounded or truncated value.
  */
 
 import type { components } from "../../../api";
@@ -76,13 +79,32 @@ function timestampKind(originType: string): TimestampKind | undefined {
 const FIRST_US = "-62135596800000000";
 const LAST_US = "253402300799999999";
 
+/** The signed 64-bit range a BIGINT holds. */
+const BIGINT_MIN = "-9223372036854775808";
+const BIGINT_MAX = "9223372036854775807";
+
 /** A check over one column, and what its flag means. */
-interface Check {
+type Check = {
    readonly check: string;
    readonly witness: string;
    readonly column: string;
-   readonly kind: TimestampKind;
-   readonly flags: "sub_microsecond" | "out_of_range";
+} & (
+   | {
+        readonly kind: TimestampKind;
+        readonly flags: "sub_microsecond" | "out_of_range";
+     }
+   | { readonly kind: "NUMBER"; readonly flags: "bigint_range" }
+);
+
+/**
+ * Whether a Snowflake integer type (`NUMBER(p,0)`) may hold a value past
+ * BIGINT's range: one of more than 18 digits.
+ */
+function widerThanBigint(originType: string): boolean {
+   const m = /^\s*(NUMBER|DECIMAL|NUMERIC)\s*\(\s*(\d+)\s*,\s*0\s*\)\s*$/i.exec(
+      originType,
+   );
+   return m !== null && Number(m[2]) > 18;
 }
 
 /** The DuckDB types that hold numbers exactly, which a float never fills. */
@@ -127,7 +149,19 @@ export function snowflakeOriginRead(
    const checks: Check[] = [];
    const columns = described.map((c) => {
       const kind = timestampKind(c.originType);
-      if (kind === undefined) return q(c.name);
+      if (kind === undefined) {
+         if (c.duckdbType === "BIGINT" && widerThanBigint(c.originType)) {
+            const i = checks.length;
+            checks.push({
+               check: `__publisher_bigint_${i}`,
+               witness: `__publisher_bigint_value_${i}`,
+               column: c.name,
+               kind: "NUMBER",
+               flags: "bigint_range",
+            });
+         }
+         return q(c.name);
+      }
       const i = checks.length;
       checks.push({
          check: `__publisher_sub_us_${i}`,
@@ -147,20 +181,31 @@ export function snowflakeOriginRead(
       }
       return `${epoch(c.name, kind)}::NUMBER(18,0) AS ${quoted(c.name)}`;
    });
-   const flagged = (k: Check) =>
-      k.flags === "sub_microsecond"
+   const flagged = (k: Check) => {
+      if (k.kind === "NUMBER") {
+         return `(${q(k.column)} < ${BIGINT_MIN} OR ${q(k.column)} > ${BIGINT_MAX})`;
+      }
+      return k.flags === "sub_microsecond"
          ? `MOD(DATE_PART(NANOSECOND, ${q(k.column)}), 1000) <> 0`
          : `(${epoch(k.column, k.kind)} < ${FIRST_US} OR ${epoch(k.column, k.kind)} > ${LAST_US})`;
-   // The value as text to the nanosecond, with its offset for an LTZ (UTC,
-   // as the session is pinned) and a TZ.
-   const format = (kind: TimestampKind) =>
-      kind === "TIMESTAMP_NTZ"
-         ? "YYYY-MM-DD HH24:MI:SS.FF9"
-         : "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM";
+   };
+   // The value as text: a number as it is; a timestamp to the nanosecond,
+   // with its offset for an LTZ (UTC, as the session is pinned) and a TZ.
+   const text = (k: Check) =>
+      k.kind === "NUMBER"
+         ? `TO_VARCHAR(${q(k.column)})`
+         : `TO_VARCHAR(${q(k.column)}, '${
+              k.kind === "TIMESTAMP_NTZ"
+                 ? "YYYY-MM-DD HH24:MI:SS.FF9"
+                 : "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM"
+           }')`;
    const added = checks.flatMap((k) => [
       `IFF(${flagged(k)}, 0, 1) AS ${quoted(k.check)}`,
-      `IFF(${flagged(k)}, SYSTEM$TYPEOF(${q(k.column)}) || ' ' || TO_VARCHAR(${q(k.column)}, '${format(k.kind)}'), NULL) AS ${quoted(k.witness)}`,
+      `IFF(${flagged(k)}, SYSTEM$TYPEOF(${q(k.column)}) || ' ' || ${text(k)}, NULL) AS ${quoted(k.witness)}`,
    ]);
+   const ranged = new Set(
+      checks.filter((k) => k.kind === "NUMBER").map((k) => k.column),
+   );
    const projection = [...columns, ...added].join(", ");
    return {
       wrap: (sql) => {
@@ -175,7 +220,7 @@ export function snowflakeOriginRead(
          `SELECT * REPLACE (${described
             .map(
                (c) =>
-                  `${stored(c, timestampKind(c.originType), label)} AS ${quoted(c.name)}`,
+                  `${stored(c, timestampKind(c.originType), label, ranged.has(c.name))} AS ${quoted(c.name)}`,
             )
             .join(", ")}) ${fromSubselect(relation, "__snowflake")}`,
       findings: (row) =>
@@ -196,6 +241,8 @@ function stored(
    column: ExtractDescribedColumn,
    kind: TimestampKind | undefined,
    label: string,
+   /** Whether a check refuses a value past BIGINT's range, which is stored as NULL until it does. */
+   ranged: boolean,
 ): string {
    const c = quoted(column.name);
    const type = column.duckdbType!;
@@ -216,7 +263,10 @@ function stored(
    const arrivedExact = EXACT_NUMBERS.has(baseOf(type))
       ? `typeof(${c}) NOT IN ('FLOAT', 'DOUBLE') AND `
       : "";
-   return `CASE WHEN ${c} IS NULL THEN NULL WHEN ${arrivedExact}TRY_CAST(${c} AS ${type}) = ${c} THEN CAST(${c} AS ${type}) ELSE ${refused(`${type} does not hold its value`)} END`;
+   const outOfRange = ranged
+      ? ` WHEN ${c} < ${BIGINT_MIN} OR ${c} > ${BIGINT_MAX} THEN NULL`
+      : "";
+   return `CASE WHEN ${c} IS NULL THEN NULL${outOfRange} WHEN ${arrivedExact}TRY_CAST(${c} AS ${type}) = ${c} THEN CAST(${c} AS ${type}) ELSE ${refused(`${type} does not hold its value`)} END`;
 }
 
 /**
@@ -240,6 +290,16 @@ function finding(
       ...target,
       column: check.column,
    };
+   if (check.flags === "bigint_range") {
+      return {
+         code: "extract-precision-lost",
+         severity: "error",
+         location,
+         message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} outside the signed 64-bit range; the extract stores integers as BIGINT`,
+         why: "an extract must hold every value exactly, and its integers hold the signed 64-bit range",
+         fix: [],
+      };
+   }
    if (check.flags === "out_of_range") {
       return {
          code: "extract-precision-lost",

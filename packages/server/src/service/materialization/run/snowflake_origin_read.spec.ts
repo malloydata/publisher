@@ -43,12 +43,13 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
       destination: { name: "lake", schema: "main" },
       originConnection: "sf",
       originDialect: "snowflake",
-      sql: `SELECT base."id" as "id", base."n10" as "n10", base."created_at" as "created_at", base."seen_at" as "seen_at" FROM ANALYTICS.PUBLIC.EVENTS as base`,
+      sql: `SELECT base."id" as "id", base."n10" as "n10", base."created_at" as "created_at", base."seen_at" as "seen_at", base."big" as "big" FROM ANALYTICS.PUBLIC.EVENTS as base`,
       columns: [
          { name: "id", type: "number" },
          { name: "n10", type: "number" },
          { name: "created_at", type: "timestamp" },
          { name: "seen_at", type: "timestamptz" },
+         { name: "big", type: "number" },
       ],
       upstreams: [],
       upstreamAddresses: {},
@@ -65,10 +66,11 @@ const column = (
 
 /** The query's columns as the recorded describe answers them at build. */
 const DESCRIBED = [
-   column("id", "NUMBER(38,0)", "DECIMAL(38,0)"),
+   column("id", "NUMBER(18,0)", "BIGINT"),
    column("n10", "NUMBER(10,0)", "BIGINT"),
    column("created_at", "TIMESTAMP_NTZ(9)", "TIMESTAMP"),
    column("seen_at", "TIMESTAMP_TZ(9)", "TIMESTAMP WITH TIME ZONE"),
+   column("big", "NUMBER(38,0)", "BIGINT"),
 ];
 
 describe("the Snowflake read's SQL", () => {
@@ -91,12 +93,19 @@ describe("the Snowflake read's SQL", () => {
          "__publisher_sub_us_0",
          "__publisher_sub_us_1",
          "__publisher_range_1",
+         "__publisher_bigint_3",
       ]);
       expect(read.witnesses).toEqual({
          __publisher_sub_us_0: "__publisher_sub_us_value_0",
          __publisher_sub_us_1: "__publisher_sub_us_value_1",
          __publisher_range_1: "__publisher_range_value_1",
+         __publisher_bigint_3: "__publisher_bigint_value_3",
       });
+      // An integer of more than 18 digits, stored as BIGINT: its range.
+      expect(sql).toContain(
+         `IFF((q."big" < -9223372036854775808 OR q."big" > 9223372036854775807), 0, 1) AS "__publisher_bigint_3", ` +
+            `IFF((q."big" < -9223372036854775808 OR q."big" > 9223372036854775807), SYSTEM$TYPEOF(q."big") || ' ' || TO_VARCHAR(q."big"), NULL) AS "__publisher_bigint_value_3"`,
+      );
       expect(sql).toContain(
          `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_0"`,
       );
@@ -119,7 +128,7 @@ describe("the Snowflake read's SQL", () => {
    it("is production's read for snowflake, and refused without the columns described at build", () => {
       expect(
          originReadFor("snowflake", planned(), undefined, DESCRIBED).checks,
-      ).toHaveLength(3);
+      ).toHaveLength(4);
       expect(() => originReadFor("snowflake", planned())).toThrow(
          "its origin sf is described at build, which this run cannot",
       );
@@ -128,10 +137,10 @@ describe("the Snowflake read's SQL", () => {
    it("casts every column to its described type, passing every other column through", async () => {
       const session = new DuckDBConnection("sf_select", ":memory:");
       try {
-         const delivered = `SELECT 7::DECIMAL(38,0) AS "id", 10::DECIMAL(10,0) AS "n10", 0::DECIMAL(18,0) AS "created_at", 0::DECIMAL(18,0) AS "seen_at", 1::DECIMAL(1,0) AS "__publisher_sub_us_0", NULL::VARCHAR AS "__publisher_sub_us_value_0", COUNT(*) OVER () AS "__publisher_total"`;
+         const delivered = `SELECT 7::DECIMAL(18,0) AS "id", 10::DECIMAL(10,0) AS "n10", 0::DECIMAL(18,0) AS "created_at", 0::DECIMAL(18,0) AS "seen_at", 9223372036854775807::DECIMAL(38,0) AS "big", 1::DECIMAL(1,0) AS "__publisher_sub_us_0", NULL::VARCHAR AS "__publisher_sub_us_value_0", COUNT(*) OVER () AS "__publisher_total"`;
          const rows = (
             await session.runSQL(
-               `SELECT COLUMNS(*)::VARCHAR, typeof(n10) AS n10_type FROM (${read.select!(delivered)})`,
+               `SELECT COLUMNS(*)::VARCHAR, typeof(n10) AS n10_type, typeof(big) AS big_type FROM (${read.select!(delivered)})`,
             )
          ).rows;
          expect(rows).toEqual([
@@ -140,10 +149,12 @@ describe("the Snowflake read's SQL", () => {
                n10: "10",
                created_at: "1970-01-01 00:00:00",
                seen_at: "1970-01-01 00:00:00+00",
+               big: "9223372036854775807",
                __publisher_sub_us_0: "1",
                __publisher_sub_us_value_0: null,
                __publisher_total: "1",
                n10_type: "BIGINT",
+               big_type: "BIGINT",
             },
          ]);
       } finally {
@@ -218,7 +229,8 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
    /**
     * What the passthrough delivers for the read: `rows` of (id, n10,
     * created_at us, seen_at us, sub-us witness 0, sub-us witness 1, range
-    * witness 1), each check 0 where its witness is set.
+    * witness 1, big, bigint witness 3), each check 0 where its witness is
+    * set.
     */
    const delivered = (
       rows: string,
@@ -227,14 +239,15 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          "DECIMAL(10,0)",
          "DECIMAL(18,0)",
          "DECIMAL(18,0)",
+         "DECIMAL(38,0)",
       ],
    ) => {
       const check = (w: string, name: string) =>
          `CAST(CASE WHEN ${w} IS NULL THEN 1 ELSE 0 END AS DECIMAL(1,0)) AS "${name}", CAST(${w} AS VARCHAR) AS "${name.replace(/_(\d+)$/, "_value_$1")}"`;
       return (
-         `SELECT CAST(id AS ${types[0]}) AS "id", CAST(n10 AS ${types[1]}) AS "n10", CAST(c AS ${types[2]}) AS "created_at", CAST(s AS ${types[3]}) AS "seen_at", ` +
-         `${check("k0", "__publisher_sub_us_0")}, ${check("k1", "__publisher_sub_us_1")}, ${check("r1", "__publisher_range_1")} ` +
-         `FROM (VALUES ${rows}) t(id, n10, c, s, k0, k1, r1)`
+         `SELECT CAST(id AS ${types[0]}) AS "id", CAST(n10 AS ${types[1]}) AS "n10", CAST(c AS ${types[2]}) AS "created_at", CAST(s AS ${types[3]}) AS "seen_at", CAST(big AS ${types[4]}) AS "big", ` +
+         `${check("k0", "__publisher_sub_us_0")}, ${check("k1", "__publisher_sub_us_1")}, ${check("r1", "__publisher_range_1")}, ${check("b3", "__publisher_bigint_3")} ` +
+         `FROM (VALUES ${rows}) t(id, n10, c, s, k0, k1, r1, big, b3)`
       );
    };
 
@@ -325,7 +338,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
 
    const stored = (table: string) =>
       lake.query(
-         `SELECT id::VARCHAR AS id, n10::VARCHAR AS n10, created_at::VARCHAR AS created_at, seen_at::VARCHAR AS seen_at FROM lake.main.${table} ORDER BY id`,
+         `SELECT id::VARCHAR AS id, n10::VARCHAR AS n10, created_at::VARCHAR AS created_at, seen_at::VARCHAR AS seen_at, big::VARCHAR AS big FROM lake.main.${table} ORDER BY id`,
       );
 
    const columnTypes = (table: string) =>
@@ -343,10 +356,10 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       // Year 1, year 9999 at its last microsecond, before 1970 by half a
       // second, and NULLs.
       const rows =
-         `(1, 10, -62135596800000000, 0, NULL, NULL, NULL), ` +
-         `(2, 20, 253402300799999999, 1767225600123456, NULL, NULL, NULL), ` +
-         `(3, 30, -500000, -500000, NULL, NULL, NULL), ` +
-         `(4, NULL, NULL, NULL, NULL, NULL, NULL)`;
+         `(1, 10, -62135596800000000, 0, NULL, NULL, NULL, 1, NULL), ` +
+         `(2, 20, 253402300799999999, 1767225600123456, NULL, NULL, NULL, 1, NULL), ` +
+         `(3, 30, -500000, -500000, NULL, NULL, NULL, 1, NULL), ` +
+         `(4, NULL, NULL, NULL, NULL, NULL, NULL, 1, NULL)`;
       const built = await build(
          planned(),
          1,
@@ -363,20 +376,29 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             n10: "10",
             created_at: "0001-01-01 00:00:00",
             seen_at: "1970-01-01 00:00:00+00",
+            big: "1",
          },
          {
             id: "2",
             n10: "20",
             created_at: "9999-12-31 23:59:59.999999",
             seen_at: "2026-01-01 00:00:00.123456+00",
+            big: "1",
          },
          {
             id: "3",
             n10: "30",
             created_at: "1969-12-31 23:59:59.5",
             seen_at: "1969-12-31 23:59:59.5+00",
+            big: "1",
          },
-         { id: "4", n10: null, created_at: null, seen_at: null },
+         {
+            id: "4",
+            n10: null,
+            created_at: null,
+            seen_at: null,
+            big: "1",
+         },
       ]);
       expect(await columnTypes(table)).toEqual(
          DESCRIBED.map((c) => ({
@@ -389,42 +411,90 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       );
    });
 
-   it("copies a NUMBER(38,0) exactly past 2^53 and at its maximum, stored as DECIMAL(38,0)", async () => {
-      const max = "9".repeat(38);
-      const rows = `(9007199254740993, 1, 0, 0, NULL, NULL, NULL), (${max}, 1, 0, 0, NULL, NULL, NULL), (-${max}, 1, 0, 0, NULL, NULL, NULL)`;
+   it("stores a NUMBER(38,0) as BIGINT, exact past 2^53 and at its limits, and refuses a value past them, writing nothing", async () => {
+      const row = (big: string, witness = "NULL") =>
+         `(1, 1, 0, 0, NULL, NULL, NULL, ${big}, ${witness})`;
       const built = await build(
          planned(),
          1,
-         context(() => delivered(rows), []),
+         context(
+            () =>
+               delivered(
+                  [
+                     "9007199254740993",
+                     "9223372036854775807",
+                     "-9223372036854775808",
+                  ]
+                     .map((v) => row(v))
+                     .join(", "),
+               ),
+            [],
+         ),
       );
       expect(built.failure).toBeUndefined();
       const table = `${ADDRESS}__g1`;
-      expect((await stored(table)).map((r) => r.id)).toEqual([
-         `-${max}`,
+      expect(
+         (
+            await lake.query(
+               `SELECT big::VARCHAR AS big FROM lake.main.${table} ORDER BY big`,
+            )
+         ).map((r) => r.big),
+      ).toEqual([
+         "-9223372036854775808",
          "9007199254740993",
-         max,
+         "9223372036854775807",
       ]);
-      expect((await columnTypes(table))[0]).toEqual({
-         column_name: "id",
-         data_type: "DECIMAL(38,0)",
+      expect((await columnTypes(table)).at(-1)).toEqual({
+         column_name: "big",
+         data_type: "BIGINT",
       });
+      lake.restore();
+      lake = await fileLake();
+      const failed = await build(
+         planned(),
+         1,
+         context(
+            () =>
+               delivered(
+                  row(
+                     "9223372036854775808",
+                     "'NUMBER(38,0)[SB16] 9223372036854775808'",
+                  ),
+               ),
+            [],
+         ),
+      );
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         retryable: false,
+         reason:
+            "events_extract.big holds 9223372036854775808 on sf, a NUMBER(38,0) outside the signed 64-bit range; the extract stores integers as BIGINT",
+      });
+      expect(await tableCount(table)).toEqual([{ n: "0" }]);
    });
 
    it("fails a column whose described type does not hold what arrived, or an exact type that arrived as a float, writing nothing", async () => {
       const cases: [string, string[], ExtractDescribedColumn[], string][] = [
          [
-            "(1, 10, 0, 0, NULL, NULL, NULL)",
-            ["DECIMAL(38,0)", "DOUBLE", "DECIMAL(18,0)", "DECIMAL(18,0)"],
+            "(1, 10, 0, 0, NULL, NULL, NULL, 1, NULL)",
+            [
+               "DECIMAL(38,0)",
+               "DOUBLE",
+               "DECIMAL(18,0)",
+               "DECIMAL(18,0)",
+               "DECIMAL(38,0)",
+            ],
             DESCRIBED,
             "events_extract.n10 arrived through the Snowflake passthrough as DOUBLE, which does not match the schema of its read: BIGINT does not hold its value",
          ],
          [
-            "(1.234, 10, 0, 0, NULL, NULL, NULL)",
+            "(1.234, 10, 0, 0, NULL, NULL, NULL, 1, NULL)",
             [
                "DECIMAL(38,3)",
                "DECIMAL(10,0)",
                "DECIMAL(18,0)",
                "DECIMAL(18,0)",
+               "DECIMAL(38,0)",
             ],
             [
                column("id", "NUMBER(12,2)", "DECIMAL(12,2)"),
@@ -448,11 +518,11 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
    it("fails extract-precision-lost on a value past the microsecond, or a TZ instant outside years 1 to 9999, writing nothing", async () => {
       const cases: [string, string][] = [
          [
-            `(1, 1, 0, 0, 'TIMESTAMP_NTZ(9)[SB16] 1970-01-01 00:00:00.000000007', NULL, NULL)`,
+            `(1, 1, 0, 0, 'TIMESTAMP_NTZ(9)[SB16] 1970-01-01 00:00:00.000000007', NULL, NULL, 1, NULL)`,
             "events_extract.created_at holds 1970-01-01 00:00:00.000000007 on sf, a TIMESTAMP_NTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
          ],
          [
-            `(1, 1, 0, 253402318800000000, NULL, NULL, 'TIMESTAMP_TZ(9)[SB16] 9999-12-31 23:00:00.000000000 -05:00')`,
+            `(1, 1, 0, 253402318800000000, NULL, NULL, 'TIMESTAMP_TZ(9)[SB16] 9999-12-31 23:00:00.000000000 -05:00', 1, NULL)`,
             "events_extract.seen_at holds 9999-12-31 23:00:00.000000000 -05:00 on sf, a TIMESTAMP_TZ(9) whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999",
          ],
       ];
@@ -477,11 +547,12 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          1,
          context(
             () =>
-               delivered(`(1, 1, 1.5, 0, NULL, NULL, NULL)`, [
+               delivered(`(1, 1, 1.5, 0, NULL, NULL, NULL, 1, NULL)`, [
                   "DECIMAL(38,0)",
                   "DECIMAL(10,0)",
                   "DOUBLE",
                   "DECIMAL(18,0)",
+                  "DECIMAL(38,0)",
                ]),
             [],
          ),
@@ -500,7 +571,10 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             p,
             1,
             context(
-               () => delivered(`(1, 1, 1767225600000000, 0, NULL, NULL, NULL)`),
+               () =>
+                  delivered(
+                     `(1, 1, 1767225600000000, 0, NULL, NULL, NULL, 1, NULL)`,
+                  ),
                sent,
             ),
          )
@@ -514,7 +588,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             // delta replaces whole.
             () =>
                delivered(
-                  `(1, 1, 1767225600000000, 0, NULL, NULL, NULL), (2, 2, 1767312000000000, 0, NULL, NULL, NULL)`,
+                  `(1, 1, 1767225600000000, 0, NULL, NULL, NULL, 1, NULL), (2, 2, 1767312000000000, 0, NULL, NULL, NULL, 1, NULL)`,
                ),
             sent,
          ),
@@ -537,12 +611,14 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             n10: "1",
             created_at: "2026-01-01 00:00:00",
             seen_at: "1970-01-01 00:00:00+00",
+            big: "1",
          },
          {
             id: "2",
             n10: "2",
             created_at: "2026-01-02 00:00:00",
             seen_at: "1970-01-01 00:00:00+00",
+            big: "1",
          },
       ]);
    });

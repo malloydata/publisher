@@ -28,9 +28,10 @@
  * Snowflake gives every `NUMBER` a fixed precision and scale, aggregates and
  * arithmetic included (`SUM` of `NUMBER(10,2)` is `NUMBER(38,2)`), so no
  * Snowflake column is `extract-numeric-unconstrained`; `NUMBER(p,s)` is
- * `DECIMAL(p,s)`, and an integer `NUMBER(p,0)` is `BIGINT` to 18 digits and
- * `DECIMAL(p,0)` past them: DuckLake stores a `HUGEINT` as a Parquet DOUBLE,
- * which loses every digit past 2^53.
+ * `DECIMAL(p,s)`, and an integer `NUMBER(p,0)` is `BIGINT`, so Malloy
+ * types it `bigint` as it types the origin; past 18 digits the build
+ * refuses a value outside the signed 64-bit range
+ * (run/snowflake_origin_read.ts).
  * `TIMESTAMP_NTZ` is `TIMESTAMP`; `TIMESTAMP_LTZ` is `TIMESTAMP` too, its
  * UTC wall clock, so Malloy types the copy `timestamp` as it types the
  * origin; `TIMESTAMP_TZ` is `TIMESTAMP WITH TIME ZONE` (Malloy's
@@ -351,9 +352,9 @@ export function snowflakeOriginType(
          s >= 0 &&
          s <= p
       ) {
-         // BIGINT holds every NUMBER(18,0); past 18 digits DECIMAL(p,0),
-         // which DuckLake keeps exactly where it stores a HUGEINT as a DOUBLE.
-         const duckdb = s > 0 || p > 18 ? `DECIMAL(${p},${s})` : "BIGINT";
+         // An integer is a BIGINT, as Malloy reads it live: past 18 digits
+         // the build's range check refuses a value BIGINT cannot hold.
+         const duckdb = s > 0 ? `DECIMAL(${p},${s})` : "BIGINT";
          return { kind: "scalar", origin, duckdb };
       }
       return { kind: "unmapped", origin, fix: VARCHAR_CAST };
