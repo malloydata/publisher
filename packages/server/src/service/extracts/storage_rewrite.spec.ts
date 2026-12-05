@@ -17,6 +17,7 @@ import {
    generatedTableName,
    inferFromDescribe,
    storageRewrittenWarning,
+   type SourceRoot,
    type StorageRewritten,
 } from "./storage_rewrite";
 
@@ -38,13 +39,29 @@ afterEach(() => {
    }
 });
 
-/** `lake` is a destination over `credible`'s catalog; `orphan` over none. */
-const storage = {
+/**
+ * `lake` is a destination over `credible`'s catalog; `orphan` over none.
+ * Each source's compiled root is `roots`' (a binder compiles it; see
+ * storage_rewrite_binding.spec.ts), and a file it names none in did not
+ * compile.
+ */
+const storageOf = (roots: Record<string, Record<string, SourceRoot>> = {}) => ({
    managedOver: (d: string) => (d === "lake" ? "credible" : undefined),
-};
+   sourceRoots: async (files: readonly { modelPath: string }[]) =>
+      new Map(
+         files
+            .filter((f) => roots[f.modelPath])
+            .map((f) => [
+               f.modelPath,
+               new Map(Object.entries(roots[f.modelPath])),
+            ]),
+      ),
+});
 
-const scan = (files: Record<string, string>) =>
-   scanExtracts({ packagePath: pkg(files), storage });
+const scan = (
+   files: Record<string, string>,
+   roots?: Record<string, Record<string, SourceRoot>>,
+) => scanExtracts({ packagePath: pkg(files), storage: storageOf(roots) });
 
 const hex = (modelPath: string) =>
    generatedTableName(modelPath, { name: "x" }).slice(-4);
@@ -129,22 +146,64 @@ query: names is raw -> { group_by: name }
       ]);
    });
 
-   it("copies a table-shaped source as a query over its table, keeping its extension", async () => {
-      const s = await scan({
-         "m.malloy": `#(materialize) storage="lake"
-source: orders is pg.table('public.orders') extend {
+   it("copies a source rooted on a query as a query over the name it starts from, or over its own .sql() read", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `#(materialize) storage="lake"
+source: orders is pg.sql("select 1 as id") extend {
   measure: n is count()
 }
+
+#(materialize) storage="lake"
+source: more is orders include { except: n }
+`,
+         },
+         { "m.malloy": { orders: { query: true }, more: { query: true } } },
+      );
+      expect(s.findings).toEqual([]);
+      const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
+      expect(lines[1]).toBe(
+         `source: orders is pg.sql("select 1 as id") -> { select: * } extend {`,
+      );
+      expect(lines[6]).toBe(
+         "source: more is orders -> { select: * } include { except: n }",
+      );
+      expect(s.declarations.map((d) => [d.queryName, d.queryText])).toEqual([
+         ["more", "__publisher_extract_query is orders -> { select: * }"],
+         [
+            "orders",
+            `__publisher_extract_query is pg . sql ( "select 1 as id" ) -> { select: * }`,
+         ],
+      ]);
+      // A chained extract: more's query reads orders' copy, never its query.
+      const [more] = s.declarations;
+      expect(more.compileText).toContain(
+         `source: orders is credible.table('m__orders__${hex("m.malloy")}') extend {`,
+      );
+      expect(more.compileText).not.toContain("pg . sql");
+      expect(more.readsConnections).toEqual(["credible"]);
+   });
+
+   it("decides from the text when a file does not compile: a source that starts from a name is copied over it, a table read is refused", async () => {
+      const s = await scan({
+         "m.malloy": `#(materialize) storage="lake"
+source: orders is raw extend { measure: n is count() }
+
+#(materialize) storage="lake"
+source: t is pg.table('public.t') extend { measure: n is count() }
 `,
       });
-      expect(s.findings).toEqual([]);
       expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
-         "source: orders is pg.table('public.orders') -> { select: * } extend {",
+         "source: orders is raw -> { select: * } extend { measure: n is count() }",
       );
-      expect(s.declarations[0]).toMatchObject({
-         targetKind: "source",
-         queryText: `__publisher_extract_query is pg . table ( 'public.orders' ) -> { select: * }`,
-      });
+      expect(s.findings).toEqual([
+         {
+            code: "extract-not-query",
+            modelPath: "m.malloy",
+            line: 4,
+            message: `t's storage="lake" is retired, and t is not a query: write it as a query, e.g. source: t is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`,
+         },
+      ]);
    });
 
    it("carries the incremental keys, and names what it does not apply", async () => {
@@ -169,8 +228,9 @@ source: fresh is orders extend { dimension: two is id * 2 }
    });
 
    it("fails the load for what it cannot convert, one line per declaration", async () => {
-      const s = await scan({
-         "m.malloy": `source: raw is pg.table('public.orders')
+      const s = await scan(
+         {
+            "m.malloy": `source: raw is pg.table('public.orders')
 
 #(materialize) storage="orphan"
 source: a is raw -> { select: id }
@@ -181,7 +241,15 @@ source: b is raw -> { select: id }
 #(materialize) storage="lake"
 source: c is raw extend { measure: n is count() }
 `,
-      });
+         },
+         {
+            "m.malloy": {
+               a: { query: true },
+               b: { query: true },
+               c: { connection: "pg", table: "public.orders" },
+            },
+         },
+      );
       expect(s.declarations).toEqual([]);
       expect(s.findings).toEqual([
          {
@@ -203,7 +271,7 @@ source: c is raw extend { measure: n is count() }
             modelPath: "m.malloy",
             line: 9,
             message:
-               'c\'s storage="lake" is retired, and c is not a query or a table read (it extends raw), which a generated extract cannot copy: write it as a query, as source: c is … -> { select: … }, or drop storage=',
+               "c's storage=\"lake\" is retired, and c is not a query: write it as a query, e.g. source: c is pg.table('public.orders') -> { select: * } extend { … }, or drop storage=",
          },
       ]);
    });

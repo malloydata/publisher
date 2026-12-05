@@ -176,7 +176,8 @@ fail the load. Both are `extract-refined`.
 
 **Chained extracts.** An extract may read another extract of its own package, through the
 upstream's target (`<connection>.table('<name>')`): it is built from the upstream's copy, and is
-not a stored table over a reader, so `extract-reader-stored` does not apply to it.
+not a stored table over a reader, so `extract-reader-stored` does not apply to it. A generated extract
+(below) that reads an upstream target by its name is chained the same way.
 
 ## Declaring how a column compares
 
@@ -376,6 +377,18 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   is declared; two that collide fail the load. The plan entry carries `extract.generatedFrom`
   (`modelPath`, `annotation`, and the declaration's target form): its extract query exists in no
   file, and the build runs it from Publisher's compiled model.
+- **Which sources convert.** Whether a source is a query is the compiler's answer, by the check
+  Malloy's `persist` makes (`isQueryShaped`): its compiled root, through every alias, `extend`,
+  `include` and import, is a query or a `.sql()` read. A source written as a query keeps its
+  text. Any other such source is copied as a query over the name it starts from, or over its own
+  `.sql()` read: `source: b is a extend { … }` reads as `source: b is a -> { select: * } extend
+  { … }`, `a include { … }` as `a -> { select: * } include { … }`, and a bare `b is a` as `b is a
+  -> { select: * }`. The copy holds the columns `select: *` gives (`a`'s dimensions; its measures,
+  views and joins are not columns), and `b`'s own extension applies over the copy. A source rooted
+  on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
+  load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
+  `a`'s copy, a chained extract (above): its plan entry depends on `a`'s, its build echoes `a`'s
+  generation in `extract.upstreams`, and its `dataAsOf` is `a`'s.
 - **What it infers, each named in the `storage-rewritten` warning.** `compare="exact"` on every
   column that compares case-insensitively at the origin, or whose comparison cannot be read; the
   connection's default project on a BigQuery table that names none (refused when the connection
@@ -392,7 +405,7 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   extract would read; an access gate, or a given-reading `where:` kept on the re-root, that reads a
   column given an inferred `compare="exact"` (a deny-list term fails open over it); an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
-  no inferred `compare=` can acknowledge; a definition that cannot be carried, a chained upstream in another package, a managed-database origin, a MotherDuck
+  no inferred `compare=` can acknowledge; a definition that cannot be carried, a source rooted on a table, a chained upstream in another package, a managed-database origin, a MotherDuck
   origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
   refusals still refuse that extract alone. So a generated extract is never refused alone, and a
   host's empty-`fix` rejection never applies to it.
@@ -430,10 +443,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     `managed` DuckLake connection), outside a chain over the package's own extracts, which is always
     refused: `<q>'s storage="<dest>" is retired, and <conn> is a managed database: drop storage= and
     it builds in <conn> itself`.
-  - `extract-not-query`, for a table-shaped source that is not a table or `.sql()` read: `<q>'s
-    storage="<dest>" is retired, and <q> is not a query or a table read (it extends <head>), which
-    a generated extract cannot copy: write it as a query, as source: <q> is … -> { select: … }, or
-    drop storage=` (` (it extends <head>)` only when its expression starts from a name).
+  - `extract-not-query`, for a source whose compiled root is a table, directly or through other
+    sources: `<q>'s storage="<dest>" is retired, and <q> is not a query: write it as a query, e.g.
+    source: <name> is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`, the
+    example's read the root's own (`<connection>.table('<path>')`) when the compile names it.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
     given-reading `where:` reads: `<q>'s access gate reads <column>, which compares differently at
     the origin, or whose comparison could not be read: extracted, it compares exactly, so a

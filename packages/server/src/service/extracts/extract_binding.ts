@@ -144,6 +144,8 @@ import {
 import {
    inferFromDescribe,
    type GeneratedDescription,
+   sourceRootOf,
+   type SourceRoot,
    storageRewrittenWarning,
    type StorageRewriteContext,
 } from "./storage_rewrite";
@@ -2537,7 +2539,7 @@ function managedOriginOf(
    );
    return d.readsConnections.find((connection) => {
       if (!managed.has(connection)) return false;
-      const reads = (d.tableReads ?? []).filter(
+      const reads = (d.boundTableReads ?? []).filter(
          (r) => r.connection === connection,
       );
       return (
@@ -3180,6 +3182,45 @@ export class ExtractBinder {
                candidates: over.map((c) => c.name).sort(),
                destinations: shared.map((d) => d.name!).sort(),
             };
+         },
+         // Each file compiled as written, over the package's own connections.
+         sourceRoots: async (files, read) => {
+            const runtime = new Runtime({
+               urlReader: {
+                  readURL: async (url: URL) => {
+                     const text = await read(url.toString());
+                     if (text === undefined) {
+                        throw new Error(`${url} is not a package file`);
+                     }
+                     return text;
+                  },
+               },
+               connections: { lookupConnection: (name) => this.base(name) },
+            });
+            const out = new Map<string, Map<string, SourceRoot>>();
+            for (const file of files) {
+               try {
+                  const model = await runtime
+                     .loadModel(new URL(file.url))
+                     .getModel();
+                  const contents = model._modelDef.contents as Record<
+                     string,
+                     unknown
+                  >;
+                  out.set(
+                     file.modelPath,
+                     new Map(
+                        file.sources.map((name) => [
+                           name,
+                           sourceRootOf(contents[name]),
+                        ]),
+                     ),
+                  );
+               } catch {
+                  // Left out: its sources are decided from their text.
+               }
+            }
+            return out;
          },
       };
    }

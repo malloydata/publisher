@@ -10,8 +10,13 @@
  * of the declaration's own, so the extract scan reads a target re-rooted on
  * its copy, never answered live. The edits are to the text a compile reads,
  * never to the file: each replaces a note on its own line, or adds
- * `-> { select: * }` after a table-shaped source's table on its line, so no
- * line moves.
+ * `-> { select: * }` after the name a query-shaped source starts from (or
+ * its own `.sql()` read), so no line moves.
+ *
+ * Whether a source is query-shaped is the compiler's answer, as Malloy reads
+ * it for `persist` (`isQueryShaped`): its compiled root, through every
+ * alias, `extend`, `include` and import, is a query or a `.sql()` read. A
+ * source rooted on a table is refused (`extract-not-query`).
  *
  * - `into=` names the managed DuckLake connection over the destination's
  *   catalog, and the table `<file>__<target>__<4 hex of the model path>`, or
@@ -27,15 +32,17 @@
  *
  * A declaration it cannot convert is a finding, and every finding fails the
  * package's load: a destination with no managed DuckLake connection over its
- * catalog, `inline=`, and a table-shaped source that extends another source.
+ * catalog, `inline=`, and a source rooted on a table.
  *
  * Pure: the scan gives it each file's definitions and notes as it parsed
- * them, and the managed connection over each destination.
+ * them, each source's compiled root, and the managed connection over each
+ * destination.
  */
 
 import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
+import { isQueryShaped } from "../materialization/domain/query_shaped";
 import { parseRouteTag } from "../motly";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -56,14 +63,14 @@ export interface StorageDefinition {
    line: number;
    blockNotes: StorageNote[];
    notes: StorageNote[];
-   /**
-    * A source's shape: written as a query; a table or `.sql()` read (with
-    * or without an `extend`), with the UTF-16 offset just past that read;
-    * or anything else (an `extend` or refinement of another source).
-    */
-   shape?: "query" | { tableEnd: number } | "other";
+   /** Whether a source is written as a query (`… -> { … }`, through any `extend`, `include` or parentheses). */
+   writtenAsQuery?: boolean;
    /** The name a source's expression starts from, when it starts from one. */
    head?: string;
+   /** The UTF-16 offset just past that name (and its arguments). */
+   headEnd?: number;
+   /** The UTF-16 offset just past a source's own `.sql()` read, through any `extend`, `include` or parentheses. */
+   sqlEnd?: number;
    /** Its UTF-16 span: the notes inside it are its fields' and views'. */
    span: { start: number; end: number };
 }
@@ -77,6 +84,49 @@ export interface StorageFile {
    allNotes: StorageNote[];
 }
 
+/**
+ * What a compiled source is rooted on, through every alias, `extend`,
+ * `include` and import: a query (or a `.sql()` read), a table on a
+ * connection, or anything else (a composite, a virtual source).
+ */
+export type SourceRoot =
+   | { query: true }
+   | { connection: string; table: string }
+   | { other: true };
+
+/**
+ * A compiled source's root (`SourceRoot`), by the check Malloy's `persist`
+ * reads (`isQueryShaped`): Malloy compiles an alias, an `extend` or an
+ * `include` of a query or `.sql()` source, here or imported, to one of
+ * the same type.
+ */
+export function sourceRootOf(def: unknown): SourceRoot {
+   const d = (def ?? {}) as {
+      type?: unknown;
+      connection?: unknown;
+      tablePath?: unknown;
+   };
+   if (isQueryShaped(d)) return { query: true };
+   if (
+      d.type === "table" &&
+      typeof d.connection === "string" &&
+      typeof d.tablePath === "string"
+   ) {
+      return { connection: d.connection, table: d.tablePath };
+   }
+   return { other: true };
+}
+
+/** Each source's root, by model path, then source name. */
+export type SourceRoots = ReadonlyMap<string, ReadonlyMap<string, SourceRoot>>;
+
+/** A file whose sources declare `storage=`, as the compile of their roots reads it. */
+export interface StorageSourceFile {
+   url: string;
+   modelPath: string;
+   sources: string[];
+}
+
 /** What the rewrite reads of the environment. */
 export interface StorageRewriteContext {
    /**
@@ -87,6 +137,16 @@ export interface StorageRewriteContext {
    managedOver(
       destination: string,
    ): string | { candidates: string[]; destinations: string[] } | undefined;
+   /**
+    * Each listed source's root in its file's compiled model, the files read
+    * as they are before the rewrite through `read`. A file that does not
+    * compile is left out, and its sources are decided from their text: one
+    * that starts from a name is copied as a query over it.
+    */
+   sourceRoots?(
+      files: readonly StorageSourceFile[],
+      read: (url: string) => Promise<string | undefined>,
+   ): Promise<SourceRoots>;
 }
 
 /** The retired declaration a generated extract comes from (`ExtractPlan.generatedFrom`). */
@@ -262,6 +322,20 @@ function storageDeclaration(def: StorageDefinition):
    return undefined;
 }
 
+/** The sources in `file` that declare `storage=`. */
+export function storageSources(file: StorageFile): string[] {
+   return file.definitions
+      .filter((def) => def.kind === "source" && storageDeclaration(def))
+      .map((def) => def.name);
+}
+
+/** The read an `extract-not-query` message's example starts from. */
+function exampleRead(root: SourceRoot | undefined): string {
+   if (root && "table" in root)
+      return `${root.connection}.table('${root.table}')`;
+   return "<connection>.table('x')";
+}
+
 /** The keys of `tag` (and of its `persist { … }`) the rewrite does not read itself. */
 function otherKeys(tag: Tag, annotation: "materialize" | "persist"): string[] {
    const keys = new Set<string>();
@@ -346,7 +420,8 @@ function isRollupNote(note: StorageNote): boolean {
 /** Rewrite every `storage=` declaration in `files` (see the module comment). */
 export function rewriteStorage(
    files: readonly StorageFile[],
-   ctx: StorageRewriteContext,
+   ctx: Pick<StorageRewriteContext, "managedOver">,
+   roots: SourceRoots = new Map(),
 ): StorageRewriteResult {
    const result: StorageRewriteResult = {
       edits: new Map(),
@@ -393,12 +468,22 @@ export function rewriteStorage(
             );
             continue;
          }
-         if (def.kind === "source" && def.shape === "other") {
-            fail(
-               "extract-not-query",
-               `${retired}, and ${def.name} is not a query or a table read${def.head ? ` (it extends ${def.head})` : ""}, which a generated extract cannot copy: write it as a query, as source: ${def.name} is … -> { select: … }, or drop storage=`,
-            );
-            continue;
+         // A source not written as a query is copied as a query over the
+         // name it starts from, or its own `.sql()` read, when its compiled
+         // root is a query or a `.sql()` read.
+         let headEnd: number | undefined;
+         if (def.kind === "source" && !def.writtenAsQuery) {
+            const root = roots.get(file.modelPath)?.get(def.name);
+            const at = def.headEnd ?? def.sqlEnd;
+            const query = root ? "query" in root : at !== undefined;
+            if (!query || at === undefined) {
+               fail(
+                  "extract-not-query",
+                  `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(root)} -> { select: * } extend { … }, or drop storage=`,
+               );
+               continue;
+            }
+            headEnd = at;
          }
          const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
@@ -424,14 +509,10 @@ export function rewriteStorage(
                     },
             ),
          );
-         if (
-            def.kind === "source" &&
-            typeof def.shape === "object" &&
-            "tableEnd" in def.shape
-         ) {
+         if (headEnd !== undefined) {
             edit(file.modelPath, {
-               start: def.shape.tableEnd,
-               end: def.shape.tableEnd,
+               start: headEnd,
+               end: headEnd,
                text: " -> { select: * }",
             });
          }
