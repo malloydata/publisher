@@ -1152,7 +1152,7 @@ const READ_SPEC: RowDiffSpec = {
       { name: "read_key" },
       { name: "truncated" },
       { name: "read_values" },
-      { name: "read_at", readSql: "CAST(epoch_ms(read_at) AS VARCHAR)" },
+      { name: "read_at" },
    ],
 };
 
@@ -1183,7 +1183,6 @@ export async function saveReads(
       );
       rows.push({
          key: [r.dimension, r.givens],
-         compare: [r.readKey, String(r.truncated), values, String(r.readAt)],
          params: [
             r.readKey,
             r.truncated,
@@ -1224,7 +1223,6 @@ export async function saveValues(
       seen.add(id);
       rows.push({
          key: [v.dimension, v.value, v.origin],
-         compare: [v.normalized, String(v.count)],
          params: [v.normalized, v.count],
       });
    }
