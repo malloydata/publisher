@@ -164,9 +164,7 @@ describe("the extract route policy", () => {
          ]);
       }
       // With no target declared there, the route is the database's as it is.
-      expect(namesDeclaredTarget("orders;", "credible", new Set())).toBe(
-         false,
-      );
+      expect(namesDeclaredTarget("orders;", "credible", new Set())).toBe(false);
    });
 
    it("refuses a read of a declared target's table in the contract's words, and leaves it out of a listing", () => {

@@ -306,10 +306,9 @@ describe("a refinement's where: on a target's call", () => {
          "run: q_alias + { where: name = 'a' }",
          "run: q_alias -> { where: total > 1; select: * }",
       ]) {
-         expect([
-            query,
-            await refusalOf(query, assertRefinementWhere),
-         ]).toEqual([query, undefined]);
+         expect([query, await refusalOf(query, assertRefinementWhere)]).toEqual(
+            [query, undefined],
+         );
       }
    });
 

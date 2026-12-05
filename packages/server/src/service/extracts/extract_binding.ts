@@ -2607,6 +2607,7 @@ export class ExtractBinder {
       for (const r of scan.modelRefinements ?? []) {
          const d = r.declaration;
          const label = targetLabel(d);
+         // malloy-text: a message naming the author's own target, never compiled
          const later = `filter in a later stage (${d.targetKind === "view" ? `${d.sourceName} -> ${d.viewName}` : d.queryName} -> { where: … }) instead`;
          const shape = shapes?.get(d);
          let needs: string | undefined;
