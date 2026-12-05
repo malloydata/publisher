@@ -533,5 +533,4 @@ describe("incremental refresh fallback reasons", () => {
          expect(noted[0]).toEqual(["sid", `merge_key:${outcome}`]);
       },
    );
-
 });
