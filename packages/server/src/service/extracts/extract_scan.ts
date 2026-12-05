@@ -2709,20 +2709,17 @@ function declarationsOf(
             // The source's own text holds its views, each read on its own.
             if (def === sourceDef) continue;
             // An extract's own query (a named query, a query-shaped source's
-            // query part) is re-rooted on its copy; its build reads the view
-            // through its compile text, so a head rewrite would edit text
-            // the re-root replaces.
-            if (
-               declarations.some(
-                  (x) =>
-                     x.reroot &&
-                     x.targetKind !== "view" &&
-                     x.modelPath === file.file.modelPath &&
-                     x.queryName === def.name,
-               )
-            ) {
-               continue;
-            }
+            // query part) is re-rooted on its copy, and its build reads a
+            // view call at its head through its compile text: that head
+            // takes no rewrite, which would edit text the re-root replaces.
+            // Any other use of the view in it is refused as anywhere else.
+            const ownExtract = declarations.some(
+               (x) =>
+                  x.reroot &&
+                  x.targetKind !== "view" &&
+                  x.modelPath === file.file.modelPath &&
+                  x.queryName === def.name,
+            );
             if (
                def.kind === "view" &&
                def.parent === d.sourceName &&
@@ -2753,6 +2750,7 @@ function declarationsOf(
                   file.file.symbol(tokens[i - 1]) === "ARROW" &&
                   tokens[i - 2].tokenIndex === def.exprStart &&
                   scope.get(nameOf(tokens[i - 2]))?.def === sourceDef;
+               if (head && ownExtract) continue;
                if (head && sees) {
                   const edits = headRewrites.get(file.file.modelPath) ?? [];
                   edits.push({
