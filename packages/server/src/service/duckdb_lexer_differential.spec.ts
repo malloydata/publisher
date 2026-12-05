@@ -152,6 +152,14 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
       ...hidden("USE evil").map((sql) => `${evil};\n${sql}`),
       `ATTACH '${dir}/a.db' AS "My DB";\nUSE "My DB"`,
       `ATTACH '${dir}/a.db' AS x;\nATTACH OR REPLACE '${dir}/b.db' AS x`,
+      ...[
+         "INSTALL json;\nLOAD json;\n",
+         "LOAD json /* ; */; ",
+         "CREATE SECRET s (TYPE s3, KEY_ID 'k'); ",
+         "CREATE SECRET s (TYPE s3, SCOPE 's3://b/;'); ",
+         "CREATE SECRET s (TYPE s3, KEY_ID 'k;\n",
+         "CREATE TEMPORARY SECRET IF NOT EXISTS s IN memory (TYPE s3, KEY_ID E'k\\'; '); ",
+      ].map((before) => `${before}${evil}`),
    ];
 
    it(`reads, target and alias, or refuses, all ${cases.length} cases`, async () => {
@@ -196,6 +204,11 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
             "SET threads = 4; -- tune; set memory too\nSET memory_limit='2GB'",
             [],
          ],
+         ["INSTALL httpfs;\nLOAD httpfs;\n-- settings\nSET threads=4", []],
+         [
+            "CREATE SECRET lake (TYPE s3, KEY_ID 'AKIA', SECRET 'x', REGION 'us-east-1');\nINSTALL httpfs;\nLOAD httpfs;\nATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY);\nUSE lake",
+            ["attach s3://bucket/lake.duckdb as lake", "use lake"],
+         ],
       ] as const) {
          expect(setupSqlDatasets(setupSQL)).toEqual({
             datasets: [...datasets],
@@ -213,13 +226,6 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
          [
             "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT * FROM read_csv('x.csv', delim=';', header=true)",
             ["setupSQL runs CREATE, which an extract's identity cannot read"],
-         ],
-         [
-            "INSTALL httpfs;\nLOAD httpfs;\n-- settings\nSET threads=4",
-            [
-               "setupSQL runs INSTALL, which an extract's identity cannot read",
-               "setupSQL runs LOAD, which an extract's identity cannot read",
-            ],
          ],
          [
             "SELECT 1; -- (set later)",

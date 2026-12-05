@@ -132,9 +132,7 @@ const CONFIGS: Record<string, ApiConnection> = {
    duckdb: {
       name: "origin",
       type: "duckdb",
-      duckdbConnection: {
-         setupSQL: `ATTACH 'postgres://user-${SECRET}:${SECRET}@db.internal:5432/sales' AS pg (TYPE postgres)`,
-      },
+      duckdbConnection: { setupSQL: `CREATE SECRET (KEY_ID '${SECRET}')` },
    },
 } as never;
 
@@ -404,10 +402,10 @@ describe("an extract's connection identity", () => {
             duckdbConnection: { setupSQL },
          } as ApiConnection);
       const a = duck(
-         `SET threads=4; ATTACH 'postgres://u:${SECRET}@h/a' AS lake; USE lake`,
+         `CREATE SECRET s (TYPE s3, KEY_ID '${SECRET}', SECRET '${SECRET}'); ATTACH 's3://bucket/a.duckdb' AS lake; USE lake`,
       );
       const b = duck(
-         "SET threads=4; ATTACH 'postgres://u:p2@h/b' AS lake; USE lake",
+         "CREATE SECRET s (TYPE s3, KEY_ID 'k2', SECRET 's2'); ATTACH 's3://bucket/b.duckdb' AS lake; USE lake",
       );
       expect(a).not.toContain(SECRET);
       expect(a).not.toBe(b);
@@ -672,7 +670,7 @@ describe("pinned extract addresses", () => {
       mysql: "orders__xd6e55d207e3c6a2e",
       databricks: "orders__x7d2dad5c25bda952",
       sqlserver: "orders__x7ad76293fd78b054",
-      duckdb: "orders__x846c62222a953274",
+      duckdb: "orders__xb8d22c8aa1815a3b",
       unconfigured: "orders__xa854edf108f7bc82",
       ducklake: "orders__xc78b0c8d90a7dfe4",
       publisher: "orders__x50fd542592fad2c2",
@@ -776,6 +774,30 @@ describe("pinned extract addresses", () => {
       ]);
    });
 
+   it("reads past INSTALL, LOAD and CREATE SECRET; a secret's contents never enter the address", () => {
+      const s3 = (keyId: string, secret: string) =>
+         [
+            `CREATE OR REPLACE PERSISTENT SECRET lake_s3 (TYPE s3, KEY_ID '${keyId}', SECRET '${secret}', REGION 'us-east-1', SCOPE 's3://bucket')`,
+            "INSTALL httpfs",
+            "LOAD httpfs",
+            "INSTALL ducklake FROM core",
+            "CREATE TEMPORARY SECRET IF NOT EXISTS IN memory (TYPE http, BEARER_TOKEN 't')",
+            "ATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY)",
+         ].join(";\n");
+      expect(setupSqlDatasets(s3("AKIA1", SECRET))).toEqual({
+         datasets: ["attach s3://bucket/lake.duckdb as lake"],
+         unread: [],
+      });
+      expect(duck(s3("AKIA1", SECRET))).toEqual({
+         address: "orders__xf0cca62e98f3593d",
+      });
+      expect(duck(s3("AKIA1", SECRET))).toEqual(duck(s3("AKIA2", "rotated")));
+      expect(duck(s3("AKIA1", SECRET))).toEqual(
+         duck("ATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY)"),
+      );
+      expect(JSON.stringify(duck(s3("AKIA1", SECRET)))).not.toContain(SECRET);
+   });
+
    it("refuses any statement other than SET, RESET, PRAGMA, ATTACH and USE, naming its verb", () => {
       for (const [setupSQL, verb] of [
          [
@@ -783,9 +805,13 @@ describe("pinned extract addresses", () => {
             "CREATE",
          ],
          ["CREATE TABLE orders AS SELECT 42 AS n", "CREATE"],
-         ["CREATE SECRET s (TYPE s3, KEY_ID 'k', SECRET 'z')", "CREATE"],
-         ["INSTALL httpfs", "INSTALL"],
-         ["LOAD httpfs", "LOAD"],
+         ["CREATE SECRET s AS SELECT 1", "CREATE"],
+         ["CREATE SECRET s (TYPE s3) AS SELECT 1", "CREATE"],
+         ["CREATE TABLE secret (x INT)", "CREATE"],
+         ["INSTALL '/x/ext.duckdb_extension'", "INSTALL"],
+         ["INSTALL httpfs FROM 'https://example.com/ext'", "INSTALL"],
+         ["LOAD '/x/ext.duckdb_extension'", "LOAD"],
+         ["FORCE INSTALL httpfs", "FORCE"],
          ["CALL load_aws_credentials()", "CALL"],
          ["SELECT 1", "SELECT"],
       ]) {

@@ -233,8 +233,11 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * identity: a character DuckDB reads as whitespace in one place and as part
  * of a word in another (then nothing else is read), a setting that may
  * change what a name reads, an `ATTACH` or `USE` it cannot read, or any
- * other statement (`CREATE`, `INSTALL`, `LOAD`, `CALL`…), which may change
- * what a name reads in a way identity cannot see.
+ * other statement (a `CREATE` other than a secret's, `CALL`…), which may
+ * change what a name reads in a way identity cannot see. `INSTALL` and
+ * `LOAD` of an extension by name and `CREATE SECRET` are read past: they
+ * decide how data is reached, never which, and a secret's contents are a
+ * credential, which never enters the address.
  */
 export function setupSqlDatasets(
    setupSQL: string | undefined,
@@ -328,9 +331,51 @@ function readStatement(
          if (!name || name.end !== tokens.length) return cannot;
          return { dataset: `use ${name.name}` };
       }
+      case "install":
+      case "load": {
+         // An extension by its name; `INSTALL` from a named repository.
+         const named = tokens[1]?.kind === "word";
+         const rest =
+            tokens.length === 2 ||
+            (verb === "install" &&
+               word(2) === "from" &&
+               word(3) !== undefined &&
+               tokens.length === 4);
+         return named && rest ? {} : cannot;
+      }
+      case "create":
+         return isCreateSecret(tokens) ? {} : cannot;
       default:
          return cannot;
    }
+}
+
+/**
+ * Whether `tokens` are a `CREATE [OR REPLACE] [PERSISTENT | TEMPORARY]
+ * SECRET [IF NOT EXISTS] [name] [IN storage] (…)` and nothing after, the
+ * only form DuckDB accepts.
+ */
+function isCreateSecret(tokens: Token[]): boolean {
+   const word = (i: number) =>
+      tokens[i]?.kind === "word" ? tokens[i].value : undefined;
+   let i = 1;
+   if (word(i) === "or" && word(i + 1) === "replace") i += 2;
+   if (word(i) === "persistent" || word(i) === "temporary") i++;
+   if (word(i) !== "secret") return false;
+   i++;
+   if (word(i) === "if" && word(i + 1) === "not" && word(i + 2) === "exists") {
+      i += 3;
+   }
+   if (word(i) !== undefined && word(i) !== "in") i++;
+   if (word(i) === "in" && word(i + 1) !== undefined) i += 2;
+   if (!isPunct(tokens[i], "(")) return false;
+   let depth = 0;
+   for (let k = i; k < tokens.length; k++) {
+      if (isPunct(tokens[k], "(")) depth++;
+      if (isPunct(tokens[k], ")")) depth--;
+      if (depth === 0) return k === tokens.length - 1;
+   }
+   return false;
 }
 
 function isPunct(token: Token | undefined, value: string): boolean {
