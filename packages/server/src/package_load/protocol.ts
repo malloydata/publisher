@@ -558,6 +558,8 @@ export interface CompileServedCopyRequest {
    defaultConnectionName: string | null;
    /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
    files: [string, string][];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: { modelPath: string; sha256: string }[];
    /**
     * The copy's `virtualMap` (connection -> handle -> table path), which a
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.

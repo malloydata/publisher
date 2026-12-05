@@ -384,6 +384,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -702,6 +704,9 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.extractBound
+               ? { extractBound: qj.request.extractBound }
+               : {}),
             ...(qj.request.virtualMap
                ? {
                     virtualMap: [...qj.request.virtualMap].map(

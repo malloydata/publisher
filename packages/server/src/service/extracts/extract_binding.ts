@@ -138,6 +138,7 @@ import { extractPhysicalName } from "./extract_name";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    EXTRACT_DECLARATIONS_HEADER,
+   boundExtractFiles,
    declaresExtract,
    extractRawSqlMessage,
    extractTargetTableOf,
@@ -2729,6 +2730,15 @@ export class ExtractBinder {
     */
    async adopt(scan: ExtractScan): Promise<void> {
       this.adopted = scan;
+   }
+
+   /**
+    * The files the served scan read, each with its text's digest: a compile
+    * elsewhere refuses any other text holding an extract note
+    * ({@link boundExtractFiles}).
+    */
+   async boundFiles(): Promise<{ modelPath: string; sha256: string }[]> {
+      return boundExtractFiles(await this.current());
    }
 
    /** The adopted scan, read from disk once when no compile has adopted one. */
