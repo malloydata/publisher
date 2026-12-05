@@ -2546,32 +2546,23 @@ function isUnknownConnection(error: unknown): boolean {
 
 /**
  * The managed DuckLake connection a generated extract's query reads as its
- * origin, if any: a connection configured `managed` whose read is not one of
- * the package's own extract targets (a chained extract reads those, and is
- * not refused). A `storage=` on such a source has no extract form: the
- * source builds in that connection itself.
+ * origin, if any: a connection configured `managed` that the package does not
+ * extract into, or one it does that the query reads outside a chain (a
+ * `.table()` naming none of its extracts' targets). A chained extract reads
+ * an upstream's copy there, and is not refused. A `storage=` on such a source
+ * has no extract form: the source builds in that connection itself.
  */
 function managedOriginOf(
    d: ExtractDeclaration,
    scan: ExtractScan,
    managed: ReadonlySet<string>,
 ): string | undefined {
-   const targets = new Set(
-      scan.declarations.map((x) => `${x.connection}.${x.target}`.toLowerCase()),
+   const bound = new Set(scan.declarations.map((x) => x.connection));
+   return d.readsConnections.find(
+      (connection) =>
+         managed.has(connection) &&
+         (!bound.has(connection) || d.unchainedRead?.connection === connection),
    );
-   return d.readsConnections.find((connection) => {
-      if (!managed.has(connection)) return false;
-      const reads = (d.boundTableReads ?? []).filter(
-         (r) => r.connection === connection,
-      );
-      return (
-         reads.length === 0 ||
-         reads.some((r) => {
-            const leaf = (r.path ?? "").split(".").pop() ?? "";
-            return !targets.has(`${connection}.${leaf}`.toLowerCase());
-         })
-      );
-   });
 }
 
 /** The extract binder of package config `config`, when its package has one. */

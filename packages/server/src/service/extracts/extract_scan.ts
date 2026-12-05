@@ -183,8 +183,6 @@ export interface ExtractDeclaration {
     * in full for its connection's dialect.
     */
    tableReads?: { connection: string; path?: string }[];
-   /** Every `.table()` the query and its ancestors read on a connection the package extracts into. */
-   boundTableReads?: { connection: string; path?: string }[];
    /**
     * The first `.table()` the query and its ancestors read on a connection
     * the package extracts into that names none of its extracts' targets: a
@@ -530,18 +528,13 @@ const NOTE_TOKENS = new Set([
    "DOC_BLOCK_ANNOTATION_BEGIN",
 ]);
 
-/** The default-channel tokens of `node`, notes dropped, and those of `outside` with them. */
-function codeTokens(
-   file: ParsedFile,
-   node: ParseNode,
-   outside?: ParseNode,
-): ParseToken[] {
+/** The default-channel tokens of `node`, notes dropped. */
+function codeTokens(file: ParsedFile, node: ParseNode): ParseToken[] {
    if (!node.start || !node.stop) return [];
    const from = node.start.tokenIndex;
    const to = node.stop.tokenIndex;
    const out: ParseToken[] = [];
    for (let i = from; i <= to; i++) {
-      if (within(outside, i)) continue;
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
       if (NOTE_TOKENS.has(file.symbol(token))) continue;
@@ -550,28 +543,11 @@ function codeTokens(
    return out;
 }
 
-/** Whether token `index` is in `node`. */
-function within(node: ParseNode | undefined, index: number): boolean {
-   return (
-      !!node?.start &&
-      !!node.stop &&
-      index >= node.start.tokenIndex &&
-      index <= node.stop.tokenIndex
-   );
-}
-
-/** `node` canonical: its code tokens, one space apart, `replace.node` written as `replace.text`. */
-function canonicalText(
-   file: ParsedFile,
-   node: ParseNode,
-   replace?: { node: ParseNode; text: string },
-): string {
-   const parts = codeTokens(file, node).map((t) =>
-      within(replace?.node, t.tokenIndex) ? undefined : (t.text ?? ""),
-   );
-   const at = parts.indexOf(undefined);
-   if (replace && at >= 0) parts.splice(at, 0, replace.text);
-   return parts.filter((p) => p !== undefined).join(" ");
+/** `node` canonical: its code tokens, one space apart. */
+function canonicalText(file: ParsedFile, node: ParseNode): string {
+   return codeTokens(file, node)
+      .map((t) => t.text ?? "")
+      .join(" ");
 }
 
 /** A terminal node's text. */
@@ -1503,15 +1479,13 @@ export interface SourceRead {
 function referencesOf(
    file: ParsedFile,
    node: ParseNode,
-   /** Leave out what this node holds. */
-   outside?: ParseNode,
 ): {
    names: Set<string>;
    connections: Set<string>;
    reads: SourceRead[];
    givens: Set<string>;
 } {
-   const tokens = codeTokens(file, node, outside);
+   const tokens = codeTokens(file, node);
    const names = new Set<string>();
    const connections = new Set<string>();
    const reads: SourceRead[] = [];
@@ -2014,26 +1988,6 @@ function targetOf(
    };
 }
 
-/** The table an extract's copy is read at, as a chained extract reads it. */
-interface ChainedUpstream {
-   connection: string;
-   target: string;
-}
-
-/** The part of a named query or query-shaped source its extract copies. */
-function copiedPartOf(def: Definition): ParseNode | undefined {
-   return def.kind === "query"
-      ? call<ParseNode>(def.node, "sqExpr")
-      : def.queryNode;
-}
-
-/** `def`'s copied part, read from its copy. */
-function chainedRead(def: Definition, upstream: ChainedUpstream): string {
-   // malloy-text: the upstream's own connection and target, each an identifier (extract-into-invalid)
-   const table = `${upstream.connection}.table('${upstream.target}')`;
-   return def.kind === "query" ? `${table} -> { select: * }` : table;
-}
-
 /** The prefix of every name a compile generates for an extract; no author's definition may use it. */
 export const GENERATED_PREFIX = "__publisher_extract";
 
@@ -2325,21 +2279,6 @@ function declarationsOf(
     * for no caller.
     */
    const callerWhatOf = new Map<ExtractDeclaration, string>();
-   /**
-    * Each named query and query-shaped source an extract copies, with the
-    * table its copy is read at: a generated extract that reads one by name
-    * reads that copy (a chained extract), never its query at the origin.
-    */
-   const copies = new Map<Definition, ChainedUpstream>();
-   for (const file of files) {
-      for (const def of file.definitions) {
-         if (def.kind === "view") continue;
-         const read = extractTag(file.file, def);
-         if (!read || "notQuery" in targetOf(file.file, def)) continue;
-         const declared = readDeclaration(read.tag, def.name, () => {});
-         if (declared) copies.set(def, declared);
-      }
-   }
 
    for (const file of files) {
       for (const def of file.definitions) {
@@ -2418,26 +2357,13 @@ function declarationsOf(
             { index: number; file: ParsedFile; def: Definition }
          >();
          const flags = new Set(file.flags);
-         const generatedFrom = generated.get(
-            `${file.file.modelPath}\u0000${line}`,
-         );
          const visit = (names: Iterable<string>, from: FileStatements) => {
             const visible = scopeOf(from, byUrl);
             for (const name of names) {
                const found = visible.get(name);
                if (!found || found.def === def) continue;
                const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
-               const upstream = generatedFrom
-                  ? copies.get(found.def)
-                  : undefined;
-               const copied = upstream ? copiedPartOf(found.def) : undefined;
-               const text = canonicalText(
-                  found.file.file,
-                  found.def.node,
-                  copied && upstream
-                     ? { node: copied, text: chainedRead(found.def, upstream) }
-                     : undefined,
-               );
+               const text = canonicalText(found.file.file, found.def.node);
                if (!ancestors.has(id)) {
                   ancestors.set(id, {
                      name: found.def.name,
@@ -2451,19 +2377,7 @@ function declarationsOf(
                   ]) {
                      gated.push({ source: found.def.name, kind });
                   }
-                  const refs = referencesOf(
-                     found.file.file,
-                     found.def.node,
-                     copied,
-                  );
-                  if (copied && upstream) {
-                     connections.add(upstream.connection);
-                     reads.push({
-                        connection: upstream.connection,
-                        method: "table",
-                        path: upstream.target,
-                     });
-                  }
+                  const refs = referencesOf(found.file.file, found.def.node);
                   for (const c of refs.connections) connections.add(c);
                   for (const g of refs.givens) givens.add(g);
                   reads.push(...refs.reads);
@@ -2520,6 +2434,9 @@ function declarationsOf(
                       def.name,
                    );
          }
+         const generatedFrom = generated.get(
+            `${file.file.modelPath}\u0000${line}`,
+         );
          const gateSource =
             target.kind === "view"
                ? sourceOf(def)
@@ -2626,9 +2543,6 @@ function declarationsOf(
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
-      d.boundTableReads = reads.filter(
-         (r) => r.method === "table" && bound.has(r.connection),
-      );
       const unchained = reads.find((r) => {
          if (r.method !== "table" || !bound.has(r.connection)) return false;
          const named = extractTargetTableOf(r.connection, r.path ?? "");
@@ -2662,17 +2576,18 @@ function declarationsOf(
    // a query-shaped source, a source built on one) is chained, as through
    // .table(): its compile reads the upstream's copy, never the upstream's
    // query from its origin. Each such ancestor's text is re-rooted on its
-   // copy (its extension kept), which the binding then names by address.
+   // copy (its extension kept), which the binding then names by address;
+   // the connection it copies from is one it reads, as through .table().
    for (const d of declarations) {
       const compiled = compiledOf.get(d)!;
-      let chained = false;
+      const copiedFrom = new Set<string>();
       for (const [id, entry] of compiled.entryOf) {
          const upstream = targetOfDef.get(id);
          if (!upstream || upstream === d) continue;
          const text = rerootedText(entry.file, entry.def, upstream);
          if (text === undefined) continue;
          compiled.ordered[entry.index] = `${entry.def.kind}: ${text}`;
-         chained = true;
+         copiedFrom.add(upstream.connection);
       }
       // A view target, called by name (`s -> v`), reads its copy through
       // the query its readers are re-rooted on.
@@ -2695,9 +2610,12 @@ function declarationsOf(
          generated.push(
             `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
          );
-         chained = true;
+         copiedFrom.add(u.connection);
       }
-      if (chained) {
+      if (copiedFrom.size > 0) {
+         d.readsConnections = [
+            ...new Set([...d.readsConnections, ...copiedFrom]),
+         ].sort();
          d.compileText = [
             // malloy-text: the author's own flags and definitions, re-emitted token for token, an upstream extract's target read from its copy
             ...compiled.flags,
