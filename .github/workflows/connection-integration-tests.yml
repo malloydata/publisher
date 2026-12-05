@@ -397,6 +397,18 @@ jobs:
           cd packages/server
           bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts
 
+      # An extract from this job's Trino (its tpch and memory catalogs): the
+      # describe by PREPARE and DESCRIBE OUTPUT, the staged read's rows read
+      # exactly, and a build into a DuckLake destination whose catalog is this
+      # job's Postgres. Each spec creates and drops its own schema and database.
+      - name: Run Trino extract origin integration tests
+        env:
+          PUBLISHER_TEST_TRINO_URL: http://localhost:8080
+          PUBLISHER_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 180000 ./src/service/extracts/describe_extract_trino.spec.ts ./tests/integration/extracts/extract_build_trino.integration.spec.ts
+
       # The MySQL and Trino rows of the capability table observed on this job's
       # servers (their conformance specs, the probes test_helpers/dialect_evidence.ts
       # names): a database and a grant-limited user on MySQL, a schema in

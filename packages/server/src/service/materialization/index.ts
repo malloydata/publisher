@@ -33,6 +33,8 @@ export { isUsableTableName } from "./run/manifest_loader";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
 export { driverStatements, wrappedRows } from "./run/warehouse_sql";
+export { fromSubselect } from "./subselect";
+export type { ExtractOriginRead } from "./run/extract_origin_read";
 export {
    readUpstreamSchemas,
    type UpstreamReadFailure,
