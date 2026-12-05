@@ -278,7 +278,7 @@ describe("a staged build's output names", () => {
          });
          expect(failed.failure).toMatchObject({ retryable: false });
          expect(failed.failure?.reason).toContain(
-            `its query outputs ${name}, a name the staged read reserves for the columns it adds (__publisher_…): give the output another name`,
+            `its query outputs ${name}, a name the build's read reserves for the columns it adds (__publisher_…): give the output another name`,
          );
       });
    }
