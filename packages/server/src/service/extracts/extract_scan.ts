@@ -2161,12 +2161,15 @@ function declarationsOf(
    for (const d of declarations) {
       const compiled = compiledOf.get(d)!;
       let chained = false;
+      /** The connections of the copies it reads, as a .table() chain names them. */
+      const copiedFrom = new Set<string>();
       for (const [id, entry] of compiled.entryOf) {
          const upstream = targetOfDef.get(id);
          if (!upstream || upstream === d) continue;
          const text = rerootedText(entry.file, entry.def, upstream);
          if (text === undefined) continue;
          compiled.ordered[entry.index] = `${entry.def.kind}: ${text}`;
+         copiedFrom.add(upstream.connection);
          chained = true;
       }
       // A view target, called by name (`s -> v`), reads its copy through
@@ -2190,9 +2193,13 @@ function declarationsOf(
          generated.push(
             `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
          );
+         copiedFrom.add(u.connection);
          chained = true;
       }
       if (chained) {
+         d.readsConnections = [
+            ...new Set([...d.readsConnections, ...copiedFrom]),
+         ].sort();
          d.compileText = [
             // malloy-text: the author's own flags and definitions, re-emitted token for token, an upstream extract's target read from its copy
             ...compiled.flags,
