@@ -235,6 +235,17 @@ Origin rules the type mapping and the collation reads carry:
   and the rewrite infers it. Snowflake's punctuation-insensitive `-pi` has no declaration: a
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
+- **SQL Server.** No SQL Server collation compares as the copy does: every one ignores trailing
+  spaces (`N'a' = N'a '`), a `_BIN2` collation included, so every text column is declared
+  `compare="exact"` (the rewrite infers it). `bit`, `tinyint`, `smallint` and `int` map to
+  `INTEGER` and `bigint` to `BIGINT`, as Malloy reads them; `decimal(p,0)` maps as Snowflake's
+  `NUMBER(p,0)` does; `money` and `smallmoney` map to `DECIMAL(19,4)` and `DECIMAL(10,4)`.
+  `datetime2` and `datetimeoffset` declare 100-nanosecond precision and map under the timestamp
+  rule above. `uniqueidentifier`, `time`, `xml`, `sql_variant` and `hierarchyid` are refused
+  with a cast to `nvarchar(max)`, and the binary and spatial types with none. A build reads the
+  rows through the connection itself, each decimal, `money`, `bigint`, timestamp and date rendered
+  as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
+  naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
