@@ -17,6 +17,7 @@
 import type { components } from "../../api";
 import {
    extractFindingOf,
+   extractOriginOf,
    extractPlanWire,
    extractsInBuildOrder,
    type PlannedExtract,
@@ -49,7 +50,7 @@ export function withExtractPlan(
             name: p.queryName,
             sourceID: p.sourceID,
             modelPath: p.modelPath,
-            origin: "query",
+            origin: extractOriginOf(p),
             tier: "storage",
             reason: "extract_finding",
             message: `${finding.code}: ${finding.message}`,
@@ -64,7 +65,7 @@ export function withExtractPlan(
          sourceID: p.sourceID,
          connectionName: p.originConnection,
          ...(p.originDialect ? { dialect: p.originDialect } : {}),
-         origin: "query",
+         origin: extractOriginOf(p),
          sourceEntityId: p.sourceEntityId,
          sql: p.sql,
          columns: p.columns.map((c) => ({ name: c.name, type: c.type })),

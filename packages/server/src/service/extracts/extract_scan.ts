@@ -53,7 +53,7 @@ import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
-import { identifier } from "../malloy_text";
+import { identifier, stringLiteral } from "../malloy_text";
 import { parseRouteTag } from "../motly";
 import {
    MAY_DECLARE_STORAGE,
@@ -235,8 +235,34 @@ export interface ExtractReaderStored {
    message: string;
 }
 
+/**
+ * A model-level query that refines a named query target before any later
+ * stage (`query: r is q + { … }`), or a view target's head call in place
+ * (`query: x is s -> v + { … }`), read from the parse tree: its
+ * refinements' text, which the binder compiles against the copy's outputs
+ * before the package compiles, so one the copy cannot take fails the load
+ * in the target's names. Its where: rule is read from the compiled model
+ * (extract_query_checks.ts).
+ */
+export interface ExtractModelRefinement {
+   modelPath: string;
+   /** 0-based line of its definition. */
+   line: number;
+   /** The refining query's name. */
+   name: string;
+   /** The target it refines. */
+   declaration: ExtractDeclaration;
+   /**
+    * Each refinement's text, as the author wrote it, innermost first: what
+    * the binder compiles against the copy's outputs.
+    */
+   refinements: string[];
+}
+
 export interface ExtractScan {
    declarations: ExtractDeclaration[];
+   /** Model-level refinements of named query and view targets, each compiled against its copy at load. */
+   modelRefinements?: ExtractModelRefinement[];
    findings: ExtractFinding[];
    /** Stored sources over an extract's readers, each refused alone. */
    readerStored?: ExtractReaderStored[];
@@ -605,6 +631,66 @@ function headOf(
       node = inner[0];
    }
    return {};
+}
+
+/**
+ * The refinements an expression applies to its head itself, before any
+ * later stage (`q + { … } + { … }`, not `q -> { … } + { … }`), from the
+ * parse tree; undefined when it has no single head.
+ */
+function headRefinementsOf(
+   expr: ParseNode | undefined,
+): ParseNode[] | undefined {
+   let node = expr;
+   let sinceArrow: ParseNode[] = [];
+   for (let depth = 0; node && depth < 64; depth++) {
+      const inner = callList(node, "sqExpr");
+      if (call(node, "id") && inner.length === 0) return sinceArrow;
+      if (inner.length !== 1) return undefined;
+      if (call(node, "ARROW")) sinceArrow = [];
+      else if (call(node, "PLUS")) {
+         const seg = call<ParseNode>(node, "segExpr");
+         if (seg) sinceArrow.push(seg);
+      }
+      node = inner[0];
+   }
+   return undefined;
+}
+
+/**
+ * A head call of a view refined in place (`s -> v + { … } + { … }`), from
+ * the parse tree: its source's name, its view's, and each refinement,
+ * innermost first; undefined for any other expression, a later stage
+ * after the call (`s -> v -> { … }`) included.
+ */
+function viewRefinementsOf(
+   file: ParsedFile,
+   expr: ParseNode | undefined,
+): { source: string; view: string; segs: ParseNode[] } | undefined {
+   if (!expr || !call(expr, "ARROW")) return undefined;
+   const head = callList(expr, "sqExpr");
+   if (head.length !== 1) return undefined;
+   const id = call<ParseNode>(head[0], "id");
+   if (!id || callList(head[0], "sqExpr").length > 0) return undefined;
+   const segs: ParseNode[] = [];
+   let node = call<ParseNode>(expr, "segExpr");
+   for (let depth = 0; node && depth < 64; depth++) {
+      const parts = callList(node, "segExpr");
+      if (call(node, "PLUS") && parts.length === 2) {
+         segs.unshift(parts[1]);
+         node = parts[0];
+         continue;
+      }
+      if (segs.length === 0) return undefined;
+      const names = callList(call<ParseNode>(node, "fieldPath"), "fieldName");
+      if (names.length !== 1) return undefined;
+      return {
+         source: idName(file, id),
+         view: idName(file, call(names[0], "id")),
+         segs,
+      };
+   }
+   return undefined;
 }
 
 function statementsOf(file: ParsedFile): FileStatements {
@@ -1748,6 +1834,33 @@ export function generatedQueryName(declared: {
 }
 
 /**
+ * `text` (a diagnostic) with every generated query `scan`'s view targets
+ * are re-rooted on named as its author names the view, `<source>.<view>`:
+ * no diagnostic names a query no author wrote. Identity when none
+ * appears.
+ */
+export function withGeneratedNamesMapped(
+   scan: Pick<ExtractScan, "declarations">,
+   text: string,
+): string {
+   if (!text.includes(GENERATED_PREFIX)) return text;
+   let out = text;
+   const views = scan.declarations
+      .filter((d) => d.generatedQuery && d.sourceName && d.viewName)
+      .sort((a, b) => b.generatedQuery!.length - a.generatedQuery!.length);
+   for (const d of views) {
+      const name = d.generatedQuery!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const view = `${d.sourceName}.${d.viewName}`;
+      // A replacer function, so a name holding `$&` or `$1` is written as is.
+      out = out.replace(
+         new RegExp(`\`?(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])\`?`, "g"),
+         () => view,
+      );
+   }
+   return out;
+}
+
+/**
  * Whether `def` derives from `target` (a source): its expression's head, or
  * its head's head, and on, names `target` in its file's scope. A view of a
  * source derived from it is its source's.
@@ -1783,6 +1896,27 @@ function derivesFrom(
  * The replacement keeps the replaced text's line breaks, so every line after
  * it keeps its number.
  */
+/** What a re-root's marker compares to itself: this prefix, a space, and the target. */
+export const REROOT_MARKER_PREFIX = "publisher-extract-reroot";
+
+/**
+ * The `where:` that marks a re-root's projection stage, the stage a call of
+ * target `<connection>.<target>` reads its copy through: a comparison of
+ * one string with itself, always true, which a refinement (`+ { … }`)
+ * merges into along with its own filters, through any alias, and which a
+ * later stage (`-> { … }`) does not carry. The query checks find the stage
+ * by it (extract_query_checks.ts).
+ */
+export function rerootMarker(declared: {
+   connection: string;
+   target: string;
+}): string {
+   const marker = stringLiteral(
+      `${REROOT_MARKER_PREFIX} ${declared.connection}.${declared.target}`,
+   );
+   return `where: ${marker} = ${marker}`;
+}
+
 function rerootOf(
    file: ParsedFile,
    def: Definition,
@@ -1802,7 +1936,7 @@ function rerootOf(
          reroot: {
             start: at,
             end: at,
-            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: * }`,
+            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: *; ${rerootMarker(declared)} }`,
          },
       };
    }
@@ -1820,7 +1954,7 @@ function rerootOf(
       reroot: {
          start,
          end,
-         text: `${target.kind === "query" ? `${table} -> { select: * }` : table}${breaks}`,
+         text: `${target.kind === "query" ? `${table} -> { select: *; ${rerootMarker(declared)} }` : table}${breaks}`,
       },
    };
 }
@@ -2358,6 +2492,101 @@ function declarationsOf(
       }
    }
 
+   // A model-level query refining a named query target before any later
+   // stage is compiled against the target's copy at load. The link is
+   // followed through aliases and refinements of other queries; a head that
+   // does not resolve, but names a target, fails closed.
+   const modelRefinements: ExtractModelRefinement[] = [];
+   const queryTargets = declarations.filter((d) => d.targetKind === "query");
+   for (const file of files) {
+      const scope = scopeOf(file, byUrl);
+      for (const def of file.definitions) {
+         if (def.kind !== "query" || !def.head) continue;
+         const own = headRefinementsOf(call<ParseNode>(def.node, "sqExpr"));
+         if (!own || own.length === 0) continue;
+         // Follow the head through queries that are aliases or refinements of another.
+         const texts: string[] = [];
+         const add = (f: ParsedFile, segs: ParseNode[]) => {
+            // Outermost first, as a chain reads them down to its head.
+            for (const seg of segs) texts.unshift(textOf(f, seg));
+         };
+         add(file.file, own);
+         let name = def.head;
+         let at = scope;
+         let target: ExtractDeclaration | undefined;
+         let unlinked = false;
+         for (let depth = 0; depth < 32; depth++) {
+            const found = at.get(name);
+            if (!found) {
+               unlinked = queryTargets.some((d) => d.queryName === name);
+               break;
+            }
+            target = queryTargets.find(
+               (d) =>
+                  d.modelPath === found.file.file.modelPath &&
+                  d.queryName === found.def.name,
+            );
+            if (target || found.def.kind !== "query" || !found.def.head) break;
+            const next = headRefinementsOf(
+               call<ParseNode>(found.def.node, "sqExpr"),
+            );
+            // A query with a later stage is a query of its own: its output
+            // is not the target's.
+            if (!next || found.def.headOp === "arrow") break;
+            add(found.file.file, next);
+            name = found.def.head;
+            at = scopeOf(found.file, byUrl);
+         }
+         if (unlinked) {
+            findings.push({
+               code: "extract-refined",
+               modelPath: file.file.modelPath,
+               line: (def.node.start?.line ?? 1) - 1,
+               message: `${def.name} refines ${name}, which names an extract's target but could not be resolved to it, so its refinement cannot be checked against the stored copy: import the file that declares ${name}`,
+            });
+            continue;
+         }
+         if (!target) continue;
+         modelRefinements.push({
+            modelPath: file.file.modelPath,
+            line: (def.node.start?.line ?? 1) - 1,
+            name: def.name,
+            declaration: target,
+            refinements: texts,
+         });
+      }
+   }
+   // A model-level head call of a view target refined in place (`query: x
+   // is s -> v + { … }`), which the re-root answers from its copy: compiled
+   // against it the same way.
+   for (const file of files) {
+      const scope = scopeOf(file, byUrl);
+      for (const def of file.definitions) {
+         if (def.kind !== "query") continue;
+         const call_ = viewRefinementsOf(
+            file.file,
+            call<ParseNode>(def.node, "sqExpr"),
+         );
+         if (!call_) continue;
+         const source = scope.get(call_.source);
+         const target = declarations.find(
+            (d) =>
+               d.targetKind === "view" &&
+               d.viewName === call_.view &&
+               d.sourceName === source?.def.name &&
+               d.modelPath === source?.file.file.modelPath,
+         );
+         if (!target) continue;
+         modelRefinements.push({
+            modelPath: file.file.modelPath,
+            line: (def.node.start?.line ?? 1) - 1,
+            name: def.name,
+            declaration: target,
+            refinements: call_.segs.map((seg) => textOf(file.file, seg)),
+         });
+      }
+   }
+
    // One target, one extract.
    const byTarget = new Map<string, ExtractDeclaration[]>();
    for (const d of declarations) {
@@ -2417,6 +2646,7 @@ function declarationsOf(
       ),
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
+      ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
    };
 }
 

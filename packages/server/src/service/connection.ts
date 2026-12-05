@@ -172,7 +172,7 @@ import {
    sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
-import { quoteIdentifier } from "./quoting";
+import { quoteIdentifier, tablePathParts } from "./quoting";
 
 // One DuckDB instance per database file (duckdb_instance_sharing.ts).
 installDuckDBInstanceSharing();
@@ -1036,13 +1036,21 @@ class DuckLakeConnection extends DuckDBConnection {
       tableKey: string,
       tablePath: string,
    ): Promise<TableSourceDef> {
-      // Before the schema read: a DESCRIBE outside `main` is itself the
-      // catalog metadata a managed connection keeps from models.
+      const read = this.pathInCatalog(tablePath);
+      // Before the schema read, on the path it reads: a DESCRIBE outside
+      // `main` is itself the catalog metadata a managed connection keeps
+      // from models.
       await this.assertManagedScope("A .table() source", (schemas) =>
-         managedTablePathRefusal(tablePath, this.connectionName, schemas),
+         managedTablePathRefusal(read, this.connectionName, schemas),
       );
       try {
-         return await this.fetchTableSchemaIn(tableKey, tablePath);
+         const result = await super.fetchTableSchema(tableKey, read);
+         if (!result) {
+            throw new TableNotFoundError(
+               `Table ${read} not found in connection ${this.connectionName}`,
+            );
+         }
+         return result;
       } catch (error) {
          throw await this.catalogUnavailableOr(error);
       }
@@ -1080,37 +1088,21 @@ class DuckLakeConnection extends DuckDBConnection {
       }
    }
 
-   private async fetchTableSchemaIn(
-      tableKey: string,
-      tablePath: string,
-   ): Promise<TableSourceDef> {
-      // A one- or two-part path is relative to this catalog.
-      const parts = tablePath.split(".");
+   /**
+    * The path a table read runs: a one- or two-part path is relative to this
+    * catalog, so it gains the catalog's name unless its first part already
+    * is it. Decided on the path's parts as DuckDB reads them, quoted or not.
+    */
+   private pathInCatalog(tablePath: string): string {
+      const parts = tablePathParts(tablePath, this.dialectName);
       if (
-         !tablePath.startsWith(this.connectionName) &&
-         (parts.length === 1 || parts.length === 2)
+         parts === undefined ||
+         parts.length > 2 ||
+         (parts.length === 2 && parts[0] === this.connectionName)
       ) {
-         const prefixedPath = `${this.connectionName}.${tablePath}`;
-         logger.debug("Prefixing DuckLake table path", {
-            original: tablePath,
-            prefixed: prefixedPath,
-            connectionName: this.connectionName,
-         });
-         const result = await super.fetchTableSchema(tableKey, prefixedPath);
-         if (!result) {
-            throw new TableNotFoundError(
-               `Table ${prefixedPath} not found in connection ${this.connectionName}`,
-            );
-         }
-         return result;
+         return tablePath;
       }
-      const result = await super.fetchTableSchema(tableKey, tablePath);
-      if (!result) {
-         throw new TableNotFoundError(
-            `Table ${tablePath} not found in connection ${this.connectionName}`,
-         );
-      }
-      return result;
+      return `${this.connectionName}.${tablePath}`;
    }
 }
 

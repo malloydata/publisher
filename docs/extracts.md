@@ -127,6 +127,11 @@ and the database's own table of that name is not the extract.`), MCP `search_dat
 included. Raw SQL on such a connection at package scope is refused whatever it names
 (`EXTRACT_SQL_REFUSED`, below). The environment-scoped routes read the database as it is.
 
+A `storage=` build of a source on a connection the package extracts into is refused
+(`storage_source_unsupported`), whatever table it reads there, a declared target or any other: the
+build reads its source through the environment's connection, never the package's binding. The
+source answers from the package's model, through the binding.
+
 ## Targets, and running them
 
 `#(extract)` annotates a query-shaped target, and nothing else (`extract-not-query`): an extract
@@ -886,9 +891,13 @@ and v1's `tableId`.
 A reader that cannot be answered fails 409 with `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or
 `EXTRACT_EXPIRED`; a refinement of a target that its copy cannot answer fails 400
 `EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)); and a query that sets `timezone:`
-(its own, or a source's) and reads a stored zone-dependent truncation that cannot be carried to read
-time (an aggregated `group_by: d is ts.day`, which the copy holds in the build's zone) fails 400
-`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. Each is in the existing
+(its own, on any stage, or its head source's) and reads a stored zone-dependent truncation fails 400
+`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A stored
+zone-dependent truncation is any output the copy holds computed in the build's zone: a truncation
+or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted),
+a cast of one to another type, or a function over one, read directly or through any dimension,
+join or source built on the copy. None is carried to read time, so every such read is refused,
+even where the timestamp itself is stored beside it; a stored timestamp read as itself is not. Each is in the existing
 error body: v0 adds `extract`, and v1 carries the same object as
 `details` (`ExtractUnavailableDetails`).
 

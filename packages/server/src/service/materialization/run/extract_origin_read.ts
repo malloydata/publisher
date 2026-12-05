@@ -18,6 +18,7 @@ import type {
    ExtractColumn,
    PlannedExtract,
 } from "../domain/extract_generation";
+import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
@@ -114,7 +115,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
                location: {
                   file: planned.modelPath,
                   line: planned.line,
-                  queryName: planned.queryName,
+                  ...extractTargetFormOf(planned),
                },
                message: `${label}.${c.name} holds NaN on ${planned.originConnection}, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`,
                why: "an extract must hold every value exactly, and a DECIMAL holds no NaN",
