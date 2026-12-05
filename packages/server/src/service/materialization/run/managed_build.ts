@@ -25,7 +25,11 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../../api";
-import { BadRequestError } from "../../../errors";
+import {
+   BadRequestError,
+   ConnectionNotFoundError,
+   ServerConfigurationError,
+} from "../../../errors";
 import { managedSearchPathSql } from "../../dialects/ducklake";
 import { managedCatalogRefusal } from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
@@ -183,7 +187,18 @@ export async function onWritableConnection<T>(
    let config: ApiConnection | undefined;
    try {
       config = environment.getApiConnection(connectionName);
-   } catch {
+   } catch (err) {
+      // A connection the environment does not configure is a package's own
+      // (its DuckDB sandbox), which is never managed. Any other failure is
+      // the server's, never a reason to write on the read-only serve attach
+      // and answer the caller as if the table were not the package's.
+      if (!(err instanceof ConnectionNotFoundError)) {
+         throw new ServerConfigurationError(
+            `Could not read the configuration of connection ` +
+               `'${connectionName}' to choose the session that writes its ` +
+               `tables: ${err instanceof Error ? err.message : String(err)}`,
+         );
+      }
       config = undefined;
    }
    if (!isManagedCatalog(config)) return fn(connection);

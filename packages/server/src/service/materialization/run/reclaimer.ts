@@ -832,8 +832,10 @@ function sqlStateOf(err: unknown): string | undefined {
  * Objects that depend on the table (Postgres 2BP01, DuckDB's "depend on it"):
  * `TABLE_IN_USE`. A connection not allowed to drop it (SQLSTATE 42501), or
  * a catalog attached read-only (DuckDB's "attached in read-only mode"), or
- * an object that is not a table (42809): `TABLE_OWNED_ELSEWHERE`, since the
- * connection Publisher builds with does not hold it as a table of its own.
+ * an object that is not a table (42809): `TABLE_OWNED_ELSEWHERE`, each with a
+ * message saying which, since the connection cannot drop it as a table of its
+ * own. A failure to choose the connection that drops it is the server's (a
+ * 5xx, see onWritableConnection), never one of these.
  */
 function dropRefusalOf(
    err: unknown,
@@ -854,8 +856,9 @@ function dropRefusalOf(
       return new MaterializedTableDropRefusedError(
          "TABLE_OWNED_ELSEWHERE",
          `Table ${where} is not dropped (TABLE_OWNED_ELSEWHERE): the ` +
-            `connection may not drop it, so it is not a table this ` +
-            `package's builds own.`,
+            `warehouse denied the connection permission to drop it. Grant ` +
+            `the connection's user the right to drop it, or drop it in the ` +
+            `warehouse.`,
       );
    }
    // DuckDB's refusal of a write to a catalog attached read-only, which
@@ -864,8 +867,9 @@ function dropRefusalOf(
       return new MaterializedTableDropRefusedError(
          "TABLE_OWNED_ELSEWHERE",
          `Table ${where} is not dropped (TABLE_OWNED_ELSEWHERE): the ` +
-            `connection attaches its catalog read-only, so it may not drop ` +
-            `it, and it is not a table this package's builds own.`,
+            `connection attaches its catalog read-only, so it cannot drop ` +
+            `it. Drop it through a connection that attaches the catalog ` +
+            `read-write, or in the warehouse.`,
       );
    }
    if (state === "42809") {

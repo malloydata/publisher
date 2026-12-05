@@ -4581,8 +4581,9 @@ paths:
           * 409 `TABLE_OWNED_ELSEWHERE`: the table carries another package's
             ownership mark, or the name is held by a view Publisher did not
             create or another package's view; or the warehouse refused the
-            drop because the connection may not drop it (42501) or the name
-            holds something other than a table (42809). The answer does not
+            drop because the connection may not drop it (42501), attaches its
+            catalog read-only, or the name holds something other than a table
+            (42809). The answer does not
             name the holder.
           * 409 `TABLE_OWNERSHIP_UNVERIFIED`: the table carries no ownership
             mark this route accepts, and the run `materializationId` names

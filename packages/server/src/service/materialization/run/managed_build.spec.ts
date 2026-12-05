@@ -12,6 +12,10 @@
 
 import { Manifest } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   ConnectionNotFoundError,
+   ServerConfigurationError,
+} from "../../../errors";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { BuildInstruction } from "../domain/types";
@@ -234,3 +238,52 @@ describe.skipIf(process.platform === "win32")(
       });
    },
 );
+
+describe("onWritableConnection, when the connection's config cannot be read", () => {
+   const serve = {
+      dialectName: "duckdb",
+      runSQL: async () => ({ rows: [], totalRows: 0 }),
+   } as never;
+
+   it("refuses as a server error, never writing on the serve connection", async () => {
+      let ran = false;
+      const run = onWritableConnection(
+         {
+            getApiConnection: () => {
+               throw new Error("config store unreadable");
+            },
+            getEnvironmentPath: () => "/env",
+         },
+         "lake",
+         serve,
+         async () => {
+            ran = true;
+         },
+      );
+      await expect(run).rejects.toBeInstanceOf(ServerConfigurationError);
+      await expect(run).rejects.toThrow(
+         /connection 'lake'.*config store unreadable/,
+      );
+      expect(ran).toBe(false);
+   });
+
+   it("runs on the connection itself when the environment does not configure it (a package's sandbox)", async () => {
+      let ran = false;
+      await onWritableConnection(
+         {
+            getApiConnection: (name) => {
+               throw new ConnectionNotFoundError(
+                  `Connection ${name} not found`,
+               );
+            },
+            getEnvironmentPath: () => "/env",
+         },
+         "duckdb",
+         serve,
+         async () => {
+            ran = true;
+         },
+      );
+      expect(ran).toBe(true);
+   });
+});
