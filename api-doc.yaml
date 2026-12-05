@@ -3340,7 +3340,7 @@ paths:
         serves and whether a load is in progress, which load it serves
         (`servedRevision`) and the content of that load (`sourceContentSha`),
         and which materialized tables are bound (`manifestBindingStatus`,
-        `manifestEntryCount`, `boundManifestUri`, `storageServeBindings`).
+        `manifestEntryCount`, `boundManifestUri`).
         For a versioned package, the named version's, or its `latest`'s.
 
         Reading it never loads the package. A package this server knows but
@@ -4782,52 +4782,6 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
-  /environments/{environmentName}/storageDestinations/{destinationName}/schemas/{schemaName}/tables/{tableName}:
-    delete:
-      tags:
-        - storage-destinations
-      operationId: delete-storage-destination-table
-      deprecated: true
-      summary: Drop a table from a storage destination
-      description: |
-        **DEPRECATED**: use the admin API's `DELETE
-        /catalogs/{catalogName}/schemas/{schemaName}/tables/{tableName}`
-        (`admin-api-doc.yaml`); this route is removed in a later release.
-
-        Drops one named table from a storage destination. Idempotent: a table that
-        does not exist answers 204 as well, so a retried drop is free. The path's
-        schema qualifies the table. On a destination whose `destinationSchema` is
-        set and is not `main`, a `main` path answers `400` naming the
-        `destinationSchema` (an earlier release read `main` as the destination's
-        own schema): name the `destinationSchema` to drop a build table, and drop
-        a table in `main` through the admin API.
-
-        For a DuckLake destination this retires the table in the catalog; its data
-        files stay in storage until a file cleanup reclaims them (see
-        `create-storage-destination-file-cleanup`), which is also the window in
-        which the table can still be read at an earlier snapshot.
-      parameters:
-        - $ref: "#/components/parameters/environmentName"
-        - $ref: "#/components/parameters/destinationName"
-        - $ref: "#/components/parameters/storageSchemaName"
-        - name: tableName
-          in: path
-          required: true
-          description: Name of the table
-          schema:
-            $ref: "#/components/schemas/IdentifierPattern"
-      responses:
-        "204":
-          description: The table is dropped, or did not exist
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/SimulationActive"
-        "500":
-          $ref: "#/components/responses/InternalServerError"
-
   /environments/{environmentName}/storageDestinations/{destinationName}/fileCleanups:
     post:
       tags:
@@ -6069,16 +6023,13 @@ components:
           description: The package-relative model that declares it.
         tier:
           type: string
-          enum: [database, storage]
+          enum: [database]
           description: >-
-            Where its table lives: the source's own connection (`database`),
-            or a storage destination (`storage`).
+            Where its table lives: the source's own connection (`database`).
         destination:
           type: string
           description: >-
-            The storage destination's name on the storage tier, else the
-            connection the table is built on. Absent when not known (a
-            refused `storage=` item the plan never placed).
+            The connection the table is built on. Absent when not known.
         mode:
           $ref: "#/components/schemas/MaterializationMode"
         state:
@@ -6207,7 +6158,7 @@ components:
                 type: string
               tier:
                 type: string
-                enum: [database, storage]
+                enum: [database]
               state:
                 type: string
                 enum: [built, awaiting_build, not_buildable, refused, failed]
@@ -6513,42 +6464,6 @@ components:
           type: string
           description: For a `live` view, the compile error that sends it live.
 
-    StorageServeBinding:
-      type: object
-      properties:
-        sourceName:
-          type: string
-          description: >-
-            The materialized source served from storage.
-
-
-            **It may name no source in any model file**, exactly as
-            `ManifestEntry.sourceName` may: a pre-aggregation rollup is a
-            persist source the publisher synthesized, so its name is
-            generated. Check `origin` rather than resolving this against a
-            package's models and reading a miss as corruption.
-        origin:
-          type: string
-          enum: [persist, materialize, view, query, rollup, preaggregate]
-          default: persist
-          description: >-
-            The mechanism that declared the bound table: `persist` for
-            `#@ persist` on a source, which is the meaning of an absent
-            value, `materialize` for `#(materialize)`, `view` and `query` for
-            `#@ persist` on a view or a named query, and `rollup` for a
-            rollup. `preaggregate` is retained, no longer produced: releases
-            before this one said it for `rollup`. Releases before this one said `persist` for every table
-            that was not a rollup; a client must accept a value it does not
-            know as a table that is not a rollup.
-        storageDestinationName:
-          type: string
-          description: >-
-            The storage destination the physical table lives in (an entry
-            in `storageDestinations`, not a connection).
-        tablePath:
-          type: string
-          description: The physical table the source is served from.
-
     PackageServingState:
       type: object
       description: |
@@ -6643,24 +6558,23 @@ components:
 
             `bound` reports that the bind ran to completion, NOT that any query
             routes to a materialized table: an entry whose source fails the
-            eligibility gate is dropped. Read `manifestEntryCount`
-            and `storageServeBindings` for what actually bound.
+            eligibility gate is dropped. Read `manifestEntryCount` for what
+            actually bound.
 
             An EMPTY manifest is a bind like any other: it is fetched and applied,
-            binds nothing, and reports `bound` with `manifestEntryCount` 0 and no
-            `storageServeBindings`, while the package serves entirely live. That
-            combination is the signature — `bound` with neither tier populated
-            means the manifest carried nothing, not that the bind was missed.
+            binds nothing, and reports `bound` with `manifestEntryCount` 0, while
+            the package serves entirely live. That combination is the signature:
+            `bound` with a count of 0 means the manifest carried nothing, not
+            that the bind was missed.
 
             `bind_failed` does NOT imply the package is serving live. It says
             the configured manifest was not applied — not that nothing is. A
             failed FIRST bind leaves nothing bound (`boundManifestUri` null), but
             a failed REBIND leaves the previously bound manifest in place: its
-            database substitutions stay compiled in, its storage serve bindings
-            stay installed, and `boundManifestUri`, `manifestEntryCount` and
-            `storageServeBindings` all continue to describe it.
+            database substitutions stay compiled in, and `boundManifestUri` and
+            `manifestEntryCount` continue to describe it.
 
-            That rebind guarantee covers a failure BEFORE either tier applies —
+            That rebind guarantee covers a failure BEFORE the bind applies —
             the manifest fetch failing or timing out, which is what produces
             `bind_failed` in practice. A failure partway through the recompile,
             after the new models are installed but before the binding is
@@ -6684,11 +6598,10 @@ components:
           readOnly: true
           description: >-
             Server-computed, read-only: number of sourceEntityId -> physical-table
-            entries currently bound for the DATABASE (same-connection tableName
-            substitution) tier only. 0 when unbound, or when the bound manifest
-            carried no database entries — so a fully bound `storage=`-only
-            manifest reports `bound` with a count of 0. Corroborate a
-            cross-connection bind with `storageServeBindings`, not this count.
+            entries currently bound (same-connection tableName substitution).
+            0 when unbound, or when the bound manifest carried no database
+            entries; an extract's entries are counted under the package's
+            `extracts`, not here.
 
             Describes whatever is CURRENTLY bound, not the configured manifest: on
             a failed rebind this keeps the previously bound manifest's count (as
@@ -6726,30 +6639,6 @@ components:
             only once queries serve from the binding; a refused bind (a PATCH or
             setManifest that does not apply) keeps reporting the binding from
             before it, and serves it again, never the refused manifest's digest.
-        storageServeBindings:
-          type: array
-          readOnly: true
-          description: >-
-            Server-computed, read-only: sources currently bound to serve from a
-            `storage=` destination via the virtual-source transform (distinct
-            from the same-connection manifest binding above — a storage source is
-            read cross-connection from its destination, not substituted in the
-            manifest). Present only when at least one source is bound.
-
-            Like `boundManifestUri`, this describes whatever is CURRENTLY bound
-            rather than the configured manifest: after a failed rebind it goes on
-            listing the previously bound manifest's sources, which are still
-            serving.
-
-
-            "Bound" is not the same as "serving", and an entry with
-            `origin: rollup` is where the two most often part: a rollup is
-            listed here once its table exists, but it is only offered to a query
-            through a composite re-exposing its base's name, so it does not serve
-            when something else already claims that name. Read `origin` before
-            treating a row as evidence that queries are being accelerated.
-          items:
-            $ref: "#/components/schemas/StorageServeBinding"
         serveVerdicts:
           type: array
           readOnly: true
@@ -7390,14 +7279,6 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.status`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
-        storageServeBindings:
-          deprecated: true
-          type: array
-          readOnly: true
-          description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.storageServeBindings`). Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
-          items:
-            $ref: "#/components/schemas/StorageServeBinding"
         serveVerdicts:
           type: array
           readOnly: true
@@ -10546,11 +10427,10 @@ components:
           description: The table that answered. Absent when `kind` is `live`.
         tier:
           type: string
-          enum: [database, storage]
+          enum: [database]
           description: >-
             Where the table that answered lives: `database`, the source's own
-            database, or `storage`, a `storage=` destination. The same tier the
-            query result's `servedFrom` reports. Absent when `kind` is `live`.
+            database. The same tier the query result's `servedFrom` reports. Absent when `kind` is `live`.
         dataAsOf:
           type: string
           format: date-time
@@ -13305,16 +13185,15 @@ components:
             model path could not be resolved.
         tier:
           type: string
-          enum: [storage, database, preaggregate, colocated]
+          enum: [database, extract, preaggregate, colocated]
           description: >-
-            Which build path this declaration was evaluated against: `storage`
-            for one declaring `storage=<ref>` (a `#@ persist` source is
-            evaluated against the full storage-destination eligibility gate,
-            which never admits an authorize-gated source); `database` for one
-            built in its own connection's database (a `#@ persist` source is
-            evaluated against the database gate, which admits a proven
-            row-level, fully-attributed gate). A rollup's is its own placement,
-            as any other mechanism's. `preaggregate` is retained, no longer
+            Which build path this declaration was evaluated against: `database`
+            for a table built in its own connection's database (a `#@ persist`
+            source is evaluated against the database gate, which admits a
+            proven row-level, fully-attributed gate), a rollup's included;
+            `extract` for an extract's refusal (`reason` `extract_finding` or
+            `extract_reader_stored`'s extract), whose table would be built in
+            the storage destination over its `into=` catalog. `preaggregate` is retained, no longer
             produced: releases before this one said it for a rollup, whatever
             its placement; read `origin` for the mechanism. `colocated` is
             retained, no longer produced: it is what releases before this one
@@ -13432,14 +13311,11 @@ components:
             a `#@ persist` source, a persisted view or query, a
             `#(materialize)` source, or a rollup whose own `name=` and base's
             give no container; refused at plan, before any warehouse work);
-            `storage_source_unsupported` (`storage=` on a
-            source whose connection the build cannot pass through to a
-            destination, e.g. the package's DuckDB sandbox; or a source that
-            carries author SQL, an `.sql()` source, a `sql_*` expression or a
-            file or URL read as a table, whose table would be built inside a
-            catalog, which runs only SQL Malloy generated: a `storage=` source
-            on a DuckLake connection, or a source of any tier on a connection
-            configured `managed`);
+            `storage_source_unsupported` (a source on a connection configured
+            `managed` that carries author SQL, an `.sql()` source, a `sql_*`
+            expression or a file or URL read as a table: its table would be
+            built inside the managed catalog, which runs only SQL Malloy
+            generated);
             `table_name_collision` (a declaration whose `name=` puts it on one
             table with another, so neither is built; a package that declares
             one does not load; a run also records it in its `metadata.refusedSources` for a source
@@ -13460,12 +13336,10 @@ components:
             `upstream_table_unusable` (a persisted source, view, named query
             or rollup that is built from its upstream's stored table, and
             never by recomputing the upstream from raw, in any build, when
-            that table cannot be read where it is built: a database one over
-            an upstream declared `storage=`, whose table lives in a storage
-            destination a build in the warehouse cannot read; a `storage=` one
-            over an upstream stored in another destination; or one over an
-            upstream that declares a persisted table but is itself refused,
-            or not planned, so it has none. `message` names the upstream and
+            that table cannot be read where it is built: one over an upstream
+            that declares a persisted table but is itself refused, or not
+            planned, so it has none, or whose table cannot be grouped from
+            exactly. `message` names the upstream and
             why. Terminal until the model changes; the declaration is
             answered live).
             `container_not_found` (a database table whose `name=` places it
@@ -13478,7 +13352,7 @@ components:
             a mismatch, and says to create it or change `name=`. A read that
             fails refuses nothing, and a build checks again before it writes
             anything. Planned again once a reload, or a plan refresh, finds
-            the container; `storage=` declarations are never checked).
+            the container).
 
 
             A persisted view or named query: `materialization_off` (retained,
@@ -13517,10 +13391,8 @@ components:
             `join_not_in_grain` (a measure that aggregates through a join its
             grain does not key, or through a fan-out join),
             `partial_name_collision` (a field already takes the name of the
-            measure's stored partial), and `unreadable_grain` (a `storage=` rollup
-            over a DuckDB source whose grain dimension is stored as a type no
-            stored read declares, a BLOB, INTERVAL, MAP or JSON, so no query
-            would read its table; database, it is built).
+            measure's stored partial). `unreadable_grain` is retained, no
+            longer produced.
 
 
             Retained, no longer produced: `given` (replaced by the positional
@@ -13531,9 +13403,7 @@ components:
             `preaggregate_over_dynamic_source` (shipped in 0.14.0: a rollup
             over a caller-scoped source, now `reads_given`,
             `given_where_over_unstored_field` or `inherited_where_with_given`,
-            as every mechanism names the same case), `not_duckdb_portable` (a `storage=` table no
-            column of which Malloy can type is now built, and its source is
-            answered live), the three `partition_*` reasons (`partition=` is a
+            as every mechanism names the same case), `not_duckdb_portable`, the three `partition_*` reasons (`partition=` is a
             retired key, which fails the publish and the load as
             `persist-retired-key` or `materialize-retired-key`), `env_reference`
             and `empty_storage` (invalid annotations, which fail the publish
@@ -13617,29 +13487,6 @@ components:
             The given names this term reads, in first-seen order. A reader must
             bind these for the term to apply; binding none applies each given's
             declared default, as a live query would.
-
-    JoinedTerms:
-      type: object
-      required: [alias, source, terms]
-      description: >-
-        A join to a given-scoped source, declared on a persisted source and read
-        per caller through the joined source's own artifact.
-      properties:
-        alias:
-          type: string
-          description: >-
-            The join's alias as the author wrote it. Dotted for a join reached
-            through another such join (`grant.team`).
-        source:
-          type: string
-          description: The joined source's name — itself a persisted source.
-        terms:
-          type: array
-          items:
-            $ref: "#/components/schemas/StrippedTerm"
-          description: >-
-            The joined source's own stripped terms, which its binding re-applies
-            with the caller's values.
 
     PersistSourcePlan:
       type: object
@@ -13764,15 +13611,6 @@ components:
             reader has to bind for it to be served correctly. The publisher's own
             serve path re-derives these from the compiled model rather than from
             here.
-        joinedTerms:
-          type: array
-          items:
-            $ref: "#/components/schemas/JoinedTerms"
-          description: >-
-            The joins declared on this source whose TARGET is scoped by a given —
-            one entry per such join, naming the joined source and the terms its
-            own artifact re-applies. Absent or empty means no field of this source
-            reads a caller-scoped join.
 
 
             These terms are not stripped from THIS artifact: a join is not part of
@@ -14252,24 +14090,10 @@ components:
             case-folding engine (Snowflake). Optional: omit it and the reference
             seeds unquoted (the pre-existing behavior), which fails a downstream
             build on such an engine.
-        storageDestinationName:
-          type: string
-          description: >-
-            The storage destination the upstream table lives in, for a table a
-            `storage=` build wrote; omit it for a table in the source's own
-            warehouse. A stored table's `connectionName` is the source's
-            warehouse connection, so without this field a reference to a stored
-            table reads as a warehouse table. The publisher uses a reference as
-            an upstream only where this agrees with where the upstream source is
-            declared now (a source that moved to or from `storage=` keeps its
-            content address): a stored upstream is stacked on in its
-            destination, and never rendered into warehouse SQL. Optional and
-            additive: a reference without it still serves a database upstream.
         nativeSchema:
           type: array
           description: >-
-            For a database upstream (no `storageDestinationName`): the
-            `nativeSchema` the upstream's build reported on its manifest
+            The `nativeSchema` the upstream's build reported on its manifest
             entry, sent back as it came. Before a build reads the referenced
             table in place of its source, it reads the table's columns from
             the warehouse and compares each with this type (case and spacing
@@ -14278,19 +14102,7 @@ components:
             its definition. Without it nothing can be checked: the build
             reads the table unchecked, with a warning and a count
             (`publisher_materialization_upstream_read_unchecked_total`).
-            Ignored for a `storage=` upstream: omit it there. Optional and
-            additive.
-          items:
-            $ref: "#/components/schemas/Column"
-        schema:
-          type: array
-          description: >-
-            For a `storage=` upstream: the `schema` its build reported on its
-            manifest entry, sent back as it came. A `storage=` build stacked
-            on the referenced table declares exactly these columns, so without
-            it (and without this worker's own record of the table) that build
-            is refused rather than recomputing the upstream. Optional and
-            additive.
+            Optional and additive.
           items:
             $ref: "#/components/schemas/Column"
         dataAsOf:
@@ -14335,8 +14147,7 @@ components:
             full (`upstream_generation_skipped`). It is preferred over both.
 
             It must name the reference's table and source (the same
-            `connectionName`, `physicalTableName`, `storageDestinationName` and
-            `sourceEntityId`). One that does not, or whose own shape is malformed
+            `connectionName`, `physicalTableName` and `sourceEntityId`). One that does not, or whose own shape is malformed
             (see `LedgerEntry`), is dropped with a logged warning and the request
             proceeds as if it were absent, never a 400: the extensions fall back
             to the bound manifest's entry, then the worker's own, and rebuild in
@@ -14380,18 +14191,12 @@ components:
         destination:
           type: string
           description: >-
-            Optional name of a storage destination to materialize INTO (the
-            `storage=` authoring axis) — an entry in the environment's
-            `storageDestinations`, which is a disjoint set from `connections`.
-            Absent means build into the persist source's own warehouse — the
-            default, unchanged (database) path. When present, the build runs
-            a native per-engine query-passthrough CTAS on a build-scoped session
-            for that destination (the source computes; only results cross), and
-            the manifest records the destination + captured schema so
-            the source can later be served cross-dialect from it.
-            The name resolves generically against registered connections; any
-            managed-tier alias is resolved by the host upstream and never
-            reaches the publisher.
+            An extract's instruction only: the storage destination over the
+            extract's target catalog, which its generation is written into
+            (see `ExtractInstruction`). On any other instruction it is refused
+            (400 `BUILD_INSTRUCTIONS_INVALID`, naming
+            `BuildInstruction.destination`): a stored table builds only in its
+            source's own connection, a managed database's included.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
@@ -14464,33 +14269,16 @@ components:
           type: string
           description: >-
             The connection whose SQL computes the table's rows. With
-            `physicalTableName` — and `storageDestinationName`, when the table is
-            in a storage destination — the table the boundary belongs to.
+            `physicalTableName`, the table the boundary belongs to.
         physicalTableName:
           type: string
           description: The table's logical (unquoted) name, as the manifest reports it.
         storageDestinationName:
           type: string
           description: >-
-            The storage destination the table lives in, when the source was
-            materialized into one — an entry in `storageDestinations`, NOT a
-            connection, exactly as on `ManifestEntry`. Absent means the table
-            lives in `connectionName`'s own warehouse.
-
-            Part of the table's IDENTITY, not a description of it, so it must be
-            returned verbatim like every other field here. A source keeps both its
-            physical name and its content address when `storage=` is added or
-            removed (an annotation enters neither), so without this field a
-            boundary measured on the stored table is indistinguishable from one
-            measured on a database table of the same name — and a delta computed
-            from the wrong one can skip rows.
-
-            A caller that has never recorded this field may omit it. An entry that
-            omits it for a source this run materializes into a destination
-            describes a different table, so that source SEEDS rather than being
-            rejected: the entry is stale, not wrong, and a seed is always correct.
-            An entry that names a DIFFERENT destination than the run instructs is
-            a caller error and is rejected like any other mismatched entry.
+            Retired: a stored table lives only in `connectionName`'s own
+            warehouse. An entry that names it is refused (400
+            `BUILD_INSTRUCTIONS_INVALID`, naming the field); omit it.
         coveredThrough:
           type: string
           description: >-

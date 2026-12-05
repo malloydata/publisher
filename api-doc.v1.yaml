@@ -4617,7 +4617,9 @@ components:
           description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect.
         destinationName:
           type: string
-          description: The destination to build into. Absent means the source's own connection (a `database` build).
+          description: An extract's instruction only, the storage destination over the extract's target catalog that its
+            generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
+            `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
         realization:
           $ref: "#/components/schemas/Realization"
         extract:
@@ -8119,10 +8121,6 @@ components:
         realization:
           $ref: "#/components/schemas/Realization"
           description: The annotation's `realization=`. Absent when unset.
-        destinationName:
-          type: string
-          description: The destination the annotation's `storage=` names, for a `storage` build. Absent for a `database` build in
-            the source's own connection.
         watermark:
           type: string
           description: "The annotation's `watermark=`: one output dimension, monotone non-decreasing, from which each incremental
@@ -8668,9 +8666,8 @@ components:
           type: string
           enum:
             - database
-            - storage
-          description: "Where the table that answered lives: `database`, the source's own connection; `storage`, a
-            destination. Absent when `kind` is `live`."
+          description: "Where the table that answered lives: `database`, the source's own connection. Absent when `kind` is
+            `live`."
         dataAsOf:
           type: string
           format: date-time
@@ -8959,10 +8956,10 @@ components:
         tier:
           type: string
           enum:
-            - storage
             - database
-          description: "The tier the source would have built in: `database`, the source's own connection; `storage`, a
-            destination."
+            - extract
+          description: "The tier the source would have built in: `database`, the source's own connection; `extract`, an
+            extract's table in the storage destination over its `into=` catalog."
         reason:
           $ref: "#/components/schemas/RefusalReason"
           description: "Why the source is refused, decided at compile time: `FREE_PARAMETER`; `AUTHORIZE`; `READS_GIVEN` (the stored
@@ -10397,10 +10394,10 @@ components:
             the unquoted dots separate."
         connectionName:
           type: string
-          description: The connection a `database` table lives in. Absent for a `storage` table.
+          description: The connection a `database` table lives in. Absent for an extract's table.
         destinationName:
           type: string
-          description: The destination a `storage` table lives in. Absent for a `database` table.
+          description: The destination an extract's table lives in. Absent for a `database` table.
 
     TableList:
       type: object
@@ -10694,7 +10691,6 @@ components:
                 type: string
                 enum:
                   - database
-                  - storage
               state:
                 type: string
                 enum:

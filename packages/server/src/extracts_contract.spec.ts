@@ -1141,8 +1141,8 @@ describe("the extracts contract", () => {
          "It is not a `refusedSources` entry, so a host's empty-`fix` rejection cannot fire on it.",
          "evaluated against the manifest bound at (re)load",
          "the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`) on `location` and on each edit in place of `query`",
-         "**the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination` described as the `storage=` axis",
-         "the `delete-storage-destination-table` route",
+         "**the deletion (release step 9).** Done: no table but an extract's is built or served in a storage destination.",
+         "the `delete-storage-destination-table` route is removed",
          "| `extract.base.generation` | exactly on an incremental generation |",
          "Generations are write-once: a build is refused when generation N is already recorded, as a table or a snapshot",
       ]) {

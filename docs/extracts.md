@@ -1069,10 +1069,11 @@ item is owed by the PR or step named.
   and 24); rollups and stored readers over a rewritten base; the second
   `extract-destination-unconfigured` message; and `inline=` and a nested result each refused
   (`extract-invalid`), with no co-extraction and no nested conversion.
-- **the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination`
-  described as the `storage=` axis; the `storage` tier and the `storage_source_unsupported` text in
-  `RefusedSource`; the `ManifestReference` storage fields; and the `delete-storage-destination-table`
-  route.
+- **the deletion (release step 9).** Done: no table but an extract's is built or served in a storage
+  destination. `BuildInstruction.destination` is an extract's alone, and refused (400) on any other
+  instruction; the `storage` tier is gone from `RefusedSource` (an extract's refusal says `extract`)
+  and from every serve and summary tier; the `ManifestReference` and `LedgerEntry` storage fields are
+  refused; and the `delete-storage-destination-table` route is removed.
 - **Potential future work, not in this release.**
   - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's
     managed connection.
