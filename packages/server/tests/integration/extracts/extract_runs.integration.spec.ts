@@ -395,7 +395,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             queryName: "orders_extract",
             modelPath: "hosted.malloy",
             address,
-            state: "not_built",
+            state: "awaiting_build",
          },
       ]);
    });
@@ -411,7 +411,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       const [status] = (await statusOf("coded")) as { state: string }[];
       // Not refused: the server's encoding was read as UTF8.
-      expect(status.state).toBe("not_built");
+      expect(status.state).toBe("awaiting_build");
    });
 
    it("refuses an instruction the contract does not admit with a 400, building nothing", async () => {
@@ -455,11 +455,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       g1 = built.manifest!.entries![address] as Entry;
       expect(g1).toMatchObject({
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          extract: { target: "credible.orders", address, generation: 1 },
       });
       expect(typeof g1.dataAsOf).toBe("string");
-      // Not bound yet: its readers answer EXTRACT_NOT_BUILT.
+      // Not bound yet: its readers answer EXTRACT_AWAITING_BUILD.
       const before = await query(
          "hosted",
          "hosted.malloy",
@@ -467,7 +467,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       expect([before.status, before.body.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       await bind("hosted", [g1]);
       const after = await query(
@@ -513,7 +513,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          generation: 1,
          manifestGeneration: 1,
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          dataAsOf: g1.dataAsOf,
       });
    });

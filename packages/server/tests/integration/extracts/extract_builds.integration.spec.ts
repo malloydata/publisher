@@ -401,7 +401,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(first.entry).toMatchObject({
          sourceEntityId: p.sourceEntityId,
          physicalTableName: `${p.address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          rowCount: 2,
          extract: {
             target: "credible.full",

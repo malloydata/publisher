@@ -85,7 +85,7 @@ const entryOf = (
       physicalTableName:
          over.table ??
          `${address}__g${over.base !== undefined ? 1 : generation}`,
-      storageDestinationName: over.destination ?? "credible",
+      destination: over.destination ?? "credible",
       dataAsOf: "2026-12-03T10:00:00.000Z",
       extract: {
          target: over.target ?? "credible.orders",
@@ -499,7 +499,7 @@ describe("a built generation's manifest entry", () => {
       expect(entry).toMatchObject({
          sourceEntityId: ADDRESS,
          physicalTableName: `${ADDRESS}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          dataAsOf: "2026-12-03T10:00:00.000Z",
          extract: {
             target: "credible.orders",

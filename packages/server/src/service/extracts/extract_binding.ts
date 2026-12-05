@@ -32,7 +32,7 @@
  * extract tables, never a declared target's name in `main`. An extract it
  * reads must not have been refused at load (`EXTRACT_REFUSED`), must have a
  * generation its manifest entry names and the destination holds
- * (`EXTRACT_NOT_BUILT`), and that entry's `dataAsOf` must be within its
+ * (`EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
  * `freshness.max=` (`EXTRACT_EXPIRED`); none of these is ever answered from
  * anywhere else.
  *
@@ -545,7 +545,7 @@ export interface ServedGeneration {
 type TargetState =
    | { state: "bound"; served: ServedGeneration }
    | { state: "refused"; refusal: ExtractRefusal }
-   | { state: "not_built"; problem?: string };
+   | { state: "awaiting_build"; problem?: string };
 
 /** How many generation tables a bound connection remembers the changing snapshots of. */
 const KNOWN_CHANGING_TABLES = 256;
@@ -958,7 +958,7 @@ interface ExtractTableFacts {
  */
 export interface ExtractManifestEntry {
    physicalTableName?: string;
-   storageDestinationName?: string;
+   destination?: string;
    dataAsOf?: string;
    extract?: {
       target?: string;
@@ -1063,12 +1063,9 @@ export function generationOf(
       }
       table = entry.physicalTableName!;
    }
-   if (
-      (entry.storageDestinationName ?? "").toLowerCase() !==
-      destination.toLowerCase()
-   ) {
+   if ((entry.destination ?? "").toLowerCase() !== destination.toLowerCase()) {
       return {
-         problem: `its entry's destination ${String(entry.storageDestinationName)} is not ${destination}, the storage destination over the target's catalog`,
+         problem: `its entry's destination ${String(entry.destination)} is not ${destination}, the storage destination over the target's catalog`,
       };
    }
    if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
@@ -1480,7 +1477,7 @@ export class ExtractBoundConnection implements Connection {
          };
          if (!state || state.state !== "bound") {
             const problem =
-               state?.state === "not_built" && state.problem
+               state?.state === "awaiting_build" && state.problem
                   ? state.problem === "not found"
                      ? `the generation the manifest names, ${String(manifestGeneration)}, was not found in the destination`
                      : state.problem
@@ -1489,7 +1486,7 @@ export class ExtractBoundConnection implements Connection {
                     : undefined;
             return {
                ...common,
-               state: "not_built" as const,
+               state: "awaiting_build" as const,
                ...(problem ? { problem } : {}),
             };
          }
@@ -1505,7 +1502,7 @@ export class ExtractBoundConnection implements Connection {
             state: expired ? ("expired" as const) : ("bound" as const),
             ...(outlasted ? { finding: finding(outlasted) } : {}),
             physicalTableName: served.table,
-            storageDestinationName: d!.name,
+            destination: d!.name,
             generation: served.generation,
             dataAsOf: served.dataAsOf,
             ...(served.incremental && served.snapshot !== undefined
@@ -1873,9 +1870,9 @@ export class ExtractBoundConnection implements Connection {
                { findingCode: state.refusal.code },
             );
          }
-         if (state.state === "not_built") {
+         if (state.state === "awaiting_build") {
             throw this.unavailable(
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
                target,
                state.problem
                   ? "its manifest entry was not accepted"
@@ -1937,7 +1934,7 @@ export class ExtractBoundConnection implements Connection {
       if (decoy) {
          const target = this.args.targets.get(decoy[1])!;
          throw this.unavailable(
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
             target,
             `${this.args.name}.main.${decoy[1]} is not the extract`,
          );
@@ -2006,14 +2003,14 @@ export class ExtractBoundConnection implements Connection {
             continue;
          }
          if (!d) {
-            states.set(target.address, { state: "not_built" });
+            states.set(target.address, { state: "awaiting_build" });
             continue;
          }
          const found = generationOf(entries, target, d.name);
          if (!("table" in found)) {
             if (found.problem) this.logProblem(target, found.problem);
             states.set(target.address, {
-               state: "not_built",
+               state: "awaiting_build",
                ...(found.problem ? { problem: found.problem } : {}),
             });
             continue;
@@ -2106,7 +2103,7 @@ export class ExtractBoundConnection implements Connection {
                `the generation its manifest entry names, ${named!.generation}, is not in the destination as a base table`,
             );
             states.set(target.address, {
-               state: "not_built",
+               state: "awaiting_build",
                problem: "not found",
             });
          }
@@ -2222,7 +2219,7 @@ export class ExtractBoundConnection implements Connection {
                );
             }
             throw this.unavailable(
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
                target,
                "its table is not a base table",
             );

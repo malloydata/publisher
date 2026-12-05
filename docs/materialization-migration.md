@@ -522,7 +522,7 @@ Publisher builds no table in a storage destination except an extract's. A `stora
 a view or a named query, on `#@ persist` or `#(materialize)`, is rewritten at load into a generated
 extract into the managed DuckLake connection over the destination's catalog, with a
 `storage-rewritten` warning. It is then read only from its copy, never live, and answers 409
-`EXTRACT_NOT_BUILT` until its first generation binds; a package with no managed DuckLake connection
+`EXTRACT_AWAITING_BUILD` until its first generation binds; a package with no managed DuckLake connection
 over the destination's catalog fails to load. [Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations)
 has the rules.
 

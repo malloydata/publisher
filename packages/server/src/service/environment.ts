@@ -78,6 +78,7 @@ import {
 import {
    FreshnessManifest,
    ManifestEntry,
+   entryDestination,
 } from "./materialization/domain/types";
 import {
    confinedPackagePath,
@@ -5707,7 +5708,7 @@ export class Environment {
    ): Record<string, ApiConnection | null> {
       const out: Record<string, ApiConnection | null> = {};
       for (const entry of Object.values(entries)) {
-         const name = entry.storageDestinationName;
+         const name = entryDestination(entry);
          if (!name || name in out) continue;
          try {
             out[name] = this.getStorageDestination(name);

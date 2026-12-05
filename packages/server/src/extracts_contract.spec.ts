@@ -80,7 +80,7 @@ function inV0Words(schema: Schema): Schema {
    delete copy.properties?.tableId;
    const text = JSON.stringify(copy)
       .replaceAll("tableName", "physicalTableName")
-      .replaceAll("destinationName", "storageDestinationName")
+      .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest");
    return JSON.parse(text) as Schema;
 }
@@ -109,8 +109,7 @@ describe("the extracts contract", () => {
       ["v1", v1],
    ] as const) {
       const table = name === "v0" ? "physicalTableName" : "tableName";
-      const destination =
-         name === "v0" ? "storageDestinationName" : "destinationName";
+      const destination = name === "v0" ? "destination" : "destinationName";
       const tableId = name === "v1" ? ["tableId"] : [];
 
       it(`${name}: every extract component says it is not yet emitted`, () => {
@@ -355,7 +354,7 @@ describe("the extracts contract", () => {
          );
          expect(status.properties?.state?.enum).toEqual([
             "bound",
-            "not_built",
+            "awaiting_build",
             "refused",
             "expired",
          ]);
@@ -439,7 +438,7 @@ describe("the extracts contract", () => {
 
       it(`${name}: the EXTRACT_* 409 body carries ExtractUnavailableDetails`, () => {
          const reasons = [
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
             "EXTRACT_REFUSED",
             "EXTRACT_EXPIRED",
             "EXTRACT_REFINEMENT_REFUSED",
@@ -508,7 +507,7 @@ describe("the extracts contract", () => {
             );
             const conflicts = Object.values(responses)
                .map((r) => r.description)
-               .filter((d) => d.includes("EXTRACT_NOT_BUILT"));
+               .filter((d) => d.includes("EXTRACT_AWAITING_BUILD"));
             expect(conflicts.length).toBeGreaterThan(0);
             for (const text of conflicts) {
                expect(text).not.toContain("EXTRACT_REFINEMENT_REFUSED");
@@ -564,7 +563,7 @@ describe("the extracts contract", () => {
          expect(text).toContain(
             "every statement is refused, whatever it names, and no SQL runs: 400 `reason` EXTRACT_SQL_REFUSED",
          );
-         expect(text).not.toContain("EXTRACT_NOT_BUILT");
+         expect(text).not.toContain("EXTRACT_AWAITING_BUILD");
          expect(text).not.toContain("each statement is checked");
          expect(op?.responses?.["409"]).toBeUndefined();
       }
@@ -707,7 +706,7 @@ describe("the extracts contract", () => {
          expect(conflict).not.toContain(reason);
       }
       for (const reason of [
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
          "EXTRACT_REFUSED",
          "EXTRACT_EXPIRED",
       ]) {
@@ -970,7 +969,7 @@ describe("the extracts contract", () => {
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
-         "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
+         "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
       ]) {
          expect(d).toContain(phrase);
@@ -1248,7 +1247,7 @@ describe("the extracts contract", () => {
          "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`.",
       );
       expect(row("| `extract-precision-lost`")).toContain(
-         "with none bound the extract stays `not_built`",
+         "with none bound the extract stays `awaiting_build`",
       );
       for (const schemas of [v0, v1]) {
          expect(
@@ -2283,7 +2282,7 @@ describe("the extracts contract", () => {
          "`<type>` is the origin type when one is known, otherwise the Malloy type",
       );
       // 5: /status under different bound entries.
-      expect(row("| `not_built` |")).toContain(
+      expect(row("| `awaiting_build` |")).toContain(
          "`the bound manifest names generation <n>, not yet verified on this replica`",
       );
       for (const schemas of [v0, v1]) {

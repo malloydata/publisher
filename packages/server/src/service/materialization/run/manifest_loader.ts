@@ -26,6 +26,7 @@ import {
    FreshnessManifest,
    isLegacyFailedEntry,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 
 type WireBuildManifest = components["schemas"]["BuildManifest"];
@@ -289,7 +290,7 @@ export function splitManifestEntries(
          }
          continue;
       }
-      if (entry.storageDestinationName) {
+      if (entryDestination(entry)) {
          // A key check is read off the table's contract when it is bound
          // (package_materialization.ts), never off a record an entry carries.
          const { keyUniqueness: _unread, ...plain } = entry as ManifestEntry & {

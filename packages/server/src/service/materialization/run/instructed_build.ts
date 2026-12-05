@@ -95,6 +95,7 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
 import {
@@ -1683,7 +1684,7 @@ async function storedJoinOf(
       const entry = run.entries[address];
       if (
          !entry?.physicalTableName ||
-         entry.storageDestinationName ||
+         entryDestination(entry) ||
          entry.connectionName !== connectionName
       ) {
          return undefined;
@@ -2092,7 +2093,7 @@ function rollupBaseUnusable(
       },
    );
    if (
-      baseEntry.storageDestinationName ||
+      entryDestination(baseEntry) ||
       !upstreamEntryIsCurrent(baseAddress, baseEntry, run.planFacts)
    ) {
       // A host's reference the build cannot use: the host must change it.
@@ -2114,8 +2115,8 @@ function rollupBaseUnusable(
       }
       return (
          `its table ${baseEntry.physicalTableName} is ` +
-         (baseEntry.storageDestinationName
-            ? `in destination '${baseEntry.storageDestinationName}'`
+         (entryDestination(baseEntry)
+            ? `in destination '${entryDestination(baseEntry)}'`
             : `in its warehouse`) +
          `, not where the plan builds over it`
       );
@@ -2383,8 +2384,8 @@ function withBuiltProvenance(
       builtFrom.push({
          sourceEntityId: upstream,
          physicalTableName: read.physicalTableName,
-         ...(read.storageDestinationName
-            ? { storageDestinationName: read.storageDestinationName }
+         ...(entryDestination(read)
+            ? { storageDestinationName: entryDestination(read) }
             : {}),
          ...(read.builtAt ? { builtAt: read.builtAt } : {}),
          ...(read.ledger ? { coveredThrough: read.ledger.coveredThrough } : {}),

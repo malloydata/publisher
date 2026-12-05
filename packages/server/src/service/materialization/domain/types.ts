@@ -25,6 +25,18 @@ export type BuildManifestResult = components["schemas"]["BuildManifest"];
 export type ManifestEntry = components["schemas"]["ManifestEntry"];
 
 /**
+ * The storage destination an entry's table lives in: an extract's
+ * `destination`, or the place an earlier release's storage build recorded
+ * (`storageDestinationName`, retained, never bound). Absent on a database
+ * entry, whose table lives in its `connectionName`.
+ */
+export function entryDestination(
+   entry: Pick<ManifestEntry, "destination" | "storageDestinationName">,
+): string | undefined {
+   return entry.destination ?? entry.storageDestinationName;
+}
+
+/**
  * What an incremental refresh's late-row check found below one delta's lower
  * bound (run/incremental_apply.ts, `countLateRows`): rows the source holds,
  * stamped in the window `[from, to)` directly below where the delta started

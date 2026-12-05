@@ -1721,7 +1721,7 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
           description: "An extract the query reads cannot answer (in development; not yet emitted by any release). `reason`:
-            `EXTRACT_NOT_BUILT`: no table for its target here yet.
+            `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
             `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
         "403":
@@ -6018,7 +6018,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED` (in development;
+            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED` (in development;
             not yet emitted by any release): `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
@@ -6028,7 +6028,7 @@ components:
       type: string
       description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
-        EXTRACT_NOT_BUILT, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409; in development, not yet emitted by any
+        EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409; in development, not yet emitted by any
         release) mean a query read an extract (a `.table()`
         of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
@@ -6056,7 +6056,7 @@ components:
         - ACCESS_DENIED
         - INHERITED_FILTER_UNVERIFIED
         - INDEX_SOURCE_UNBUILT
-        - EXTRACT_NOT_BUILT
+        - EXTRACT_AWAITING_BUILD
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
         - EXTRACT_REFINEMENT_REFUSED
@@ -6404,7 +6404,7 @@ components:
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
         manifest `[]`) is a valid bind: it replaces the previous manifest, and
-        every target reports `not_built` (readers 409 `EXTRACT_NOT_BUILT`).
+        every target reports `awaiting_build` (readers 409 `EXTRACT_AWAITING_BUILD`).
         That is how a host unbinds a version's extracts.
 
 
@@ -6423,7 +6423,7 @@ components:
         no `dataAsOf`, a `dataAsOf` that is not an ISO 8601 timestamp with a
         date, a time and a zone, or one more than five minutes ahead of the
         server's clock) binds nothing for its
-        target, which reports `not_built` on `/status` with `problem` saying
+        target, which reports `awaiting_build` on `/status` with `problem` saying
         why; the rest of the manifest binds as usual. Two entries for one
         target, two generations or two addresses alike, bind neither:
         Publisher never picks one. `dataAsOf` is read as an instant (RFC 3339,
@@ -6431,7 +6431,7 @@ components:
         instant echoed at another precision or offset is the same `dataAsOf`.
         Binding checks the echoed `snapshot`: it must exist on the entry's
         table and be tagged with this address and generation, or the
-        generation is not built here (`not_built` with `problem`, or the
+        generation is not built here (`awaiting_build` with `problem`, or the
         previous generation kept serving).
 
 
@@ -6576,7 +6576,7 @@ components:
             Every replica computes the same one for a version.
         state:
           type: string
-          enum: [bound, not_built, refused, expired]
+          enum: [bound, awaiting_build, refused, expired]
           description: |
             What a reader of the target gets here now.
 
@@ -6585,12 +6585,12 @@ components:
               generation the manifest names keeps serving the one it has,
               with `manifestGeneration` ahead of `generation` and `problem`
               saying so.
-            * `not_built`: no table is bound here: the bound manifest names
+            * `awaiting_build`: no table is bound here: the bound manifest names
               no generation for the target, or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`), or names one this replica did not
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
-              `EXTRACT_NOT_BUILT`.
+              `EXTRACT_AWAITING_BUILD`.
             * `refused`: the extract's origin could not be reached when this
               version loaded (`finding`, `extract-origin-unreachable`), with
               no generation bound. Readers fail 409 `EXTRACT_REFUSED`; the
@@ -7045,12 +7045,12 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. What a 409 with
-        `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
+        `reason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A router
-        retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
+        retries `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
         version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
@@ -7563,7 +7563,7 @@ components:
         `realization`, and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
         `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
         `dataAsOf`, echoed unchanged from the run's manifest that built it; one without binds nothing for its target,
-        which reports `not_built` with `problem`. The server sets the rest, `tableId` when it binds the file; a run's
+        which reports `awaiting_build` with `problem`. The server sets the rest, `tableId` when it binds the file; a run's
         manifest carries `tableId` on every entry."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
@@ -8065,7 +8065,7 @@ components:
         neverLive:
           type: boolean
           description: True when this entry's table is the only answer its readers get, an extract's table (`#(extract)
-            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_NOT_BUILT`,
+            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_AWAITING_BUILD`,
             `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never a fallback to the origin. Absent means false. A host must not plan or
             serve a `neverLive` entry with a live fallback. Not emitted by any release yet, which sets it only once it builds extracts and every
             serving surface fails an extract's readers closed.
@@ -10050,7 +10050,7 @@ components:
                 refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
                 extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `message` is the finding's message and
                 `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
-                extract stays `not_built`), `EXTRACT_MERGE_KEY_INVALID` (in development: an orchestrated incremental
+                extract stays `awaiting_build`), `EXTRACT_MERGE_KEY_INVALID` (in development: an orchestrated incremental
                 extract's staged delta held a null or duplicate merge key, so nothing was written; not retryable, and the
                 host reseeds with a full generation) and `EXTRACT_GENERATION_UNCONFIRMED` (in development: the build's
                 transaction committed but its snapshot could not be confirmed; not retryable, since the generation may
@@ -10796,7 +10796,7 @@ components:
           type: array
           description: >-
             In development; not yet emitted by any release. One entry per extract target the version declares, as THIS
-            server serves it: its state (`bound`, `not_built`, `refused`,
+            server serves it: its state (`bound`, `awaiting_build`, `refused`,
             `expired`), the generation bound and its `dataAsOf`, why it is
             refused, and the generation the bound manifest names. Publisher is one replica; a
             control plane aggregates the entries of every serving replica

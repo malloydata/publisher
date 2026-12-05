@@ -42,6 +42,7 @@ import {
    ManifestEntry,
    ManifestReference,
    SourceFailure,
+   entryDestination,
 } from "../domain/types";
 import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
@@ -304,7 +305,7 @@ export class ManifestCommitter {
          // Only database entries: a storage entry here would substitute a
          // table on the source's OWN connection, where it does not exist.
          // Storage entries serve via the bindings below.
-         if (entry.physicalTableName && !entry.storageDestinationName) {
+         if (entry.physicalTableName && !entryDestination(entry)) {
             manifestEntries[sourceEntityId] = {
                tableName: entry.physicalTableName,
                // For dialect quoting at bind (Package.quoteBoundTableNames): the

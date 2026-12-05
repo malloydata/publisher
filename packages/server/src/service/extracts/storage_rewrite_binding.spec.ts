@@ -457,7 +457,7 @@ describe("a rewritten storage= declaration, bound", () => {
       const entries: ExtractManifestEntry[] = [
          {
             physicalTableName: `${address}__g1`,
-            storageDestinationName: "lake",
+            destination: "lake",
             dataAsOf: new Date().toISOString(),
             extract: { target, address, generation: 1, snapshot: 1 },
          },
@@ -853,7 +853,7 @@ source: report is activity extend { }
          entriesAtLoad: [
             {
                physicalTableName: `${address}__g1`,
-               storageDestinationName: "lake",
+               destination: "lake",
                dataAsOf: new Date().toISOString(),
                extract: { target, address, generation: 1, snapshot: 1 },
             },
@@ -1007,7 +1007,7 @@ source: report is activity extend { }
       const entries: ExtractManifestEntry[] = [
          {
             physicalTableName: `${address}__g1`,
-            storageDestinationName: "lake",
+            destination: "lake",
             dataAsOf: new Date().toISOString(),
             extract: { target, address, generation: 1, snapshot },
          },
@@ -1148,7 +1148,7 @@ query: report is patients -> { select: id, full_name }
       const entries: ExtractManifestEntry[] = [
          {
             physicalTableName: `${address}__g1`,
-            storageDestinationName: "lake",
+            destination: "lake",
             dataAsOf: new Date().toISOString(),
             extract: { target, address, generation: 1, snapshot: 1 },
          },

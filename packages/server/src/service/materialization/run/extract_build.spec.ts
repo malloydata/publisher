@@ -161,7 +161,7 @@ describe("what an extract build reports", () => {
       expect(first.failure).toBeUndefined();
       expect(first.entry).toMatchObject({
          physicalTableName: `${ADDRESS}__g1`,
-         storageDestinationName: "lake",
+         destination: "lake",
          rowCount: 2,
          extract: {
             target: "credible.orders",

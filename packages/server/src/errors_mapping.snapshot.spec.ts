@@ -592,10 +592,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ExtractUnavailableError not built",
       () =>
-         new ExtractUnavailableError("EXTRACT_NOT_BUILT", "credible.orders", {
-            queryName: "orders_extract",
-            modelPath: "sales.malloy",
-         }),
+         new ExtractUnavailableError(
+            "EXTRACT_AWAITING_BUILD",
+            "credible.orders",
+            {
+               queryName: "orders_extract",
+               modelPath: "sales.malloy",
+            },
+         ),
    ],
    [
       "ExtractUnavailableError refused",

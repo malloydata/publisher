@@ -68,6 +68,7 @@ import {
    type KeptTable,
    type KeptTableReason,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
 import {
@@ -273,10 +274,11 @@ async function expireDroppedGenerations(
    const byDestination = new Map<string, number[]>();
    for (const e of dropped) {
       const snapshot = e.extract?.snapshot;
-      if (!e.storageDestinationName || typeof snapshot !== "number") continue;
-      const list = byDestination.get(e.storageDestinationName) ?? [];
+      const destination = entryDestination(e);
+      if (!destination || typeof snapshot !== "number") continue;
+      const list = byDestination.get(destination) ?? [];
       list.push(snapshot);
-      byDestination.set(e.storageDestinationName, list);
+      byDestination.set(destination, list);
    }
    for (const [destinationName, snapshots] of byDestination) {
       const destinationConnection = destinationForCleanup(
@@ -536,7 +538,7 @@ async function keptInPlace(
    { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
 ): Promise<boolean> {
-   const destForKey = entry.storageDestinationName ?? connectionName;
+   const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
          referenceKey({ ...entry, connectionName, physicalTableName }),
@@ -568,8 +570,8 @@ async function keptInPlace(
    const markedBy = await atTableSite(
       {
          connectionName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
       },
       siteContext,
@@ -677,7 +679,7 @@ function entryRenamedKey(entry: ManifestEntry): string {
    return renamedKey({
       previousName: entry.physicalTableName,
       connectionName: entry.connectionName ?? "",
-      storageDestinationName: entry.storageDestinationName,
+      storageDestinationName: entryDestination(entry),
    });
 }
 
@@ -700,8 +702,8 @@ function keptOf(entry: ManifestEntry, reason: KeptTableReason): KeptTable {
       sourceEntityId: entry.sourceEntityId,
       physicalTableName: entry.physicalTableName,
       connectionName: entry.connectionName ?? "",
-      ...(entry.storageDestinationName
-         ? { storageDestinationName: entry.storageDestinationName }
+      ...(entryDestination(entry)
+         ? { storageDestinationName: entryDestination(entry) }
          : {}),
       reason,
    };
@@ -1296,7 +1298,7 @@ export class Reclaimer {
       const recordsHere = (m: Materialization) =>
          reclaimableEntries(m).find(
             (e) =>
-               !e.storageDestinationName &&
+               !entryDestination(e) &&
                e.connectionName === connectionName &&
                e.physicalTableName === physicalTableName,
          );
@@ -1499,7 +1501,7 @@ export class Reclaimer {
          );
       }
       const here = (e: ManifestEntry) =>
-         e.storageDestinationName === destinationName &&
+         entryDestination(e) === destinationName &&
          !!e.physicalTableName &&
          mayBeSameTable(e.physicalTableName, physicalTableName);
       const entriesOf = (m: Materialization) =>
@@ -1799,10 +1801,11 @@ export class Reclaimer {
 
          // A table in a storage destination lives there, not in the source
          // warehouse. A failure is logged and the sweep continues.
-         if (entry.storageDestinationName) {
+         const destination = entryDestination(entry);
+         if (destination) {
             const dropped = await dropStorageTable(
                environment,
-               entry.storageDestinationName,
+               destination,
                {
                   physicalTableName,
                   // Its backup name, which an earlier release's build could
@@ -2048,10 +2051,8 @@ export class Reclaimer {
       // A table in a destination no longer configured cannot be reached.
       const toDrop: ManifestEntry[] = [];
       for (const entry of decision.reclaimable) {
-         if (
-            entry.storageDestinationName &&
-            !destinationConfigured(environment, entry.storageDestinationName)
-         ) {
+         const destination = entryDestination(entry);
+         if (destination && !destinationConfigured(environment, destination)) {
             logKept(entry, "destination_missing");
             kept.push(keptOf(entry, "destination_missing"));
             continue;
@@ -2249,8 +2250,8 @@ export class Reclaimer {
          await this.repository
             .deleteIncrementalLedgerEntry(environmentId, {
                connectionName: entry.connectionName ?? "",
-               ...(entry.storageDestinationName
-                  ? { storageDestinationName: entry.storageDestinationName }
+               ...(entryDestination(entry)
+                  ? { storageDestinationName: entryDestination(entry) }
                   : {}),
                physicalTableName: entry.physicalTableName,
             })

@@ -3,7 +3,7 @@
 
 import { leafKey } from "../materialization/domain/physical_table";
 import { contractWithoutPassedKeys } from "../materialization/domain/column_contract";
-import { isActiveRun } from "../materialization/domain/types";
+import { isActiveRun, entryDestination } from "../materialization/domain/types";
 import { createHash } from "crypto";
 import type {
    Materialization,
@@ -251,7 +251,7 @@ export function newestIncrementalEntries(
 function recordedTable(entry: ManifestEntry): string {
    return JSON.stringify([
       entry.connectionName ?? null,
-      entry.storageDestinationName ?? null,
+      entryDestination(entry) ?? null,
       tableIdentity(entry.physicalTableName),
    ]);
 }

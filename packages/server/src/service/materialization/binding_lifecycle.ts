@@ -84,7 +84,7 @@ import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
 import { SourceMap } from "./text/source_map";
-import type { LateRows } from "./domain/types";
+import { entryDestination, type LateRows } from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
 import {
    boundParentReads,
@@ -1365,7 +1365,7 @@ export class BindingLifecycle implements BoundTables {
       options: { budgetMs?: number; signal?: AbortSignal } = {},
    ): Promise<CarriedHold> {
       const prior = Object.fromEntries(
-         Object.entries(all).filter(([, e]) => !e.storageDestinationName),
+         Object.entries(all).filter(([, e]) => !entryDestination(e)),
       );
       if (Object.keys(prior).length === 0) {
          return { moved: new Set(), unread: new Set() };
@@ -1719,7 +1719,7 @@ export class BindingLifecycle implements BoundTables {
             continue;
          }
          // A database entry is bound by the database map, not declined here.
-         if (!entry.storageDestinationName) continue;
+         if (!entryDestination(entry)) continue;
          recordSourceDeclined("missing_table");
          this.logDecline(
             `storage\u0000${entry.sourceName ?? id}`,

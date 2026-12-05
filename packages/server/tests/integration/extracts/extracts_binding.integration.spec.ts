@@ -477,7 +477,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       manifests[pkg][`extract-${target}`] = {
          sourceEntityId: `extract-${target}`,
          physicalTableName: `${address}__g${generation}`,
-         storageDestinationName: "credible",
+         destination: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
          extract: {
             target,
@@ -633,11 +633,11 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    const toolText = (result: unknown) =>
       JSON.stringify((result as { content?: unknown }).content ?? result);
 
-   /** EXTRACT_NOT_BUILT, 409, never a row: the assertion every surface makes. */
+   /** EXTRACT_AWAITING_BUILD, 409, never a row: the assertion every surface makes. */
    function expectNotBuilt(answer: Answer) {
       expect([answer.status, answer.body.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       expect(JSON.stringify(answer.body)).not.toContain("DECOY");
    }
@@ -871,7 +871,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
       });
 
-      it("loads a package before its extract is built, and its readers fail EXTRACT_NOT_BUILT", async () => {
+      it("loads a package before its extract is built, and its readers fail EXTRACT_AWAITING_BUILD", async () => {
          const status = (await (
             await fetch(`${server!.baseUrl}/api/v0/status`)
          ).json()) as { loadErrors?: { package?: string }[] };
@@ -1022,7 +1022,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
          expect([answer.status, answer.body.reason]).toEqual([
             409,
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
          ]);
          await bindGeneration("edges", "credible.undated", 1);
          const dated = await run(
@@ -1142,7 +1142,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   "sales.malloy",
                   "run: customers -> { aggregate: customer_count }",
                );
-               return answer.body.reason === "EXTRACT_NOT_BUILT";
+               return answer.body.reason === "EXTRACT_AWAITING_BUILD";
             }, 30_000);
             expectNotBuilt(
                await run(
@@ -1166,7 +1166,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: base -> by_acct -> { aggregate: s is n.sum() }",
             "run: big -> { aggregate: total }",
          ];
-         // Before a generation is bound, each fails EXTRACT_NOT_BUILT.
+         // Before a generation is bound, each fails EXTRACT_AWAITING_BUILD.
          for (const malloy of calls) {
             const answer = await run("shapes", "shapes.malloy", malloy);
             expect([
@@ -1174,7 +1174,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                answer.status,
                answer.body.reason,
                answer.status === 409 ? "" : answer.body.message,
-            ]).toEqual([malloy, 409, "EXTRACT_NOT_BUILT", ""]);
+            ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD", ""]);
          }
          expectNotBuilt(
             await query("shapes", "shapes.malloy", {
@@ -1384,7 +1384,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             expect([malloy, answer.status, answer.body.reason]).toEqual([
                malloy,
                409,
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
             ]);
          }
          const viewTable = generationTable("astral", "credible.a_acct", 1);
@@ -1466,7 +1466,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             return (status.loadErrors ?? []).filter((e) => e.package === pkg);
          }
 
-         /** Run each of `calls` on `pkg`/`model`, expecting EXTRACT_NOT_BUILT. */
+         /** Run each of `calls` on `pkg`/`model`, expecting EXTRACT_AWAITING_BUILD. */
          async function allNotBuilt(
             pkg: string,
             model: string,
@@ -1477,7 +1477,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                expect([malloy, answer.status, answer.body.reason]).toEqual([
                   malloy,
                   409,
-                  "EXTRACT_NOT_BUILT",
+                  "EXTRACT_AWAITING_BUILD",
                ]);
             }
          }
@@ -1835,7 +1835,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const before = await gatedRun(call, { ROLE: "admin" });
             expect([before.status, before.body.reason]).toEqual([
                409,
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
             ]);
             const table = generationTable("gated", "credible.g_sales", 1);
             await asBuild(table, ORDERS_SQL(table));
@@ -1859,7 +1859,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                expect([call, before.status, before.body.reason]).toEqual([
                   call,
                   409,
-                  "EXTRACT_NOT_BUILT",
+                  "EXTRACT_AWAITING_BUILD",
                ]);
             }
             for (const target of ["credible.f_sales", "credible.w_sales"]) {
@@ -1906,7 +1906,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             );
             expect([open.status, open.body.reason]).toEqual([
                409,
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
             ]);
             expect(boundTable("gated", "credible.o_down")).toMatch(
                /^credible\.extracts\.o_down__x[0-9a-f]{16}$/,
@@ -2180,7 +2180,7 @@ run: customers -> { aggregate: customer_count }
          await start(["sales", "plain"]);
       });
 
-      it("fails EXTRACT_NOT_BUILT on the REST query route, a data app's named view and a report, and never reads the decoy", async () => {
+      it("fails EXTRACT_AWAITING_BUILD on the REST query route, a data app's named view and a report, and never reads the decoy", async () => {
          expectNotBuilt(
             await run(
                "sales",
@@ -2214,7 +2214,7 @@ run: customers -> { aggregate: customer_count }
          expect(rows(plain)).toEqual([{ name: "DECOY" }]);
       });
 
-      it("fails EXTRACT_NOT_BUILT over MCP execute_query", async () => {
+      it("fails EXTRACT_AWAITING_BUILD over MCP execute_query", async () => {
          const result = await mcp((client) =>
             client.callTool({
                name: "execute_query",
@@ -2227,7 +2227,7 @@ run: customers -> { aggregate: customer_count }
             }),
          );
          expect(result.isError).toBe(true);
-         expect(toolText(result)).toContain("EXTRACT_NOT_BUILT");
+         expect(toolText(result)).toContain("EXTRACT_AWAITING_BUILD");
          expect(toolText(result)).not.toContain("DECOY");
       });
 

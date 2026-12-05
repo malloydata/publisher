@@ -316,7 +316,7 @@ export function extractManifestEntry(
       materializedTableId: order.instruction.materializedTableId,
       physicalTableName: order.table,
       connectionName: planned.originConnection,
-      storageDestinationName: planned.destination!.name,
+      destination: planned.destination!.name,
       schema: outcome.schema.map((c) => ({ name: c.name, type: c.type })),
       rowCount: outcome.rowCount,
       buildDurationMs: outcome.buildDurationMs,

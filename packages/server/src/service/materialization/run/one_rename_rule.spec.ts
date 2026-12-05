@@ -4,7 +4,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import type { BuildPlan, ManifestEntry } from "../domain/types";
+import {
+   entryDestination,
+   type BuildPlan,
+   type ManifestEntry,
+} from "../domain/types";
 import { keptTableWarnings, TABLE_KEPT_CODE } from "../package_warnings";
 import {
    KEPT_TABLES_KEY,
@@ -182,7 +186,7 @@ async function reclaim(
                continue;
             }
             dropped.push(
-               `${e.storageDestinationName ?? CONN}:${e.physicalTableName}`,
+               `${entryDestination(e) ?? CONN}:${e.physicalTableName}`,
             );
          }
          return [];

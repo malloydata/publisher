@@ -225,7 +225,7 @@ function entryOf(
 ): ExtractManifestEntry {
    return {
       physicalTableName: `${address}__g${generation}`,
-      storageDestinationName: "credible",
+      destination: "credible",
       ...(dataAsOf !== undefined ? { dataAsOf } : {}),
       extract: {
          target,
@@ -397,7 +397,7 @@ describe("a package's extract-bound connection", () => {
       );
    });
 
-   it("fails a read with no generation bound EXTRACT_NOT_BUILT, a typed 409, never reading main or the bare address", async () => {
+   it("fails a read with no generation bound EXTRACT_AWAITING_BUILD, a typed 409, never reading main or the bare address", async () => {
       await lakeSQL(
          "CREATE OR REPLACE TABLE credible.main.orders AS SELECT 666::BIGINT AS id, 'DECOY' AS name",
       );
@@ -409,11 +409,11 @@ describe("a package's extract-bound connection", () => {
          bound.runSQL(`SELECT * FROM credible.extracts.${address}`),
       );
       expect(error).toBeInstanceOf(ExtractUnavailableError);
-      expect(errorReason(error)).toBe("EXTRACT_NOT_BUILT");
+      expect(errorReason(error)).toBe("EXTRACT_AWAITING_BUILD");
       const http = internalErrorToHttpError(error as Error, { log: false });
       expect([http.status, http.json.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       expect(http.json.message).toContain("credible.orders");
       expect(http.json.message).not.toContain(address);
@@ -426,7 +426,7 @@ describe("a package's extract-bound connection", () => {
       const decoy = await failureOf(
          bound.runSQL("SELECT * FROM credible.main.orders"),
       );
-      expect(errorReason(decoy)).toBe("EXTRACT_NOT_BUILT");
+      expect(errorReason(decoy)).toBe("EXTRACT_AWAITING_BUILD");
       await lakeSQL(`DROP TABLE credible.extracts.${address}`);
    });
 
@@ -439,7 +439,7 @@ describe("a package's extract-bound connection", () => {
                bound.runSQL(`SELECT name FROM credible.extracts.${address}`),
             ),
          ),
-      ).toBe("EXTRACT_NOT_BUILT");
+      ).toBe("EXTRACT_AWAITING_BUILD");
       manifest.push(entryOf("credible.orders", address, 1));
       const before = destinationLookups;
       const result = await bound.runSQL(
@@ -1288,7 +1288,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          1,
       );
       manifest.push(undated);
-      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+      expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
    it("reads every generation at its tagged snapshot: an incremental one as its base's table, and a rollback to a full one without later deltas", async () => {
@@ -1338,11 +1338,13 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
                fresh.runSQL(`SELECT 1 FROM credible.extracts.${freshAddress}`),
             ),
          ),
-      ).toBe("EXTRACT_NOT_BUILT");
+      ).toBe("EXTRACT_AWAITING_BUILD");
       // An entry with no snapshot binds nothing.
       const { snapshot: _none, ...unsnapped } = full.extract!;
       manifest.splice(0, manifest.length, { ...full, extract: unsnapped });
-      expect(errorReason(await failureOf(count()))).toBe("EXTRACT_NOT_BUILT");
+      expect(errorReason(await failureOf(count()))).toBe(
+         "EXTRACT_AWAITING_BUILD",
+      );
    });
 
    it("binds nothing when it does not match this version's extract", async () => {
@@ -1359,8 +1361,14 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, physicalTableName: `extracts.${address}__g1` },
          { ...good, physicalTableName: `${address}__g2` },
          { ...good, extract: { ...good.extract, generation: 0 } },
-         { ...good, storageDestinationName: "elsewhere" },
-         { ...good, storageDestinationName: undefined },
+         { ...good, destination: "elsewhere" },
+         { ...good, destination: undefined },
+         // The retired field name, on an extract's entry, names no destination.
+         {
+            ...good,
+            destination: undefined,
+            storageDestinationName: "credible",
+         },
          { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
          // A dataAsOf that is not ISO 8601, or is ahead of this server's
          // clock by more than the skew, would switch freshness.max off.
@@ -1369,11 +1377,11 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, dataAsOf: new Date(Date.now() + 3_600_000).toISOString() },
       ]) {
          manifest.splice(0, manifest.length, bad);
-         expect([bad, await reason()]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
+         expect([bad, await reason()]).toEqual([bad, "EXTRACT_AWAITING_BUILD"]);
       }
       // Two entries for one target bind neither.
       manifest.splice(0, manifest.length, good, good);
-      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+      expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
       // The target, compared case-insensitively, as an address lower-cases it.
       manifest.splice(0, manifest.length, {
          ...good,
@@ -1491,7 +1499,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, base: { generation: 2 } } },
       ]) {
          manifest.splice(0, manifest.length, bad);
-         expect([bad, await reason()]).toEqual([bad, "EXTRACT_NOT_BUILT"]);
+         expect([bad, await reason()]).toEqual([bad, "EXTRACT_AWAITING_BUILD"]);
       }
       manifest.splice(0, manifest.length, good);
       expect(await reason()).toBeUndefined();
@@ -1516,7 +1524,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             base: { generation: 1 },
          },
       });
-      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+      expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
    it("binds nothing at a snapshot carrying the generation's tag under another author", async () => {
@@ -1541,7 +1549,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             base: { generation: 1 },
          },
       });
-      expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+      expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
    });
 
    it("binds nothing when the catalog's changing snapshots cannot be read, or there is no reader", async () => {
@@ -1552,16 +1560,16 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          env.snapshotsChanging = async () => {
             throw new Error("metadata unreadable");
          };
-         expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+         expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
          (env as { snapshotsChanging?: unknown }).snapshotsChanging = undefined;
-         expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+         expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
       } finally {
          env.snapshotsChanging = reader;
       }
       expect(await reason()).toBeUndefined();
    });
 
-   it("answers EXTRACT_NOT_BUILT, naming no snapshot, when the snapshot it names was expired", async () => {
+   it("answers EXTRACT_AWAITING_BUILD, naming no snapshot, when the snapshot it names was expired", async () => {
       const { manifest, address, bound } = await setUp("expiredsnap");
       const full = entryOf("credible.expiredsnap", address, 1);
       manifest.push({
@@ -1576,7 +1584,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       const error = await failureOf(
          bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
       );
-      expect(errorReason(error)).toBe("EXTRACT_NOT_BUILT");
+      expect(errorReason(error)).toBe("EXTRACT_AWAITING_BUILD");
       expect(String((error as Error).message)).not.toMatch(/__g[0-9]|__x/);
    });
 });

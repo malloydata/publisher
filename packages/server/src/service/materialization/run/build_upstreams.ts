@@ -31,7 +31,12 @@ import {
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
+import {
+   ManifestEntry,
+   RefusedSource,
+   SourceFailure,
+   entryDestination,
+} from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
@@ -277,8 +282,8 @@ export function upstreamReuseFromManifest(params: {
          // says a stored table was inlined; otherwise an unused join.
          if (!params.sqlInlinesStored) continue;
          inManifestOnly.push(name);
-         const destination =
-            params.builtEntries[address]?.storageDestinationName;
+         const built = params.builtEntries[address];
+         const destination = built && entryDestination(built);
          inlined.push(
             destination
                ? `persisted upstream '${name}' is materialized in storage ` +
@@ -784,7 +789,7 @@ export function manifestExcludingStorage(
    const quoted = manifest.buildManifest.entries;
    for (const [id, entry] of Object.entries(builtEntries)) {
       if (
-         !entry.storageDestinationName &&
+         !entryDestination(entry) &&
          quoted[id] &&
          upstreamEntryIsCurrent(id, entry, planFacts)
       ) {
@@ -882,8 +887,8 @@ function builtFromAddresses(
       out.push({
          sourceEntityId: address,
          physicalTableName: entry.physicalTableName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
          // An incremental upstream's boundary as read: an extension's range

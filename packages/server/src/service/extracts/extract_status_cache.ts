@@ -175,7 +175,7 @@ export class ExtractStatusCache {
          if (s.state === "refused") return s;
          const {
             physicalTableName: _t,
-            storageDestinationName: _d,
+            destination: _d,
             generation: _g,
             dataAsOf: _a,
             snapshot: _s,
@@ -187,7 +187,7 @@ export class ExtractStatusCache {
          const generation = named.get(s.address);
          return {
             ...rest,
-            state: "not_built" as const,
+            state: "awaiting_build" as const,
             ...(generation !== undefined
                ? {
                     manifestGeneration: generation,

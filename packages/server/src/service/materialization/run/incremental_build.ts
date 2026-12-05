@@ -209,7 +209,10 @@ export interface IncrementalRunContext {
     */
    heldAdvanced?: ReadonlyMap<
       string,
-      Pick<ManifestEntry, "physicalTableName" | "storageDestinationName">
+      Pick<
+         ManifestEntry,
+         "physicalTableName" | "destination" | "storageDestinationName"
+      >
    >;
 }
 

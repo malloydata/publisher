@@ -192,6 +192,7 @@ import {
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
+   entryDestination,
 } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
@@ -2227,7 +2228,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          .filter(
             (e) =>
                (destination === undefined ||
-                  e.storageDestinationName === destination) &&
+                  entryDestination(e) === destination) &&
                e.physicalTableName,
          )
          .map((e) => e.physicalTableName!);

@@ -152,7 +152,7 @@ beforeAll(async () => {
    binder.setManifestEntries(() => [
       {
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          dataAsOf: new Date().toISOString(),
          extract: {
             target: "credible.orders",
