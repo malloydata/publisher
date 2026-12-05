@@ -4,33 +4,29 @@
 /**
  * R4: a stored table whose column types drifted from live's (the upstream
  * column's type changed under the same content address, or the table was
- * altered out of band) is never read with its stored type. Each drifted
- * column is read through a faithful cast, or left out so that only a query
- * reading it answers live: every answer equals live's.
+ * altered out of band) is never read with its stored type: every answer
+ * equals live's.
  *
- * The drift is made after the build with a real `ALTER TABLE`. A database
+ * The drift is made after the build with a real `ALTER TABLE`, and the
  * table's types are then read from its warehouse as a package's bind reads
- * them (`observeDatabaseColumns`), for each database mechanism:
- * `#(materialize)`, `#@ persist` and a rollup. A `storage=` table's binding
- * carries its schema from the run that bound it, so its schema is altered
- * with it, as a run that bound the altered table would.
+ * them (`observeDatabaseColumns`), for each mechanism: `#(materialize)`,
+ * `#@ persist` and a rollup.
  *
- * | Column | Live      | Stored      | Read                     |
- * | ------ | --------- | ----------- | ------------------------ |
- * | amt    | DECIMAL   | VARCHAR     | left out: live           |
- * | n      | INTEGER   | BIGINT      | as stored (both numbers) |
- * | ts     | TIMESTAMP | TIMESTAMPTZ | as stored (UTC session)  |
- * | d      | DATE      | VARCHAR     | left out: live           |
- * | flag   | BOOLEAN   | INTEGER     | cast to BOOLEAN          |
- * | d2     | DATE      | TIMESTAMP   | cast to DATE             |
+ * | Column | Live      | Stored      |
+ * | ------ | --------- | ----------- |
+ * | amt    | DECIMAL   | VARCHAR     |
+ * | n      | INTEGER   | BIGINT      |
+ * | ts     | TIMESTAMP | TIMESTAMPTZ |
+ * | d      | DATE      | VARCHAR     |
+ * | flag   | BOOLEAN   | INTEGER     |
+ * | d2     | DATE      | TIMESTAMP   |
  *
- * The `storage=` table and the database ones are held to the same answers.
- * A database rollup whose column drifted is read through a typed source, as
- * a `storage=` rollup is, so only a query reading that column answers live
+ * A `#(materialize)` or `#@ persist` table that no longer matches the
+ * contract its build recorded is not bound, so every query answers live. A
+ * rollup whose column drifted is read through a typed source, so only a
+ * query reading that column answers live
  * (database_table_drift_substituted.component.spec.ts holds every drift kind
- * on a rollup, a persisted view and a persisted query). The
- * `storage-column-type-mismatch` warning's cast or live handling is pinned in
- * storage_bindings.spec.ts.
+ * on a rollup, a persisted view and a persisted query).
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -38,7 +34,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -67,41 +62,28 @@ const DRIFT: Record<string, string> = {
 /** Each mechanism and tier whose table is altered: how its model declares it. */
 const TIERS = [
    {
-      label: "#(materialize) storage=",
-      model: (name: string, measure: string) =>
-         `#(materialize) storage="${DESTINATION}"
-source: ${name} is ev extend {
-  measure: total is ${measure}
-}
-`,
-      database: undefined,
-      servedFrom: "storage",
-   },
-   {
-      label: "#(materialize) database",
+      label: "#(materialize)",
       model: (name: string, measure: string, table: string) =>
          `#(materialize) name="${table}"
 source: ${name} is ev extend {
   measure: total is ${measure}
 }
 `,
-      database: undefined,
-      servedFrom: "database",
+      materialize: true,
    },
    {
-      label: "#@ persist database",
+      label: "#@ persist",
       model: (name: string, measure: string) =>
          `#@ persist
 source: ${name} is ev -> { select: * } extend {
   measure: total is ${measure}
 }
 `,
-      database: ["drift", "drift_m"],
-      servedFrom: "database",
+      materialize: false,
    },
 ] as const;
 
-/** Queries that read no left-out column: served from the table. */
+/** Queries that read no retyped string or date column. */
 const SERVED: R4Query[] = [
    {
       name: "an integer stored as BIGINT",
@@ -119,16 +101,16 @@ const SERVED: R4Query[] = [
          "run: drift -> { timezone: 'America/New_York'; group_by: dd is ts.day; aggregate: c is count(); order_by: dd }",
    },
    {
-      name: "a boolean stored as INTEGER, read through a cast",
+      name: "a boolean stored as INTEGER",
       malloy:
          "run: drift -> { group_by: flag; aggregate: c is count(); order_by: flag }",
    },
    {
-      name: "a boolean read through a cast, filtered",
+      name: "a boolean stored as INTEGER, filtered",
       malloy: "run: drift -> { where: flag; aggregate: c is count() }",
    },
    {
-      name: "a date stored as TIMESTAMP, read through a cast, by month",
+      name: "a date stored as TIMESTAMP, by month",
       malloy:
          "run: drift -> { group_by: m is d2.month; aggregate: c is count(); order_by: m }",
    },
@@ -142,7 +124,7 @@ const SERVED: R4Query[] = [
    },
 ];
 
-/** Queries that read a left-out column: answered live. */
+/** Queries that read a column retyped to text. */
 const LIVE: R4Query[] = [
    // The review's repro: served from the VARCHAR column, each was the string
    // "9.0" where live answers 10.
@@ -198,9 +180,7 @@ ${tier.model("drift", "n.sum()", "drift_t")}
 ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
             },
             seedSql: SEED,
-            ...(tier.database
-               ? { database: [...tier.database] }
-               : { materialize: true }),
+            materialize: tier.materialize,
          });
          // Alter each stored table after its build.
          for (const source of ["drift", "drift_m"]) {
@@ -211,29 +191,17 @@ ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
                );
             }
          }
-         if (tier.servedFrom === "storage") {
-            // The run that bound the altered table carries its schema.
-            for (const source of ["drift", "drift_m"]) {
-               const [binding] = fixture.bindings.filter(
-                  (b) => b.sourceName === source,
-               );
-               binding.schema = binding.schema.map((c) =>
-                  DRIFT[c.name] ? { ...c, type: DRIFT[c.name] } : c,
-               );
-            }
-         } else {
-            // A database table's types, read from its warehouse at bind.
-            // Each table no longer matches the contract its build recorded:
-            // left out, never cast (the two sources may share one table).
-            const observed = await fixture.observeDatabaseColumns();
-            expect(observed.unread).toEqual([]);
-            expect(observed.incompatible.length).toBeGreaterThan(0);
-            for (const d of observed.incompatible) {
-               expect(d.code).toBe("column_retyped");
-               expect([...d.columns].sort()).toEqual(
-                  ["amt", "d", "d2", "flag", "n", "ts"].sort(),
-               );
-            }
+         // The table's types, read from its warehouse at bind. Each table
+         // no longer matches the contract its build recorded: left out,
+         // never cast (the two sources may share one table).
+         const observed = await fixture.observeDatabaseColumns();
+         expect(observed.unread).toEqual([]);
+         expect(observed.incompatible.length).toBeGreaterThan(0);
+         for (const d of observed.incompatible) {
+            expect(d.code).toBe("column_retyped");
+            expect([...d.columns].sort()).toEqual(
+               ["amt", "d", "d2", "flag", "n", "ts"].sort(),
+            );
          }
       }, 120_000);
       afterAll(async () => {
@@ -250,19 +218,12 @@ ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
       });
 
       for (const q of SERVED) {
-         // A database table that no longer matches its contract answers
-         // live; a storage= binding carrying the altered schema reads it.
-         const stored = tier.servedFrom === "storage";
-         it(`${stored ? "served from the table" : "answered live, its table incompatible"}, equal to live: ${q.name}`, async () => {
+         // A table that no longer matches its contract answers live.
+         it(`answered live, its table incompatible, equal to live: ${q.name}`, async () => {
             const run = await fixture.run(q);
             expect(run.live.length).toBeGreaterThan(0);
             expect(rowDifference(run.live, run.served)).toBeUndefined();
-            if (stored) {
-               expect(run.servedVia).toBe("served_copy");
-               expect(run.servedFrom).toBe(tier.servedFrom);
-            } else {
-               expect(run.servedFrom).not.toBe(tier.servedFrom);
-            }
+            expect(run.servedFrom).not.toBe("database");
          });
       }
 
@@ -271,27 +232,14 @@ ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
             const run = await fixture.run(q);
             expect(run.live.length).toBeGreaterThan(0);
             expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.servedFrom).not.toBe(tier.servedFrom);
+            expect(run.servedFrom).not.toBe("database");
          });
       }
 
       it("a source whose own measure reads a left-out column is not re-rooted", async () => {
-         const problems = await fixture.servedCopyProblems();
-         if (tier.servedFrom === "storage") {
-            // Named, with its declared and stored types (F-07).
-            expect(problems).toEqual([
-               {
-                  sourceName: "drift_m",
-                  reason: "column_types",
-                  detail:
-                     "column `amt` (declared `number`, stored as VARCHAR) has no declaration that reads it back as live answers it",
-               },
-            ]);
-         } else {
-            // A database table that no longer matches its contract is not
-            // bound at all, so the served copy re-roots nothing over it.
-            expect(problems).toEqual([]);
-         }
+         // A table that no longer matches its contract is not bound at
+         // all, so the served copy re-roots nothing over it.
+         expect(await fixture.servedCopyProblems()).toEqual([]);
       });
 
       for (const malloy of [
@@ -301,7 +249,7 @@ ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
          it(`answers that source live, equal to live: ${malloy}`, async () => {
             const run = await fixture.run({ name: malloy, malloy });
             expect(rowDifference(run.live, run.served)).toBeUndefined();
-            expect(run.servedFrom).not.toBe(tier.servedFrom);
+            expect(run.servedFrom).not.toBe("database");
          });
       }
 
@@ -312,78 +260,7 @@ ${tier.model("drift_m", "amt.sum()", "drift_m_t")}`,
    });
 }
 
-describe("R4 (storage=): a #(materialize) table whose inlined join's column type drifted", () => {
-   let restore: () => void;
-   let fixture: R4Fixture;
-   beforeAll(async () => {
-      restore = installSettings({
-         env: {},
-      }).restore;
-      fixture = await buildScenario({
-         files: {
-            "m.malloy": `source: carriers is duckdb.table('carriers') extend {
-  primary_key: code
-}
-
-#(materialize) storage="${DESTINATION}" inline=["carriers"]
-source: flights_wide is duckdb.table('flights') extend {
-  join_one: carriers with carrier
-}
-`,
-         },
-         seedSql: [
-            `CREATE TABLE carriers AS SELECT * FROM (VALUES
-               ('AA', 9.0::DECIMAL(10,1)), ('UA', 10.0::DECIMAL(10,1))
-             ) AS t(code, fee)`,
-            `CREATE TABLE flights AS SELECT * FROM (VALUES
-               (1, 'AA'), (2, 'UA'), (3, 'UA')
-             ) AS t(id, carrier)`,
-         ],
-         materialize: true,
-      });
-      // The joined `fee`, stored under its own column name, altered to text.
-      const column = fixture.materializePlans.flights_wide.columns.find(
-         (c) => c.join === "carriers" && c.dimension === "fee",
-      )?.column;
-      expect(column).toBeDefined();
-      await fixture.storedSQL(
-         (t) =>
-            `ALTER TABLE ${t("flights_wide")} ALTER "${column}" TYPE VARCHAR`,
-      );
-      const [binding] = fixture.bindings.filter(
-         (b) => b.sourceName === "flights_wide",
-      );
-      binding.schema = binding.schema.map((c) =>
-         c.name === column ? { ...c, type: "VARCHAR" } : c,
-      );
-   }, 120_000);
-   afterAll(async () => {
-      restore();
-      await disposeScenarios();
-   });
-
-   it("a record field has no cast: the column is left out, and the source re-rooted", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([]);
-   });
-
-   it("answers a query reading the drifted column live, equal to live", async () => {
-      const malloy =
-         "run: flights_wide -> { aggregate: m is carriers.fee.max() }";
-      const run = await fixture.run({ name: malloy, malloy, expectLive: true });
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
-      expect(run.servedFrom).not.toBe("storage");
-   });
-
-   it("serves a query that does not read it, equal to live", async () => {
-      const malloy =
-         "run: flights_wide -> { group_by: id, carriers.code; aggregate: c is count(); order_by: id }";
-      const run = await fixture.run({ name: malloy, malloy });
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
-      expect(run.servedFrom).toBe("storage");
-   });
-});
-
-describe("R4 (rollup database): a rollup table whose column types drifted", () => {
+describe("R4 (rollup): a rollup table whose column types drifted", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
@@ -464,7 +341,7 @@ const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const PG_SCHEMA = "r4_observed_drift";
 
 describe.skipIf(!POSTGRES_URL)(
-   "R4 (#(materialize) database, Postgres): a table altered after its build",
+   "R4 (#(materialize), Postgres): a table altered after its build",
    () => {
       let restore: () => void;
       let fixture: R4Fixture;

@@ -7,31 +7,25 @@
  * aside), through the real package path:
  *
  * - a timestamp truncation under a time zone (the view's own `timezone:`, or
- *   its source's) keeps the zone's midnight: a `storage=` read truncated the
- *   stored value again in UTC, so New York's 04:00Z came back as 00:00Z;
- * - a BIGINT above 2^53 keeps every digit, as a dimension and as a measure:
- *   a `storage=` read declared it a `number`, which rounds;
+ *   its source's) keeps the zone's midnight, not one truncated again in UTC;
+ * - a BIGINT above 2^53 keeps every digit, as a dimension and as a measure;
  * - a TIMESTAMP_NS, which live answers as a warehouse-native value with every
- *   digit, is answered live: no stored read keeps both its digits and its type;
+ *   digit, keeps both its digits and its type;
  * - a date `.week` key is a date;
  * - an `index:` view, whose result live writes with no `#(malloy)` annotation,
  *   is answered live: a stored read annotates every column.
  *
- * Each runs against a `storage=` table built as a build casts it, one stored
- * uncast (as a build stores it when it declines or fails a cast), and a
- * database table as the control.
- *
  * Query-shaped `#@ persist` sources answered by the served copy are compared
- * alongside. Its big integers were already exact, and its TIMESTAMP_NS already
- * answered live. Its timestamp truncations were not, in either tier: the served
+ * alongside: their big integers are exact, and their TIMESTAMP_NS answers
+ * live. Their timestamp truncations are not read back as stored: the served
  * copy re-truncates a stored truncation in the reading query's zone, which
  * differs from the build's when the source sets a zone in its query
  * (`zoned_src`), on itself (`zoned_own_src`), when the caller's query sets
  * one (`utc_src`), or when an extension does (`utc_ny`). Each read of such a
- * truncation is now answered live, with the `TIME_ZONE` reason; a query that
- * reads no truncation, or reads one in UTC, stays served. A second zone
- * (Kolkata, Sydney) and instants either side of each daylight-saving change
- * (`dst`) are compared alongside New York.
+ * truncation is answered live; a query that reads no truncation, or reads
+ * one in UTC, stays served. A second zone (Kolkata, Sydney) and instants
+ * either side of each daylight-saving change (`dst`) are compared alongside
+ * New York.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -201,31 +195,22 @@ source: dst_utc is dst -> {
 `;
 
 const SHAPE: Shape = {
-   name: "persisted view storage fidelity",
+   name: "persisted view stored values",
    about: "a persisted view's stored rows read back with live's values",
    files: { "m.malloy": MODEL },
    queries: [],
 };
 
-type Tier = "storage" | "database";
-
 interface Case {
    name: string;
    malloy: string;
-   /** Tiers whose answer is live by design. */
-   liveIn?: Tier[];
+   /** Answered live by design. */
+   live?: true;
    /** What answers it when not live (default the view leg). */
    servedBy?: string;
-   /** Text the view leg's decline detail must carry, by tier. */
-   declinedBecause?: Partial<Record<Tier, string>>;
-   /**
-    * The served copy's skip reason, when it declines a `storage=` table (a
-    * database one's path report does not list the served copy's skip).
-    */
-   servedSkipReason?: string;
+   /** Text the view leg's decline detail must carry. */
+   declinedBecause?: string;
 }
-
-const BOTH: Tier[] = ["storage", "database"];
 
 const CASES: Case[] = [
    // Bug A: a timestamp truncation under a time zone.
@@ -258,19 +243,14 @@ const CASES: Case[] = [
    {
       name: "a TIMESTAMP_NS key",
       malloy: "run: e -> by_tsn",
-      liveIn: ["storage"],
-      declinedBecause: { storage: "as a warehouse-native value" },
    },
    { name: "a date week key", malloy: "run: ov -> wk" },
    { name: "a date week key alone", malloy: "run: ov -> wk_only" },
    {
       name: "an index: view",
       malloy: "run: ov -> idx",
-      liveIn: ["storage", "database"],
-      declinedBecause: {
-         storage: "it is an `index:`",
-         database: "it is an `index:`",
-      },
+      live: true,
+      declinedBecause: "it is an `index:`",
    },
    // The served copy, for comparison.
    {
@@ -281,40 +261,35 @@ const CASES: Case[] = [
    {
       name: "a query-shaped source's TIMESTAMP_NS column, through the served copy",
       malloy: "run: tsn_src -> { select: *; order_by: id }",
-      liveIn: ["storage", "database"],
+      live: true,
    },
    {
       name: "a query-shaped source's zoned truncations, through the served copy",
       malloy: "run: zoned_src -> { select: *; order_by: h }",
-      liveIn: ["storage", "database"],
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a query that sets a time zone over a query-shaped source's truncations, through the served copy",
       malloy:
          "run: utc_src -> { timezone: 'America/New_York'; select: *; order_by: h }",
-      liveIn: ["storage", "database"],
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a query-shaped source with its own time zone, through the served copy",
       malloy: "run: zoned_own_src -> { select: *; order_by: h }",
-      liveIn: ["storage", "database"],
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a later stage over a query-shaped source with its own time zone, through the served copy",
       malloy:
          "run: zoned_own_src -> { group_by: m is d.month; aggregate: n is c.sum(); order_by: m }",
-      liveIn: ["storage", "database"],
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a later stage over a query-shaped source's zoned truncation, through the served copy",
       malloy:
          "run: zoned_src -> { group_by: m is d.month; aggregate: n is c.sum(); order_by: m }",
-      liveIn: ["storage", "database"],
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    // A zone the read is not built in declines only the queries that read a
    // truncation; every other query stays on the table.
@@ -338,8 +313,7 @@ const CASES: Case[] = [
       name: "S5: an extension that sets a zone over a table's truncations answers live",
       malloy:
          "run: utc_ny -> { group_by: d; aggregate: n is c.sum(); order_by: d }",
-      liveIn: BOTH,
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "S5: an extension that sets a zone, reading no truncation, stays served",
@@ -369,8 +343,7 @@ const CASES: Case[] = [
    {
       name: "a Kolkata query-shaped source's truncations answer live",
       malloy: "run: dst_kol -> { select: *; order_by: h }",
-      liveIn: BOTH,
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a Kolkata query-shaped source serves a query that reads no truncation",
@@ -381,15 +354,13 @@ const CASES: Case[] = [
       name: "a caller's Kolkata zone over a table's truncations across DST answers live",
       malloy:
          "run: dst_utc -> { timezone: 'Asia/Kolkata'; select: *; order_by: h }",
-      liveIn: BOTH,
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a caller's New York filter on a truncation across DST answers live",
       malloy:
          "run: dst_utc -> { timezone: 'America/New_York'; where: d = @2024-11-03; aggregate: t is c.sum() }",
-      liveIn: BOTH,
-      servedSkipReason: "TIME_ZONE",
+      live: true,
    },
    {
       name: "a table's truncations across DST, read in UTC, stay served",
@@ -408,7 +379,7 @@ function metadata(answer: Answer): unknown {
    }));
 }
 
-/** A number's integer/decimal subtype, which a `storage=` read loses (a separate tolerance). */
+/** A number's integer/decimal subtype, which a stored read loses (a separate tolerance). */
 function stripSubtype(t: unknown): unknown {
    if (Array.isArray(t)) return t.map(stripSubtype);
    if (t && typeof t === "object") {
@@ -424,61 +395,46 @@ function stripSubtype(t: unknown): unknown {
 beforeAll(freshLoadPool);
 afterAll(freshLoadPool);
 
-const VARIANTS: { name: string; tier: Tier; storeUncast?: true }[] = [
-   { name: "storage", tier: "storage" },
-   { name: "storage, stored uncast", tier: "storage", storeUncast: true },
-   { name: "database", tier: "database" },
-];
+describe("a persisted view's stored values", () => {
+   let restore: () => void = () => {};
+   let fixture: LoadedFixture | undefined;
+   const live = new Map<string, Outcome>();
+   const served = new Map<string, Outcome>();
 
-for (const { name: variantName, tier, storeUncast } of VARIANTS) {
-   describe(`a persisted view's stored values [${variantName}]`, () => {
-      let restore: () => void = () => {};
-      let fixture: LoadedFixture | undefined;
-      const live = new Map<string, Outcome>();
-      const served = new Map<string, Outcome>();
-
-      beforeAll(async () => {
-         restore = withSwitch("cutover");
-         await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            ...renderFiles(SHAPE, tier),
-         });
-         for (const c of CASES) {
-            live.set(c.name, await loader.run("m.malloy", c.malloy));
-         }
-         fixture = await loader.bind({
-            includeRollups: true,
-            ...(storeUncast ? { storeUncast } : {}),
-         });
-         for (const c of CASES) {
-            served.set(c.name, await fixture.run("m.malloy", c.malloy));
-         }
+   beforeAll(async () => {
+      restore = withSwitch("cutover");
+      await freshLoadPool();
+      const loader = await loadFixture({
+         ...DATA_FILES,
+         ...renderFiles(SHAPE, "database"),
       });
-
-      afterAll(async () => {
-         restore();
-         await fixture?.dispose();
-      });
-
       for (const c of CASES) {
-         const want = c.liveIn?.includes(tier)
-            ? "live"
-            : (c.servedBy ?? "view");
-         it(`${c.name}: answered by ${want}, rows and metadata equal to live`, () => {
-            const l = live.get(c.name)!;
-            const s = served.get(c.name)!;
-            if ("error" in l) throw new Error(`live failed: ${l.error}`);
-            if ("error" in s) throw new Error(`served failed: ${s.error}`);
-            expect(s.answer.servedBy).toBe(want);
-            expect(rowDifference(l.answer.rows, s.answer.rows)).toBeUndefined();
-            expect(metadata(s.answer)).toEqual(metadata(l.answer));
-            if (c.servedSkipReason && tier === "storage") {
-               expect(s.answer.servedSkip?.reason).toBe(c.servedSkipReason);
-            }
-            const because = c.declinedBecause?.[tier];
-            if (because) expect(s.answer.viewSkip?.detail).toContain(because);
-         });
+         live.set(c.name, await loader.run("m.malloy", c.malloy));
+      }
+      fixture = await loader.bind({ includeRollups: true });
+      for (const c of CASES) {
+         served.set(c.name, await fixture.run("m.malloy", c.malloy));
       }
    });
-}
+
+   afterAll(async () => {
+      restore();
+      await fixture?.dispose();
+   });
+
+   for (const c of CASES) {
+      const want = c.live ? "live" : (c.servedBy ?? "view");
+      it(`${c.name}: answered by ${want}, rows and metadata equal to live`, () => {
+         const l = live.get(c.name)!;
+         const s = served.get(c.name)!;
+         if ("error" in l) throw new Error(`live failed: ${l.error}`);
+         if ("error" in s) throw new Error(`served failed: ${s.error}`);
+         expect(s.answer.servedBy).toBe(want);
+         expect(rowDifference(l.answer.rows, s.answer.rows)).toBeUndefined();
+         expect(metadata(s.answer)).toEqual(metadata(l.answer));
+         if (c.declinedBecause) {
+            expect(s.answer.viewSkip?.detail).toContain(c.declinedBecause);
+         }
+      });
+   }
+});

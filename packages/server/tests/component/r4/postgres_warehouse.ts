@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A package over a real Postgres warehouse (`en_US` default collation) with a
- * DuckLake `lake` destination on a Postgres catalog, through the real path:
- * an Environment, a MaterializationService run, its bind, and the package's
- * own queries. For specs that compare a stored answer with live's. Opt-in,
+ * A package over a real Postgres warehouse (`en_US` default collation),
+ * through the real path: an Environment, a MaterializationService run that
+ * builds each stored table in the warehouse, its bind, and the package's own
+ * queries. For specs that compare a stored answer with live's. Opt-in,
  * with PUBLISHER_TEST_POSTGRES_URL.
  */
 
@@ -39,7 +39,7 @@ export interface Answer {
    detail: string | undefined;
 }
 
-export interface PostgresLake {
+export interface PostgresWarehouse {
    /** Run `query` against `model` (`givens`, if any) under the current bind. */
    ask(
       model: string,
@@ -70,19 +70,18 @@ const asString = (v: unknown): string | null =>
 
 /**
  * Open the package `files` over a fresh Postgres warehouse database seeded
- * with `seedSql`, as the connection `warehouse`, and a DuckLake `lake`.
+ * with `seedSql`, as the connection `warehouse`.
  */
-export async function openPostgresLake(
+export async function openPostgresWarehouse(
    prefix: string,
    files: Record<string, string>,
    seedSql: readonly string[],
-): Promise<PostgresLake> {
+): Promise<PostgresWarehouse> {
    const restore = installSettings({
       env: {},
    }).restore;
    await freshLoadPool();
    const token = `${process.pid}_${Date.now().toString(36)}`;
-   const catalog = `${prefix}_lake_${token}`;
    const warehouseDb = `${prefix}_wh_${token}`;
    const { root, envPath, db, repo } = await openTempStorage(`${prefix}-`, {
       id: "env-1",
@@ -102,7 +101,6 @@ export async function openPostgresLake(
       name: "admin",
       connectionString: POSTGRES_URL!,
    });
-   await admin.runSQL(`CREATE DATABASE ${catalog}`);
    await admin.runSQL(
       `CREATE DATABASE ${warehouseDb} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
    );
@@ -113,31 +111,13 @@ export async function openPostgresLake(
    });
    for (const sql of seedSql) await seeder.runSQL(sql);
    await seeder.close();
-   const bucket = path.join(root, "bucket");
-   fs.mkdirSync(bucket);
-   const env = await Environment.create(
-      ENV,
-      envPath,
-      [
-         {
-            name: "warehouse",
-            type: "postgres",
-            postgresConnection: { ...pg, databaseName: warehouseDb },
-         } as never,
-      ],
-      [
-         {
-            name: "lake",
-            type: "ducklake",
-            ducklakeConnection: {
-               catalog: {
-                  postgresConnection: { ...pg, databaseName: catalog },
-               },
-               storage: { bucketUrl: bucket },
-            },
-         } as never,
-      ],
-   );
+   const env = await Environment.create(ENV, envPath, [
+      {
+         name: "warehouse",
+         type: "postgres",
+         postgresConnection: { ...pg, databaseName: warehouseDb },
+      } as never,
+   ]);
    await env.addPackage(PKG);
    let pkg: Package = await env.getPackage(parsePackageName(PKG), false);
    const service: MaterializationService = serviceOverEnvironment(
@@ -210,7 +190,7 @@ export async function openPostgresLake(
       async close() {
          await env.closeAllConnections().catch(() => undefined);
          await (db as DuckDBConnection).close();
-         for (const name of [catalog, warehouseDb]) {
+         for (const name of [warehouseDb]) {
             await admin
                .runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
                .catch(() => undefined);

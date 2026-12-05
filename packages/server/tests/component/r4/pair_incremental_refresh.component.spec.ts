@@ -17,13 +17,12 @@
  * parents with and without children, and an orphan child. After each, the
  * stored table equals a full rebuild at the same instant (every row, the
  * watermark included; the flag one row per parent, as the build's window
- * leaves which row unspecified), and every served answer equals live,
- * parent-only queries (which skip the pair table) included. A rolling window
- * deletes whole parents, and its table equals a rebuild within the window.
+ * leaves which row unspecified). A rolling window deletes whole parents, and
+ * its table equals a rebuild within the window.
  *
  * Mutation checks: without the delete by parent key the parent-row check
  * fails the delta, which rolls back and is rebuilt in full; without the check
- * too, the table counts a parent twice and a served parent measure is wrong.
+ * too, the table counts a parent twice.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -41,16 +40,16 @@ import {
 } from "../../../src/service/materialization/run/incremental_apply";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
-   rowDifference,
    type R4Fixture,
    type Row,
-   expectPairServedVia,
 } from "./harness";
 
-/** Measures that count through the inlined path (see {@link expectPairServedVia}). */
-const PATH_COUNTS: string[] = [];
+/**
+ * The scenario database's catalog: a DuckDB table path names it, as a
+ * build's lineage records the table.
+ */
+const CATALOG = "duckdb";
 
 const B = "2026-11-10 00:00:00"; // the full build
 const R1 = "2026-11-11 00:00:00"; // first refresh
@@ -117,11 +116,11 @@ const model = `source: segments is duckdb.table('segments') extend {
   dimension: long_leg is miles > 200
 }
 
-#(materialize) storage="lake" inline=["segments"] refresh="incremental" watermark=["updated_at", "segments.loaded_at"]
+#(materialize) inline=["segments"] refresh="incremental" watermark=["updated_at", "segments.loaded_at"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id${body}}
 
-#(materialize) storage="lake" inline=["segments"] refresh="incremental" watermark=["updated_at", "segments.loaded_at"]
+#(materialize) inline=["segments"] refresh="incremental" watermark=["updated_at", "segments.loaded_at"]
 source: recent is duckdb.table('flights') extend {
   primary_key: id
   where: updated_at >= now - 30 days${body}}
@@ -139,7 +138,7 @@ const WINDOW = {
 /** The lineage a refresh of `source`'s pair table runs under. */
 function lineageOf(fixture: R4Fixture, source: string): IncrementalLineage {
    return {
-      physicalTableName: `${DESTINATION}.${fixture.physicalTables[source]}`,
+      physicalTableName: `${CATALOG}.${fixture.physicalTables[source]}`,
       connectionName: "duckdb",
       sourceEntityId: fixture.tableIds[source],
       watermarkName: "__pair_watermark",
@@ -197,7 +196,7 @@ function pairRefresher() {
       }>;
    const rows = async (sql: string) => (await runner(sql)).rows as Row[];
    const table = (source: string) =>
-      `${DESTINATION}.${state.fixture.physicalTables[source]}`;
+      `${CATALOG}.${state.fixture.physicalTables[source]}`;
 
    /** Plan one refresh of `source` at `now` from its recorded boundary. */
    async function plan(
@@ -232,7 +231,6 @@ function pairRefresher() {
             derivedStrategy: lineage.strategy,
             physicalTableName: lineage.physicalTableName,
             connectionName: lineage.connectionName,
-            storageDestinationName: undefined,
          },
          forceRefresh: false,
          now: at(now),
@@ -270,7 +268,7 @@ function pairRefresher() {
     * `where` narrows both to the rows a read keeps (a rolling window's).
     */
    async function expectEqualsRebuild(source: string, where = "true") {
-      const rebuilt = `${DESTINATION}.rebuilt_${source}`;
+      const rebuilt = `${CATALOG}.rebuilt_${source}`;
       await runner(
          `CREATE OR REPLACE TABLE ${rebuilt} AS ${state.fixture.builtSQL[source]}`,
       );
@@ -303,7 +301,7 @@ function pairRefresher() {
    };
 }
 
-describe("R4: an incremental pair table refreshed in place equals a full rebuild, and serves live's answers", () => {
+describe("R4: an incremental pair table refreshed in place equals a full rebuild", () => {
    const { state, covered, runner, rows, table, refresh, expectEqualsRebuild } =
       pairRefresher();
    beforeAll(async () => {
@@ -322,78 +320,9 @@ describe("R4: an incremental pair table refreshed in place equals a full rebuild
       await disposeScenarios();
    });
 
-   const served = [
-      [
-         "parent measures beside child ones",
-         "run: flights -> { group_by: carrier; aggregate: flight_count, total_distance, seg_total, seg_n }",
-      ],
-      [
-         "child measures grouped by a child dimension",
-         "run: flights -> { group_by: segments.long_leg; aggregate: seg_total, seg_n }",
-      ],
-      [
-         "a filtered child measure and a ratio across both sides",
-         "run: flights -> { group_by: carrier; aggregate: long_legs, miles_per_flight }",
-      ],
-      [
-         "per flight, childless flights' count of none included (answered live, malloydata/malloy#3208)",
-         "run: flights -> { group_by: id; aggregate: seg_n, seg_total }",
-      ],
-      [
-         "one row per pair",
-         "run: flights -> { group_by: id, segments.seg_id, segments.miles }",
-      ],
-      [
-         "a nest of child aggregates under parent ones",
-         "run: flights -> { group_by: carrier; aggregate: flight_count; nest: legs is { group_by: segments.long_leg; aggregate: seg_n; order_by: long_leg } }",
-      ],
-      [
-         "the rolling-window source, parent and child",
-         "run: recent -> { group_by: carrier; aggregate: flight_count, seg_total, seg_n }",
-      ],
-   ] as const;
-   const parentOnly = [
-      [
-         "parent-only measures",
-         "run: flights -> { group_by: carrier; aggregate: flight_count, total_distance }",
-      ],
-      [
-         "parent-only measures over the rolling window",
-         "run: recent -> { group_by: long_haul; aggregate: flight_count, total_distance }",
-      ],
-   ] as const;
-
-   /** Every query served from the table (or skipping it) equals live. */
-   async function expectServedEqualsLive(now: string) {
-      state.fixture.setClock(now);
-      for (const [name, malloy] of served) {
-         const run = await state.fixture.run({ name, malloy });
-         expectPairServedVia(run, PATH_COUNTS);
-         expect(run.live.length).toBeGreaterThan(0);
-         expect({ name, diff: rowDifference(run.live, run.served) }).toEqual({
-            name,
-            diff: undefined,
-         });
-      }
-      for (const [name, malloy] of parentOnly) {
-         state.fixture.setBindings(state.fixture.bindings);
-         const run = await state.fixture.runAsIs(malloy);
-         expect(
-            (run.path?.considered ?? []).map((c) => [c.outcome, c.reason]),
-         ).toEqual([["skipped", "COUNT_SEMANTICS"]]);
-         const both = await state.fixture.run({
-            name,
-            malloy,
-            expectLive: true,
-         });
-         expect(rowDifference(both.live, both.served)).toBeUndefined();
-      }
-   }
-
-   it("builds in full at b: equal to a rebuild, serving live's answers", async () => {
+   it("builds in full at b: equal to a rebuild", async () => {
       await expectEqualsRebuild("flights");
       await expectEqualsRebuild("recent");
-      await expectServedEqualsLive(B);
    });
 
    it("refreshes in place after children arrive, leave, and parents change", async () => {
@@ -439,7 +368,6 @@ describe("R4: an incremental pair table refreshed in place equals a full rebuild
          "recent",
          `updated_at >= TIMESTAMP '${R1}' - INTERVAL 30 DAY`,
       );
-      await expectServedEqualsLive(R1);
    });
 
    it("refreshes again: a parent gains a second child, another loses one, a childless one is restated", async () => {
@@ -470,7 +398,6 @@ describe("R4: an incremental pair table refreshed in place equals a full rebuild
            WHERE updated_at < TIMESTAMP '${R2}' - INTERVAL 31 DAY`,
       );
       expect(Number(below[0].n)).toBe(0);
-      await expectServedEqualsLive(R2);
    });
 
    it("leaves the table as it is when nothing moved, the flag still once per parent", async () => {
@@ -492,9 +419,6 @@ describe("R4: an incremental pair table refreshed in place equals a full rebuild
            HAVING count(*) FILTER (WHERE __parent_row) <> 1`,
       );
       expect(flags).toEqual([]);
-      // And parent-level measures, which read the flagged row, still equal
-      // live, beside every other served answer.
-      await expectServedEqualsLive("2026-11-12 06:00:00");
    });
 
    it("mutation: without the delete by parent key, the check rolls the delta back and the table is rebuilt in full", async () => {
@@ -532,16 +456,10 @@ describe("R4: an incremental pair table refreshed in place equals a full rebuild
       // Parent 10 moved; every parent the delta re-reads from the newest
       // stored watermark on (parent 1 here) is inserted twice too.
       expect(twice.map((r) => Number(r.id))).toContain(10);
-      const run = await state.fixture.run({
-         name: "parent measures beside child ones",
-         malloy:
-            "run: flights -> { group_by: carrier; aggregate: flight_count, total_distance, seg_total }",
-      });
-      expect(rowDifference(run.live, run.served)).toBeDefined();
    });
 });
 
-describe("R4: an incremental pair table's edges: a watermark ahead of the clock, NULL parent keys, the watermark column", () => {
+describe("R4: an incremental pair table's edges: a watermark ahead of the clock, NULL parent keys", () => {
    const { state, covered, runner, refresh, expectEqualsRebuild } =
       pairRefresher();
    beforeAll(async () => {
@@ -555,26 +473,6 @@ describe("R4: an incremental pair table's edges: a watermark ahead of the clock,
    });
    afterAll(async () => {
       await disposeScenarios();
-   });
-
-   async function expectServedEqualsLive(now: string) {
-      state.fixture.setClock(now);
-      const run = await state.fixture.run({
-         name: "parent and child measures per flight",
-         malloy:
-            "run: flights -> { group_by: id, carrier; aggregate: total_distance, seg_n, seg_total }",
-      });
-      expectPairServedVia(run, PATH_COUNTS);
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
-   }
-
-   it("does not expose the watermark column on the served source", async () => {
-      state.fixture.setBindings(state.fixture.bindings);
-      await expect(
-         state.fixture.runAsIs(
-            "run: flights -> { group_by: __pair_watermark; aggregate: seg_n }",
-         ),
-      ).rejects.toThrow(/__pair_watermark/);
    });
 
    it("a child whose watermark is ahead of the clock does not hold back its parent's later changes", async () => {
@@ -592,7 +490,6 @@ describe("R4: an incremental pair table's edges: a watermark ahead of the clock,
       );
       expect((await refresh("flights", R2)).refresh).toBe("delta");
       await expectEqualsRebuild("flights");
-      await expectServedEqualsLive(R2);
    });
 
    it("replaces the parents with a NULL key together, as the build's window groups them", async () => {
@@ -650,7 +547,7 @@ source: segments is duckdb.table('segments') extend {
   join_many: stops on stops.seg_id = seg_id
 }
 
-#(materialize) storage="lake" inline=["segments.stops"] refresh="incremental" watermark=["updated_at", "segments.loaded_at", "segments.stops.loaded_at"]
+#(materialize) inline=["segments.stops"] refresh="incremental" watermark=["updated_at", "segments.loaded_at", "segments.stops.loaded_at"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -677,7 +574,7 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
          rows: unknown[];
       }>;
    const rows = async (sql: string) => (await runner(sql)).rows as Row[];
-   const table = () => `${DESTINATION}.${fixture.physicalTables.flights}`;
+   const table = () => `${CATALOG}.${fixture.physicalTables.flights}`;
    const lineage = (): IncrementalLineage => ({
       physicalTableName: table(),
       connectionName: "duckdb",
@@ -735,7 +632,6 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
             derivedStrategy: l.strategy,
             physicalTableName: l.physicalTableName,
             connectionName: l.connectionName,
-            storageDestinationName: undefined,
          },
          forceRefresh: false,
          now: at(now),
@@ -759,7 +655,7 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
 
    /** Every row but the flags as a rebuild's, and each flag once per its keys. */
    async function expectEqualsRebuild() {
-      const rebuilt = `${DESTINATION}.rebuilt_path_flights`;
+      const rebuilt = `${CATALOG}.rebuilt_path_flights`;
       await runner(
          `CREATE OR REPLACE TABLE ${rebuilt} AS ${fixture.builtSQL.flights}`,
       );
@@ -783,27 +679,8 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
       }
    }
 
-   const served = [
-      "run: flights -> { group_by: carrier; aggregate: flight_count, total_distance, stop_n, stop_total }",
-      "run: flights -> { group_by: carrier; aggregate: flight_count, seg_n, seg_total }",
-      "run: flights -> { group_by: id; aggregate: seg_total, stop_n, stop_total }",
-      "run: flights -> { group_by: segments.seg_id; aggregate: stop_n, stop_total }",
-   ];
-   async function expectServedEqualsLive(now: string) {
-      fixture.setClock(now);
-      for (const malloy of served) {
-         const run = await fixture.run({ name: malloy, malloy });
-         expectPairServedVia(run, PATH_COUNTS);
-         expect({ malloy, diff: rowDifference(run.live, run.served) }).toEqual({
-            malloy,
-            diff: undefined,
-         });
-      }
-   }
-
-   it("builds in full at b: equal to a rebuild, serving live's answers", async () => {
+   it("builds in full at b: equal to a rebuild", async () => {
       await expectEqualsRebuild();
-      await expectServedEqualsLive(B);
    });
 
    it("refreshes in place after rows arrive, leave and change at every level", async () => {
@@ -833,7 +710,6 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
          expect.objectContaining({ applied: true, refresh: "delta" }),
       );
       await expectEqualsRebuild();
-      await expectServedEqualsLive(R1);
    });
 
    it("mutation: without the delete, the checks roll the delta back", async () => {
@@ -867,7 +743,6 @@ describe("R4: an incremental pair table of a path of join_manys refreshes in pla
       );
       await refresh(R2);
       await expectEqualsRebuild();
-      await expectServedEqualsLive(R2);
    });
 });
 
@@ -891,7 +766,7 @@ source: segments is duckdb.table('segments') extend {
 }
 source: crew is duckdb.table('crew') extend { primary_key: crew_id }
 
-#(materialize) storage="lake" inline=["segments.stops", "crew"] refresh="incremental" watermark=["updated_at", "segments.loaded_at", "segments.stops.loaded_at", "crew.loaded_at"]
+#(materialize) inline=["segments.stops", "crew"] refresh="incremental" watermark=["updated_at", "segments.loaded_at", "segments.stops.loaded_at", "crew.loaded_at"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -923,7 +798,7 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
          rows: unknown[];
       }>;
    const rows = async (sql: string) => (await runner(sql)).rows as Row[];
-   const table = () => `${DESTINATION}.${fixture.physicalTables.flights}`;
+   const table = () => `${CATALOG}.${fixture.physicalTables.flights}`;
    const lineage = (): IncrementalLineage => ({
       physicalTableName: table(),
       connectionName: "duckdb",
@@ -983,7 +858,6 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
             derivedStrategy: l.strategy,
             physicalTableName: l.physicalTableName,
             connectionName: l.connectionName,
-            storageDestinationName: undefined,
          },
          forceRefresh: false,
          now: at(now),
@@ -1006,7 +880,7 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
    }
 
    async function expectEqualsRebuild() {
-      const rebuilt = `${DESTINATION}.rebuilt_block_flights`;
+      const rebuilt = `${CATALOG}.rebuilt_block_flights`;
       await runner(
          `CREATE OR REPLACE TABLE ${rebuilt} AS ${fixture.builtSQL.flights}`,
       );
@@ -1030,44 +904,16 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
       }
    }
 
-   const served = [
-      "run: flights -> { group_by: carrier; aggregate: flight_count, stop_n, stop_total }",
-      "run: flights -> { group_by: carrier; aggregate: flight_count, seg_n, seg_total }",
-      "run: flights -> { group_by: carrier; aggregate: flight_count, total_distance, crew_n, crew_duty }",
-      "run: flights -> { group_by: id; aggregate: crew_n, crew_duty }",
-      "run: flights -> { group_by: id; aggregate: seg_total, stop_n }",
-   ];
-   async function expectServedEqualsLive(now: string) {
-      fixture.setClock(now);
-      for (const malloy of served) {
-         const run = await fixture.run({ name: malloy, malloy });
-         expectPairServedVia(run, PATH_COUNTS);
-         expect({ malloy, diff: rowDifference(run.live, run.served) }).toEqual({
-            malloy,
-            diff: undefined,
-         });
-      }
-   }
-
-   it("builds in full at b: equal to a rebuild, serving live's answers", async () => {
+   it("builds in full at b: equal to a rebuild", async () => {
       await expectEqualsRebuild();
-      await expectServedEqualsLive(B);
    });
 
-   it("exposes neither watermark column on the served source", async () => {
-      fixture.setBindings(fixture.bindings);
+   it("stores both watermark columns in the table", async () => {
       expect(
          (await rows(`DESCRIBE ${table()}`)).map((r) => r.column_name),
       ).toEqual(
          expect.arrayContaining(["__pair_watermark", "__pair_watermark_block"]),
       );
-      for (const column of ["__pair_watermark", "__pair_watermark_block"]) {
-         await expect(
-            fixture.runAsIs(
-               `run: flights -> { group_by: ${column}; aggregate: flight_count }`,
-            ),
-         ).rejects.toThrow(new RegExp(column));
-      }
    });
 
    it("refreshes in place after rows change in each block", async () => {
@@ -1095,7 +941,6 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
          expect.objectContaining({ applied: true, refresh: "delta" }),
       );
       await expectEqualsRebuild();
-      await expectServedEqualsLive(R1);
    });
 
    it("mutation: a delta holding one block's rows of a parent, the other block's dropped, rolls back", async () => {
@@ -1134,6 +979,5 @@ describe("R4: an incremental pair table of several blocks refreshes in place, re
       );
       await refresh(R2);
       await expectEqualsRebuild();
-      await expectServedEqualsLive(R2);
    });
 });

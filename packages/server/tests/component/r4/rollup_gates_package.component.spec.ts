@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * P3/P4: a `#(rollup)` rollup in a `storage=` destination read past a
- * row-level gate, through the real package path (plan, bind, router,
- * `govern()`), under G3: the base's own gates.
+ * P3/P4: a database `#(rollup)` rollup read past a row-level gate, through
+ * the real package path (plan, bind, router, `govern()`), under G3: the
+ * base's own gates.
  *
  * The rollup's variant redeclares the queried source over the stored rollup
  * in an overlay of its declaring file, with its gates written on it, so
@@ -25,7 +25,7 @@
  * - query stages: a pipeline, a nest, a named view and a `where:`;
  * - renames and joins: a caller's `rename:` and `except:` of the gate column,
  *   a caller join, a renamed extension, and a gated parent joining an
- *   ungated source's `storage=` rollup (g-mixed, answered live here).
+ *   ungated source's rollup (g-mixed).
  *
  * Every outcome must equal live's: the same rows, or a denial where live
  * denies. The answers a G3 rollup should give are checked to come from it.
@@ -35,14 +35,11 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference } from "./harness";
-
-const P = ` storage="${LAKE}"`;
 
 const MODEL = `##! experimental { givens access_modifiers composite_sources }
 given: REGION :: string
@@ -68,15 +65,15 @@ source: orders_raw is duckdb.sql("""
   ) AS t(id, amount, category, region, acct, ts)
 """) extend { primary_key: id }
 
-// Ungated, so the destination always holds a rollup.
+// Ungated, so the package always holds a rollup.
 source: open is orders_raw extend {
-  #(rollup) grain=["category"]${P}
+  #(rollup) grain=["category"]
   measure: open_total is amount.sum()
 }
 
 #(access_filter) region = $REGION
 source: by_region is orders_raw extend {
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
   view: by_category is { group_by: category; aggregate: total }
 }
@@ -84,36 +81,36 @@ source: by_region is orders_raw extend {
 #(access_filter) reg = $REG
 source: by_upper is orders_raw extend {
   dimension: reg is upper(region)
-  #(rollup) grain=["category", "reg"]${P}
+  #(rollup) grain=["category", "reg"]
   measure: total is amount.sum()
 }
 
 #(access_filter) dday = $ON_DAY
 source: by_day is orders_raw extend {
   dimension: dday is ts.day
-  #(rollup) grain=["category", "dday"]${P}
+  #(rollup) grain=["category", "dday"]
   measure: total is amount.sum()
 }
 
 #(access_filter) acct = $ACCT
 source: by_acct is orders_raw extend {
-  #(rollup) grain=["category", "acct"]${P}
+  #(rollup) grain=["category", "acct"]
   measure: total is amount.sum()
 }
 
 #(access_filter) tenant = $REGION
 source: by_internal is orders_raw extend {
   internal dimension: tenant is region
-  #(rollup) grain=["category", "tenant"]${P}
+  #(rollup) grain=["category", "tenant"]
   measure: total is amount.sum()
 }
 
 #(authorize) 'admin' = $ROLE
 #(access_filter) region = $REGION
 source: by_lock_filter is orders_raw extend {
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: lf_n is count()
 }
 
@@ -122,16 +119,16 @@ source: by_lock_filter is orders_raw extend {
 #(authorize) 'admin' = $ROLE
 source: by_lock_where is orders_raw extend {
   where: category = $CAT
-  #(rollup) grain=["category"]${P}
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 
 #(access_filter) region = $REGION
 source: gated_base is orders_raw
 source: by_inherited is gated_base extend {
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: inh_n is count()
 }
 
@@ -148,25 +145,25 @@ source: ext_renamed is by_region extend { rename: area is region }
 source: by_zoned_source is orders_raw extend {
   timezone: 'America/New_York'
   dimension: dday is ts.day
-  #(rollup) grain=["category", "dday"]${P}
+  #(rollup) grain=["category", "dday"]
   measure: total is amount.sum()
 }
 
-// A gate over a column stored with its zone: answered live.
+// A gate over a column stored with its zone.
 #(access_filter) at_z = $AT
 source: by_tstz is orders_raw extend {
   dimension: at_z is tsz
-  #(rollup) grain=["category", "at_z"]${P}
+  #(rollup) grain=["category", "at_z"]
   measure: total is amount.sum()
 }
 
-// g-mixed: a gated parent joining an ungated source's storage= rollup.
+// g-mixed: a gated parent joining an ungated source's rollup.
 source: lines is duckdb.sql("""
   SELECT CAST(order_id AS BIGINT) AS order_id, CAST(qty AS DOUBLE) AS qty
   FROM (VALUES (1, 2.0), (1, 3.0), (2, 4.0), (3, 1.0), (5, 6.0), (6, 2.5))
     AS t(order_id, qty)
 """) extend {
-  #(rollup) grain=["order_id"]${P}
+  #(rollup) grain=["order_id"]
   measure: qty_total is qty.sum()
 }
 #(access_filter) region = $REGION
@@ -175,7 +172,7 @@ source: gated_parent is orders_raw extend {
 }
 
 // A column the source compares case-insensitively: a gate or a scope over
-// it is never read from the byte-exact copy (#1880's comparison rule).
+// it answers as live does (#1880's comparison rule).
 source: orders_ci is duckdb.sql("""
   SELECT CAST(id AS BIGINT) AS id, CAST(amount AS DOUBLE) AS amount, category,
          region COLLATE NOCASE AS region
@@ -184,20 +181,20 @@ source: orders_ci is duckdb.sql("""
 """) extend { primary_key: id }
 #(access_filter) region = $REGION
 source: ci_eq is orders_ci extend {
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 #(access_filter) category = $CAT
 source: ci_where_filter is orders_ci extend {
   where: region != $EXCL
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 
 // A composite with its own row filter: refused live, so never built.
 #(access_filter) region = $REGION
 source: comp_own is compose(orders_raw, orders_raw extend { dimension: x is 1 }) extend {
-  #(rollup) grain=["category", "region"]${P}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 
@@ -408,7 +405,7 @@ const CASES: Case[] = [
          "no rows": { AT: "2025-01-01 00:00:00" },
          "missing given": {},
       },
-      fromRollup: { served: false, caller: "jan 4 04:00" },
+      fromRollup: { served: true, caller: "jan 4 04:00" },
    },
    {
       name: "a NOCASE gate",
@@ -437,7 +434,7 @@ const CASES: Case[] = [
       callers: { east: { REGION: "east" }, west: { REGION: "west" } },
    },
    {
-      name: "g-mixed: a gated parent joining an ungated source's storage= rollup",
+      name: "g-mixed: a gated parent joining an ungated source's rollup",
       malloy:
          "run: gated_parent -> { group_by: category; aggregate: q is lines.qty_total; order_by: category }",
       callers: REGION_CALLERS,
@@ -462,7 +459,7 @@ function difference(live: Outcome, served: Outcome): string | undefined {
 /** Every comparison the matrix made, for the report. */
 const tally = { compared: 0, differences: 0, fromRollup: 0, denied: 0 };
 
-describe("P3/P4: storage= rollups past a row-level gate, every caller equal to live", () => {
+describe("P3/P4: rollups past a row-level gate, every caller equal to live", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
@@ -513,7 +510,7 @@ describe("P3/P4: storage= rollups past a row-level gate, every caller equal to l
       }
    });
 
-   it("builds every storage= rollup it should, and no other", () => {
+   it("builds every rollup it should, and no other", () => {
       expect(fixture.buildErrors).toEqual({});
    });
 

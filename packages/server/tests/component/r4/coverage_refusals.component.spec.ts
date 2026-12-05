@@ -9,19 +9,18 @@
  * refusal carries.
  *
  *  - Naming: two `#@ persist name=` values that differ only in case, on a
- *    destination that folds case, and two persisted views that resolve to
+ *    warehouse that folds case, and two persisted views that resolve to
  *    one table, each failing the load.
  *  - Rollups: two models' same-named bases rolled up at one grain, whose
  *    hashed names never meet (`rollup_name_collision` does not fire); a
  *    `#(rollup)` whose partial column clashes with a field
  *    (`preaggregate-name-clash`); unmergeable measures, failing the load (v1
- *    and v2); a v1 `storage=` rollup over a
- *    `storage=` base, served by the rollup leg.
+ *    and v2); a v1 rollup over a
+ *    persisted base, served by the rollup leg.
  *  - Warnings: `materialization-unreachable`, for a persisted source nothing
  *    published reads.
- *  - Switches: `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` on, served.
  *  - Governance: a `#(secure)` given read by a stored source's own `where:`,
- *    per caller; a `storage=` source joining a gated source, refused through
+ *    per caller; a persisted source joining a gated source, refused through
  *    a plain join and built through an annotated one, which the eligibility
  *    scan does not follow; a v1 rollup base with an array column, whose
  *    rollups are refused alone as over a fan-out join.
@@ -30,19 +29,9 @@
  *    model serves.
  */
 
-import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   FixedConnectionMap,
-   InMemoryURLReader,
-   Runtime,
-} from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
 import { installSettings } from "../../../src/test_helpers/settings_env";
-import {
-   computeSourceEntityId,
-   plannedSources,
-} from "../../../src/service/materialization/plan/addressing";
 import { formatPublishRejections } from "../../../src/service/publish_checks";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
@@ -53,7 +42,7 @@ import {
 } from "../../../src/test_helpers/conformance/package_runner";
 import { rowDifference } from "./harness";
 
-type Tier = "live" | "storage" | "database" | "rollup" | "view";
+type Tier = "live" | "database" | "rollup" | "view";
 
 interface Probe {
    name: string;
@@ -126,10 +115,6 @@ async function expectAsLive(l: Loaded, p: Probe): Promise<void> {
       case "database":
          expect(served.answer.servedBy).toBe("materialized");
          expect(served.answer.servedFrom).toBe("database");
-         return;
-      case "storage":
-         expect(served.answer.servedBy).toBe("materialized");
-         expect(served.answer.servedFrom).toBe("storage");
    }
 }
 
@@ -184,9 +169,9 @@ describe("names an author put on one table", () => {
    for (const [label, body, names] of [
       [
          "two #@ persist names that differ only in case",
-         `#@ persist name="T_east" storage="lake"
+         `#@ persist name="T_east"
 source: east is orders_raw -> { where: region = 'east'; select: id, region, amount }
-#@ persist name="t_east" storage="lake"
+#@ persist name="t_east"
 source: west is orders_raw -> { where: region = 'west'; select: id, region, amount }`,
          ["east", "west"],
       ],
@@ -380,16 +365,16 @@ source: orders is orders_raw extend {
 
 {
    scenario(
-      "a v1 storage= rollup over a storage= base",
+      "a v1 rollup over a persisted base",
       {
          env: {},
          files: {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="stored_base" storage="lake"
+#@ persist name="stored_base"
 source: stored_base is orders_raw -> { select: id, region, status, amount } extend {
-  #@ preaggregate grain="region" storage="lake"
+  #@ preaggregate grain="region"
   measure: total is amount.sum()
 }
 `,
@@ -406,7 +391,7 @@ source: stored_base is orders_raw -> { select: id, region, status, amount } exte
       ],
       {
          // Planned as the rollup leg's, as #(rollup) over a stored base
-         // is: built in the destination beside its base and served from there.
+         // is: built in the warehouse beside its base and served from there.
          "the rollup is planned and served, not left out as rollup_over_stored_base":
             async (l) => {
                const verdicts = l.fixture.pkg
@@ -419,15 +404,15 @@ source: stored_base is orders_raw -> { select: id, region, status, amount } exte
                   .sort();
                expect(verdicts).toEqual(["persist:serves", "rollup:serves"]);
                expect(l.fixture.built.map((b) => b.tier)).toEqual([
-                  "storage",
-                  "storage",
+                  "database",
+                  "database",
                ]);
                const out = await l.fixture.run(
                   "m.malloy",
                   "run: stored_base -> { group_by: region; aggregate: total }",
                );
                if ("error" in out) throw new Error(out.error);
-               expect(out.answer.servedFrom).toBe("storage");
+               expect(out.answer.servedFrom).toBe("database");
             },
       },
    );
@@ -475,127 +460,6 @@ export { published }
       },
    },
 );
-
-// ---------------------------------------------------------------------------
-// Switches
-// ---------------------------------------------------------------------------
-
-const ADDRESSED = {
-   "m.malloy": `${HEADER}
-import "raw.malloy"
-
-#@ persist storage="lake"
-source: stored is orders_raw -> { select: id, region, status, amount } extend {
-  measure: total is amount.sum()
-}
-
-#@ persist
-source: placed is orders_raw -> { select: id, region, amount } extend {
-  measure: total is amount.sum()
-}
-`,
-};
-
-const ADDRESSED_PROBES: Probe[] = [
-   {
-      name: "the storage= source",
-      malloy: "run: stored -> { group_by: region; aggregate: total }",
-      tier: "storage",
-   },
-   {
-      name: "the database source",
-      malloy: "run: placed -> { group_by: region; aggregate: total }",
-      tier: "database",
-   },
-];
-
-describe("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION", () => {
-   for (const on of ["false", "true"]) {
-      describe(`set ${on}`, () => {
-         let l: Loaded | undefined;
-         beforeAll(async () => {
-            l = await load(
-               {
-                  files: ADDRESSED,
-                  env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: on },
-               },
-               ADDRESSED_PROBES,
-            );
-         }, 120_000);
-         afterAll(async () => {
-            l?.restore();
-            await l?.fixture.dispose();
-         });
-         for (const p of ADDRESSED_PROBES) {
-            it(`${p.name}: served (${p.tier}), equal to live`, async () => {
-               await expectAsLive(l!, p);
-            });
-         }
-      });
-   }
-
-   // One compile, fixed connection digests: only the switch differs.
-   it("moves the storage= source's address and no database one", async () => {
-      const duckdb = new DuckDBConnection("duckdb");
-      try {
-         await duckdb.runSQL(
-            "CREATE TABLE ev AS SELECT * FROM (VALUES (1, 'a', 5.0)) AS t(id, region, amount)",
-         );
-         const runtime = new Runtime({
-            urlReader: new InMemoryURLReader(
-               new Map([
-                  [
-                     "file:///m.malloy",
-                     `${HEADER}
-#@ persist storage="lake"
-source: stored is duckdb.table('ev') -> { select: id, region, amount }
-#@ persist
-source: placed is duckdb.table('ev') -> { select: id, region, amount }
-`,
-                  ],
-               ]),
-            ),
-            connections: new FixedConnectionMap(
-               new Map([["duckdb", duckdb]]),
-               "duckdb",
-            ),
-         });
-         const model = await runtime
-            .loadModel(new URL("file:///m.malloy"))
-            .getModel();
-         const sources = Object.fromEntries(
-            plannedSources(await runtime.getBuildTargets(model)).map((s) => [
-               s.name,
-               s,
-            ]),
-         );
-         const digests = { duckdb: "fixed-digest" };
-         const addresses = (on: string) => {
-            const restore = installSettings({
-               env: {
-                  PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: on,
-               },
-            }).restore;
-            try {
-               return {
-                  stored: computeSourceEntityId(sources.stored, digests),
-                  placed: computeSourceEntityId(sources.placed, digests),
-               };
-            } finally {
-               restore();
-            }
-         };
-         const off = addresses("false");
-         const onAddr = addresses("true");
-         expect(onAddr.stored).not.toBe(off.stored);
-         expect(onAddr.placed).toBe(off.placed);
-         // Stable within a position, so the difference is the switch.
-         expect(addresses("false")).toEqual(off);
-      } finally {
-         await duckdb.close();
-      }
-   });
-});
 
 // ---------------------------------------------------------------------------
 // Known limitation 36
@@ -655,7 +519,7 @@ source: open_t is orders_raw -> { select: id, region, amount } extend {
 // ---------------------------------------------------------------------------
 
 scenario(
-   "a #(secure) given read by the stored source's own where:, storage= and #(materialize)",
+   "a #(secure) given read by the stored source's own where:, #@ persist and #(materialize)",
    {
       files: {
          "m.malloy": `##! experimental { persistence givens }
@@ -664,7 +528,7 @@ import "raw.malloy"
 #(secure)
 given: TENANTS :: string[]
 
-#@ persist name="scoped_v1" storage="lake"
+#@ persist name="scoped_v1"
 source: scoped_v1 is orders_raw -> {
   select: id, region, status, amount
 } extend {
@@ -672,7 +536,7 @@ source: scoped_v1 is orders_raw -> {
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: scoped_v2 is orders_raw extend {
   where: region in $TENANTS
   measure: total is amount.sum()
@@ -686,13 +550,13 @@ source: scoped_v2 is orders_raw extend {
             name: `${source}, caller 1`,
             malloy: `run: ${source} -> { group_by: region; aggregate: total }`,
             givens: { TENANTS: ["north", "east"] },
-            tier: "storage" as const,
+            tier: "database" as const,
          },
          {
             name: `${source}, caller 2`,
             malloy: `run: ${source} -> { group_by: status; aggregate: total }`,
             givens: { TENANTS: ["west"] },
-            tier: "storage" as const,
+            tier: "database" as const,
          },
       ]),
    ],
@@ -704,7 +568,7 @@ source: scoped_v2 is orders_raw extend {
 // (docs/authorize.md, "a join the author writes is not gated"), so the
 // stored answer is live's.
 scenario(
-   "a storage= source joining a gated source, plainly and through an annotated join",
+   "a persisted source joining a gated source, plainly and through an annotated join",
    {
       files: {
          "m.malloy": `##! experimental { persistence givens }
@@ -715,12 +579,12 @@ given: ROLE :: string
 #(authorize) $ROLE = 'admin'
 source: locked_customers is customers_raw extend {}
 
-#@ persist name="plain_join" storage="lake"
+#@ persist name="plain_join"
 source: plain_join is orders_raw extend {
   join_one: c is locked_customers on c.id = customer_id
 } -> { group_by: segment is c.segment; aggregate: total is amount.sum() }
 
-#@ persist name="tagged_join" storage="lake"
+#@ persist name="tagged_join"
 source: tagged_join is orders_raw extend {
   # label="Customer"
   join_one: c is locked_customers on c.id = customer_id
@@ -741,7 +605,7 @@ source: tagged_join is orders_raw extend {
          malloy:
             "run: tagged_join -> { group_by: segment; aggregate: t is total.sum() }",
          givens: { ROLE: "viewer" },
-         tier: "storage",
+         tier: "database",
       },
    ],
    {

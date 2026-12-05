@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The g-mixed `storage=` rollup cell (question 14), served against live: a
- * gated query source, stored in a `storage=` destination, reads an ungated
- * joined source's rollup in the same destination through its join (A7).
+ * The g-mixed rollup cell with a stored query source (question 14), served
+ * against live: a gated query source, stored as a database `#(materialize)`
+ * table, reads an ungated joined source's rollup through its join (A7).
  *
  * The variant is declared in an overlay of the served copy's own copy of the
  * query source's declaring file, so its run target keeps the author's
@@ -26,7 +26,6 @@ import type { GivenValue } from "@malloydata/malloy";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -58,8 +57,6 @@ const ZONES = [
    "America/Adak",
 ];
 
-const S = ` storage="${DESTINATION}"`;
-
 const MODEL = `##! experimental { givens }
 given: CARRIER :: string
 given: ROLE :: string
@@ -67,13 +64,13 @@ given: ON_DAY :: timestamp
 
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #(rollup) grain=["flight_id"]${S}
-  #(rollup) grain=["flight_id", "kind"]${S}
+  #(rollup) grain=["flight_id"]
+  #(rollup) grain=["flight_id", "kind"]
   measure: seg_miles is miles.sum()
 }
 
 #(access_filter) carrier = $CARRIER
-#(materialize)${S}
+#(materialize)
 source: flights is duckdb.table('flights_raw') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -82,7 +79,7 @@ source: flights is duckdb.table('flights_raw') extend {
 
 #(authorize) $ROLE = 'admin'
 #(access_filter) carrier = $CARRIER
-#(materialize)${S}
+#(materialize)
 source: locked_flights is duckdb.sql("SELECT id, carrier, distance, dep_ts FROM flights_raw") extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -92,7 +89,7 @@ source: locked_flights is duckdb.sql("SELECT id, carrier, distance, dep_ts FROM 
 // A gate over a day: a computed dimension, so the join branch declines
 // (ROW_LEVEL_GATE) and every zone answers live.
 #(access_filter) dep_day = $ON_DAY
-#(materialize)${S}
+#(materialize)
 source: by_day is duckdb.sql("SELECT id, carrier, dep_ts FROM flights_raw") extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -187,7 +184,7 @@ const CASES: Case[] = [
 
 type Attempt = Awaited<ReturnType<R4Fixture["runAsIs"]>> | { error: string };
 
-describe("g-mixed storage= rollup, served against live", () => {
+describe("g-mixed rollup under a stored query source, served against live", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    const diffs: string[] = [];
@@ -219,14 +216,6 @@ describe("g-mixed storage= rollup, served against live", () => {
          rollupKeyChecks: true,
          materialize: true,
       });
-      // As the bind marks them: a query source's `#(materialize)` table
-      // under its own row-level gate is admitted past it (G3), and a
-      // rollup over an ungated base holds only ungated rows.
-      for (const b of fixture.bindings) {
-         if (b.tier !== "storage") continue;
-         if (b.kind === "rollup") b.holdsOnlyUngatedRows = true;
-         else b.ownGateKept = true;
-      }
       for (const kase of CASES) {
          for (const who of ORDER) {
             const givens = CALLERS[who];

@@ -15,7 +15,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -41,11 +40,11 @@ const MODEL = `##! experimental { givens persistence access_modifiers }
 given: REGION :: string
 
 #(access_filter) region = $REGION
-#(materialize) name="bin_eq" storage="${LAKE}"
+#(materialize) name="bin_eq"
 source: bin_eq is ${rowsOf("")} extend { primary_key: id }
 
 #(access_filter) region = $REGION
-#(materialize) name="ci_eq" storage="${LAKE}"
+#(materialize) name="ci_eq"
 source: ci_eq is ${rowsOf(" COLLATE NOCASE")} extend { primary_key: id }
 `;
 
