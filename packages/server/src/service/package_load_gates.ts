@@ -54,9 +54,9 @@ export async function loadOutcomeOrThrow(
       // timeout) the client should retry. Compile and manifest errors keep
       // their class across the wire and bubble untouched for their 4xx, as
       // does an extract declaration the load cannot bind, which a retry
-      // refuses the same way. A
-      // protocol error is not retryable (the worker bundle disagrees with
-      // the server), so it bubbles untouched as an internal 500.
+      // refuses the same way. A protocol error is not retryable (the worker
+      // bundle disagrees with the server), so it bubbles untouched as an
+      // internal 500.
       const realError =
          err instanceof Error
             ? err

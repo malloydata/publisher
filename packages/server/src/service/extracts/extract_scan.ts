@@ -326,6 +326,14 @@ function parseFile(
    };
 }
 
+/** The tokens that open a note, which carry its route. */
+const NOTE_OPENERS = new Set([
+   "ANNOTATION",
+   "DOC_ANNOTATION",
+   "BLOCK_ANNOTATION_BEGIN",
+   "DOC_BLOCK_ANNOTATION_BEGIN",
+]);
+
 /**
  * Whether Malloy text holds an extract note: a note token Malloy routes to
  * `extract`, never text in a comment or a string. Text that does not parse
@@ -345,13 +353,7 @@ export function declaresExtract(text: string): boolean {
    const notes = file.tokens
       .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
       .map((token) => ({ text: token.text ?? "", at }));
-   return (
-      new Annotations({
-         notes,
-      } as unknown as ConstructorParameters<typeof Annotations>[0]).forRoute(
-         EXTRACT_ROUTE,
-      ).length > 0
-   );
+   return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
 }
 
 /**
@@ -409,14 +411,6 @@ function stringValue(text: string): string {
    }
    return text;
 }
-
-/** The tokens that open a note, which carry its route. */
-const NOTE_OPENERS = new Set([
-   "ANNOTATION",
-   "DOC_ANNOTATION",
-   "BLOCK_ANNOTATION_BEGIN",
-   "DOC_BLOCK_ANNOTATION_BEGIN",
-]);
 
 /** Tokens that are notes, not definition. */
 const NOTE_TOKENS = new Set([
