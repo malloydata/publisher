@@ -77,6 +77,34 @@ query: arrs_extract is pg.table('public.arrs') -> { select: id, amounts }
 source: arrs is credible.table('arrs') extend { measure: n is count() }
 `;
 
+const DUCKCHAIN = `#(extract) into="credible.duck_orders" freshness.window="1h"
+query: duck_orders_extract is duckdb.table('data/orders.csv') -> {
+  select: id, updated_at, amount
+}
+
+#(extract) into="credible.duck_totals" freshness.window="1h"
+query: duck_totals_extract is credible.table('duck_orders') -> {
+  group_by: id
+  aggregate: total is amount.sum()
+}
+
+#(extract) into="credible.duck_named" freshness.window="1h"
+query: duck_named_extract is duck_orders_extract -> { select: id }
+
+source: totals is credible.table('duck_totals') extend { measure: n is count() }
+source: named is credible.table('duck_named') extend { measure: n is count() }
+
+source: orders_src is duckdb.table('data/orders.csv') extend {
+  #(extract) into="credible.duck_view"
+  view: by_id is { group_by: id; aggregate: total is amount.sum() }
+}
+
+#(extract) into="credible.duck_view_down" freshness.window="1h"
+query: duck_view_down_extract is orders_src -> by_id -> { select: id, total }
+
+source: view_down is credible.table('duck_view_down') extend { measure: n is count() }
+`;
+
 interface Run {
    id: string;
    status: string;
@@ -257,10 +285,18 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          ["standalone", STANDALONE],
          ["coded", CODED],
          ["arrays", ARRAYS],
+         ["duckchain", DUCKCHAIN],
       ] as const) {
          const dir = tempDir(`extract-runs-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         if (name === "duckchain") {
+            fs.mkdirSync(path.join(dir.dir, "data"));
+            fs.writeFileSync(
+               path.join(dir.dir, "data", "orders.csv"),
+               "id,updated_at,amount\n1,2026-01-01 00:00:00,1.5\n2,2026-01-02 00:00:00,2.25\n2,2026-01-03 00:00:00,0.25\n",
+            );
+         }
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
             JSON.stringify({ name, version: "0.0.1" }),
@@ -657,5 +693,83 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          30_000,
          "the standalone run's incremental generation never served",
       );
+   });
+   it("builds a DuckDB origin's extract from a package file, and extracts chained on its copy through .table() and by name, each serving", async () => {
+      const done = await run("duckchain");
+      expect([
+         done.status,
+         done.error ?? null,
+         done.manifest?.failures ?? {},
+      ]).toEqual(["MANIFEST_FILE_READY", null, {}]);
+      const entries = Object.values(done.manifest!.entries!) as (Entry & {
+         dataAsOf: string;
+         extract: { target: string; upstreams?: unknown[] };
+      })[];
+      const byTarget = Object.fromEntries(
+         entries.map((e) => [e.extract.target, e]),
+      );
+      const up = byTarget["credible.duck_orders"];
+      expect(up.extract).toMatchObject({ generation: 1 });
+      expect(up.extract.upstreams).toBeUndefined();
+      // Each chained extract, through .table() or through the upstream's
+      // target by name, records the upstream generation it read, and its
+      // data is as old as that generation's: it is built from the copy,
+      // never from the origin.
+      for (const target of ["credible.duck_totals", "credible.duck_named"]) {
+         expect(byTarget[target].extract.upstreams).toEqual([
+            { target: "credible.duck_orders", generation: 1 },
+         ]);
+         expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
+         expect(byTarget[target].connectionName).toBe("credible");
+      }
+      // A view target called by name in its own file: the package loads as
+      // served, and the extract chains to the view's copy.
+      const view = byTarget["credible.duck_view"];
+      expect(byTarget["credible.duck_view_down"].extract.upstreams).toEqual([
+         { target: "credible.duck_view", generation: view.extract.generation },
+      ]);
+      expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);
+      await until(
+         async () =>
+            (
+               await query(
+                  "duckchain",
+                  "duckchain.malloy",
+                  "run: totals -> { group_by: id, total; order_by: id }",
+               )
+            ).rows.length === 2,
+         30_000,
+         "the chained extract never served",
+      );
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: totals -> { group_by: id, total; order_by: id }",
+            )
+         ).rows,
+      ).toEqual([
+         { id: 1, total: 1.5 },
+         { id: 2, total: 2.5 },
+      ]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: named -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 3 }]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: view_down -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 2 }]);
    });
 });

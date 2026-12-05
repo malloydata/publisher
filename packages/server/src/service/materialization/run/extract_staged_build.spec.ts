@@ -278,7 +278,7 @@ describe("a staged build's output names", () => {
          });
          expect(failed.failure).toMatchObject({ retryable: false });
          expect(failed.failure?.reason).toContain(
-            `its query outputs ${name}, a name the staged read reserves for the columns it adds (__publisher_…): give the output another name`,
+            `its query outputs ${name}, a name the build's read reserves for the columns it adds (__publisher_…): give the output another name`,
          );
       });
    }
@@ -492,5 +492,60 @@ describe("a staged build under a dialect that hoists its subselect's WITH", () =
       } finally {
          registry.delete("duckdb");
       }
+   });
+});
+
+describe("a staged build whose origin sends text that is not valid Unicode", () => {
+   it("fails, not retryable, naming the column", async () => {
+      await duck.runSQL("CREATE TABLE surrogate (id INTEGER, w INTEGER)");
+      await duck.runSQL("INSERT INTO surrogate VALUES (1, 1)");
+      const p = {
+         ...planned("surrogate", "number"),
+         incremental: undefined,
+         sql: "SELECT id, CAST(w AS VARCHAR) AS w FROM surrogate",
+      };
+      const failed = await build(p, 1, {
+         ...context([]),
+         originReads: undefined,
+         originStreams: new Map([
+            [
+               "duckdb",
+               async function* () {
+                  // As an NVARCHAR holding a lone surrogate arrives.
+                  yield { id: 1, w: "\uD800", __publisher_total: 1 };
+               },
+            ],
+         ]) as never,
+      });
+      expect(failed.failure).toMatchObject({ retryable: false });
+      expect(failed.failure?.reason).toContain(
+         "holds text in w that is not valid Unicode",
+      );
+   });
+});
+
+describe("a staged build of a UBIGINT", () => {
+   it("copies 2^64-1 exactly as a UBIGINT, which DuckLake and Malloy both hold exactly", async () => {
+      await duck.runSQL("CREATE TABLE ubig (id INTEGER, u UBIGINT)");
+      await duck.runSQL("INSERT INTO ubig VALUES (1, 18446744073709551615)");
+      const p = {
+         ...planned("ubig", "number"),
+         incremental: undefined,
+         sql: "SELECT id, u FROM ubig",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "u", type: "number" },
+         ],
+      };
+      const built = await build(p, 1, {
+         ...context([]),
+         originReads: undefined,
+      });
+      expect(built.failure).toBeUndefined();
+      expect(
+         await lake.query(
+            `SELECT CAST(u AS VARCHAR) AS u, typeof(u) AS t FROM lake.main.${p.address}__g1`,
+         ),
+      ).toEqual([{ u: "18446744073709551615", t: "UBIGINT" }]);
    });
 });

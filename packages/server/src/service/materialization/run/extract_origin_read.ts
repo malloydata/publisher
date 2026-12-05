@@ -39,6 +39,24 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
    PASSTHROUGH_SOURCE_TYPES,
 );
 
+/** The prefix of every column a build's read adds beside the query's own. */
+const RESERVED_PREFIX = "__publisher_";
+
+/**
+ * Throws, not retryable, when an output column of the extract is named
+ * like a column a build's read adds (its checks and witnesses, a staged
+ * read's total: all `__publisher_…`), which it would meet.
+ */
+export function refuseReservedOutputs(names: Iterable<string>): void {
+   for (const name of names) {
+      if (name.toLowerCase().startsWith(RESERVED_PREFIX)) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${name}, a name the build's read reserves for the columns it adds (${RESERVED_PREFIX}…): give the output another name`,
+         );
+      }
+   }
+}
+
 /**
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
