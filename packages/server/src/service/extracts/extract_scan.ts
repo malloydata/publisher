@@ -1614,9 +1614,11 @@ export function withGeneratedNamesMapped(
       .sort((a, b) => b.generatedQuery!.length - a.generatedQuery!.length);
    for (const d of views) {
       const name = d.generatedQuery!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const view = `${d.sourceName}.${d.viewName}`;
+      // A replacer function, so a name holding `$&` or `$1` is written as is.
       out = out.replace(
          new RegExp(`\`?(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])\`?`, "g"),
-         `${d.sourceName}.${d.viewName}`,
+         () => view,
       );
    }
    return out;

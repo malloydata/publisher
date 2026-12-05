@@ -1862,18 +1862,33 @@ async function compileConnections(request: LoadPackageJob): Promise<{
 }
 
 /**
- * `outcome` with every model's diagnostics (its problems and compile
- * error) read through `mapNames`: a load error never names the query a
- * view target's call is re-rooted on. The compiled models are unchanged.
+ * `value` with every string in it, at any depth, read through `mapNames`;
+ * its structure, and every other value, as they were.
  */
-function withDiagnosticNamesMapped(
+function stringsMapped<T>(value: T, mapNames: (text: string) => string): T {
+   if (typeof value === "string") return mapNames(value) as T;
+   if (Array.isArray(value)) {
+      return value.map((v) => stringsMapped(v, mapNames)) as T;
+   }
+   if (value !== null && typeof value === "object") {
+      return Object.fromEntries(
+         Object.entries(value).map(([k, v]) => [k, stringsMapped(v, mapNames)]),
+      ) as T;
+   }
+   return value;
+}
+
+/**
+ * `outcome` with every model's diagnostics (its problems and compile
+ * error) read through `mapNames`, string by string: a load error never
+ * names the query a view target's call is re-rooted on. The compiled
+ * models are unchanged.
+ */
+export function withDiagnosticNamesMapped(
    outcome: LoadPackageOutcome,
    mapNames: (text: string) => string,
 ): LoadPackageOutcome {
-   const mapped = <T>(value: T): T =>
-      value === undefined
-         ? value
-         : (JSON.parse(mapNames(JSON.stringify(value))) as T);
+   const mapped = <T>(value: T): T => stringsMapped(value, mapNames);
    return {
       ...outcome,
       models: outcome.models.map((m) => ({

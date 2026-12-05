@@ -1270,4 +1270,22 @@ describe("a diagnostic's generated query names", () => {
          "no name here",
       );
    });
+
+   it("writes a name holding a quote or a $ pattern as it is", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: \`b"$&s\` is pg.table('public.orders') extend {
+  #(extract) into="credible.odd"
+  view: \`v$1"x\` is { group_by: account_id }
+}
+`,
+         }),
+      });
+      expect(
+         withGeneratedNamesMapped(
+            scan,
+            "undefined '__publisher_extract__credible__odd'",
+         ),
+      ).toBe(`undefined 'b"$&s.v$1"x'`);
+   });
 });
