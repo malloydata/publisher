@@ -6,19 +6,20 @@
  * end to end through `buildExtracts` into a DuckLake destination on local
  * files, what the build stores from what the passthrough delivers.
  *
- * Recorded: there is no Snowflake container, so the passthrough answers
- * from recordings. The build session's `snowflake_query` is a macro that
- * answers the session checks (`SHOW PARAMETERS`) as a pinned session does,
- * and the read itself (`deps.read`) answers a DuckDB SELECT shaped as the
- * passthrough delivers Snowflake's rows: NUMBER as DECIMAL, each timestamp
- * as its microseconds in a DECIMAL(18,0), each check as VARCHAR. The read's
- * Snowflake SQL is pinned here; snowflake_origin_read.live.spec.ts runs it
- * against a real account.
+ * Recorded: there is no Snowflake container. The build describes the query
+ * at build through a recorded describe (the columns below), the build
+ * session's `snowflake_query` is a macro that answers the session checks
+ * (`SHOW PARAMETERS`) as a pinned session does, and the read itself
+ * (`deps.read`) answers a DuckDB SELECT shaped as the passthrough delivers
+ * Snowflake's rows: NUMBER as DECIMAL, each timestamp as its microseconds in
+ * a DECIMAL(18,0), each check as a DECIMAL(1,0) and each witness as VARCHAR.
+ * snowflake_origin_read.live.spec.ts runs the same against a real account.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
@@ -42,9 +43,10 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
       destination: { name: "lake", schema: "main" },
       originConnection: "sf",
       originDialect: "snowflake",
-      sql: `SELECT base."id" as "id", base."created_at" as "created_at", base."seen_at" as "seen_at" FROM ANALYTICS.PUBLIC.EVENTS as base`,
+      sql: `SELECT base."id" as "id", base."n10" as "n10", base."created_at" as "created_at", base."seen_at" as "seen_at" FROM ANALYTICS.PUBLIC.EVENTS as base`,
       columns: [
          { name: "id", type: "number" },
+         { name: "n10", type: "number" },
          { name: "created_at", type: "timestamp" },
          { name: "seen_at", type: "timestamptz" },
       ],
@@ -55,57 +57,93 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
    };
 }
 
+const column = (
+   name: string,
+   originType: string,
+   duckdbType: string,
+): ExtractDescribedColumn => ({ name, originType, duckdbType, strings: [] });
+
+/** The query's columns as the recorded describe answers them at build. */
+const DESCRIBED = [
+   column("id", "NUMBER(38,0)", "DECIMAL(38,0)"),
+   column("n10", "NUMBER(10,0)", "BIGINT"),
+   column("created_at", "TIMESTAMP_NTZ(9)", "TIMESTAMP"),
+   column("seen_at", "TIMESTAMP_TZ(9)", "TIMESTAMP WITH TIME ZONE"),
+];
+
 describe("the Snowflake read's SQL", () => {
-   it("sends each timestamp as its microseconds, in place, with a sub-microsecond check per timestamp", () => {
-      const read = snowflakeOriginRead(planned());
-      expect(read.wrap(planned().sql)).toBe(
-         `SELECT q."id", ` +
-            `DATE_PART(EPOCH_MICROSECOND, q."created_at")::NUMBER(18,0) AS "created_at", ` +
-            `DATE_PART(EPOCH_MICROSECOND, q."seen_at")::NUMBER(18,0) AS "seen_at", ` +
-            `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_0", ` +
-            `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_1", ` +
-            `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, SYSTEM$TYPEOF(q."created_at") || ' ' || TO_VARCHAR(q."created_at", 'YYYY-MM-DD HH24:MI:SS.FF9'), NULL) AS "__publisher_sub_us_value_0", ` +
-            `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, SYSTEM$TYPEOF(q."seen_at") || ' ' || TO_VARCHAR(q."seen_at", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM'), NULL) AS "__publisher_sub_us_value_1" ` +
-            `FROM (\n${planned().sql}\n) AS q`,
+   const read = snowflakeOriginRead(planned(), DESCRIBED);
+   const sql = read.wrap(planned().sql);
+
+   it("counts each timestamp's microseconds from the epoch to its UTC wall clock, in place", () => {
+      expect(sql).toContain(
+         `SELECT q."id", q."n10", ` +
+            `DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), q."created_at"::TIMESTAMP_NTZ)::NUMBER(18,0) AS "created_at", ` +
+            `(DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), q."seen_at"::TIMESTAMP_NTZ) - ` +
+            `IFF(LEFT(TO_VARCHAR(q."seen_at", 'TZH'), 1) = '-', -1, 1) * (ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZH'))) * 60 + TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZM'))) * 60000000)::NUMBER(18,0) AS "seen_at", `,
       );
-      expect(read.witnesses).toEqual({
-         __publisher_sub_us_0: "__publisher_sub_us_value_0",
-         __publisher_sub_us_1: "__publisher_sub_us_value_1",
-      });
+      expect(sql).toContain(`FROM (\n${planned().sql}\n) AS q`);
+      expect(sql).not.toContain("EPOCH_MICROSECOND");
+   });
+
+   it("adds an integer check and a witness per timestamp, and a range check for a TZ", () => {
       expect(read.checks).toEqual([
          "__publisher_sub_us_0",
          "__publisher_sub_us_1",
+         "__publisher_range_1",
       ]);
+      expect(read.witnesses).toEqual({
+         __publisher_sub_us_0: "__publisher_sub_us_value_0",
+         __publisher_sub_us_1: "__publisher_sub_us_value_1",
+         __publisher_range_1: "__publisher_range_value_1",
+      });
+      expect(sql).toContain(
+         `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_0"`,
+      );
+      expect(sql).toContain(
+         `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, SYSTEM$TYPEOF(q."created_at") || ' ' || TO_VARCHAR(q."created_at", 'YYYY-MM-DD HH24:MI:SS.FF9'), NULL) AS "__publisher_sub_us_value_0"`,
+      );
+      expect(sql).toMatch(
+         /IFF\(\(\(DATEDIFF.* < -62135596800000000 OR \(DATEDIFF.* > 253402300799999999\), 0, 1\) AS "__publisher_range_1"/,
+      );
+      expect(sql).toContain(
+         `TO_VARCHAR(q."seen_at", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM'), NULL) AS "__publisher_range_value_1"`,
+      );
    });
 
-   it("is the extract's SQL as it is when it has no timestamp, and is production's read for snowflake", () => {
-      const p = planned({ columns: [{ name: "id", type: "number" }] });
-      const read = originReadFor("snowflake", p);
-      expect(read.wrap(p.sql)).toBe(p.sql);
-      expect(read.checks).toEqual([]);
-      expect(read.select).toBeUndefined();
+   it("wraps a delta's bounded SQL as it wraps the plan's, so the bound compares the origin's timestamp", () => {
+      const bounded = `SELECT * FROM (${planned().sql}) d WHERE d."created_at" > X`;
+      expect(read.wrap(bounded)).toBe(sql.replace(planned().sql, bounded));
    });
 
-   it("rebuilds only the timestamps, passing every other column through: checks, witnesses and a column a build adds around the read", async () => {
-      const read = snowflakeOriginRead(planned());
+   it("is production's read for snowflake, and refused without the columns described at build", () => {
+      expect(
+         originReadFor("snowflake", planned(), undefined, DESCRIBED).checks,
+      ).toHaveLength(3);
+      expect(() => originReadFor("snowflake", planned())).toThrow(
+         "its origin sf is described at build, which this run cannot",
+      );
+   });
+
+   it("casts every column to its described type, passing every other column through", async () => {
       const session = new DuckDBConnection("sf_select", ":memory:");
       try {
-         const delivered = `SELECT 7::DECIMAL(38,0) AS "id", 0::DECIMAL(18,0) AS "created_at", 0::DECIMAL(18,0) AS "seen_at", 1::DECIMAL(1,0) AS "__publisher_sub_us_0", 1::DECIMAL(1,0) AS "__publisher_sub_us_1", NULL::VARCHAR AS "__publisher_sub_us_value_0", NULL::VARCHAR AS "__publisher_sub_us_value_1", COUNT(*) OVER () AS "__publisher_total"`;
+         const delivered = `SELECT 7::DECIMAL(38,0) AS "id", 10::DECIMAL(10,0) AS "n10", 0::DECIMAL(18,0) AS "created_at", 0::DECIMAL(18,0) AS "seen_at", 1::DECIMAL(1,0) AS "__publisher_sub_us_0", NULL::VARCHAR AS "__publisher_sub_us_value_0", COUNT(*) OVER () AS "__publisher_total"`;
          const rows = (
             await session.runSQL(
-               `SELECT COLUMNS(*)::VARCHAR FROM (${read.select!(delivered)})`,
+               `SELECT COLUMNS(*)::VARCHAR, typeof(n10) AS n10_type FROM (${read.select!(delivered)})`,
             )
          ).rows;
          expect(rows).toEqual([
             {
                id: "7",
+               n10: "10",
                created_at: "1970-01-01 00:00:00",
                seen_at: "1970-01-01 00:00:00+00",
                __publisher_sub_us_0: "1",
-               __publisher_sub_us_1: "1",
                __publisher_sub_us_value_0: null,
-               __publisher_sub_us_value_1: null,
                __publisher_total: "1",
+               n10_type: "BIGINT",
             },
          ]);
       } finally {
@@ -113,35 +151,30 @@ describe("the Snowflake read's SQL", () => {
       }
    });
 
-   it("wraps a delta's bounded SQL as it wraps the plan's, so the bound compares the origin's timestamp", () => {
-      const read = snowflakeOriginRead(planned());
-      const bounded = `SELECT * FROM (${planned().sql}) d WHERE d."created_at" > X`;
-      expect(read.wrap(bounded)).toBe(
-         read.wrap(planned().sql).replace(planned().sql, bounded),
-      );
-   });
-
-   it("reads a flagged check's witness, its type and value, into extract-precision-lost, fixed by a cast of that kind to microseconds", () => {
-      const read = snowflakeOriginRead(planned());
+   it("reads a flagged check's witness into extract-precision-lost: a digit past the microsecond, with a cast of its kind, or an instant outside years 1 to 9999", () => {
       const findings = read.findings({
          __publisher_sub_us_0: 0,
          __publisher_sub_us_value_0:
-            "TIMESTAMP_LTZ(9)[SB16] 2026-01-01 00:00:00.000000001",
+            "TIMESTAMP_LTZ(9)[SB16] 2026-01-01 00:00:00.000000001 +00:00",
          __publisher_sub_us_1: 1,
          __publisher_sub_us_value_1: null,
+         __publisher_range_1: 0,
+         __publisher_range_value_1:
+            "TIMESTAMP_TZ(9)[SB16] 9999-12-31 23:00:00.000000000 -05:00",
+      });
+      const location = (c: string) => ({
+         file: "a.malloy",
+         line: 3,
+         queryName: "events_extract",
+         column: c,
       });
       expect(findings).toEqual([
          {
             code: "extract-precision-lost",
             severity: "error",
-            location: {
-               file: "a.malloy",
-               line: 3,
-               queryName: "events_extract",
-               column: "created_at",
-            },
+            location: location("created_at"),
             message:
-               "events_extract.created_at holds 2026-01-01 00:00:00.000000001 on sf, a TIMESTAMP_LTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
+               "events_extract.created_at holds 2026-01-01 00:00:00.000000001 +00:00 on sf, a TIMESTAMP_LTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
             why: "an extract must hold every value exactly, and its timestamps hold microseconds",
             fix: [
                {
@@ -158,26 +191,15 @@ describe("the Snowflake read's SQL", () => {
                },
             ],
          },
-      ]);
-      // A DATETIME is an NTZ; a TZ keeps its kind; a type it cannot read
-      // falls back to the column's Malloy type.
-      const kinds = [
-         ["DATETIME[SB16] 2026-01-01 00:00:00.000000001", 0],
-         ["TIMESTAMP_TZ(9)[SB16] 2026-01-01 00:00:00.000000001 +02:00", 1],
-         ["garbled", 1],
-      ] as const;
-      expect(
-         kinds.map(([v, i]) => {
-            const [f] = read.findings({
-               [`__publisher_sub_us_${i}`]: 0,
-               [`__publisher_sub_us_value_${i}`]: v,
-            });
-            return f.fix[0].edits[0].expression;
-         }),
-      ).toEqual([
-         'created_at::"TIMESTAMP_NTZ(6)"',
-         'seen_at::"TIMESTAMP_TZ(6)"',
-         'seen_at::"TIMESTAMP_TZ(6)"',
+         {
+            code: "extract-precision-lost",
+            severity: "error",
+            location: location("seen_at"),
+            message:
+               "events_extract.seen_at holds 9999-12-31 23:00:00.000000000 -05:00 on sf, a TIMESTAMP_TZ(9) whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999",
+            why: "an extract must hold every value exactly, and its timestamps hold years 1 to 9999",
+            fix: [],
+         },
       ]);
    });
 });
@@ -193,24 +215,40 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       lake.restore();
    });
 
-   /** What the passthrough delivers for the read: `rows` as DuckDB VALUES. */
+   /**
+    * What the passthrough delivers for the read: `rows` of (id, n10,
+    * created_at us, seen_at us, sub-us witness 0, sub-us witness 1, range
+    * witness 1), each check 0 where its witness is set.
+    */
    const delivered = (
       rows: string,
-      types = ["DECIMAL(38,0)", "DECIMAL(18,0)", "DECIMAL(18,0)"],
-   ) =>
-      `SELECT CAST(id AS ${types[0]}) AS "id", CAST(c AS ${types[1]}) AS "created_at", CAST(s AS ${types[2]}) AS "seen_at", ` +
-      `CAST(CASE WHEN k0 IS NULL THEN 1 ELSE 0 END AS DECIMAL(1,0)) AS "__publisher_sub_us_0", ` +
-      `CAST(CASE WHEN k1 IS NULL THEN 1 ELSE 0 END AS DECIMAL(1,0)) AS "__publisher_sub_us_1", ` +
-      `CAST(k0 AS VARCHAR) AS "__publisher_sub_us_value_0", CAST(k1 AS VARCHAR) AS "__publisher_sub_us_value_1" ` +
-      `FROM (VALUES ${rows}) t(id, c, s, k0, k1)`;
+      types = [
+         "DECIMAL(38,0)",
+         "DECIMAL(10,0)",
+         "DECIMAL(18,0)",
+         "DECIMAL(18,0)",
+      ],
+   ) => {
+      const check = (w: string, name: string) =>
+         `CAST(CASE WHEN ${w} IS NULL THEN 1 ELSE 0 END AS DECIMAL(1,0)) AS "${name}", CAST(${w} AS VARCHAR) AS "${name.replace(/_(\d+)$/, "_value_$1")}"`;
+      return (
+         `SELECT CAST(id AS ${types[0]}) AS "id", CAST(n10 AS ${types[1]}) AS "n10", CAST(c AS ${types[2]}) AS "created_at", CAST(s AS ${types[3]}) AS "seen_at", ` +
+         `${check("k0", "__publisher_sub_us_0")}, ${check("k1", "__publisher_sub_us_1")}, ${check("r1", "__publisher_range_1")} ` +
+         `FROM (VALUES ${rows}) t(id, n10, c, s, k0, k1, r1)`
+      );
+   };
 
    /** The build's Snowflake origin: each read records its SQL and answers `answer`. */
-   function context(answer: (sql: string) => string, sent: string[]) {
+   function context(
+      answer: (sql: string) => string,
+      sent: string[],
+      described: ExtractDescribedColumn[] = DESCRIBED,
+   ) {
       const deps: BuildSessionDeps = {
          federate: async (session) => {
             // The session checks read back a pinned session.
             await session.runSQL(
-               `CREATE TEMP MACRO snowflake_query(q, s) AS TABLE SELECT * FROM (VALUES ('TIMEZONE', 'UTC'), ('WEEK_START', '7')) t(key, value)`,
+               `CREATE TEMP MACRO snowflake_query(q, s) AS TABLE SELECT * FROM (VALUES ('TIMEZONE', 'UTC'), ('WEEK_START', '7'), ('TIMESTAMP_INPUT_FORMAT', 'AUTO'), ('DATE_INPUT_FORMAT', 'AUTO')) t(key, value)`,
             );
             return {
                handle: "sf_secret",
@@ -235,6 +273,12 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             getEnvironmentPath: () => lake.environmentPath,
          },
          managedSchemas: async () => new Set(["main"]),
+         originConnection: async () => ({}) as never,
+         describeOrigin: async () => ({
+            columns: described,
+            findings: [],
+            notices: [],
+         }),
          deps,
       };
       return ctx;
@@ -281,7 +325,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
 
    const stored = (table: string) =>
       lake.query(
-         `SELECT id::VARCHAR AS id, created_at::VARCHAR AS created_at, seen_at::VARCHAR AS seen_at FROM lake.main.${table} ORDER BY id`,
+         `SELECT id::VARCHAR AS id, n10::VARCHAR AS n10, created_at::VARCHAR AS created_at, seen_at::VARCHAR AS seen_at FROM lake.main.${table} ORDER BY id`,
       );
 
    const columnTypes = (table: string) =>
@@ -289,11 +333,20 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          `SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = '${lake.name}' AND table_name = '${table}' ORDER BY column_index`,
       );
 
-   it("stores every timestamp exactly across Snowflake's range, an LTZ or NTZ as a TIMESTAMP and a TZ as its instant, and drops the checks", async () => {
+   const tableCount = (table: string) =>
+      lake.query(
+         `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${table}'`,
+      );
+
+   it("stores every column as the describe types it, every timestamp exactly across Snowflake's range, and drops the checks", async () => {
       const sent: string[] = [];
-      // Year 1, year 9999 at its last microsecond, and NULLs: outside what a
-      // nanosecond timestamp holds.
-      const rows = `(1, -62135596800000000, 0, NULL, NULL), (2, 253402300799999999, 1767225600123456, NULL, NULL), (3, NULL, NULL, NULL, NULL)`;
+      // Year 1, year 9999 at its last microsecond, before 1970 by half a
+      // second, and NULLs.
+      const rows =
+         `(1, 10, -62135596800000000, 0, NULL, NULL, NULL), ` +
+         `(2, 20, 253402300799999999, 1767225600123456, NULL, NULL, NULL), ` +
+         `(3, 30, -500000, -500000, NULL, NULL, NULL), ` +
+         `(4, NULL, NULL, NULL, NULL, NULL, NULL)`;
       const built = await build(
          planned(),
          1,
@@ -301,40 +354,44 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       );
       expect(built.failure).toBeUndefined();
       expect(sent).toEqual([
-         snowflakeOriginRead(planned()).wrap(planned().sql),
+         snowflakeOriginRead(planned(), DESCRIBED).wrap(planned().sql),
       ]);
       const table = `${ADDRESS}__g1`;
       expect(await stored(table)).toEqual([
          {
             id: "1",
+            n10: "10",
             created_at: "0001-01-01 00:00:00",
             seen_at: "1970-01-01 00:00:00+00",
          },
          {
             id: "2",
+            n10: "20",
             created_at: "9999-12-31 23:59:59.999999",
             seen_at: "2026-01-01 00:00:00.123456+00",
          },
-         { id: "3", created_at: null, seen_at: null },
-      ]);
-      expect(await columnTypes(table)).toEqual([
          {
-            column_name: "id",
-            data_type: "DECIMAL(38,0)",
+            id: "3",
+            n10: "30",
+            created_at: "1969-12-31 23:59:59.5",
+            seen_at: "1969-12-31 23:59:59.5+00",
          },
-         { column_name: "created_at", data_type: "TIMESTAMP" },
-         { column_name: "seen_at", data_type: "TIMESTAMP WITH TIME ZONE" },
+         { id: "4", n10: null, created_at: null, seen_at: null },
       ]);
-      expect(built.entry.schema?.map((c) => c.name)).toEqual([
-         "id",
-         "created_at",
-         "seen_at",
-      ]);
+      expect(await columnTypes(table)).toEqual(
+         DESCRIBED.map((c) => ({
+            column_name: c.name,
+            data_type: c.duckdbType,
+         })),
+      );
+      expect(built.entry.schema?.map((c) => c.name)).toEqual(
+         DESCRIBED.map((c) => c.name),
+      );
    });
 
    it("copies a NUMBER(38,0) exactly past 2^53 and at its maximum, stored as DECIMAL(38,0)", async () => {
       const max = "9".repeat(38);
-      const rows = `(9007199254740993, 0, 0, NULL, NULL), (${max}, 0, 0, NULL, NULL), (-${max}, 0, 0, NULL, NULL)`;
+      const rows = `(9007199254740993, 1, 0, 0, NULL, NULL, NULL), (${max}, 1, 0, 0, NULL, NULL, NULL), (-${max}, 1, 0, 0, NULL, NULL, NULL)`;
       const built = await build(
          planned(),
          1,
@@ -353,33 +410,79 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       });
    });
 
-   it("fails extract-precision-lost on a value past the microsecond, writing nothing", async () => {
-      const rows = `(1, 0, 0, 'TIMESTAMP_NTZ(9)[SB16] 1970-01-01 00:00:00.000000007', NULL)`;
-      const failed = await build(
-         planned(),
-         1,
-         context(() => delivered(rows), []),
-      );
-      expect(failed.failure).toMatchObject({
-         code: "extract-precision-lost",
-         retryable: false,
-         reason:
+   it("fails a column whose described type does not hold what arrived, or an exact type that arrived as a float, writing nothing", async () => {
+      const cases: [string, string[], ExtractDescribedColumn[], string][] = [
+         [
+            "(1, 10, 0, 0, NULL, NULL, NULL)",
+            ["DECIMAL(38,0)", "DOUBLE", "DECIMAL(18,0)", "DECIMAL(18,0)"],
+            DESCRIBED,
+            "events_extract.n10 arrived through the Snowflake passthrough as DOUBLE, which does not match the schema of its read: BIGINT does not hold its value",
+         ],
+         [
+            "(1.234, 10, 0, 0, NULL, NULL, NULL)",
+            [
+               "DECIMAL(38,3)",
+               "DECIMAL(10,0)",
+               "DECIMAL(18,0)",
+               "DECIMAL(18,0)",
+            ],
+            [
+               column("id", "NUMBER(12,2)", "DECIMAL(12,2)"),
+               ...DESCRIBED.slice(1),
+            ],
+            "events_extract.id arrived through the Snowflake passthrough as DECIMAL(38,3), which does not match the schema of its read: DECIMAL(12,2) does not hold its value",
+         ],
+      ];
+      for (const [rows, types, described, reason] of cases) {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => delivered(rows, types), [], described),
+         );
+         expect(failed.failure?.reason).toContain(reason);
+         expect(failed.failure?.retryable).toBe(false);
+         expect(await tableCount(`${ADDRESS}__g1`)).toEqual([{ n: "0" }]);
+      }
+   });
+
+   it("fails extract-precision-lost on a value past the microsecond, or a TZ instant outside years 1 to 9999, writing nothing", async () => {
+      const cases: [string, string][] = [
+         [
+            `(1, 1, 0, 0, 'TIMESTAMP_NTZ(9)[SB16] 1970-01-01 00:00:00.000000007', NULL, NULL)`,
             "events_extract.created_at holds 1970-01-01 00:00:00.000000007 on sf, a TIMESTAMP_NTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond",
-      });
-      expect(
-         await lake.query(
-            `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${ADDRESS}__g1'`,
-         ),
-      ).toEqual([{ n: "0" }]);
+         ],
+         [
+            `(1, 1, 0, 253402318800000000, NULL, NULL, 'TIMESTAMP_TZ(9)[SB16] 9999-12-31 23:00:00.000000000 -05:00')`,
+            "events_extract.seen_at holds 9999-12-31 23:00:00.000000000 -05:00 on sf, a TIMESTAMP_TZ(9) whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999",
+         ],
+      ];
+      for (const [rows, reason] of cases) {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => delivered(rows), []),
+         );
+         expect(failed.failure).toMatchObject({
+            code: "extract-precision-lost",
+            retryable: false,
+            reason,
+         });
+         expect(await tableCount(`${ADDRESS}__g1`)).toEqual([{ n: "0" }]);
+      }
    });
 
    it("fails a timestamp the passthrough delivers as anything but an integer of 18 digits", async () => {
-      const rows = `(1, 1.5, 0, NULL, NULL)`;
       const failed = await build(
          planned(),
          1,
          context(
-            () => delivered(rows, ["DECIMAL(38,0)", "DOUBLE", "DECIMAL(18,0)"]),
+            () =>
+               delivered(`(1, 1, 1.5, 0, NULL, NULL, NULL)`, [
+                  "DECIMAL(38,0)",
+                  "DECIMAL(10,0)",
+                  "DOUBLE",
+                  "DECIMAL(18,0)",
+               ]),
             [],
          ),
       );
@@ -397,7 +500,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             p,
             1,
             context(
-               () => delivered(`(1, 1767225600000000, 0, NULL, NULL)`),
+               () => delivered(`(1, 1, 1767225600000000, 0, NULL, NULL, NULL)`),
                sent,
             ),
          )
@@ -411,7 +514,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
             // delta replaces whole.
             () =>
                delivered(
-                  `(1, 1767225600000000, 0, NULL, NULL), (2, 1767312000000000, 0, NULL, NULL)`,
+                  `(1, 1, 1767225600000000, 0, NULL, NULL, NULL), (2, 2, 1767312000000000, 0, NULL, NULL, NULL)`,
                ),
             sent,
          ),
@@ -425,18 +528,19 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          `"created_at"`,
          inner + planned().sql.length,
       );
-      const epoch = deltaSql.indexOf("DATE_PART(EPOCH_MICROSECOND");
-      expect(inner).toBeGreaterThan(epoch);
+      expect(inner).toBeGreaterThan(deltaSql.indexOf("DATEDIFF(MICROSECOND"));
       expect(bound).toBeGreaterThan(inner);
       expect(deltaSql.lastIndexOf(") AS q")).toBeGreaterThan(bound);
       expect(await stored(`${ADDRESS}__g1`)).toEqual([
          {
             id: "1",
+            n10: "1",
             created_at: "2026-01-01 00:00:00",
             seen_at: "1970-01-01 00:00:00+00",
          },
          {
             id: "2",
+            n10: "2",
             created_at: "2026-01-02 00:00:00",
             seen_at: "1970-01-01 00:00:00+00",
          },

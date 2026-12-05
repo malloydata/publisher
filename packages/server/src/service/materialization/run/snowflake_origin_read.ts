@@ -4,43 +4,49 @@
 /**
  * Snowflake's exact read of an extract (docs/extracts.md, "Origins"), run
  * through DuckDB's `snowflake` passthrough (passthrough/snowflake.ts, on a
- * session pinned to UTC):
+ * session pinned to UTC), from the query's columns as Snowflake describes
+ * them at build:
  *
- *  - **Timestamps travel as integers.** Each `timestamp` and `timestamptz`
- *    column leaves Snowflake as its microseconds since the epoch
- *    (`DATE_PART(EPOCH_MICROSECOND, …)::NUMBER(18,0)`) and is rebuilt in
- *    DuckDB (`make_timestamp`, and `timezone('UTC', …)` for a
- *    `timestamptz`). That holds Snowflake's whole range, years 1 to 9999,
- *    where the passthrough's nanosecond timestamps hold years 1677 to 2262
- *    only. An NTZ is its wall clock, an LTZ and a TZ their instant: an LTZ
- *    is stored as its UTC wall clock, a `TIMESTAMP`; a TZ keeps the instant,
- *    not its offset.
- *  - **What arrives.** A rebuilt column that arrives as anything but an
- *    integer of at least 18 digits fails the build, not retryable (it does
- *    not match the schema of its read): its value would not be the
- *    microseconds sent.
- *  - **Sub-microsecond digits.** One integer check per timestamp, computed
- *    in Snowflake: 0 on a row whose value has a digit past the microsecond,
- *    else 1; and its witness, that value's type and its text to the
- *    nanosecond on such a row, else NULL. A flagged row fails the build with
+ *  - **Every column is stored as its described type.** The DuckDB SELECT
+ *    over what the passthrough delivered casts each column to the type the
+ *    describe chose, and fails the build, not retryable, on a value the cast
+ *    would change, or an exact type that arrived as a float.
+ *  - **Timestamps travel as integers.** Each `TIMESTAMP_NTZ`, `_LTZ` and
+ *    `_TZ` column leaves Snowflake as its microseconds since the epoch,
+ *    counted with `DATEDIFF(MICROSECOND, …)` from the epoch to its UTC wall
+ *    clock (a TZ's offset subtracted), so no rounding direction of a
+ *    fractional second before 1970 can move it. It is rebuilt in DuckDB
+ *    (`make_timestamp`, and `timezone('UTC', …)` for a
+ *    `TIMESTAMP WITH TIME ZONE`), which holds years 1 to 9999 where the
+ *    passthrough's nanosecond timestamps hold 1677 to 2262. An LTZ is stored
+ *    as its UTC wall clock; a TZ keeps the instant, not its offset. A rebuilt
+ *    column that arrives as anything but an integer of at least 18 digits
+ *    fails the build, not retryable.
+ *  - **Checks.** Integer checks, computed in Snowflake, each with a witness
+ *    (the value's type and text on a flagged row): one per timestamp for a
+ *    digit past the microsecond, and one per TZ for an instant outside years
+ *    1 to 9999 (9999-12-31 at a negative offset is UTC year 10000), which the
+ *    copy and its watermark cannot hold. A flagged row fails the build with
  *    `extract-precision-lost`, before it commits.
  */
 
 import type { components } from "../../../api";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { identifier } from "../../malloy_text";
 import {
    extractTargetFormOf,
    type PlannedExtract,
 } from "../domain/extract_generation";
 import { fromSubselect, subselectFor } from "../subselect";
+import { ExtractBuildRefusedError } from "./extract_build_errors";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
 /** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
 interface SnowflakeRead {
    wrap(sql: string): string;
-   readonly checks: readonly string[];
-   readonly witnesses?: Readonly<Record<string, string>>;
+   checks: string[];
+   witnesses?: Record<string, string>;
    findings(row: Record<string, unknown>): ExtractFinding[];
    select?(relation: string): string;
 }
@@ -55,121 +61,188 @@ function literal(text: string): string {
    return `'${text.replace(/'/g, "''")}'`;
 }
 
-/** Whether a plan column is a timestamp, which travels as an integer. */
-function isTimestamp(type: string): boolean {
-   return type === "timestamp" || type === "timestamptz";
+type TimestampKind = "TIMESTAMP_NTZ" | "TIMESTAMP_LTZ" | "TIMESTAMP_TZ";
+
+/** A Snowflake type's timestamp kind (`DATETIME` is an NTZ), or undefined. */
+function timestampKind(originType: string): TimestampKind | undefined {
+   const base = originType.replace(/\(.*$/s, "").trim().toUpperCase();
+   if (base === "DATETIME" || base === "TIMESTAMP_NTZ") return "TIMESTAMP_NTZ";
+   return base === "TIMESTAMP_LTZ" || base === "TIMESTAMP_TZ"
+      ? base
+      : undefined;
 }
 
-/** The check column of the `i`th timestamp: by position, never by its name. */
-const checkOf = (i: number) => `__publisher_sub_us_${i}`;
-/** The witness of the `i`th timestamp's check: its type and value on a flagged row. */
-const witnessOf = (i: number) => `__publisher_sub_us_value_${i}`;
+/** The epoch microseconds of the first and last instants the copy holds. */
+const FIRST_US = "-62135596800000000";
+const LAST_US = "253402300799999999";
+
+/** A check over one column, and what its flag means. */
+interface Check {
+   readonly check: string;
+   readonly witness: string;
+   readonly column: string;
+   readonly kind: TimestampKind;
+   readonly flags: "sub_microsecond" | "out_of_range";
+}
+
+/** The DuckDB types that hold numbers exactly, which a float never fills. */
+const EXACT_NUMBER = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|DECIMAL\b)/i;
 
 /**
- * The DuckDB expression that rebuilds `column` from its microseconds, or
- * fails the build when it did not arrive as an integer that holds them.
+ * `planned`'s read from a Snowflake origin, from its columns as Snowflake
+ * describes them now (`described`, each with its `duckdbType`).
  */
-function rebuilt(column: string, type: string, label: string): string {
-   const c = quoted(column);
-   const ts = `make_timestamp(CAST(${c} AS BIGINT))`;
-   const exact =
-      `typeof(${c}) IN ('BIGINT', 'HUGEINT') OR ` +
-      `regexp_full_match(typeof(${c}), 'DECIMAL\\((1[89]|[23][0-9]),0\\)')`;
-   const refused = `error(${literal(`${label}.${column} arrived through the Snowflake passthrough as `)} || typeof(${c}) || ${literal(", which does not match the schema of its read: its microseconds since the epoch, in an integer of 18 digits")})`;
-   return `CASE WHEN ${exact} THEN ${type === "timestamptz" ? `timezone('UTC', ${ts})` : ts} ELSE ${refused} END`;
-}
-
-/** `planned`'s read from a Snowflake origin. */
-export function snowflakeOriginRead(planned: PlannedExtract): SnowflakeRead {
-   const timestamps = planned.columns.filter((c) => isTimestamp(c.type));
-   if (timestamps.length === 0) {
-      return { wrap: (sql) => sql, checks: [], findings: () => [] };
+export function snowflakeOriginRead(
+   planned: PlannedExtract,
+   described?: readonly ExtractDescribedColumn[],
+): SnowflakeRead {
+   if (described === undefined) {
+      throw new ExtractBuildRefusedError(
+         `its origin ${planned.originConnection} is described at build, which this run cannot`,
+      );
    }
    const label = planned.label ?? planned.queryName;
    const q = (name: string) => `q.${quoted(name)}`;
-   const columns = planned.columns.map((c) =>
-      isTimestamp(c.type)
-         ? `DATE_PART(EPOCH_MICROSECOND, ${q(c.name)})::NUMBER(18,0) AS ${quoted(c.name)}`
-         : q(c.name),
-   );
-   const finer = (name: string) =>
-      `MOD(DATE_PART(NANOSECOND, ${q(name)}), 1000) <> 0`;
-   const checks = timestamps.map(
-      (c, i) => `IFF(${finer(c.name)}, 0, 1) AS ${quoted(checkOf(i))}`,
-   );
-   // The value as text to the nanosecond, with its offset for a TZ; an NTZ
-   // and an LTZ (UTC, as the session is pinned) as their wall clock.
-   const witnesses = timestamps.map((c, i) => {
-      const format =
-         c.type === "timestamptz"
-            ? "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM"
-            : "YYYY-MM-DD HH24:MI:SS.FF9";
-      return `IFF(${finer(c.name)}, SYSTEM$TYPEOF(${q(c.name)}) || ' ' || TO_VARCHAR(${q(c.name)}, '${format}'), NULL) AS ${quoted(witnessOf(i))}`;
+   // The microseconds from the epoch to a timestamp's UTC wall clock: its
+   // own wall clock, less a TZ's offset, read signed from its text (`TZH`
+   // carries the sign, so -00:30 is negative too).
+   const epoch = (name: string, kind: TimestampKind) => {
+      const wall = `DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), ${q(name)}::TIMESTAMP_NTZ)`;
+      if (kind !== "TIMESTAMP_TZ") return wall;
+      const tzh = `TO_VARCHAR(${q(name)}, 'TZH')`;
+      const minutes = `IFF(LEFT(${tzh}, 1) = '-', -1, 1) * (ABS(TO_NUMBER(${tzh})) * 60 + TO_NUMBER(TO_VARCHAR(${q(name)}, 'TZM')))`;
+      return `(${wall} - ${minutes} * 60000000)`;
+   };
+   const checks: Check[] = [];
+   const columns = described.map((c) => {
+      const kind = timestampKind(c.originType);
+      if (kind === undefined) return q(c.name);
+      const i = checks.length;
+      checks.push({
+         check: `__publisher_sub_us_${i}`,
+         witness: `__publisher_sub_us_value_${i}`,
+         column: c.name,
+         kind,
+         flags: "sub_microsecond",
+      });
+      if (kind === "TIMESTAMP_TZ") {
+         checks.push({
+            check: `__publisher_range_${i}`,
+            witness: `__publisher_range_value_${i}`,
+            column: c.name,
+            kind,
+            flags: "out_of_range",
+         });
+      }
+      return `${epoch(c.name, kind)}::NUMBER(18,0) AS ${quoted(c.name)}`;
    });
-   const select = [...columns, ...checks, ...witnesses].join(", ");
+   const flagged = (k: Check) =>
+      k.flags === "sub_microsecond"
+         ? `MOD(DATE_PART(NANOSECOND, ${q(k.column)}), 1000) <> 0`
+         : `(${epoch(k.column, k.kind)} < ${FIRST_US} OR ${epoch(k.column, k.kind)} > ${LAST_US})`;
+   // The value as text to the nanosecond, with its offset for an LTZ (UTC,
+   // as the session is pinned) and a TZ.
+   const format = (kind: TimestampKind) =>
+      kind === "TIMESTAMP_NTZ"
+         ? "YYYY-MM-DD HH24:MI:SS.FF9"
+         : "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM";
+   const added = checks.flatMap((k) => [
+      `IFF(${flagged(k)}, 0, 1) AS ${quoted(k.check)}`,
+      `IFF(${flagged(k)}, SYSTEM$TYPEOF(${q(k.column)}) || ' ' || TO_VARCHAR(${q(k.column)}, '${format(k.kind)}'), NULL) AS ${quoted(k.witness)}`,
+   ]);
+   const projection = [...columns, ...added].join(", ");
    return {
       wrap: (sql) => {
          const nested = subselectFor(planned.originDialect)(sql, "q");
-         return `${nested.with}SELECT ${select} ${nested.from}`;
+         return `${nested.with}SELECT ${projection} ${nested.from}`;
       },
-      checks: timestamps.map((_, i) => checkOf(i)),
-      witnesses: Object.fromEntries(
-         timestamps.map((_, i) => [checkOf(i), witnessOf(i)]),
-      ),
-      // Every other column passes through: the extract's own, the checks,
-      // the witnesses, and any column a build adds around the read.
+      checks: checks.map((k) => k.check),
+      witnesses: Object.fromEntries(checks.map((k) => [k.check, k.witness])),
+      // Every column is cast to its described type; the checks, the
+      // witnesses and any column a build adds around the read pass through.
       select: (relation) =>
-         `SELECT * REPLACE (${timestamps
+         `SELECT * REPLACE (${described
             .map(
-               (c) => `${rebuilt(c.name, c.type, label)} AS ${quoted(c.name)}`,
+               (c) =>
+                  `${stored(c, timestampKind(c.originType), label)} AS ${quoted(c.name)}`,
             )
             .join(", ")}) ${fromSubselect(relation, "__snowflake")}`,
       findings: (row) =>
-         timestamps.flatMap((c, i) => {
-            const v = row[checkOf(i)];
+         checks.flatMap((k) => {
+            const v = row[k.check];
             if (v === null || v === undefined || Number(v) !== 0) return [];
-            const witness = row[witnessOf(i)];
-            return [
-               subMicrosecondFinding(planned, label, c, String(witness ?? "")),
-            ];
+            return [finding(planned, label, k, String(row[k.witness] ?? ""))];
          }),
    };
 }
 
 /**
- * The `extract-precision-lost` finding for `column`, from its witness's text:
- * `SYSTEM$TYPEOF`'s type (`TIMESTAMP_NTZ(9)[SB16]`), a space, the value.
+ * The DuckDB expression that stores `column` as its described type from
+ * what the passthrough delivered, or fails the build when that would change
+ * a value.
  */
-function subMicrosecondFinding(
+function stored(
+   column: ExtractDescribedColumn,
+   kind: TimestampKind | undefined,
+   label: string,
+): string {
+   const c = quoted(column.name);
+   const type = column.duckdbType!;
+   const refused = (holds: string) =>
+      `error(${literal(`${label}.${column.name} arrived through the Snowflake passthrough as `)} || typeof(${c}) || ${literal(`, which does not match the schema of its read: ${holds}`)})`;
+   if (kind !== undefined) {
+      const exact =
+         `typeof(${c}) IN ('BIGINT', 'HUGEINT') OR ` +
+         `regexp_full_match(typeof(${c}), 'DECIMAL\\((1[89]|[23][0-9]),0\\)')`;
+      const ts = `make_timestamp(CAST(${c} AS BIGINT))`;
+      const value = /WITH TIME ZONE|TIMESTAMPTZ/i.test(type)
+         ? `timezone('UTC', ${ts})`
+         : ts;
+      return `CASE WHEN ${exact} THEN ${value} ELSE ${refused("its microseconds since the epoch, in an integer of 18 digits")} END`;
+   }
+   const arrivedExact = EXACT_NUMBER.test(type)
+      ? `typeof(${c}) NOT IN ('FLOAT', 'DOUBLE') AND `
+      : "";
+   return `CASE WHEN ${c} IS NULL THEN NULL WHEN ${arrivedExact}TRY_CAST(${c} AS ${type}) = ${c} THEN CAST(${c} AS ${type}) ELSE ${refused(`${type} does not hold its value`)} END`;
+}
+
+/**
+ * The `extract-precision-lost` finding for `check`'s column, from its
+ * witness's text: `SYSTEM$TYPEOF`'s type (`TIMESTAMP_NTZ(9)[SB16]`), a
+ * space, the value.
+ */
+function finding(
    planned: PlannedExtract,
    label: string,
-   column: { name: string; type: string },
+   check: Check,
    witness: string,
 ): ExtractFinding {
    const m = /^(\S+) (.*)$/s.exec(witness);
-   const fallback =
-      column.type === "timestamptz" ? "TIMESTAMP_TZ" : "TIMESTAMP_NTZ";
-   const originType = m ? m[1].replace(/\[[^\]]*\]$/, "") : fallback;
+   const originType = m ? m[1].replace(/\[[^\]]*\]$/, "") : check.kind;
    const value = m ? m[2] : witness;
-   // The type's name before its precision: `TIMESTAMP_NTZ(9)` is `TIMESTAMP_NTZ`.
-   const base = originType.replace(/\(.*$/, "").trim().toUpperCase();
-   const kind =
-      base === "TIMESTAMP_LTZ" || base === "TIMESTAMP_TZ"
-         ? base
-         : base === "TIMESTAMP_NTZ" || base === "DATETIME"
-           ? "TIMESTAMP_NTZ"
-           : fallback;
    const target = extractTargetFormOf(planned);
+   const location = {
+      file: planned.modelPath,
+      line: planned.line,
+      ...target,
+      column: check.column,
+   };
+   if (check.flags === "out_of_range") {
+      return {
+         code: "extract-precision-lost",
+         severity: "error",
+         location,
+         message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`,
+         why: "an extract must hold every value exactly, and its timestamps hold years 1 to 9999",
+         fix: [],
+      };
+   }
+   const kind = timestampKind(originType) ?? check.kind;
    return {
       code: "extract-precision-lost",
       severity: "error",
-      location: {
-         file: planned.modelPath,
-         line: planned.line,
-         ...target,
-         column: column.name,
-      },
-      message: `${label}.${column.name} holds ${value} on ${planned.originConnection}, a ${originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+      location,
+      message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
       why: "an extract must hold every value exactly, and its timestamps hold microseconds",
       fix: [
          {
@@ -179,8 +252,8 @@ function subMicrosecondFinding(
                {
                   kind: "set_query_column",
                   ...target,
-                  column: column.name,
-                  expression: `${identifier(column.name)}::"${kind}(6)"`,
+                  column: check.column,
+                  expression: `${identifier(check.column)}::"${kind}(6)"`,
                },
             ],
          },

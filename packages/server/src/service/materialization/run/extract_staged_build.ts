@@ -199,7 +199,7 @@ async function writeFull(
  * Each output column of `order`'s query as `origin` describes it now, each
  * with the DuckDB type that holds it; a column with none fails the build.
  */
-async function describedColumns(
+export async function describedColumns(
    order: ExtractBuildOrder,
    origin: Connection,
    describe: OriginDescribe,

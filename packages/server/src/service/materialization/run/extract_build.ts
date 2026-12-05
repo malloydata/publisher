@@ -72,12 +72,17 @@ import {
    originReadFor,
    plainRead,
    refuseOnFindings,
+   DESCRIBED_PASSTHROUGHS,
    STAGED_ORIGINS,
    type ExtractOriginReads,
 } from "./extract_origin_read";
-import { buildStagedGeneration } from "./extract_staged_build";
+import {
+   buildStagedGeneration,
+   describedColumns,
+} from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
 import type { OriginRowStream } from "../../extracts/staged_origin_read";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    buildSourceIntoStorage,
    createTableAndDescribe,
@@ -302,6 +307,23 @@ function configuredConnection(
    }
 }
 
+/** The query's columns as its passthrough origin describes them now. */
+async function describedAtBuild(
+   order: ExtractBuildOrder,
+   context: ExtractBuildContext,
+): Promise<ExtractDescribedColumn[]> {
+   const { planned } = order;
+   const connection = await context.originConnection?.(
+      planned.originConnection,
+   );
+   if (!connection || !context.describeOrigin) {
+      throw new ExtractBuildRefusedError(
+         `its origin ${planned.originConnection} is described at build, which this run cannot`,
+      );
+   }
+   return describedColumns(order, connection, context.describeOrigin);
+}
+
 /** A generation read from the extract query's origin. */
 async function buildFromOrigin(
    order: ExtractBuildOrder,
@@ -348,7 +370,14 @@ async function buildFromOrigin(
       );
    }
    const origin = config!;
-   const read = originReadFor(type, planned, context.originReads);
+   const read = originReadFor(
+      type,
+      planned,
+      context.originReads,
+      DESCRIBED_PASSTHROUGHS.has(type)
+         ? await describedAtBuild(order, context)
+         : undefined,
+   );
    // The passthrough's rows, as the read stores them.
    const passthrough = context.deps?.read ?? issuePassthroughRead;
    const readThrough: typeof issuePassthroughRead = async (...args) => {

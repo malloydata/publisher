@@ -46,6 +46,14 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
 export const STAGED_ORIGINS: ReadonlySet<string> = new Set([DUCKDB.type]);
 
 /**
+ * The passthrough origin types whose read is built from the query's columns
+ * as the origin describes them at build, each cast to its described type.
+ */
+export const DESCRIBED_PASSTHROUGHS: ReadonlySet<string> = new Set([
+   SNOWFLAKE.type,
+]);
+
+/**
  * How one origin's rows are read exactly: the SQL the origin runs around a
  * query, which may add check columns the build reads and drops, and the
  * findings a row of those checks' first values fails the build with.

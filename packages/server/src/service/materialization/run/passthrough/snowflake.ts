@@ -106,6 +106,11 @@ const SNOWFLAKE_SESSION_PARAMETERS = [
    "ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE",
    "ALTER SESSION SET TIMEZONE = 'UTC'",
    "ALTER SESSION SET WEEK_START = 7",
+   // The formats a build's literals are written for (an incremental
+   // extract's watermark, `'…'::TIMESTAMP_NTZ`, `'… +00:00'::TIMESTAMP_TZ`,
+   // `DATE '…'`), whatever the account sets.
+   "ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = 'AUTO'",
+   "ALTER SESSION SET DATE_INPUT_FORMAT = 'AUTO'",
 ] as const;
 
 /**
