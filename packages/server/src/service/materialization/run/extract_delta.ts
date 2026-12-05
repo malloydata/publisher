@@ -161,16 +161,17 @@ export async function commitDelta(
             ? undefined
             : String(mark.mark);
       const originColumn = quoteIdentifier(incremental.watermark, dialect);
-      const select = await readDelta(
+      const bound = (sql: string) =>
          extractDeltaSql(
-            read.sql,
+            sql,
             originColumn,
             text === undefined
                ? undefined
                : watermarkLiteralSql(kind, text, dialect, originType),
             boundOf(kind, originColumn, dialect),
-         ),
-      );
+         );
+      const delta = read.bounded?.(bound) ?? { ...read, sql: bound(read.sql) };
+      const select = await readDelta(delta.sql);
       const staged = quoteIdentifier(
          `__extract_delta_${planned.address}_${order.generation}`,
          STORAGE_DIALECT,
@@ -179,7 +180,7 @@ export async function commitDelta(
          `CREATE TEMP TABLE ${staged} AS SELECT * ${fromSubselect(select, "__s")}`,
       );
       try {
-         await refuseOnFindings(session, staged, read);
+         await refuseOnFindings(session, staged, delta);
          if (incremental.mergeKey !== undefined) {
             const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
             await refuseBadMergeKeys(
@@ -206,8 +207,8 @@ export async function commitDelta(
             );
          }
          const without =
-            read.checks.length > 0
-               ? ` EXCLUDE (${read.checks.map((c) => quoteIdentifier(c, STORAGE_DIALECT)).join(", ")})`
+            delta.checks.length > 0
+               ? ` EXCLUDE (${delta.checks.map((c) => quoteIdentifier(c, STORAGE_DIALECT)).join(", ")})`
                : "";
          await session.runSQL(
             `INSERT INTO ${target} BY NAME SELECT *${without} FROM ${staged}`,

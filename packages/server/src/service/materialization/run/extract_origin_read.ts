@@ -12,6 +12,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { POSTGRES } from "../../dialects/postgres";
+import { SNOWFLAKE } from "../../dialects/snowflake";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -23,6 +24,7 @@ import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { ExtractBuildFindingError } from "./extract_build_errors";
+import { snowflakeOriginRead } from "./snowflake_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -43,6 +45,16 @@ export interface ExtractOriginRead {
    readonly checks: readonly string[];
    /** The findings the checks' first values (`min` of each) fail the build with. */
    findings(row: Record<string, unknown>): ExtractFinding[];
+   /**
+    * The DuckDB SELECT over what the passthrough delivered (`relation`) that
+    * the build stores, check columns kept; absent, the rows as delivered.
+    */
+   select?(relation: string): string;
+   /**
+    * This read of the extract's SQL bounded by `bound` (a delta's watermark
+    * range); absent, `bound` applies to `sql` itself.
+    */
+   bounded?(bound: (sql: string) => string): ExtractOriginRead;
 }
 
 /** Each origin type's exact read of an extract's SQL, where it has one. */
@@ -127,6 +139,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 /** The exact reads production builds use, by origin connection type. */
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
+   [SNOWFLAKE.type, snowflakeOriginRead],
 ]);
 
 /**

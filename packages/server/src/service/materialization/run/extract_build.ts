@@ -285,6 +285,12 @@ async function buildFromOrigin(
       );
    }
    const read = originReadFor(type, planned, context.originReads);
+   // The passthrough's rows, as the read stores them.
+   const passthrough = context.deps?.read ?? issuePassthroughRead;
+   const readThrough: typeof issuePassthroughRead = async (...args) => {
+      const r = await passthrough(...args);
+      return read.select ? { ...r, selectSQL: read.select(r.selectSQL) } : r;
+   };
    const common = {
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,
@@ -293,7 +299,7 @@ async function buildFromOrigin(
       physicalTableName: order.table,
       environmentPath: site.environmentPath,
       ...(context.signal ? { signal: context.signal } : {}),
-      ...(context.deps ? { deps: context.deps } : {}),
+      deps: { ...context.deps, read: readThrough },
    };
    if (order.mode === "incremental") {
       let applied: GenerationWritten | undefined;
@@ -307,7 +313,7 @@ async function buildFromOrigin(
                   session,
                   read,
                   (deltaSQL) =>
-                     (context.deps?.read ?? issuePassthroughRead)(
+                     readThrough(
                         session,
                         sourceType,
                         handle,
