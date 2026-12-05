@@ -359,6 +359,27 @@ export type FilterNoteFinding =
    | { source: string; kind: "invalid"; note: InvalidFilterNote }
    | { source: string; kind: "not-read"; annotation: string };
 
+/**
+ * `results` of a view target's call, re-rooted on `generated`, named as
+ * the caller named it: the result, its annotations included, and its
+ * serialized form say `view`, never the generated query a caller may not
+ * write.
+ */
+function withViewNamed(
+   results: ModelQueryResults,
+   generated: string,
+   view: string,
+): ModelQueryResults {
+   const rename = (text: string) => text.replaceAll(generated, view);
+   return {
+      ...results,
+      result: JSON.parse(
+         rename(JSON.stringify(results.result)),
+      ) as ModelQueryResults["result"],
+      serializedResult: rename(results.serializedResult),
+   };
+}
+
 export class Model {
    private packageName: string;
    private modelPath: string;
@@ -3810,6 +3831,13 @@ export class Model {
             rerooted
                ? this.serving
                     .run(audit, { ...request, ...rerooted.request }, privileges)
+                    .then((results) =>
+                       withViewNamed(
+                          results,
+                          rerooted.target.generatedQuery,
+                          rerooted.target.viewName,
+                       ),
+                    )
                     .catch((error: unknown) => {
                        throw rerooted.refined && error instanceof MalloyError
                           ? refinementRefused(rerooted.target, error)
@@ -3838,6 +3866,15 @@ export class Model {
       );
    }
 
+   /**
+    * `text` (a `run:`, as a re-rooted view call is) compiled over this
+    * model as served, for compile_model to judge a call as the query route
+    * would; undefined when the model did not compile.
+    */
+   public loadServedQuery(text: string): QueryMaterializer | undefined {
+      return this.modelMaterializer?.loadQuery(text);
+   }
+
    /** This model's query pipeline (model_serving.ts), made on first use. */
    private get serving(): ModelServing {
       this.servingMemo ??= new ModelServing(this.servingPort());
@@ -3848,6 +3885,8 @@ export class Model {
    /** What the query pipeline reads from this model; each read is live. */
    private servingPort(): ModelServingHost {
       return {
+         extractQueryTargets: () =>
+            extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          packageName: this.packageName,
          modelPath: this.modelPath,
          governor: this.governor,

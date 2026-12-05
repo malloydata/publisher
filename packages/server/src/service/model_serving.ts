@@ -21,6 +21,11 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import {
+   assertRefinementWhere,
+   assertTimezoneReads,
+   type ExtractQueryTarget,
+} from "./extracts/extract_query_checks";
 import { DUCKLAKE_CATALOG_UNAVAILABLE } from "./ducklake_catalog_unavailable";
 import {
    EMPTY_BUILD_MANIFEST,
@@ -311,6 +316,11 @@ export function countingExclusions(pinned: Pinned): Pinned {
 
 /** What the pipeline reads from the model that owns the query. */
 export interface ModelServingHost {
+   /**
+    * The package's extract targets, as a query's checks read them
+    * (extracts/extract_query_checks.ts); empty, or absent, with none.
+    */
+   extractQueryTargets?(): readonly ExtractQueryTarget[];
    readonly packageName: string;
    readonly modelPath: string;
    readonly governor: QueryGovernor;
@@ -496,6 +506,8 @@ export class ModelServing {
          throw this.preparationError(ctx, error);
       }
       const governed = await this.govern(ctx, admitted, prepared, answer);
+      // After the gates, so a denied caller learns nothing of the target.
+      await this.assertExtractReads(prepared);
       await this.refuseUnbuiltIndexSource(ctx, {
          pinned,
          prepared,
@@ -637,6 +649,25 @@ export class ModelServing {
          );
       }
       return { queryString, liveRunnable: runnable, surfaceGivens };
+   }
+
+   /**
+    * Refuse a query an extract's copy would answer differently from live
+    * (extracts/extract_query_checks.ts): a refinement's `where:` on an
+    * output that is not a plain projection of its source's field
+    * (`EXTRACT_REFINEMENT_REFUSED`), and a `timezone:` query reading a
+    * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
+    * from the caller's own compile, before any gate is grafted onto it.
+    */
+   private async assertExtractReads(prepared: Prepared): Promise<void> {
+      const targets = this.host.extractQueryTargets?.() ?? [];
+      if (targets.length === 0) return;
+      const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
+         _query?: unknown;
+         _modelDef?: ModelDef;
+      };
+      assertRefinementWhere(compiled._query, compiled._modelDef, targets);
+      assertTimezoneReads(compiled._query, compiled._modelDef, targets);
    }
 
    /** The text a request runs, or the refusal of a malformed request. */

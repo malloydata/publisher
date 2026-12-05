@@ -11,12 +11,14 @@ import {
    extractErrorDataFromError,
    forwardedTableCollations,
    forwardedTableStats,
+   forwardsTableReads,
    getSchemasForConnection,
    listTablesForSchema,
    sqlInFilter,
    validateAzureUrl,
 } from "./db_utils";
 import { components } from "../api";
+import { CONNECTION_DIALECTS } from "./dialects";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1533,6 +1535,15 @@ describe("publisher proxy introspection", () => {
 // ---------------------------------------------------------------------------
 // listTablesForSchema — bigquery (project-qualified dataset)
 // ---------------------------------------------------------------------------
+describe("forwardsTableReads", () => {
+   it("is true for the publisher type alone, by its introspector's own flag", () => {
+      const forwarding = Object.keys(CONNECTION_DIALECTS).filter((type) =>
+         forwardsTableReads({ name: "c", type } as ApiConnection),
+      );
+      expect(forwarding).toEqual(["publisher"]);
+   });
+});
+
 describe("listTablesForSchema bigquery", () => {
    const bqConnection = {
       name: "bq",

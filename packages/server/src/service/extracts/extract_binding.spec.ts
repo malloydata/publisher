@@ -1059,7 +1059,7 @@ source: after is pg.table('main.src_orders')
       );
       expect(one.source.split("\n").length).toBe(compact.split("\n").length);
       expect(one.source).toContain(
-         "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc }",
+         "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc; where: 'publisher-extract-reroot credible.compact' = 'publisher-extract-reroot credible.compact' }",
       );
    });
 

@@ -38,6 +38,7 @@ export interface LoadGatedPackage {
    formatArrayQueryJoins(): string;
    formatCarriesCeilingLeaks(prepared: PreparedCeilingQueries): string;
    formatAuthorSqlRefusals(): Promise<string>;
+   formatExtractRefined(): string[];
 }
 
 /**
@@ -144,7 +145,12 @@ export async function applyLoadGates(
    // finding of its extracts (docs/extracts.md, "Findings"), listed under
    // their heading.
    const lines = refusals ? refusals.split("\n") : [];
-   const extractLines = lines.filter((l) => / \[extract-raw-sql\] /.test(l));
+   // A model-level refinement of an extract's target its copy cannot
+   // answer is a declaration finding too (extract-refined).
+   const extractLines = [
+      ...lines.filter((l) => / \[extract-raw-sql\] /.test(l)),
+      ...pkg.formatExtractRefined(),
+   ];
    const authorSql = [
       ...(extractLines.length > 0
          ? [EXTRACT_DECLARATIONS_HEADER, ...extractLines]

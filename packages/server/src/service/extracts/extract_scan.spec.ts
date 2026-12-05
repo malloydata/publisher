@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { NO_EXTRACTS, persistNoteSpans, scanExtracts } from "./extract_scan";
+import {
+   NO_EXTRACTS,
+   persistNoteSpans,
+   scanExtracts,
+   withGeneratedNamesMapped,
+} from "./extract_scan";
 
 const dirs: string[] = [];
 
@@ -574,7 +579,7 @@ query: r_nest is base -> { nest: \`by_acct\` }
       }
       expect(compiled.split("\n").length).toBe(text.split("\n").length);
       expect(compiled).toContain(
-         "} query: __publisher_extract__credible__by_acct is credible.table('by_acct') -> { select: * }",
+         "} query: __publisher_extract__credible__by_acct is credible.table('by_acct') -> { select: *; where: 'publisher-extract-reroot credible.by_acct' = 'publisher-extract-reroot credible.by_acct' }",
       );
       for (const head of ["r_head", "s_head", "r_more"]) {
          expect(compiled).toMatch(
@@ -1270,5 +1275,137 @@ query: a_extract is open -> { select: id }
          }),
       });
       expect(scan.declarations).toEqual([]);
+   });
+});
+
+describe("a model-level refinement of a named query or view target", () => {
+   const Q = `#(extract) into="credible.q_t"
+query: q is pg.table('public.orders') -> {
+  group_by: account_id
+  aggregate: n is count()
+}
+`;
+
+   const refinementsOf = async (files: Record<string, string>) => {
+      const scan = await scanExtracts({ packagePath: pkg(files) });
+      return {
+         findings: scan.findings,
+         refinements: (scan.modelRefinements ?? []).map((r) => [
+            r.name,
+            r.declaration.queryName,
+            r.refinements,
+         ]),
+      };
+   };
+
+   it("reads each refinement's text from the parse tree, innermost first, through aliases, and stops at a later stage", async () => {
+      const read = await refinementsOf({
+         "m.malloy": `${Q}
+query: r1 is q + { where: n > 1 and account_id = 2 }
+query: alias is q + { limit: 9 }
+query: r3 is alias + { where: n > 1 } + { order_by: n }
+query: r4 is q + { where: account_id > 1 } -> { select: * }
+query: later is q -> { select: * } + { where: n > 1 }
+query: staged is q -> { select: * }
+query: r5 is staged + { where: n > 1 }
+`,
+      });
+      expect(read.findings).toEqual([]);
+      expect(read.refinements).toEqual([
+         ["r1", "q", ["{ where: n > 1 and account_id = 2 }"]],
+         ["alias", "q", ["{ limit: 9 }"]],
+         // A chain of blocks on one head is one refinement, as Malloy parses it.
+         ["r3", "q", ["{ limit: 9 }", "{ where: n > 1 } + { order_by: n }"]],
+         ["r4", "q", ["{ where: account_id > 1 }"]],
+      ]);
+   });
+
+   it("follows an import, a selective one's rename included", async () => {
+      const read = await refinementsOf({
+         "m.malloy": Q,
+         "a.malloy": `import { q2 is q } from "m.malloy"
+query: r is q2 + { where: n > 1 }
+`,
+      });
+      expect(read.refinements).toEqual([["r", "q", ["{ where: n > 1 }"]]]);
+   });
+
+   it("reads a head call of a view target refined in place, and nothing after a later stage", async () => {
+      const read = await refinementsOf({
+         "m.malloy": `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id; aggregate: n is count() }
+}
+query: x is base -> by_acct + { where: n > 100 } + { limit: 3 }
+query: y is base -> by_acct + { aggregate: c2 is count() }
+query: z is base -> by_acct -> { where: n > 1; select: * }
+`,
+      });
+      expect(read.refinements).toEqual([
+         ["x", "base.by_acct", ["{ where: n > 100 }", "{ limit: 3 }"]],
+         ["y", "base.by_acct", ["{ aggregate: c2 is count() }"]],
+      ]);
+   });
+
+   it("fails closed on a head that names a target but does not resolve to it", async () => {
+      const read = await refinementsOf({
+         "m.malloy": Q,
+         "a.malloy": `query: r is q + { where: n > 1 }
+`,
+      });
+      expect(
+         read.findings.map((f) => [f.code, f.modelPath, f.message]),
+      ).toEqual([
+         [
+            "extract-refined",
+            "a.malloy",
+            "r refines q, which names an extract's target but could not be resolved to it, so its refinement cannot be checked against the stored copy: import the file that declares q",
+         ],
+      ]);
+   });
+});
+
+describe("a diagnostic's generated query names", () => {
+   it("names each view target's generated query as its author names the view, and leaves other text alone", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id }
+  #(extract) into="credible.by_acct2"
+  view: by_acct2 is { group_by: account_id }
+}
+`,
+         }),
+      });
+      expect(
+         withGeneratedNamesMapped(
+            scan,
+            "Reference to undefined object '__publisher_extract__credible__by_acct'; `__publisher_extract__credible__by_acct2` here",
+         ),
+      ).toBe(
+         "Reference to undefined object 'base.by_acct'; base.by_acct2 here",
+      );
+      expect(withGeneratedNamesMapped(scan, "no name here")).toBe(
+         "no name here",
+      );
+   });
+
+   it("writes a name holding a quote or a $ pattern as it is", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: \`b"$&s\` is pg.table('public.orders') extend {
+  #(extract) into="credible.odd"
+  view: \`v$1"x\` is { group_by: account_id }
+}
+`,
+         }),
+      });
+      expect(
+         withGeneratedNamesMapped(
+            scan,
+            "undefined '__publisher_extract__credible__odd'",
+         ),
+      ).toBe(`undefined 'b"$&s.v$1"x'`);
    });
 });
