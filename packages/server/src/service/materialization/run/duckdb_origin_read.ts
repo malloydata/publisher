@@ -29,7 +29,7 @@ import { quoteIdentifier, sqlStringLiteral } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { extractTargetFormOf } from "../domain/extract_generation";
-import { fromSubselect } from "../subselect";
+import { subselectFor } from "../subselect";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -197,8 +197,10 @@ export function duckdbOriginRead(
    const label = planned.label ?? planned.queryName;
    const target = extractTargetFormOf(planned);
    return {
-      wrap: (sql) =>
-         `SELECT ${projection}, ${added} ${fromSubselect(sql, "__o")}`,
+      wrap: (sql) => {
+         const nested = subselectFor(planned.originDialect)(sql, "__o");
+         return `${nested.with}SELECT ${projection}, ${added} ${nested.from}`;
+      },
       checks: watched.map((_, i) => checkOf(i)),
       witnesses: Object.fromEntries(
          watched.map((_, i) => [checkOf(i), witnessOf(i)]),

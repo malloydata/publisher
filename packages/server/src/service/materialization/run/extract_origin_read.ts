@@ -23,7 +23,7 @@ import type {
 } from "../domain/extract_generation";
 import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
-import { fromSubselect } from "../subselect";
+import { subselectFor } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { duckdbOriginRead } from "./duckdb_origin_read";
 import {
@@ -143,10 +143,12 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
             : `${col} = 'NaN'::numeric`;
       return `CASE WHEN ${nan} THEN CASE WHEN ${notFloatAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
    };
-   const wrap = (sql: string) =>
-      `SELECT __o.*, ${watched
+   const wrap = (sql: string) => {
+      const nested = subselectFor(planned.originDialect)(sql, "__o");
+      return `${nested.with}SELECT __o.*, ${watched
          .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
-         .join(", ")} ${fromSubselect(sql, "__o")}`;
+         .join(", ")} ${nested.from}`;
+   };
    const label = planned.label ?? planned.queryName;
    return {
       wrap,
