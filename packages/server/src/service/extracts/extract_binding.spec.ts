@@ -2070,6 +2070,20 @@ describe("a declaring file's text a compile on this thread reads", () => {
    });
 });
 
+describe("a declaration in a file a model imports by another name", () => {
+   it("binds and re-roots it as it does a .malloy file's", async () => {
+      const dir = writePackage("imported_txt", {
+         "m.malloy": `import ".x/s.txt"\nsource: o is orders\n`,
+         ".x/s.txt": SALES,
+      });
+      const binder = binderFor("imported_txt", dir);
+      binder.register(new MalloyConfig({ connections: {} }));
+      expect(await binder.rerootedText(".x/s.txt", SALES)).toContain(
+         "orders_extract is credible.table(",
+      );
+   });
+});
+
 describe("text a compile on this thread reads that only looks like an extract", () => {
    const MODEL = "source: p is pg.table('main.t')\n";
    const LOOKALIKES = [

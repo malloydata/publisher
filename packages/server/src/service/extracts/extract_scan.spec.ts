@@ -1207,6 +1207,62 @@ query: a_extract is open -> { select: id }
       expect(none).toBe(NO_EXTRACTS);
    });
 
+   it("reads a declaration in every file a compile can read: an import by any name, in a dot directory, nested, or from a notebook", async () => {
+      const declaring = `#(extract) into="credible.x"\nquery: q is pg.table('public.t') -> { select: id }\n`;
+      for (const [name, files, file] of [
+         [
+            "a .txt import",
+            {
+               "m.malloy": `import "i.txt"\nsource: t is q\n`,
+               "i.txt": declaring,
+            },
+            "i.txt",
+         ],
+         [
+            "a dot directory's file",
+            {
+               "m.malloy": `import ".hidden/i.malloy"\nsource: t is q\n`,
+               ".hidden/i.malloy": declaring,
+            },
+            ".hidden/i.malloy",
+         ],
+         [
+            "an import of an import",
+            {
+               "m.malloy": `import "a.inc"\nsource: t is q\n`,
+               "a.inc": `import ".x/b.inc"\n`,
+               ".x/b.inc": declaring,
+            },
+            ".x/b.inc",
+         ],
+         [
+            "a notebook cell's import",
+            {
+               "n.malloynb": `>>>malloy\nimport "i.txt"\nrun: q\n`,
+               "i.txt": declaring,
+            },
+            "i.txt",
+         ],
+      ] as const) {
+         const scan = await scanExtracts({ packagePath: pkg(files) });
+         expect([
+            name,
+            scan.declarations.map((d) => [d.modelPath, d.queryName]),
+         ]).toEqual([name, [[file, "q"]]]);
+      }
+   });
+
+   it("does not read an import that leaves the package, which its compile refuses", async () => {
+      const root = pkg({
+         "inner/m.malloy": `import "../outside.malloy"\nsource: t is q\n`,
+         "outside.malloy": `#(extract) into="credible.x"\nquery: q is pg.table('public.t') -> { select: id }\n`,
+      });
+      const scan = await scanExtracts({
+         packagePath: path.join(root, "inner"),
+      });
+      expect(scan).toBe(NO_EXTRACTS);
+   });
+
    it("declares nothing from a file that does not parse", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

@@ -73,4 +73,51 @@ describe("a package whose extract declarations cannot be bound", () => {
       expect(entry.message).not.toContain("worker pool");
       expect(entry.transient).toBeUndefined();
    });
+
+   const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
+
+   for (const [what, files] of [
+      [
+         "a .txt file",
+         { "m.malloy": `import "i.txt"\nsource: t is q\n`, "i.txt": DECLARING },
+      ],
+      [
+         "a dot directory",
+         {
+            "m.malloy": `import ".hidden/i.malloy"\nsource: t is q\n`,
+            ".hidden/i.malloy": DECLARING,
+         },
+      ],
+   ] as const) {
+      it(`reads a declaration a model imports from ${what}, never serving its target live`, async () => {
+         const refused = await env
+            .installPackage("pkg", async (stagingPath) =>
+               writePackageFiles(stagingPath, files),
+            )
+            .then(
+               () => undefined,
+               (error: unknown) => error,
+            );
+         expect(refused).toBeInstanceOf(ExtractDeclarationError);
+         expect((refused as Error).message).toContain("[extract-into-invalid]");
+      });
+   }
+
+   it("refuses a model that imports a declaration from outside the package", async () => {
+      await fs.writeFile(path.join(envPath, "outside.malloy"), DECLARING);
+      const refused = await env
+         .installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, {
+               "m.malloy": `import "../outside.malloy"\nsource: t is q\n`,
+            }),
+         )
+         .then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      expect(refused).toBeInstanceOf(Error);
+      expect(String((refused as Error).message)).toContain(
+         "imports must stay inside the package",
+      );
+   });
 });
