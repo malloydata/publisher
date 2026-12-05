@@ -22,6 +22,7 @@ import { describeExtractColumns } from "../../extracts/describe_extract";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
+import { SUBSELECTS, type SqlSubselect } from "../subselect";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 
 let lake: FileLake;
@@ -423,5 +424,48 @@ describe("a staged build of a DuckDB origin, with its exact read", () => {
             "days.d holds infinity on duck, a DATE that is infinite; the extract stores finite dates and timestamps",
          retryable: false,
       });
+   });
+});
+
+describe("a staged build under a dialect that hoists its subselect's WITH", () => {
+   it("nests both its read and its delta through the registered subselect", async () => {
+      // As T-SQL would: the query's own WITH hoisted ahead of the outer SELECT.
+      const nested: string[] = [];
+      const hoisting: SqlSubselect = (sql, alias) => {
+         nested.push(alias);
+         return {
+            with: `WITH __hoisted_${alias} AS (\n${sql}\n) `,
+            from: `FROM __hoisted_${alias} AS ${alias}`,
+         };
+      };
+      const registry = SUBSELECTS as Map<string, SqlSubselect>;
+      registry.set("duckdb", hoisting);
+      try {
+         await duck.runSQL("CREATE TABLE hoist (id INTEGER, w INTEGER)");
+         await duck.runSQL("INSERT INTO hoist VALUES (1, 1)");
+         const p = {
+            ...planned("hoist", "number"),
+            sql: "WITH s AS (SELECT id, w FROM hoist) SELECT id, w FROM s",
+         };
+         const ctx = { ...context([]), originReads: undefined };
+         const g1 = await build(p, 1, ctx);
+         expect(g1.failure).toBeUndefined();
+         await duck.runSQL("INSERT INTO hoist VALUES (2, 2)");
+         const g2 = await build(p, 2, ctx, g1.entry);
+         expect(g2.failure).toBeUndefined();
+         // The full read, then the delta's bound and its read.
+         expect(nested).toEqual([
+            "__publisher_read",
+            "__d",
+            "__publisher_read",
+         ]);
+         expect(
+            await lake.query(
+               `SELECT list(id ORDER BY id) AS ids FROM lake.main.hoist__x0123456789abcdef__g1 AT (VERSION => ${g2.entry.extract!.snapshot})`,
+            ),
+         ).toEqual([{ ids: [1, 2] }]);
+      } finally {
+         registry.delete("duckdb");
+      }
    });
 });

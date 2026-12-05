@@ -31,6 +31,7 @@ import {
 } from "../../extracts/staged_origin_read";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { subselectFor } from "../subselect";
 import {
    extractTargetFormOf,
    type ExtractBuildOrder,
@@ -49,7 +50,6 @@ import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
    addedColumns,
    originReadFor,
-   originSubselect,
    refuseOnFindings,
    type ExtractOriginRead,
    type ExtractOriginReads,
@@ -90,7 +90,7 @@ export async function buildStagedGeneration(
    const staging = await stagingDirectory();
    const stage = (sql: string) =>
       stageOriginRead(origin, sql, columns, staging.dir, {
-         subselect: originSubselect(type),
+         subselect: subselectFor(order.planned.originDialect),
          ...(options.signal ? { signal: options.signal } : {}),
          ...(options.originStreams ? { streams: options.originStreams } : {}),
       }).catch((error: unknown) => {
