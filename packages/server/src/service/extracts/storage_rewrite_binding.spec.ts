@@ -482,7 +482,115 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
          ).scan(),
       );
       expect(message).toContain(
-         "m.malloy:3: [extract-collation-unacknowledged] orders's access gate reads tenant",
+         "m.malloy:3: [extract-collation-unacknowledged] orders's access gate, or one on a source that reads it, reads tenant",
+      );
+   });
+
+   it("fails the load when a source that reads the target gates, or filters by a given, a column it would infer exact", async () => {
+      const tenantCi = describing({
+         findings: [
+            {
+               code: "extract-collation-unacknowledged",
+               severity: "error",
+               location: { column: "tenant" },
+               message: "tenant compares case-insensitively",
+               why: "why",
+               fix: [],
+            },
+         ],
+      });
+      for (const [label, text, line] of [
+         [
+            "a gate on a source built on it",
+            `#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
+
+#(access_filter) tenant != 'blocked'
+source: guarded is orders extend { }
+`,
+            2,
+         ],
+         [
+            "a given-reading where: on a source built on it",
+            `##! experimental.givens
+given: T :: string is 'a'
+#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
+
+source: guarded is orders extend { where: tenant = $T }
+`,
+            4,
+         ],
+         [
+            "a given-reading where: in a named query over a reader in another file",
+            `#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
+`,
+            2,
+         ],
+      ] as const) {
+         const files: Record<string, string> = { "m.malloy": text };
+         if (label.includes("another file")) {
+            files["r.malloy"] = `##! experimental.givens
+given: T :: string is 'a'
+import "m.malloy"
+source: mid is orders extend { }
+query: mine is mid -> { where: tenant = $T; select: id }
+`;
+         }
+         const message = await loadError(
+            binderFor(files, { describe: tenantCi }).scan(),
+         );
+         expect([label, message]).toEqual([
+            label,
+            expect.stringContaining(
+               `m.malloy:${line}: [extract-collation-unacknowledged] orders's access gate, or one on a source that reads it, reads tenant`,
+            ),
+         ]);
+      }
+   });
+
+   it("fails the load, naming the compile error, when a declaring file does not compile as written", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `#(extract) into="credible.up"
+query: up is pg.table('main.src_orders_r') -> { select: id, name, amount }
+
+source: copy_reader is credible.table('up')
+
+source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  measure: window_count is count()
+}
+
+#(materialize) storage="lake"
+source: report is activity extend { dimension: twice is id * 2 }
+`,
+         }).scan(),
+      );
+      expect(message).toMatch(
+         /m\.malloy:11: \[extract-invalid\] report's storage="lake" is retired, and m\.malloy does not compile as written \(.+\), so whether report is a query cannot be decided: fix the file, or drop storage=/,
+      );
+   });
+
+   it("fails the load for two storage= declarations on one definition, and for one note over a statement of several", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `#(materialize) storage="lake"
+#@ persist storage="lake"
+source: twice is pg.table('main.src_orders_r') -> { select: id }
+
+#(materialize) storage="lake"
+source:
+  one is pg.table('main.src_orders_r') -> { select: id }
+  two is pg.table('main.src_orders_r') -> { select: name }
+`,
+         }).scan(),
+      );
+      expect(message).toContain(
+         `[extract-invalid] twice's storage="lake" is retired, and it declares storage= in both #(materialize) and #@ persist: keep one storage= declaration`,
+      );
+      expect(message).toContain(
+         `[extract-invalid] one's storage="lake" is retired, and its note covers one, two, defined in one statement: give each its own statement and note, or drop storage=`,
       );
    });
 
@@ -566,7 +674,8 @@ source: orders is bq.table('sales.orders') -> { select: id }
       const binder = binderFor({
          "base.malloy": `source: rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
 `,
-         "m.malloy": `import "base.malloy"
+         "m.malloy": `##! experimental.access_modifiers
+import "base.malloy"
 
 #(materialize) storage="lake"
 source: included is rows include { except: name }
@@ -583,7 +692,7 @@ source: by_sql is pg.sql("select id, name from main.src_orders_r") extend { meas
       });
       const scan = await binder.scan();
       const lines = scan.texts?.get("m.malloy")?.split("\n") ?? [];
-      expect([lines[3], lines[6], lines[9], lines[12]]).toEqual([
+      expect([lines[4], lines[7], lines[10], lines[13]]).toEqual([
          "source: included is rows -> { select: * } include { except: name }",
          "source: extended is rows -> { select: * } extend { measure: n is count() }",
          "source: aliased is rows -> { select: * }",
@@ -761,6 +870,41 @@ source: report is activity extend { dimension: twice is id * 2 }
          );
       });
 
+      it("fails the load for a head that sets a timezone", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `source: zoned is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  timezone: 'America/Los_Angeles'
+}
+
+#(materialize) storage="lake"
+source: report is zoned extend { dimension: twice is id * 2 }
+`,
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(6, "report", "zoned", "timezone (America/Los_Angeles)"),
+         );
+      });
+
+      it("fails the load for a head with a classified field", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `source: patients is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  #(classification) "phi.direct_identifier"
+  dimension: full_name is name
+}
+
+#(materialize) storage="lake"
+source: report is patients extend { dimension: twice is id * 2 }
+`,
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(7, "report", "patients", "classified fields (full_name)"),
+         );
+      });
+
       it("fails the load for a head with an internal field", async () => {
          const message = await loadError(
             binderFor({
@@ -802,29 +946,37 @@ source: chain_top is chain_mid extend { dimension: thrice is id * 3 }
          expect(message).not.toContain("chain_root's storage");
       });
 
-      it("converts a source whose head holds only columns, and one whose include leaves out what its head defines", async () => {
+      it("converts a source whose head holds only columns", async () => {
          const binder = binderFor({
-            "m.malloy": `##! experimental.access_modifiers
-source: rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+            "m.malloy": `source: rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
 
+#(materialize) storage="lake"
+source: rows_report is rows extend { measure: n is count() }
+`,
+         });
+         const scan = await binder.scan();
+         expect(scan.findings).toEqual([]);
+         expect(scan.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+            "source: rows_report is rows -> { select: * } extend { measure: n is count() }",
+         );
+      });
+
+      it("fails the load for an include that leaves out what its head defines, which names a field the copy does not have", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `##! experimental.access_modifiers
 source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
   measure: window_count is count()
 }
 
 #(materialize) storage="lake"
-source: rows_report is rows extend { measure: n is count() }
-
-#(materialize) storage="lake"
 source: activity_columns is activity include { except: window_count }
 `,
-         });
-         const scan = await binder.scan();
-         expect(scan.findings).toEqual([]);
-         const lines = scan.texts?.get("m.malloy")?.split("\n") ?? [];
-         expect([lines[8], lines[11]]).toEqual([
-            "source: rows_report is rows -> { select: * } extend { measure: n is count() }",
-            "source: activity_columns is activity -> { select: * } include { except: window_count }",
-         ]);
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(7, "activity_columns", "activity", "measures (window_count)"),
+         );
       });
    });
 

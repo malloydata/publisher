@@ -110,8 +110,11 @@ export interface Uncarried {
       | "joins"
       | "dimensions read through a join"
       | "primary_key"
+      | "timezone"
       | "internal fields"
-      | "private fields";
+      | "private fields"
+      | "classified fields"
+      | "access annotations";
    name: string;
 }
 
@@ -121,8 +124,11 @@ const UNCARRIED_ORDER: Uncarried["kind"][] = [
    "joins",
    "dimensions read through a join",
    "primary_key",
+   "timezone",
    "internal fields",
    "private fields",
+   "classified fields",
+   "access annotations",
 ];
 
 /** The join element types of a real join, as against a record or array column. */
@@ -150,13 +156,42 @@ function readsThroughJoin(e: unknown, joins: ReadonlySet<string>): boolean {
    return Object.values(e).some((x) => readsThroughJoin(x, joins));
 }
 
+/** The note texts of a compiled annotation, those it inherits included. */
+function annotationTexts(annotation: unknown): string[] {
+   const a = (annotation ?? {}) as {
+      notes?: { text?: unknown }[];
+      blockNotes?: { text?: unknown }[];
+      inherits?: unknown;
+   };
+   return [
+      ...[...(a.blockNotes ?? []), ...(a.notes ?? [])].map((n) =>
+         String(n.text ?? ""),
+      ),
+      ...(a.inherits ? annotationTexts(a.inherits) : []),
+   ];
+}
+
+/** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`. */
+function classifies(annotation: unknown): boolean {
+   return annotationTexts(annotation).some((t) =>
+      /^#\s*\(\s*(classification|carries)\s*\)/.test(t),
+   );
+}
+
 /**
  * What compiled source `head` defines that a copy of its rows
  * (`head -> { select: * }`) cannot carry, in a stable order; empty for a
- * named query or anything that is not a source.
+ * named query or anything that is not a source. A copy holds columns
+ * only: no measure, view, join, primary_key, timezone, access modifier,
+ * and no field or source annotation an access policy reads.
  */
 export function uncarriedOf(head: unknown): Uncarried[] {
-   const h = (head ?? {}) as { fields?: unknown; primaryKey?: unknown };
+   const h = (head ?? {}) as {
+      fields?: unknown;
+      primaryKey?: unknown;
+      queryTimezone?: unknown;
+      annotations?: unknown;
+   };
    if (!Array.isArray(h.fields)) return [];
    const fields = h.fields as {
       name: string;
@@ -166,6 +201,7 @@ export function uncarriedOf(head: unknown): Uncarried[] {
       e?: unknown;
       expressionType?: Parameters<typeof expressionIsScalar>[0];
       accessModifier?: string;
+      annotations?: unknown;
    }[];
    const nameOf = (f: (typeof fields)[number]) => f.as ?? f.name;
    const isJoin = (f: (typeof fields)[number]) =>
@@ -180,6 +216,8 @@ export function uncarriedOf(head: unknown): Uncarried[] {
          out.push({ kind: "measures", name });
       } else if (readsThroughJoin(f.e, joins)) {
          out.push({ kind: "dimensions read through a join", name });
+      } else if (classifies(f.annotations)) {
+         out.push({ kind: "classified fields", name });
       } else if (f.accessModifier === "internal") {
          out.push({ kind: "internal fields", name });
       } else if (f.accessModifier === "private") {
@@ -188,6 +226,15 @@ export function uncarriedOf(head: unknown): Uncarried[] {
    }
    if (typeof h.primaryKey === "string") {
       out.push({ kind: "primary_key", name: h.primaryKey });
+   }
+   if (typeof h.queryTimezone === "string") {
+      out.push({ kind: "timezone", name: h.queryTimezone });
+   }
+   for (const text of annotationTexts(h.annotations)) {
+      const route = /^#\s*\(\s*(classification|carries)\s*\)/.exec(text);
+      if (route) {
+         out.push({ kind: "access annotations", name: `#(${route[1]})` });
+      }
    }
    return out.sort(
       (a, b) =>
@@ -213,9 +260,9 @@ function uncarriedText(items: readonly Uncarried[]): string {
  * reads (`isQueryShaped`): Malloy compiles an alias, an `extend` or an
  * `include` of a query or `.sql()` source, here or imported, to one of
  * the same type. `head`, the compiled definition it is built on, decides
- * what a copy of its rows cannot carry: what `head` holds that `def` still
- * does (an `include` may leave some out), its own body being re-applied
- * over the copy.
+ * what a copy of its rows cannot carry: every such thing `head` holds, an
+ * `include` that leaves one out included (it names a field the copy does
+ * not have), but its primary_key or timezone only while `def` keeps it.
  */
 export function sourceRootOf(def: unknown, head?: unknown): SourceRoot {
    const d = (def ?? {}) as {
@@ -224,12 +271,14 @@ export function sourceRootOf(def: unknown, head?: unknown): SourceRoot {
       tablePath?: unknown;
    };
    if (isQueryShaped(d)) {
-      const own = def as { fields?: { name: string; as?: string }[] };
-      const kept = new Set((own.fields ?? []).map((f) => f.as ?? f.name));
-      const keptKey = (def as { primaryKey?: unknown }).primaryKey;
+      const own = def as { primaryKey?: unknown; queryTimezone?: unknown };
       const uncarried = (head === undefined ? [] : uncarriedOf(head)).filter(
          (u) =>
-            u.kind === "primary_key" ? keptKey === u.name : kept.has(u.name),
+            u.kind === "primary_key"
+               ? own.primaryKey === u.name
+               : u.kind === "timezone"
+                 ? own.queryTimezone === u.name
+                 : true,
       );
       return uncarried.length ? { query: true, uncarried } : { query: true };
    }
@@ -244,7 +293,10 @@ export function sourceRootOf(def: unknown, head?: unknown): SourceRoot {
 }
 
 /** Each source's root, by model path, then source name. */
-export type SourceRoots = ReadonlyMap<string, ReadonlyMap<string, SourceRoot>>;
+export type SourceRoots = ReadonlyMap<
+   string,
+   ReadonlyMap<string, SourceRoot> | { error: string }
+>;
 
 /** A file whose sources declare `storage=`, as the compile of their roots reads it. */
 export interface StorageSourceFile {
@@ -266,9 +318,9 @@ export interface StorageRewriteContext {
    ): string | { candidates: string[]; destinations: string[] } | undefined;
    /**
     * Each listed source's root in its file's compiled model, the files read
-    * as they are before the rewrite through `read`. A file that does not
-    * compile is left out, and its sources are decided from their text: one
-    * that starts from a name is copied as a query over it.
+    * as they are before the rewrite through `read`; for a file that does
+    * not compile, why. A declaration whose file is not compiled fails the
+    * load: whether it converts is never decided from its text.
     */
    sourceRoots?(
       files: readonly StorageSourceFile[],
@@ -449,6 +501,46 @@ function storageDeclaration(def: StorageDefinition):
    return undefined;
 }
 
+/** Each annotation on `def` that declares `storage=`, as written. */
+function storageAnnotations(def: StorageDefinition): string[] {
+   const notes = [...def.blockNotes, ...def.notes];
+   const out: string[] = [];
+   const materialize = routeTag(notes, "materialize");
+   if (materialize?.text("storage")?.trim()) out.push("#(materialize)");
+   const persist = routeTag(notes, "@");
+   if (
+      persist?.has("persist") &&
+      (persist.text("persist", "storage") ?? persist.text("storage"))?.trim()
+   ) {
+      out.push("#@ persist");
+   }
+   return out;
+}
+
+/**
+ * The other definitions of `def`'s statement (`source: a is …  b is …`)
+ * that its block note on `route` covers too: one note, one rewrite, so the
+ * statement is refused rather than edited twice.
+ */
+function sharingStatement(
+   file: StorageFile,
+   def: StorageDefinition,
+   route: string,
+): string[] {
+   const shared = new Set(
+      def.blockNotes.filter((n) => onRoute(n, route)).map((n) => n.start),
+   );
+   if (shared.size === 0) return [];
+   return file.definitions
+      .filter(
+         (other) =>
+            other !== def &&
+            other.kind === def.kind &&
+            other.blockNotes.some((n) => shared.has(n.start)),
+      )
+      .map((other) => other.name);
+}
+
 /** The sources in `file` that declare `storage=`. */
 export function storageSources(
    file: StorageFile,
@@ -587,6 +679,22 @@ export function rewriteStorage(
                message,
             });
          const retired = `${subject}'s storage="${decl.destination}" is retired`;
+         const declaring = storageAnnotations(def);
+         if (declaring.length > 1) {
+            fail(
+               "extract-invalid",
+               `${retired}, and it declares storage= in both ${declaring.join(" and ")}: keep one storage= declaration`,
+            );
+            continue;
+         }
+         const sharing = sharingStatement(file, def, decl.route);
+         if (sharing.length > 0) {
+            fail(
+               "extract-invalid",
+               `${retired}, and its note covers ${[def.name, ...sharing].join(", ")}, defined in one statement: give each its own statement and note, or drop storage=`,
+            );
+            continue;
+         }
          const managed = ctx.managedOver(decl.destination);
          if (managed === undefined) {
             fail(
@@ -607,10 +715,17 @@ export function rewriteStorage(
          // root is a query or a `.sql()` read.
          let headEnd: number | undefined;
          if (def.kind === "source" && !def.writtenAsQuery) {
-            const root = roots.get(file.modelPath)?.get(def.name);
+            const compiled = roots.get(file.modelPath);
+            if (!compiled || "error" in compiled) {
+               fail(
+                  "extract-invalid",
+                  `${retired}, and ${file.modelPath} does not compile as written${compiled ? ` (${compiled.error})` : ""}, so whether ${subject} is a query cannot be decided: fix the file, or drop storage=`,
+               );
+               continue;
+            }
+            const root = compiled.get(def.name);
             const at = def.headEnd ?? def.sqlEnd;
-            const query = root ? "query" in root : at !== undefined;
-            if (!query || at === undefined) {
+            if (!root || !("query" in root) || at === undefined) {
                fail(
                   "extract-not-query",
                   // malloy-text: a load line's example, never compiled
@@ -619,9 +734,7 @@ export function rewriteStorage(
                continue;
             }
             const uncarried =
-               root && "query" in root && def.headEnd !== undefined
-                  ? (root.uncarried ?? [])
-                  : [];
+               def.headEnd !== undefined ? (root.uncarried ?? []) : [];
             if (uncarried.length > 0) {
                fail(
                   "extract-not-query",
@@ -689,8 +802,6 @@ export function rewriteStorage(
          }
       }
    }
-   const rewrittenNamed = (name: string) =>
-      [...rewrittenSources.values()].find((r) => r.name === name);
    for (const file of files) {
       for (const def of file.definitions) {
          if (def.kind !== "source") continue;
@@ -702,7 +813,9 @@ export function rewriteStorage(
             /^#@\s*-persist\b/.test(n.text),
          );
          const over =
-            def.head !== undefined ? rewrittenNamed(def.head) : undefined;
+            def.head !== undefined
+               ? rewrittenSources.get(`${file.modelPath}\u0000${def.head}`)
+               : undefined;
          if (optOut && over && !base) {
             over.notApplied.push(
                `#@ -persist on ${def.name} is not applied: ${def.name} reads the copy`,
@@ -798,7 +911,7 @@ export function inferFromDescribe(
          if (gated.has(column.toLowerCase())) {
             out.refusals.push({
                code: f.code,
-               message: `${subject}'s access gate reads ${column}, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change ${column}'s collation at the origin, keep the gate off ${column}, or drop storage= from ${subject}`,
+               message: `${subject}'s access gate, or one on a source that reads it, reads ${column}, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change ${column}'s collation at the origin, keep the gate off ${column}, or drop storage= from ${subject}`,
                why: f.why,
             });
          } else if (!out.exact.includes(column)) {

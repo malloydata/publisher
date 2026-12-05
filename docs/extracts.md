@@ -420,11 +420,15 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   `.sql()` read: `source: b is a extend { … }` reads as `source: b is a -> { select: * } extend
   { … }`, `a include { … }` as `a -> { select: * } include { … }`, and a bare `b is a` as `b is a
   -> { select: * }`. The copy holds the columns `select: *` gives, and `b`'s own extension applies
-  over the copy. When `a`'s compiled definition holds anything a copy of its rows cannot carry, and
-  `b` still holds it (an `include` that leaves it out is fine), `b` fails the load
-  (`extract-not-query`, below), whether `b` reads it or not: a measure, a view, a join, a dimension
-  read through a join, a `primary_key`, or an internal or private field, inherited through `a`'s
-  own chain included. A head of columns only converts. A source rooted
+  over the copy. When `a`'s compiled definition holds anything a copy of its rows cannot carry, `b`
+  fails the load (`extract-not-query`, below), whether `b` reads it or not: a measure, a view, a
+  join, a dimension read through a join, a `primary_key`, a `timezone:`, an internal or private
+  field, a field with a `#(classification)`, or a `#(classification)` or `#(carries)` on `a`
+  itself, inherited through `a`'s own chain included. An `include` that leaves such a field out
+  does not help: it names a field the copy does not have. A `primary_key` or `timezone:` counts
+  only while `b` keeps it. A head of columns only converts. Whether a source converts is always
+  the compiler's answer, from its file compiled as written: a declaring file that does not compile
+  fails the load (`extract-invalid`, below), never decided from its text. A source rooted
   on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
   load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
   `a`'s copy, a chained extract (above): its plan entry depends on `a`'s, its build echoes `a`'s
@@ -442,8 +446,12 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
 - **Failure scope.** A declaration the rewrite cannot convert **fails the whole package's load**,
   one `<file>:<line>: [<code>] <message>` line per declaration, each naming a fix that edits the
   source (a generated extract has no text of its own to edit). That covers a gate or a given the
-  extract would read; an access gate, or a given-reading `where:` kept on the re-root, that reads a
-  column given an inferred `compare="exact"` (a deny-list term fails open over it); an unmappable
+  extract would read; an access gate, or a given-reading `where:`, that reads a column given an
+  inferred `compare="exact"` (a deny-list term fails open over it), whether on the target (kept on
+  the re-root) or on any definition in the package that reads it, through any chain of names and
+  imports (a source built on it, a named query over one of those); two `storage=` declarations on
+  one definition (`#(materialize)` and `#@ persist`); one note over a statement that defines
+  several; an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
   no inferred `compare=` can acknowledge; a definition that cannot be carried, a source rooted on a table, a chained upstream in another package, a managed-database origin, a MotherDuck
   origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
@@ -453,7 +461,9 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   state rather than the author's text: a column retyped at the origin to a type with no exact stored
   type, a gate column recollated so that it compares case-insensitively, and any column recollated
   punctuation-insensitively (`-pi`). When the declaration
-  has a generation bound at its current address, in the manifest bound at (re)load, such a finding,
+  has a generation bound at its current address, in the manifest bound at (re)load or, with no
+  manifest, in this server's own run store (a standalone run's generation, read before the
+  compile), such a finding,
   like an origin that cannot be reached at load, does not fail the load (the same rule a hand-written extract follows, under
   [Findings](#findings)): the extract stays `bound` and keeps serving that generation, with a
   package warning naming the finding, and the next build fails without changing what serves. With
@@ -491,10 +501,20 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     carry: `<q>'s storage="<dest>" is retired, and <q> builds on <head>, whose <what> a copy of its
     rows cannot carry: write <q> as a query that selects the columns it needs, then extend it, or
     drop storage=`, where `<what>` names up to three items by kind (`measures (a, b)`, `views (v)`,
-    `joins (j)`, `dimensions read through a join (d)`, `primary_key (id)`, `internal fields (f)`,
-    `private fields (f)`), then `and <N> more`.
+    `joins (j)`, `dimensions read through a join (d)`, `primary_key (id)`, `timezone (<zone>)`,
+    `internal fields (f)`, `private fields (f)`, `classified fields (f)`, `access annotations
+    (#(carries))`), then `and <N> more`.
+  - `extract-invalid`, for a declaring file that does not compile as written: `<q>'s
+    storage="<dest>" is retired, and <file> does not compile as written (<the compile's first
+    error>), so whether <q> is a query cannot be decided: fix the file, or drop storage=`; for two
+    `storage=` declarations on one definition: `<q>'s storage="<dest>" is retired, and it declares
+    storage= in both #(materialize) and #@ persist: keep one storage= declaration`; and for one note
+    over a statement of several definitions: `<q>'s storage="<dest>" is retired, and its note
+    covers <names>, defined in one statement: give each its own statement and note, or drop
+    storage=`.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
-    given-reading `where:` reads: `<q>'s access gate reads <column>, which compares differently at
+    given-reading `where:` reads, on the target or on a definition that reads it: `<q>'s access
+    gate, or one on a source that reads it, reads <column>, which compares differently at
     the origin, or whose comparison could not be read: extracted, it compares exactly, so a
     deny-list term over it could fail open. Change <column>'s collation at the origin, keep the gate
     off <column>, or drop storage= from <q>`.

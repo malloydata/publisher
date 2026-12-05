@@ -184,7 +184,7 @@ source: more is orders include { except: n }
       expect(more.readsConnections).toEqual(["credible"]);
    });
 
-   it("decides from the text when a file does not compile: a source that starts from a name is copied over it, a table read is refused", async () => {
+   it("never decides from the text: a declaration whose file does not compile fails the load", async () => {
       const s = await scan({
          "m.malloy": `#(materialize) storage="lake"
 source: orders is raw extend { measure: n is count() }
@@ -194,16 +194,21 @@ source: t is pg.table('public.t') extend { measure: n is count() }
 `,
       });
       expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
-         "source: orders is raw -> { select: * } extend { measure: n is count() }",
+         "source: orders is raw extend { measure: n is count() }",
       );
-      expect(s.findings).toEqual([
-         {
-            code: "extract-not-query",
+      expect(s.findings).toEqual(
+         (
+            [
+               [1, "orders"],
+               [4, "t"],
+            ] as const
+         ).map(([line, name]) => ({
+            code: "extract-invalid",
             modelPath: "m.malloy",
-            line: 4,
-            message: `t's storage="lake" is retired, and t is not a query: write it as a query, e.g. source: t is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`,
-         },
-      ]);
+            line,
+            message: `${name}'s storage="lake" is retired, and m.malloy does not compile as written, so whether ${name} is a query cannot be decided: fix the file, or drop storage=`,
+         })),
+      );
    });
 
    it("carries the incremental keys, and names what it does not apply", async () => {
@@ -440,7 +445,7 @@ describe("what a generated extract infers from its describe", () => {
          {
             code: "extract-collation-unacknowledged",
             message:
-               "orders's access gate reads tenant, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change tenant's collation at the origin, keep the gate off tenant, or drop storage= from orders",
+               "orders's access gate, or one on a source that reads it, reads tenant, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change tenant's collation at the origin, keep the gate off tenant, or drop storage= from orders",
             why: "why extract-collation-unacknowledged",
          },
          {

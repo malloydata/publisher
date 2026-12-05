@@ -3249,7 +3249,10 @@ export class ExtractBinder {
                },
                connections: { lookupConnection: (name) => this.base(name) },
             });
-            const out = new Map<string, Map<string, SourceRoot>>();
+            const out = new Map<
+               string,
+               Map<string, SourceRoot> | { error: string }
+            >();
             for (const file of files) {
                try {
                   const model = await runtime
@@ -3271,8 +3274,21 @@ export class ExtractBinder {
                         ]),
                      ),
                   );
-               } catch {
-                  // Left out: its sources are decided from their text.
+               } catch (error) {
+                  // Never decided from its text: its declarations fail the load.
+                  out.set(file.modelPath, {
+                     error: (error instanceof Error
+                        ? error.message
+                        : String(error)
+                     )
+                        .split("\n")
+                        .map((l) => l.trim())
+                        .filter(
+                           (l) => l && !/^(Error\(s\) compiling|FILE:)/.test(l),
+                        )
+                        .slice(0, 1)
+                        .join(" "),
+                  });
                }
             }
             return out;
