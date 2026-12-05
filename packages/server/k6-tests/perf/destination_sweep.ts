@@ -86,7 +86,8 @@ const USAGE = `usage: bun perf/destination_sweep.ts [options]
                             its native pool from the cgroup, as on a pod
   --taskset CPUS            (Linux, no Docker) run the server under taskset -c CPUS
   --image IMG               image for --cpus (default ms2data/malloy-publisher:<server version>);
-                            this checkout's dist/ is mounted over the image's
+                            this checkout's dist/ is mounted over the image's, so the image must
+                            come from the same externals.ts: only those packages are in its node_modules
   --catalog-latency-ms D    delay each way between the server and the catalog (default 0)
   --query-concurrency LIST  client concurrency (default 1,2,4,8,16,32)
   --duration S              seconds per measured cell (default 20)
