@@ -689,6 +689,24 @@ query: o_extract is pg.table('main.src_orders') -> { select: id }
       ).toBe(503);
    });
 
+   it("fails the load as the lookup's refusal even when its message names no connection", async () => {
+      // A refusal quoting a driver's "No connection named" is still a refusal.
+      const refusal = new DuckLakeCatalogUnavailableError("credible");
+      refusal.message = `${refusal.message}: No connection named "credible"`;
+      const binder = new ExtractBinder(
+         {
+            packageName: "catalogquoted",
+            packagePath: writePackage("catalogquoted", { "m.malloy": SALES }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") throw refusal;
+            return origin;
+         },
+      );
+      expect(await failureOf(binder.scan())).toBe(refusal);
+   });
+
    it("fails, rather than waits, when an extract query reads its own target", async () => {
       const binder = binderFor(
          "selfread",

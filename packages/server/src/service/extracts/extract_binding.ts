@@ -87,6 +87,7 @@ import {
    ExtractSqlRefusedError,
    ExtractUnavailableError,
    type ExtractUnavailableReason,
+   isLoadRefusal,
    ModelCompilationError,
    UnconfiguredConnectionError,
 } from "../../errors";
@@ -134,6 +135,7 @@ import { duckdbString } from "../materialization/domain/duckdb_sql";
 import { originStateVerdict } from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
+import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    declaresExtract,
@@ -2338,8 +2340,12 @@ export class ExtractRerootTextChangedError extends ModelCompilationError {
    }
 }
 
-/** Whether a connection lookup failed because no connection has that name. */
+/**
+ * Whether a connection lookup failed because no connection has that name.
+ * A refusal or a transient failure never is, whatever its message quotes.
+ */
 function isUnknownConnection(error: unknown): boolean {
+   if (isLoadRefusal(error) || isTransientDatabaseError(error)) return false;
    return (
       error instanceof UnconfiguredConnectionError ||
       error instanceof ConnectionNotFoundError ||
