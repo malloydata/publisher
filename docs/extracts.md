@@ -438,9 +438,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   copy the file reads through `.table()` not built yet), or refuses the connection for its
   credentials or configuration, is `extract-origin-incompatible` and fails the load, its message
   naming the read and the file's compile errors, an author's own included. Unreachable is the
-  transient-failure verdict of the driver's error code, or of its message when it has none: a
-  refused or lost connection, a connect timeout; a refused login, an unknown database or host, and
-  a statement's own timeout are not.
+  transient-failure verdict of the driver's error code (each attempt's, for an aggregate of
+  them), or of its message when it has none: a refused or lost connection, a connect timeout, and
+  a schema read whose driver said nothing; a refused login, an unknown database or host, and a
+  statement's own timeout are not.
   A source rooted
   on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
   load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
@@ -448,13 +449,15 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   generation in `extract.upstreams`, and its `dataAsOf` is `a`'s.
 - **The decision digest.** A generated extract's build records, in its generation's snapshot tag
   (`commit_extra_info`), a digest of the text as written, notes included, of its target, every
-  definition it reads (imports included), every definition that reads it, and those files'
-  compiler flags and model-level gate notes. A generated extract held on its bound generation by
+  definition it reads (imports included), every definition that reads it, those files'
+  compiler flags and model-level gate notes, and the path and cells of every notebook in the
+  package that imports a model. A generated extract held on its bound generation by
   a finding of its origin's state (an undecided declaration among them) keeps serving only while
   its current digest equals the one that generation recorded; otherwise, an edit to a gate, a
   class or a `#(carries)` that its address does not cover included, it is refused alone (409),
   never served. A generation that records none (built before digests were recorded) never
-  matches.
+  matches, and no hold is kept while a notebook in the package imports a model (its cells'
+  gates are not read).
 - **What it infers, each named in the `storage-rewritten` warning.** `compare="exact"` on every
   column that compares case-insensitively at the origin, or whose comparison cannot be read; the
   connection's default project on a BigQuery table that names none (refused when the connection

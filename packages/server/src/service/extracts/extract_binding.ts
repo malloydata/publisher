@@ -2053,11 +2053,14 @@ export class ExtractBoundConnection implements Connection {
          // what its generation was decided from. A generation that records
          // no decision never matches.
          const generated = target.declaration.generatedFrom;
+         // Nor while a notebook imports models: its cells' gates are not
+         // read, so the hold could not be decided again.
          if (
             outlasted &&
             generated &&
-            tags.get(named!.snapshot)?.decision !==
-               target.declaration.decisionDigest
+            (target.declaration.gateReadersUnreadable ||
+               tags.get(named!.snapshot)?.decision !==
+                  target.declaration.decisionDigest)
          ) {
             states.set(target.address, {
                state: "refused",
@@ -2686,11 +2689,25 @@ function unreachableError(error: unknown): boolean {
    // a refused login, an unknown database or host, and a statement's own
    // timeout are permanent, never unreachable.
    if (isTransientDatabaseError(error)) return true;
+   // An AggregateError (node-pg's connect to every address of a name) keeps
+   // each attempt's code in `errors`.
+   const errors = (error as { errors?: unknown } | null)?.errors;
+   if (Array.isArray(errors) && errors.some((e) => unreachableError(e))) {
+      return true;
+   }
    const message = error instanceof Error ? error.message : String(error);
-   return message
+   const lines = message
       .split("\n")
       .map((l) => l.trim().replace(/^line \d+: /, ""))
-      .some((l) => l !== "" && isTransientDatabaseError(l));
+      .filter((l) => l !== "");
+   return lines.some(
+      (l) =>
+         isTransientDatabaseError(l) ||
+         // A schema read whose driver said nothing (an AggregateError's
+         // empty message, its codes dropped on the way): never taken for
+         // the origin's answer. Refused alone, which fails closed.
+         /^Error fetching schema for [^:]*:\s*$/.test(l),
+   );
 }
 
 /** The origin reads a file's compile could not make: unreachable, or answered without what it reads. */
