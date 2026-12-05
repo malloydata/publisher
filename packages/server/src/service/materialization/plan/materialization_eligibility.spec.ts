@@ -1523,7 +1523,7 @@ source: stored is base -> { group_by: region; aggregate: c is count() }`;
       const err = refusalOf(() =>
          assertTierEligible(source, { managedConnections: ["duckdb"] }),
       );
-      expect(err.reason).toBe("storage_source_unsupported");
+      expect(err.reason).toBe("managed_author_sql");
       expect(err.message).toContain("is a managed database");
       expect(() =>
          assertTierEligible(source, { managedConnections: ["other"] }),

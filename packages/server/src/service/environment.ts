@@ -2528,10 +2528,10 @@ export class Environment {
     * without this a restart serves materialized sources live until the next
     * build. Best-effort: a lookup failure leaves the package serving live.
     *
-    * Both tiers come from the same manifest ({@link splitManifestEntries}):
-    *  - database → {@link Package.bindDatabaseServeManifest}, a per-query
-    *    override with no recompile.
-    *  - storage= → {@link Package.bindStorageServeBindings}.
+    * The manifest's entries split ({@link splitManifestEntries}) into a
+    * stored table's, each in its source's own connection, and an extract's,
+    * in a storage destination; both bind through
+    * {@link BindingLifecycle.bindCompiled}.
     *
     * Skipped when the package has a `manifestLocation`: the host's manifest is
     * then authoritative, and this rebind (which runs after

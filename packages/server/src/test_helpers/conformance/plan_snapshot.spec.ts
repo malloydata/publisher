@@ -83,7 +83,6 @@ describe("planSnapshot", () => {
             const snapshot = await planSnapshot({
                packageDir: pkg,
                stage,
-               profile: { addressIncludesDestination: false },
             });
             const text = JSON.stringify(snapshot);
             expect(text).not.toContain(stage);

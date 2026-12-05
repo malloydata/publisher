@@ -1434,8 +1434,15 @@ async function assertDestinationSchemaExists(
    );
    const rows = Array.isArray(result) ? result : (result.rows ?? []);
    if (rows.length === 0) {
+      // A managed connection's build session attaches its own catalog here
+      // (managed_build.ts): named as what it is, not as a destination.
+      const what =
+         destinationConnection.managed === true &&
+         destinationConnection.type === "ducklake"
+            ? "Managed connection"
+            : "Storage destination";
       throw new BadRequestError(
-         `Storage destination '${destinationName}' declares destinationSchema ` +
+         `${what} '${destinationName}' declares destinationSchema ` +
             `'${schema}', but its catalog has no schema by that name. Create it ` +
             `in the catalog, or correct destinationSchema.`,
       );

@@ -41,6 +41,11 @@ backs managed DuckLake catalogs.
   tier enums (the served answer's tier and `RefusedSource.tier`). A persisted source builds in its
   own connection, so there is no destination to report. `TableAddress.destinationName` stays, and
   now names only an extract's table.
+- **Refusal reason `storage_source_unsupported` is renamed `managed_author_sql`.** It is the reason
+  a source on a `managed` DuckLake connection that carries author SQL (an `.sql()` source, a `sql_*`
+  expression, or a file or URL read as a table) is refused, on `RefusedSource.reason` and the
+  `publisher_materialization_eligibility_refused_total` metric's `reason` label. A client that
+  switches on the old value should switch on the new one; which sources are refused is unchanged.
 - **The `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` setting** (`persist.addressIncludesDestination`)
   is retired: it is ignored, with a startup warning.
 

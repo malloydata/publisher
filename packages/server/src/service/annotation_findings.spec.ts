@@ -323,7 +323,7 @@ describe("a source over author SQL on a managed connection", () => {
             "it reads source 'raw', which is an .sql() source, and its connection 'duckdb' is a managed database",
          );
          expect(refusals(pkg)).toEqual([
-            ["daily", "database", "storage_source_unsupported"],
+            ["daily", "database", "managed_author_sql"],
          ]);
          expect(Object.keys(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
          // Answered live: no table is bound, and the query reads the source.
@@ -372,7 +372,7 @@ source: lab_sql is duckdb.sql("""SELECT 'A' AS category""")
                subject: "kept",
             });
             expect(refusals(pkg)).toEqual([
-               ["kept", "database", "storage_source_unsupported"],
+               ["kept", "database", "managed_author_sql"],
             ]);
          });
       },

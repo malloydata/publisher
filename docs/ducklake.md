@@ -486,7 +486,7 @@ served by the ordinary database binding. That session can write the catalog, so 
 generated: a source carrying an `.sql()` source or a `sql_*` expression anywhere beneath it is refused, and so
 is a table read from a file or URL (`lake.table('/x.csv')`), which that session would read with the catalog's
 storage credential. Such a source, a `#(materialize)` source and a rollup included, is refused when the package
-loads (`persist-not-built`, reason `storage_source_unsupported`) and answered live, rather than failing its
+loads (`persist-not-built`, reason `managed_author_sql`) and answered live, rather than failing its
 build. The session's attach reaches the whole catalog, so a build also reads only what the connection could
 read itself: base tables, never a view (whose body is not held to the connection's scope), in a schema the
 connection reads, each made only of data and delete files under the storage prefixes the connection's storage

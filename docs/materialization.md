@@ -656,7 +656,7 @@ read-only) has a database `#(materialize)` (or v1 `#@ persist`) refused at load 
 serves live and the package's warnings carry the refusal. A source on a `managed` DuckLake
 connection is built inside that catalog, which runs only SQL Malloy generated, so one that carries
 author SQL (an `.sql()` source, a `sql_*` expression, or a file or URL read as a table) is refused at
-load with reason `storage_source_unsupported`: it is not built, its queries are answered live, and a
+load with reason `managed_author_sql`: it is not built, its queries are answered live, and a
 run builds the rest of the package.
 
 ### Stored column types follow the model, not the warehouse

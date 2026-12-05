@@ -81,7 +81,7 @@ function assertManagedBuildRunsMalloySql(
    const cause = authorSqlCause(sourceDefOf(source));
    if (cause === undefined) return;
    throw new MaterializationEligibilityError({
-      reason: "storage_source_unsupported",
+      reason: "managed_author_sql",
       message: catalogAuthorSqlMessage(source, cause),
    });
 }

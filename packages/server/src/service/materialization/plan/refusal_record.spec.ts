@@ -216,7 +216,7 @@ describe("persistRefusalWarnings", () => {
                ...record(view),
                ...record(materialized),
                ...record(unsupported, {
-                  reason: "storage_source_unsupported",
+                  reason: "managed_author_sql",
                }),
             },
          },

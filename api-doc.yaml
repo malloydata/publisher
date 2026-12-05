@@ -13154,7 +13154,7 @@ components:
               public_surface_unknown,
               read_only_dialect,
               connection_cannot_hold_table,
-              storage_source_unsupported,
+              managed_author_sql,
               env_reference,
               rollup_name_collision,
               empty_storage,
@@ -13249,7 +13249,7 @@ components:
             a `#@ persist` source, a persisted view or query, a
             `#(materialize)` source, or a rollup whose own `name=` and base's
             give no container; refused at plan, before any warehouse work);
-            `storage_source_unsupported` (a source on a connection configured
+            `managed_author_sql` (a source on a connection configured
             `managed` that carries author SQL, an `.sql()` source, a `sql_*`
             expression or a file or URL read as a table: its table would be
             built inside the managed catalog, which runs only SQL Malloy

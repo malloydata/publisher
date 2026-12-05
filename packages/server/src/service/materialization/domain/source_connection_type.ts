@@ -18,7 +18,7 @@ export const PASSTHROUGH_SOURCE_TYPES = [
 
 /**
  * Why a source that carries author SQL is refused
- * (`storage_source_unsupported`) when its table would be built inside a
+ * (`managed_author_sql`) when its table would be built inside a
  * catalog, on a read-write session that runs only SQL Malloy generated: any
  * source on a connection configured `managed`. `cause` names what carries it
  * and where (`authorSqlCause`), so a source refused for a joined source's SQL
