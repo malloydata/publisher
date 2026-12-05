@@ -394,6 +394,14 @@ export async function listTablesForSchema(
 }
 
 /**
+ * Whether a connection reads its tables on the server it forwards to (the
+ * `publisher` type), which reads a table path itself.
+ */
+export function forwardsTableReads(connection: ApiConnection): boolean {
+   return introspectorFor(connection).tableStats !== undefined;
+}
+
+/**
  * A table's stats from the server a connection forwards to (the `publisher`
  * type), or undefined for a direct connection, which Publisher's own catalog
  * reads answer.

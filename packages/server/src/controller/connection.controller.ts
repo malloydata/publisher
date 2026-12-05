@@ -99,6 +99,7 @@ import {
    columnsOfSchema,
    forwardedTableCollations,
    forwardedTableStats,
+   forwardsTableReads,
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
@@ -1294,7 +1295,7 @@ export class ConnectionController {
       // it to its remote, which quotes it there.
       const dialect = malloyConnection.dialectName;
       const sqlPath =
-         connection.type === "publisher" || dialect === "standardsql"
+         forwardsTableReads(connection) || dialect === "standardsql"
             ? tablePath
             : quotedTablePath(tablePath, dialect);
       const tableKey = tablePath.split(".").pop();
