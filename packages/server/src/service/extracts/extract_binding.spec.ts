@@ -55,6 +55,7 @@ import {
    ExtractBinder,
    ExtractBoundConnection,
    ExtractRerootTextChangedError,
+   ExtractUnboundError,
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
@@ -2047,7 +2048,15 @@ describe("a declaring file's text a compile on this thread reads", () => {
             "new.malloy",
             `#(extract) into="credible.n"\nquery: n is pg.table('main.t') -> { select: id }\n`,
          ),
-      ).rejects.toThrow(ExtractRerootTextChangedError);
+      ).rejects.toThrow(new ExtractUnboundError("new.malloy").message);
+      expect(new ExtractUnboundError("new.malloy").message).toBe(
+         "new.malloy: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package",
+      );
+      expect(
+         internalErrorToHttpError(new ExtractUnboundError("new.malloy"), {
+            log: false,
+         }).status,
+      ).toBe(424);
       // A file with no extract compiles as written.
       const plain = "source: p is pg.table('main.t')\n";
       expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);

@@ -144,6 +144,7 @@ import {
    extractTargetTableOf,
    persistNoteSpans,
    formatExtractFindings,
+   unboundExtractMessage,
    scanExtracts,
    type ExtractDeclaration,
    type ExtractScan,
@@ -2342,6 +2343,19 @@ export class ExtractRerootTextChangedError extends ModelCompilationError {
 }
 
 /**
+ * A compile read package file `modelPath`, which holds an extract note the
+ * package's load did not bind (its scan never read the file): it is never
+ * compiled. Answered as a model that does not compile, as
+ * {@link ExtractRerootTextChangedError} is.
+ */
+export class ExtractUnboundError extends ModelCompilationError {
+   constructor(readonly modelPath: string) {
+      super({ message: unboundExtractMessage(modelPath) });
+      this.name = "ExtractUnboundError";
+   }
+}
+
+/**
  * Whether a connection lookup failed because no connection has that name.
  * A refusal or a transient failure never is, whatever its message quotes.
  */
@@ -2550,10 +2564,11 @@ export class ExtractBinder {
     * `text` (package file `modelPath`, as a compile on this thread reads it)
     * with its extract targets re-rooted, as the load pool compiles it: under
     * a what-if's scan when one is running, else the served one. Fails
-    * closed: text of a file the scan re-roots, or text holding an extract
-    * note ({@link declaresExtract}), that is not the text the scan read throws
-    * {@link ExtractRerootTextChangedError} rather than compile live. Other
-    * text is returned as it is.
+    * closed rather than compile live: text holding an extract note
+    * ({@link declaresExtract}) in a file the scan never read throws
+    * {@link ExtractUnboundError}; text of a file the scan re-roots, or one
+    * holding a note, that is not the text the scan read throws
+    * {@link ExtractRerootTextChangedError}. Other text is returned as it is.
     */
    async rerootedText(modelPath: string, text: string): Promise<string> {
       const scoped = whatIf.getStore();
@@ -2569,6 +2584,10 @@ export class ExtractBinder {
       // with source-level #@ notes blanked (a variant's copy of it, or its
       // blanked overlay, read back through the re-rooting reader): as it is.
       const scanned = scan?.texts?.get(modelPath);
+      // A file the scan never read: a declaration it missed, not an edit.
+      if (scanned === undefined && !rewrites?.length) {
+         throw new ExtractUnboundError(modelPath);
+      }
       if (scan && scanned !== undefined) {
          const rerooted = await this.rerootedOnce(scan, modelPath, scanned);
          if (sameButBlankedNotes(text, rerooted)) return text;

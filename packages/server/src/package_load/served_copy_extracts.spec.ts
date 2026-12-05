@@ -118,7 +118,7 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
          );
       expect(failure).toBeInstanceOf(Error);
       expect((failure as Error).message).toContain(
-         "i.txt is not the text its extracts were bound from",
+         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
       );
    });
 });

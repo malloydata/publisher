@@ -121,7 +121,7 @@ describe("a file holding an extract note the load did not bind", () => {
          config,
       );
       await expect(runtime.loadModel(modelURL).getModel()).rejects.toThrow(
-         "i.txt is not the text its extracts were bound from",
+         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
       );
    });
 });
