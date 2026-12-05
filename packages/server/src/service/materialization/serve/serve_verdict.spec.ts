@@ -407,9 +407,7 @@ describe("reachableSourceIDs", () => {
    // A source no model's copy reads, as the facade's outcome reports it.
    const NOT_READ = {
       serves: false,
-      notServedIn: [
-         { model: "m.malloy", reasons: ["cross_connection_unbuilt"] },
-      ],
+      notServedIn: [{ model: "m.malloy", reasons: ["compile_failed"] }],
    };
 
    it("judges a #(materialize) and a #@ persist source alike when no copy reads its table", () => {

@@ -36,7 +36,7 @@ const DEFAULT_CONNECTION = "duckdb";
 /**
  * A compile failure as the inline compile throws it: a `MalloyError` with its
  * problems (what containment places on a re-root, and what the
- * cross-connection and left-out-column steps read), else an `Error` of the
+ * left-out-column step reads), else an `Error` of the
  * same name and message.
  */
 export function servedCopyCompileError(serialized: SerializedError): Error {

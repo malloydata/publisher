@@ -356,9 +356,6 @@ describe("buildQueryPath", () => {
          expect(skipFor("served_copy_time_zone", withShape)).toEqual(
             row("TIME_ZONE", undefined, "served_copy_time_zone"),
          );
-         expect(skipFor("served_copy_cross_connection", withShape)).toEqual(
-            row("CROSS_CONNECTION", undefined, "served_copy_cross_connection"),
-         );
          expect(skipFor("served_copy_not_served", withShape)).toEqual(
             row("NOT_SERVED", "served_copy", "served_copy_not_served"),
          );
@@ -477,7 +474,6 @@ describe("buildQueryPath", () => {
       const detail = "why, in the caller's terms";
       const seen: Record<string, unknown> = {
          served_copy_time_zone: served("served_copy_time_zone"),
-         served_copy_cross_connection: served("served_copy_cross_connection"),
          served_copy_not_served: served("served_copy_not_served"),
          served_copy_opt_out: served("served_copy_opt_out"),
          served_copy_count_semantics: served("served_copy_count_semantics"),
@@ -494,7 +490,6 @@ describe("buildQueryPath", () => {
          rollup_time_zone: rollup("rollup_time_zone"),
          rollup_not_built: rollup("rollup_not_built"),
          rollup_row_level_gate: rollup("rollup_row_level_gate"),
-         rollup_cross_connection: rollup("rollup_cross_connection"),
          rollup_unexplained: rollup(undefined),
          view_missing_field: view("view_missing_field"),
          view_shape_mismatch: view("view_shape_mismatch"),
@@ -504,7 +499,6 @@ describe("buildQueryPath", () => {
       };
       expect(seen).toEqual({
          served_copy_time_zone: { reason: "TIME_ZONE", detail },
-         served_copy_cross_connection: { reason: "CROSS_CONNECTION", detail },
          served_copy_not_served: {
             reason: "NOT_SERVED",
             code: "served_copy",
@@ -523,7 +517,6 @@ describe("buildQueryPath", () => {
          rollup_time_zone: { reason: "TIME_ZONE", detail },
          rollup_not_built: { reason: "NOT_BUILT", detail },
          rollup_row_level_gate: { reason: "ROW_LEVEL_GATE", detail },
-         rollup_cross_connection: { reason: "CROSS_CONNECTION", detail },
          rollup_unexplained: { reason: "MISSING_FIELD" },
          view_missing_field: { reason: "MISSING_FIELD", detail },
          view_shape_mismatch: { reason: "SHAPE_MISMATCH", detail },

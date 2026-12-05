@@ -9854,7 +9854,8 @@ components:
         result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, or an
         access decision would read a table stored as of its build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover
         the query's groups or filters; `TIME_ZONE`, it was built in another time zone than the query's;
-        `CROSS_CONNECTION`, the query needs a join the table's connection cannot reach; `COUNT_SEMANTICS`, an aggregate
+        `CROSS_CONNECTION` (retained, no longer produced: a stored table is read on its source's own connection, so no
+        join it keeps crosses connections); `COUNT_SEMANTICS`, an aggregate
         the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;

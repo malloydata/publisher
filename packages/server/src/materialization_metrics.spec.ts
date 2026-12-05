@@ -610,7 +610,6 @@ describe("the routing and bind label vocabularies", () => {
          "unquotable_name",
          "connection_mismatch",
          "compile_failed",
-         "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
          "definition_not_parsed",
@@ -619,11 +618,9 @@ describe("the routing and bind label vocabularies", () => {
          "pair_not_compiled",
          "fields_not_carried",
          "read_terms_not_kept",
-         "cross_connection_join",
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
-         "sql_embed_cross_connection",
          "sql_embed_bare",
       ]);
    });
@@ -920,9 +917,8 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
 });
 
 describe("which source declines still serve the source", () => {
-   it("is exactly the served copy's two partial reasons", () => {
+   it("is exactly the served copy's one partial reason", () => {
       expect(SOURCE_DECLINE_REASONS.filter(servesInPart)).toEqual([
-         "cross_connection_join",
          "inline_join_kept",
       ]);
    });
@@ -930,13 +926,12 @@ describe("which source declines still serve the source", () => {
 
 describe("one served-copy outcome per source per compile", () => {
    const ids = (...xs: string[]) => new Set(xs);
-   it("counts a source with two partial reasons once, while it is re-rooted", () => {
+   it("counts a source with a partial reason twice once, while it is re-rooted", () => {
       expect(
          servedCopyOutcomes(
             [
                { sourceID: "s", reason: "inline_join_kept" },
                { sourceID: "s", reason: "inline_join_kept" },
-               { sourceID: "s", reason: "cross_connection_join" },
             ],
             ids("s"),
          ),
@@ -956,7 +951,7 @@ describe("one served-copy outcome per source per compile", () => {
       expect(
          servedCopyOutcomes(
             [
-               { sourceID: "s", reason: "cross_connection_join" },
+               { sourceID: "s", reason: "inline_join_kept" },
                { sourceID: "s", reason: "classification_not_kept" },
             ],
             ids("s"),
@@ -970,12 +965,12 @@ describe("one served-copy outcome per source per compile", () => {
             [
                { sourceID: "a", reason: "inline_join_kept" },
                { sourceName: "b", reason: "column_types" },
-               { reason: "cross_connection_unbuilt" },
+               { reason: "compile_failed" },
             ],
             ids("a"),
          ),
       ).toEqual([
-         { outcome: "declined", reason: "cross_connection_unbuilt" },
+         { outcome: "declined", reason: "compile_failed" },
          { outcome: "partial", reason: "inline_join_kept" },
          { outcome: "declined", reason: "column_types" },
       ]);

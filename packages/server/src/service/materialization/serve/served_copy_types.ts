@@ -16,7 +16,6 @@ import type { readPreparedQuery } from "../../governance/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { LegDecline, ServedCopyDeclineCode } from "../domain/leg_decline";
 import type { ServedCopyProblemReason } from "../domain/source_decline";
-import type { LeftOutDefinition } from "../text/definition_cut";
 
 export type VirtualMap = Map<string, Map<string, string>>;
 
@@ -31,11 +30,9 @@ export interface ServedCopyProblem {
    sourceName?: string;
    reason: ServedCopyProblemReason;
    /**
-    * For `cross_connection_join`: the join the served copy leaves out, because
-    * it reads a source on another connection than the destination its source
-    * is stored in. For `inline_join_kept`: the inlined join_one the served
-    * copy keeps as written, because the copy did not compile with the record
-    * of stored columns in its place (`detail` says why).
+    * For `inline_join_kept`: the inlined join_one the served copy keeps as
+    * written, because the copy did not compile with the record of stored
+    * columns in its place (`detail` says why).
     */
    join?: string;
    /**
@@ -58,25 +55,6 @@ export interface ServedCopyProblem {
     * `include { … }` hides that its stored table does not hold.
     */
    hiddenUnstored?: string[];
-   /**
-    * For `cross_connection_join`: the join could not be left out alone, so
-    * the served copy leaves out the whole source declaring it, and every
-    * query of that source is answered live.
-    */
-   leftOutWhole?: true;
-   /**
-    * For `cross_connection_join`: the source declaring the join is not
-    * stored itself (the copy reads no table of it); only the joined source
-    * is, in a destination the source's own connection cannot reach.
-    */
-   declarerNotStored?: true;
-   /**
-    * For `cross_connection_join`: the sourceID of the source declaring the
-    * join, when it is stored, so the warning can tell a `storage=` its author
-    * wrote from a destination the host placed it in. Not {@link sourceID}:
-    * the source still serves, so nothing keys on it as left out.
-    */
-   storedSourceID?: string;
 }
 
 /** A decline the served copy records per source at its compile. */
@@ -256,12 +234,6 @@ export interface Compiled {
     * the copy after the query is checked, so the check reads them itself.
     */
    pairGatesRead?: Map<string, Promise<{ level: number; fansOut: boolean }>>;
-   /**
-    * Definitions left out because a join they read crosses connections in the
-    * served copy: a query that reads one skips the served copy
-    * with reason `cross_connection`.
-    */
-   leftOut?: readonly LeftOutDefinition[];
 }
 
 /**

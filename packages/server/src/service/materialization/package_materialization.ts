@@ -1104,10 +1104,7 @@ export class PackageMaterialization {
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {
-      const materialized = this.plan.materializePlans;
-      return warnings.servedCopyWarnings(this.owner.models(), (sourceID) =>
-         Object.hasOwn(materialized, sourceID),
-      );
+      return warnings.servedCopyWarnings(this.owner.models());
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

@@ -637,45 +637,20 @@ export function asOfBuildWarnings(
 
 /**
  * Warnings for a model whose served copy leaves sources unserved: it did not
- * compile, a join it moved across connections reads a source that is not
- * stored, or a source could not be re-rooted. Those sources answer live.
+ * compile, or a source could not be re-rooted. Those sources answer live.
  */
-export function servedCopyWarnings(
-   models: Models,
-   /**
-    * Whether a source's declaration takes `inline=`, by sourceID: only a
-    * `#(materialize)` one does. Absent, every source is advised to inline.
-    */
-   takesInline?: (sourceID: string) => boolean,
-): ApiPackageWarning[] {
+export function servedCopyWarnings(models: Models): ApiPackageWarning[] {
    const warnings: ApiPackageWarning[] = [];
    for (const [modelPath, model] of models) {
-      const problems = model.servedCopyProblems() ?? [];
-      // A join already inlined, but kept as written: its own warning says
-      // why, so the cross-connection one does not advise inlining it.
-      const keptInline = new Set(
-         problems
-            .filter((p) => p.reason === "inline_join_kept")
-            .map((p) => `${p.sourceName}\u0000${p.join}`),
-      );
-      for (const p of problems) {
+      for (const p of model.servedCopyProblems() ?? []) {
          const subject = p.sourceName ? { subject: p.sourceName } : {};
-         // A left-out source keys on `sourceID`; a cross-connection join's
-         // stored side, which still serves, on `storedSourceID`.
-         const stored = p.sourceID ?? p.storedSourceID;
          warnings.push({
             model: modelPath,
             ...subject,
             code: SERVED_COPY_WARNING_CODE,
             reason: p.reason,
             severity: "warn",
-            message: servedCopyProblemMessage(
-               p,
-               keptInline.has(`${p.sourceName}\u0000${p.join}`),
-               takesInline === undefined || stored === undefined
-                  ? true
-                  : takesInline(stored),
-            ),
+            message: servedCopyProblemMessage(p),
          });
          // The coded warning the compile of record's own check raises.
          for (const message of p.coverage ?? []) {
@@ -841,33 +816,6 @@ function compilerReasons(detail: string | undefined): string {
    return reasons.length > 0 ? `: ${reasons.join("; ")}.` : ".";
 }
 
-/**
- * The joins a served copy's compile refused across connections, from its
- * compiler message, as `: <file> line <n>: Cannot join …; ….`: the file by
- * its name only (no server path), each served-copy alias said as the
- * storage destination, and only the refusals themselves (identifiers and
- * connection names; no source excerpt, no other diagnostic). `.` when the
- * message names none.
- */
-function refusedJoins(detail: string | undefined): string {
-   const out: string[] = [];
-   let file = "";
-   for (const line of (detail ?? "").split("\n")) {
-      const named = /^FILE: (.+)$/.exec(line);
-      if (named) {
-         file = named[1].trim().split("/").pop() ?? "";
-         continue;
-      }
-      const refusal = /^line (\d+): (Cannot join .+)$/.exec(line);
-      if (refusal) {
-         out.push(
-            `${file ? `${file} ` : ""}line ${refusal[1]}: ${refusal[2].trim()}`,
-         );
-      }
-   }
-   return out.length > 0 ? `: ${out.join("; ")}.` : ".";
-}
-
 /** The `database-native-type-missing` sentence for one source. */
 function nativeSchemaMissingMessage(n: NativeSchemaNotice): string {
    const names = (columns: string[]) =>
@@ -904,12 +852,7 @@ function nativeSchemaMissingMessage(n: NativeSchemaNotice): string {
  * A caller-safe sentence for why a served copy leaves a source unserved. The
  * compiler's own message stays in the logs.
  */
-function servedCopyProblemMessage(
-   problem: ServedCopyProblem,
-   inlinedButKept = false,
-   /** Whether the source's declaration takes `inline=` (a `#(materialize)` one). */
-   takesInline = true,
-): string {
+function servedCopyProblemMessage(problem: ServedCopyProblem): string {
    const { reason, join } = problem;
    switch (reason) {
       case "compile_failed":
@@ -918,13 +861,6 @@ function servedCopyProblemMessage(
          return problem.sourceName
             ? "This source's table does not compile with its kept blocks, so the served copy re-roots it with its own blocks only, or leaves it as written."
             : "This model's served copy does not compile, so its stored sources answer live.";
-      case "cross_connection_unbuilt":
-         return (
-            "This model's served copy re-roots a source onto its storage destination, which moves a join of it across connections, and the join cannot be left out; the copy compiles once both sides are built into one destination, and serves live until then" +
-            // The compiler's reasons, each served-copy alias said as the
-            // destination, so the join and its file can be found.
-            refusedJoins(problem.detail)
-         );
       case "column_types":
          return (
             "This source's stored column types differ from the types the model declares, or one cannot be declared on its table, so the served copy leaves it as written and it answers live" +
@@ -938,7 +874,7 @@ function servedCopyProblemMessage(
             return (
                "This source's `include` hides " +
                problem.hiddenUnstored.map((c) => "`" + c + "`").join(", ") +
-               " (private or internal), which its v1 `storage=` table does not hold (another source " +
+               " (private or internal), which its stored table does not hold (another source " +
                "with the same SQL may have built the table, without that column). The served copy " +
                "leaves the source as written, so it answers live."
             );
@@ -959,50 +895,6 @@ function servedCopyProblemMessage(
          return "This source filters by a given in a place its stored table cannot keep, or is filtered and reached here only through a join, so the served copy leaves it as written rather than answer every caller alike.";
       case "fields_not_carried":
          return "This source inherits fields (a measure, view or join declared on the source it is built from) that its stored table does not carry, so the served copy leaves it as written.";
-      case "cross_connection_join": {
-         const orOwnDatabase = (what: string, drop: string) =>
-            `, or build ${what} in its own database (drop ${drop})`;
-         if (problem.leftOutWhole) {
-            return (
-               `This source's join${join ? ` \`${join}\`` : ""} reads a source the served copy moves to its ` +
-               "storage destination, so the join crosses connections there, and it cannot be left out alone " +
-               "(what reads it cannot be left out with it). The served copy leaves this source out, so its " +
-               "queries are answered live, and the model's other stored sources still serve. To serve it, " +
-               "store this source in the same destination" +
-               orOwnDatabase("the joined source", "`storage=`") +
-               "."
-            );
-         }
-         if (problem.declarerNotStored) {
-            return (
-               `This source's join${join ? ` \`${join}\`` : ""} reads a source the served copy reads from its ` +
-               "storage destination, which this source's own connection cannot reach. Queries that use the " +
-               "join are answered live; the others are answered as before. To serve them too, store this " +
-               "source in the same destination" +
-               orOwnDatabase("the joined source", "its `storage=`") +
-               "."
-            );
-         }
-         const ownDatabase = orOwnDatabase("this source", "`storage=`");
-         return (
-            `This source is stored in a destination its join${join ? ` \`${join}\`` : ""} cannot reach: ` +
-            "the joined source reads another connection. Queries that use the join are answered live; " +
-            "the others read the stored table. To serve them too, " +
-            (inlinedButKept
-               ? "fix what keeps the inlined join from being answered from its stored columns (the warning on " +
-                 "this join says what), " +
-                 (ownDatabase
-                    ? `materialize the joined source into the same destination${ownDatabase}.`
-                    : "or materialize the joined source into the same destination.")
-               : takesInline
-                 ? "inline the join (inline=)" +
-                   (ownDatabase
-                      ? `, materialize the joined source into the same destination${ownDatabase}.`
-                      : " or materialize the joined source into the same destination.")
-                 : // `#@ persist` takes no `inline=`.
-                   `materialize the joined source into the same destination${ownDatabase}.`)
-         );
-      }
       case "inline_join_kept":
          return (
             `This source inlines its join${join ? ` \`${join}\`` : ""} (inline=), but its served copy does not compile ` +
@@ -1019,16 +911,6 @@ function servedCopyProblemMessage(
             "stored tables (a Publisher bug; please report it): " +
             [...(problem.leaks ?? []), ...(problem.coverage ?? [])].join(" ")
          );
-      case "sql_embed_cross_connection":
-         return (
-            "This source is read through a `.sql()` source's `%{}`" +
-            (problem.detail ? ` (${problem.detail})` : "") +
-            ", whose SQL runs on its own connection, while its table is read on another (a storage " +
-            "destination, or a managed catalog read through one), which a `%{}` cannot reach. The served copy " +
-            "leaves this source as written, so its queries are answered live, and the model's other stored " +
-            "sources still serve. " +
-            SQL_EMBED_FIX.sql_embed_cross_connection
-         );
       case "sql_embed_bare":
          return (
             "This source is embedded whole by a `.sql()` source's `%{}`" +
@@ -1036,7 +918,7 @@ function servedCopyProblemMessage(
             ", which Malloy allows only of a source it can compile to SQL, and its stored table is not " +
             "one. The served copy leaves this source as written, so its queries are answered live, and " +
             "the model's other stored sources still serve. " +
-            SQL_EMBED_FIX.sql_embed_bare
+            SQL_EMBED_FIX
          );
    }
 }

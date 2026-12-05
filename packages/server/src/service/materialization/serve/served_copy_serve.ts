@@ -57,11 +57,7 @@ import { createEventLoopYielder } from "../../event_loop_yield";
 import { type ModelConnectionInput } from "../../model_runtime";
 import { servedCopyConfig } from "./served_copy_config";
 import { packageFiles } from "../text/package_files";
-import {
-   detachedNode,
-   reachableSourceIDs,
-   SourceMap,
-} from "../text/source_map";
+import { detachedNode, SourceMap } from "../text/source_map";
 import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
 import type { MaterializePair, MaterializePlan } from "../domain/table_plans";
 import { rollingWindowsOf } from "../domain/read_time_terms";
@@ -119,11 +115,7 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
-import {
-   failingReroots,
-   rerootKey,
-   type TraceMode,
-} from "./served_copy_containment";
+import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
 import { offsetOf } from "../text/malloy_lexer";
 import {
@@ -137,11 +129,6 @@ import {
    type IrField,
 } from "../../classification";
 import { annotationValue } from "../../malloy_text";
-import {
-   isCrossConnectionRefusal,
-   leaveOutCrossConnectionJoins,
-} from "../text/cross_connection_text";
-import type { LeftOutDefinition } from "../text/definition_cut";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
 import { compiledTextReader } from "../../../utils";
 import type {
@@ -196,60 +183,6 @@ function importedFileURLs(modelDef: unknown): string[] {
 /** The caller's detail for a query that reads two blocks of a pair table, or one it cannot place. */
 const PAIR_BLOCKS_DETAIL =
    "The table stores more than one inlined join_many, one block of rows each, and the query reads more than one of them (live aggregates each by its own key over their cross product, which no block holds), so it is answered without this table.";
-
-/**
- * The caller's detail for a query through joins left out across connections:
- * each join, by its source, and the two connections it would join.
- */
-export function leftOutJoinDetail(joins: readonly LeftOutDefinition[]): string {
-   const named = joins.map((j) => {
-      const join = j.join ?? j.name;
-      // A source left out whole for its join is named by the definition.
-      const source =
-         j.declaration ?? (j.join !== undefined ? j.name : undefined);
-      const where = source ? ` of \`${source}\`` : "";
-      const across = j.connections
-         ? ` (connection '${j.connections.joined}' into ` +
-           `connection '${j.connections.into}')`
-         : "";
-      return `\`${join}\`${where}${across}`;
-   });
-   const subject =
-      named.length === 0
-         ? "a join"
-         : `the join${named.length === 1 ? "" : "s"} ${named.join(", ")}`;
-   return (
-      `The query uses ${subject}, whose joined source is on another connection ` +
-      "than the one its table is read from, so it is answered live."
-   );
-}
-
-/**
- * The joins left out across connections that a query's compile failure
- * reads, or undefined when it reads none: a missing field whose name, where
- * the problem points in the query's text, is one left out (the copy keeps
- * every other field of the author's). A problem whose place cannot be read
- * counts, since declining only sends the query on to live. A query that
- * reads only what a join's leaving out took with it (a dimension through
- * the join) is answered with every join left out, which the compile does
- * not tie to it.
- */
-function leftOutJoinsRead(
-   compiled: Compiled,
-   error: unknown,
-   queryString: string,
-): readonly LeftOutDefinition[] | undefined {
-   if (!compiled.leftOut?.length) return undefined;
-   const read = missingNamesRead(
-      new Set(compiled.leftOut.map((l) => l.name)),
-      error,
-      queryString,
-   );
-   if (read === undefined) return undefined;
-   const joins = compiled.leftOut.filter((l) => l.crossConnection);
-   const direct = joins.filter((l) => read.has(l.name));
-   return direct.length > 0 ? direct : joins;
-}
 
 /**
  * Whether `error` is a compile that reads a field the model lacks, named by a
@@ -850,24 +783,13 @@ export class ServedCopyServe {
       givens: Record<string, unknown> | undefined,
    ): Promise<AnswerAttempt & { materializer: ModelMaterializer }> {
       if (!compiled.materializer || compiled.rerooted.length === 0) {
-         const crossConnection = compiled.problems.some(
-            (p) => p.reason === "cross_connection_unbuilt",
-         );
-         const asWritten = crossConnection
-            ? undefined
-            : leftAsWritten(compiled);
-         throw new LegDecline(
-            crossConnection
-               ? "served_copy_cross_connection"
-               : "served_copy_not_served",
-            asWritten?.detail,
-            {
-               message:
-                  compiled.problems[0]?.detail ??
-                  "no stored table is re-rooted in this model's served copy",
-               ...(asWritten ? { tableIds: asWritten.tableIds } : {}),
-            },
-         );
+         const asWritten = leftAsWritten(compiled);
+         throw new LegDecline("served_copy_not_served", asWritten?.detail, {
+            message:
+               compiled.problems[0]?.detail ??
+               "no stored table is re-rooted in this model's served copy",
+            ...(asWritten ? { tableIds: asWritten.tableIds } : {}),
+         });
       }
       const declined = compiled.declined?.get(queryString);
       if (declined !== undefined) throw declined;
@@ -886,22 +808,10 @@ export class ServedCopyServe {
          memo.set(queryString, error);
          throw error;
       };
-      // A query through a join left out across connections
-      // fails to compile for the field it reads: declined as
-      // `cross_connection`, which depends only on the query and this compile.
       const compiling = async <T>(work: () => Promise<T>): Promise<T> => {
          try {
             return await work();
          } catch (error) {
-            const leftOutJoins = leftOutJoinsRead(compiled, error, queryString);
-            if (leftOutJoins) {
-               const detail = leftOutJoinDetail(leftOutJoins);
-               decline(
-                  `the query reads a join the served copy leaves out across connections: ${detail}`,
-                  "served_copy_cross_connection",
-                  detail,
-               );
-            }
             const zoned = new Set(
                [...(compiled.zonedLeftOut?.values() ?? [])].flatMap((n) => [
                   ...n,
@@ -1819,8 +1729,7 @@ export class ServedCopyServe {
 
    /**
     * `candidates` without each one whose re-root a `.sql()` source's `%{}`
-    * cannot read (sql_embed_reads.ts): a bare `%{ x }` of it, or a
-    * `%{ x -> { … } }` on another connection than its re-root. Each is left
+    * cannot read (sql_embed_reads.ts): a bare `%{ x }` of it. Each is left
     * as written, alone, with its reason, so the rest of the copy still
     * compiles. Read over every file the copy compiles: the model and each
     * file it imports, which compiles whole, whatever the import names.
@@ -1848,23 +1757,18 @@ export class ServedCopyServe {
          const conflicts = conflictingSqlEmbeds(
             reads,
             c.reroot.sourceID,
-            c.binding.destinationName,
             rerooted,
          );
          if (conflicts.length === 0) return true;
-         const whole = conflicts.some((x) => x.conflict === "bare");
          problems.push({
             sourceName: c.reroot.sourceName,
             sourceID: c.reroot.sourceID,
-            reason: whole ? "sql_embed_bare" : "sql_embed_cross_connection",
+            reason: "sql_embed_bare",
             detail: [
                ...new Set(
-                  conflicts
-                     .filter((x) => !whole || x.conflict === "bare")
-                     .map(
-                        ({ read }) =>
-                           `\`${read.via}\` on \`${read.connection}\``,
-                     ),
+                  conflicts.map(
+                     (read) => `\`${read.via}\` on \`${read.connection}\``,
+                  ),
                ),
             ].join(", "),
          });
@@ -2115,7 +2019,7 @@ export class ServedCopyServe {
          const overlay = new Map(copy.files);
          const config = servedCopyConfig(this.packageConfig);
          const load = this.passLoader(this.packagePath, config, rerooted);
-         const loaded = await this.loadCopy(state, copy, overlay, load, lift);
+         const loaded = await this.loadCopy(state, copy, overlay, load);
          if (loaded === "retry") continue;
          if (loaded === "failed") {
             return {
@@ -2127,7 +2031,7 @@ export class ServedCopyServe {
                problems,
             };
          }
-         const { materializer, servedDef, servedRuntime, leftOut } = loaded;
+         const { materializer, servedDef, servedRuntime } = loaded;
          // Only a join of a source still re-rooted was kept for it.
          problems.push(
             ...state.inlinedKept.filter((p) =>
@@ -2141,14 +2045,7 @@ export class ServedCopyServe {
          state.pairsDropped = [];
          const servedMap = SourceMap.of(servedDef);
          if (
-            rerootsLosing(
-               state,
-               copy,
-               map,
-               servedMap,
-               leftOut,
-               this.ancestorReach(map),
-            )
+            rerootsLosing(state, copy, map, servedMap, this.ancestorReach(map))
          ) {
             continue;
          }
@@ -2162,7 +2059,6 @@ export class ServedCopyServe {
             servedDef,
             servedRuntime,
             materializer,
-            leftOut,
             rerooted,
             throughBase,
          });
@@ -2290,9 +2186,8 @@ export class ServedCopyServe {
 
    /**
     * Load one pass's copy. On a failure, take the step down the ladder it
-    * calls for (a left-out column's source, containment, cross-connection
-    * joins left out, inlined joins kept, pair tables or extension tables
-    * dropped) and ask for another pass (`retry`), or give the copy up
+    * calls for (a left-out column's source, containment, inlined joins
+    * kept, pair tables or extension tables dropped) and ask for another pass (`retry`), or give the copy up
     * (`failed`, with the problem reported).
     */
    private async loadCopy(
@@ -2300,13 +2195,11 @@ export class ServedCopyServe {
       copy: ServedCopyText,
       overlay: ReadonlyMap<string, string>,
       load: CopyLoad,
-      lift: ReturnType<typeof authorModelLiftContext>,
    ): Promise<LoadedCopy | "retry" | "failed"> {
       const { withoutKept, problems } = state;
       let materializer: ModelMaterializer;
       let servedDef: unknown;
       let servedRuntime: GraftRuntime;
-      let leftOut: LeftOutDefinition[] = [];
       const failureKey = this.packagePath
          ? rerootFailureKey(
               this.packagePath,
@@ -2338,75 +2231,35 @@ export class ServedCopyServe {
             return "failed";
          }
          if (withoutLeftOutColumn(state, copy, err)) return "retry";
-         if (this.contain(state, copy, err, copy.files, "precise", !!known)) {
+         if (this.contain(state, copy, err, copy.files, !!known)) {
             if (!known) this.rememberFailure(failureKey, err, state.asOf);
             return "retry";
          }
-         const byURL = new Map(
-            [...copy.files].map(([url, text]) => [url, text] as const),
-         );
-         // A reference join the re-root moved across connections (question
-         // 11): leave it out, with what reads it, so every other query
-         // still reads the table.
-         const kept = await leaveOutCrossConnectionJoins({
-            firstError: err,
-            overlay: byURL,
-            readText: (u) => lift.fileText(u),
-            compile: async (files) => {
-               await load(keyedOverlay(files));
-            },
-         }).catch(() => undefined);
-         if (!kept) {
-            if (keepInlinedJoins(state, err)) return "retry";
-            const detail = err instanceof Error ? err.message : String(err);
-            if (withoutPairs(state, detail)) return "retry";
-            if (withoutKept.size > 0) {
-               // Try again without the extension tables' own re-roots,
-               // reporting each, before giving up the whole copy.
-               for (const c of withoutKept.keys()) {
-                  problems.push({
-                     sourceName: c.reroot.sourceName,
-                     reason: "compile_failed",
-                     detail,
-                  });
-               }
-               state.candidates = state.candidates.flatMap((c) => {
-                  if (!withoutKept.has(c)) return [c];
-                  const fallback = withoutKept.get(c);
-                  return fallback ? [fallback] : [];
+         if (keepInlinedJoins(state, err)) return "retry";
+         const detail = err instanceof Error ? err.message : String(err);
+         if (withoutPairs(state, detail)) return "retry";
+         if (withoutKept.size > 0) {
+            // Try again without the extension tables' own re-roots,
+            // reporting each, before giving up the whole copy.
+            for (const c of withoutKept.keys()) {
+               problems.push({
+                  sourceName: c.reroot.sourceName,
+                  reason: "compile_failed",
+                  detail,
                });
-               withoutKept.clear();
-               return "retry";
             }
-            if (this.contain(state, copy, err, copy.files, "last_resort"))
-               return "retry";
-            problems.push({
-               reason: classifyServedCopyFailure(err),
-               detail,
+            state.candidates = state.candidates.flatMap((c) => {
+               if (!withoutKept.has(c)) return [c];
+               const fallback = withoutKept.get(c);
+               return fallback ? [fallback] : [];
             });
-            return "failed";
+            withoutKept.clear();
+            return "retry";
          }
-         try {
-            ({
-               materializer,
-               def: servedDef,
-               runtime: servedRuntime,
-            } = await load(keyedOverlay(kept.overlay)));
-         } catch (again) {
-            if (this.contain(state, copy, again, kept.overlay, "precise"))
-               return "retry";
-            if (keepInlinedJoins(state, again)) return "retry";
-            const detail =
-               again instanceof Error ? again.message : String(again);
-            if (withoutPairs(state, detail)) return "retry";
-            if (this.contain(state, copy, again, kept.overlay, "last_resort"))
-               return "retry";
-            problems.push({ reason: "compile_failed", detail });
-            return "failed";
-         }
-         leftOut = kept.leftOut;
+         problems.push({ reason: "compile_failed", detail });
+         return "failed";
       }
-      return { materializer, servedDef, servedRuntime, leftOut };
+      return { materializer, servedDef, servedRuntime };
    }
 
    /**
@@ -2424,13 +2277,12 @@ export class ServedCopyServe {
       copy: ServedCopyText,
       error: unknown,
       files: ReadonlyMap<string, string>,
-      mode: TraceMode,
       /** The failure was remembered, not compiled now: warned of already. */
       remembered = false,
    ): boolean {
       const { withoutKept, problems } = state;
       const failing = new Map(
-         failingReroots(error, files, copy.spans, mode).map((f) => [
+         failingReroots(error, files, copy.spans).map((f) => [
             rerootKey(f.url, f.sourceName),
             f,
          ]),
@@ -2491,7 +2343,7 @@ export class ServedCopyServe {
    private compiledCopy(state: CopyPassState, built: BuiltCopy): Compiled {
       const { candidates, problems } = state;
       const { key, generation, over, lane, modelDef, servedMap } = built;
-      const { servedDef, servedRuntime, materializer, leftOut } = built;
+      const { servedDef, servedRuntime, materializer } = built;
       const { rerooted, throughBase } = built;
       // Each record that stands for a join (an inlined join_one, a pair
       // table's join_many) gets the joined fields' notes, before any query
@@ -2505,15 +2357,6 @@ export class ServedCopyServe {
             optOutIDs.add(node.sourceID);
          }
       }
-      problems.push(
-         ...crossConnectionProblems(
-            leftOut,
-            candidates,
-            over,
-            modelDef,
-            servedDef,
-         ),
-      );
       const unsafeIDs = classificationCeiling(
          this.host.modelPath(),
          modelDef,
@@ -2646,7 +2489,6 @@ export class ServedCopyServe {
                  ]
                : [],
          ),
-         ...(leftOut.length > 0 ? { leftOut } : {}),
       };
       compiled.sourceDeclines = this.sourceDeclinesOf(compiled);
       return compiled;
@@ -2727,7 +2569,6 @@ interface LoadedCopy {
    materializer: ModelMaterializer;
    servedDef: unknown;
    servedRuntime: GraftRuntime;
-   leftOut: LeftOutDefinition[];
 }
 
 /**
@@ -2863,7 +2704,7 @@ function withoutLeftOutColumn(
    // its table. A failure placed elsewhere (an extension left as
    // written) costs every source that leaves the name out.
    const traced = new Set(
-      failingReroots(error, copy.files, copy.spans, "precise").map((f) =>
+      failingReroots(error, copy.files, copy.spans).map((f) =>
          rerootKey(f.url, f.sourceName),
       ),
    );
@@ -2918,9 +2759,7 @@ function withoutPairs(state: CopyPassState, detail: string): boolean {
  * every filter the author's applies at read. One that does not is
  * left as written, and the copy compiled again. A field it inherited
  * from a base the re-root replaced (a measure, a view, a join
- * declared on the base) is not in its own text, so it is lost; what
- * a cross-connection join took with it is reported on its own, when
- * it was left out of this source or one it is built from. A given-
+ * declared on the base) is not in its own text, so it is lost. A given-
  * reading `where:` term the re-root dropped would answer every
  * caller with every caller's rows. A source the served compile holds
  * only as a join is read from that join; one that applies a
@@ -2935,7 +2774,6 @@ function rerootsLosing(
    copy: ServedCopyText,
    map: SourceMap,
    servedMap: SourceMap,
-   leftOut: readonly LeftOutDefinition[],
    /** The named sources built on each ancestor, by sourceID ({@link ServedCopyServe.ancestorReach}). */
    builtOn: ReadonlyMap<string, readonly string[]>,
 ): boolean {
@@ -2966,33 +2804,8 @@ function rerootsLosing(
       (copy.spans.get(c.reroot.url) ?? []).find(
          (s) => s.sourceName === c.reroot.sourceName,
       )?.termsKeptAsWritten ?? [];
-   // The names on a source's chain, itself included: a definition the copy
-   // left out of any of them (a join across connections, what read it) is
-   // excused on it, since a query reading one is declined on its own.
-   const chainNames = (sourceID: string, name?: string): Set<string> => {
-      const node = map.node(sourceID);
-      const chain = new Set(
-         (node ? map.chainOf(node.def) : [sourceID])
-            .map((id) => map.node(id)?.name)
-            .filter((n): n is string => n !== undefined),
-      );
-      if (name !== undefined) chain.add(name);
-      return chain;
-   };
-   const leftOutOn = (chain: ReadonlySet<string>): string[] =>
-      leftOut
-         .filter((l) => chain.has(l.declaration ?? l.name))
-         .map((l) => l.name);
-   const leftOutWhole = new Set(
-      leftOut
-         .filter((l) => l.keyword === "source" && l.declaration === undefined)
-         .map((l) => l.name),
-   );
    const lossOf = (c: (typeof state.candidates)[number]) => {
-      const excused = new Set([
-         ...leftOutOn(chainNames(c.reroot.sourceID, c.reroot.sourceName)),
-         ...(c.reroot.columnsLeftOut ?? []),
-      ]);
+      const excused = new Set(c.reroot.columnsLeftOut ?? []);
       // A source the served compile holds no definition of ({@link
       // descendantsOf}): what a caller here reads of it is what the named
       // sources built on it read, so each of them is proven instead.
@@ -3000,19 +2813,11 @@ function rerootsLosing(
       if (descendants) {
          if (descendants.length === 0) return "fields" as const;
          for (const d of descendants) {
-            // One the copy left out whole (a join across connections it
-            // could not cut alone) is answered live and warned on its own,
-            // as through a direct import: nothing here reads the table
-            // through it.
-            if (leftOutWhole.has(map.node(d)?.name ?? "")) continue;
-            // What the copy left out of `d`'s own chain is excused on `d`
-            // alone, as on a source this model reaches directly: a join one
-            // descendant cannot keep leaves the others served.
             const loss = proveReroot({
                author: map.node(d)?.def,
                served: servedDefOf(servedMap, d),
                servedHasOwnNode: hasOwnNode(servedMap, d),
-               excused: new Set([...excused, ...leftOutOn(chainNames(d))]),
+               excused,
                termsKeptAsWritten: keptAsWritten(c),
                givenTerms: givenReadingFilterTerms,
             });
@@ -3030,10 +2835,8 @@ function rerootsLosing(
       });
    };
    // A source this model does not name (only a join reaches it, an import
-   // of an import) that the served compile holds nowhere: the joins that
-   // reach it were left out (a join across connections, answered live and
-   // warned on its own), so nothing in this model reads it and its re-root
-   // is moot. Left as written, with no warning of its own: it loses nothing
+   // of an import) that the served compile holds nowhere: nothing in this
+   // model reads it, so its re-root is moot. Left as written, with no warning of its own: it loses nothing
    // a caller can read here.
    const unreached = state.candidates.filter(
       (c) =>
@@ -4579,20 +4382,6 @@ function fieldNames(def: unknown): Set<string> {
    );
 }
 
-/**
- * Why a served copy did not compile. A join across origin connections compiles
- * only once both sides are re-rooted onto one destination; until the other
- * side is built, Malloy refuses the join ("Cannot join … on connection …"),
- * and that is a coded wait, not a broken model.
- */
-export function classifyServedCopyFailure(
-   error: unknown,
-): "cross_connection_unbuilt" | "compile_failed" {
-   return isCrossConnectionRefusal(error)
-      ? "cross_connection_unbuilt"
-      : "compile_failed";
-}
-
 /** A compiled field's name on its source (`as`, else `name`). */
 function fieldNameOf(field: unknown): string | undefined {
    const f = (field ?? {}) as { name?: unknown; as?: unknown };
@@ -5165,88 +4954,4 @@ function zonedTruncations(
       leftOut: truncated,
       restated: [],
    };
-}
-
-/**
- * The `cross_connection_join` problems for the joins the served compile left
- * out across connections: one per join, its stored side named when it is a
- * candidate's.
- */
-function crossConnectionProblems(
-   leftOut: readonly LeftOutDefinition[],
-   candidates: CopyPassState["candidates"],
-   over: readonly Binding[],
-   authorDef: unknown,
-   servedDef: unknown,
-): ServedCopyProblem[] {
-   const problems: ServedCopyProblem[] = [];
-   // The sources stored at all: a binding the copy was compiled over.
-   const storedNames = new Set(over.map((b) => b.sourceName));
-   const contents = (def: unknown) =>
-      Object.values(
-         (def as { contents?: Record<string, unknown> } | undefined)
-            ?.contents ?? {},
-      );
-   // What a caller can reach in this model: each source it names (the
-   // author's names: a declaration the served compile left out whole is
-   // still one), and what those reach as served (a re-rooted source reads
-   // its table, not its base).
-   const reached = reachableSourceIDs(contents(servedDef), servedDef);
-   const served = new Set(
-      Object.keys(
-         (servedDef as { contents?: Record<string, unknown> } | undefined)
-            ?.contents ?? {},
-      ),
-   );
-   // A name the served compile left out whole (a source or named query that
-   // reads a left-out join) answers live: it reaches what the author's
-   // definition reaches.
-   const leftOutWhole = Object.entries(
-      (authorDef as { contents?: Record<string, unknown> } | undefined)
-         ?.contents ?? {},
-   )
-      .filter(([name]) => !served.has(name))
-      .map(([, def]) => def);
-   for (const id of reachableSourceIDs(leftOutWhole, authorDef)) {
-      reached.add(id);
-   }
-   for (const def of contents(authorDef)) {
-      const id = (def as { sourceID?: unknown } | undefined)?.sourceID;
-      if (typeof id === "string") reached.add(id);
-   }
-   for (const l of leftOut) {
-      if (!l.crossConnection) continue;
-      const sourceName = l.declaration ?? l.name;
-      // An unstored declarer no name here reaches (an import of an import,
-      // or a base a selective import leaves out, under a source served
-      // from its table): its join is moot in this model, and the model
-      // that names it is warned. As the unreached rule for candidates.
-      if (
-         !storedNames.has(sourceName) &&
-         !reached.has(`${sourceName}@${l.url}`)
-      ) {
-         continue;
-      }
-      // The stored side is this source unless the whole source is left
-      // out for its join, whose advice is about the joined source.
-      const sourceID =
-         l.join === undefined
-            ? candidates.find(
-                 (c) =>
-                    c.reroot.sourceName === sourceName &&
-                    c.reroot.url === l.url,
-              )?.reroot.sourceID
-            : undefined;
-      problems.push({
-         ...(sourceID !== undefined ? { storedSourceID: sourceID } : {}),
-         sourceName,
-         reason: "cross_connection_join",
-         join: l.join ?? l.name,
-         ...(l.join !== undefined ? { leftOutWhole: true as const } : {}),
-         ...(storedNames.has(sourceName)
-            ? {}
-            : { declarerNotStored: true as const }),
-      });
-   }
-   return problems;
 }

@@ -10644,8 +10644,9 @@ components:
         these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
         view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters; `TIME_ZONE`, it was built in
-        another time zone than the query's; `CROSS_CONNECTION`, the query
-        needs a join the table's connection cannot reach; `COUNT_SEMANTICS`,
+        another time zone than the query's; `CROSS_CONNECTION` (retained, no
+        longer produced: a stored table is read on its source's own
+        connection, so no join it keeps crosses connections); `COUNT_SEMANTICS`,
         an aggregate the table cannot reproduce as the live query computes
         it; `STALE`, it is past its freshness window; `READ_FAILED`, it was
         chosen but reading it failed at run time and the query was answered

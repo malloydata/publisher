@@ -444,11 +444,10 @@ const servedCopyOutcomeCounter = lazyCounter(
    "publisher_served_copy_outcome_total",
    "Sources a model's served copy does not serve whole, once per source per " +
       "model per snapshot it compiles, so a source two models read is " +
-      "counted by each. Labels: outcome ('partial': it serves with a join " +
-      "read as written or left out; 'declined': it does not serve, which " +
+      "counted by each. Labels: outcome ('partial': it serves with an " +
+      "inlined join read as written; 'declined': it does not serve, which " +
       "beats 'partial'), reason (the served copy's reason, as its package " +
-      "warning, 'inline_join_kept' and 'cross_connection_join' being the " +
-      "partial ones). An extension table that falls back to its own blocks " +
+      "warning, 'inline_join_kept' being the partial one). An extension table that falls back to its own blocks " +
       "('compile_failed', 'reroot_not_compiled') may still serve, and is " +
       "counted 'declined'.",
 );
