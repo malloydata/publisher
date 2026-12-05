@@ -129,7 +129,10 @@ import {
    bigQueryDataProject,
    connectionIdentityOf,
 } from "./extract_connection_identity";
-import { extractColumnShapes } from "../governance/ir/extract_query_shape";
+import {
+   extractColumnShapes,
+   extractNestedOutputs,
+} from "../governance/ir/extract_query_shape";
 import {
    inferFromDescribe,
    type GeneratedDescription,
@@ -3138,6 +3141,20 @@ export class ExtractBinder {
             fail(d, "extract-caller-dependent", d.callerDependent);
             continue;
          }
+         const nested = await this.nestedResultOf(d, scan);
+         if (nested !== undefined) {
+            const destination = scan.storageRewritten?.find(
+               (r) =>
+                  r.into.toLowerCase() ===
+                  `${d.connection}.${d.target}`.toLowerCase(),
+            )?.destination;
+            fail(
+               d,
+               "extract-invalid",
+               `${d.queryName}'s storage="${destination ?? ""}" is retired, and its nested result ${nested} has no extract form: drop the nest from the stored query (store the flat rows, and nest at read), or drop storage=`,
+            );
+            continue;
+         }
          const described = await this.describeGenerated(d, scan, into);
          const inferred = described
             ? inferFromDescribe(described, d.queryName, d.gateReads)
@@ -3193,6 +3210,38 @@ export class ExtractBinder {
       return out;
    }
 
+   /** A generated extract query's prepared query, compiled from its own text. Throws what the compile throws. */
+   private async compileGenerated(d: ExtractDeclaration, scan: ExtractScan) {
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("an extract query compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      return runtime
+         .loadModel(d.compileText)
+         .loadQueryByName(d.compileQueryName)
+         .getPreparedQuery();
+   }
+
+   /**
+    * The first nested result a generated extract's query outputs, which no
+    * extract stores; undefined when it has none or does not compile here
+    * (its describe reports that).
+    */
+   private async nestedResultOf(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<string | undefined> {
+      try {
+         return extractNestedOutputs(await this.compileGenerated(d, scan))[0];
+      } catch {
+         return undefined;
+      }
+   }
+
    /**
     * A generated extract's describe at its origin, or undefined when it has
     * none: a chained extract, read from a copy, which compares exactly; or
@@ -3208,20 +3257,7 @@ export class ExtractBinder {
          return undefined;
       }
       try {
-         const runtime = new Runtime({
-            urlReader: {
-               readURL: async () => {
-                  throw new Error(
-                     "an extract query compiles from its own text",
-                  );
-               },
-            },
-            connections: this.connectionsFor(scan),
-         });
-         const query = await runtime
-            .loadModel(d.compileText)
-            .loadQueryByName(d.compileQueryName)
-            .getPreparedQuery();
+         const query = await this.compileGenerated(d, scan);
          const connection = query.getPreparedResult().connectionName;
          return await this.env.describe(
             await this.base(connection),

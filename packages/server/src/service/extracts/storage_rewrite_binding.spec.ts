@@ -480,6 +480,21 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
       );
    });
 
+   it("fails the load for a nested result, on a #@ persist query and a #(materialize) query-shaped source", async () => {
+      const nest =
+         "pg.table('main.src_orders_r') -> { group_by: name; nest: rows is { select: id, amount } }";
+      for (const [text, line] of [
+         [`#@ persist storage="lake"\nquery: by_name is ${nest}\n`, 2],
+         [`#(materialize) storage="lake"\nsource: by_name is ${nest}\n`, 2],
+      ] as const) {
+         expect(
+            await loadError(binderFor({ "m.malloy": text }).scan()),
+         ).toContain(
+            `m.malloy:${line}: [extract-invalid] by_name's storage="lake" is retired, and its nested result rows has no extract form: drop the nest from the stored query (store the flat rows, and nest at read), or drop storage=`,
+         );
+      }
+   });
+
    it("fails the load when its copied query reads a given", async () => {
       const message = await loadError(
          binderFor({

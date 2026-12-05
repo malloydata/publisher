@@ -26,8 +26,8 @@ rewritten source is refused on its own.
   it plans the release; a standalone server's first run builds it.
 - Some declarations fail the whole package's load, one `<file>:<line>: [<code>] <message>` line
   each, until you edit the source or drop `storage=`:
-  - a declaration the rewrite cannot convert: `inline=`, or a table-shaped source that extends
-    another source;
+  - a declaration the rewrite cannot convert: `inline=`, a nested result (a `nest:`) in its
+    output, or a table-shaped source that extends another source;
   - a copied query that reads a given or a gated source;
   - an access gate that reads a column inferred to compare exactly;
   - a column no stored type holds;
