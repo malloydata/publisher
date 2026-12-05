@@ -591,22 +591,22 @@ source: orders is ${ROWS} extend {
       );
 
       it(
-         "an incremental #(materialize) on a dialect that cannot refresh incrementally: refused alone, its sibling planned",
+         "an incremental source whose window field no refresh can honour: refused alone, its sibling planned",
          async () => {
             const pkg = await load(`${HEADER}source: raw is ${ROWS}
-#(materialize) refresh="incremental" watermark="id"
-source: inc is raw extend { dimension: big is amount > 6 }
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 `);
             const notBuilt = (pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "materialize-not-built",
+               (w) => /-not-built$/.test(w.code ?? ""),
             );
             expect(notBuilt.map((w) => [w.subject, w.severity])).toEqual([
                ["inc", "warn"],
             ]);
-            expect(notBuilt[0].message).toContain('dialect "duckdb"');
+            expect(notBuilt[0].message).toContain("calculate:");
             // The sibling is planned, so a run builds it.
             expect(
                Object.values(pkg.getBuildPlan()?.sources ?? {}).some((s) =>

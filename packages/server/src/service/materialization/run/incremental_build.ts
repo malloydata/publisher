@@ -351,20 +351,9 @@ export function incrementalLineage(params: {
    // Backstop behind the publish-time refusal: a merge whose scope could not be
    // resolved must never be ISSUED. No lineage means a seed: slower, but correct.
    if (mergeKeys.length > 0 && d.scopeIncomplete) return undefined;
-   // A pair table's delta replaces whole parents by its key, in a DuckDB
-   // warehouse (pairDeltaStatements). Anything else seeds: a database pair
-   // table in another warehouse, which its plan already rebuilds in full with
-   // a package warning (`materialize-pair-full-refresh`), so this is only a
-   // backstop, or a pair whose merge key is not its parent key, which was
-   // planned wrong.
-   if (
-      d.pair &&
-      (!capabilitiesOf(params.dialect).pairDelta ||
-         mergeKeys.length !== 1 ||
-         mergeKeys[0] !== d.pair.parentKey)
-   ) {
-      return undefined;
-   }
+   // A pair table seeds: its plan rebuilds it in full with a package warning
+   // (`materialize-pair-full-refresh`), so this is only a backstop.
+   if (d.pair) return undefined;
    return {
       physicalTableName: params.physicalTableName,
       connectionName: params.connectionName,

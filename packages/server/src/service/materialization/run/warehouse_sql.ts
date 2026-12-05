@@ -768,21 +768,31 @@ export function targetColumnsProbeSql(
    if (knownDialect === "duckdb") {
       // `duckdb_columns()`: an attached DuckLake catalog has no
       // `information_schema`, and `DESCRIBE` throws on an absent table where this
-      // function's contract needs an empty answer.
-      const table = segments[segments.length - 1];
-      // A two-segment path is in the catalog's default schema. Named explicitly
-      // because two schemas can hold the same table name, and probing the wrong
-      // one would describe a table this build never wrote.
-      const schema =
-         segments.length >= 3 ? segments[segments.length - 2] : "main";
-      // The catalog is the FIRST segment (the path is `<destination>.<name>`);
-      // counting from the end would misread a longer name's container.
-      const database = segments[0];
+      // function's contract needs an empty answer. The path resolves as DuckDB
+      // resolves the name the build created: a bare name in the session's
+      // catalog and schema; `a.b` a schema of the session's catalog, else a
+      // catalog's default schema; `a.b.c` a catalog, schema and table.
+      const lit = (v: string) => `'${escapeSqlString(v, dialect)}'`;
+      const table = lit(segments[segments.length - 1]);
+      const where =
+         segments.length >= 3
+            ? `database_name = ${lit(segments[segments.length - 3])}
+                AND schema_name = ${lit(segments[segments.length - 2])}`
+            : segments.length === 2
+              ? `((database_name = current_database()
+                  AND schema_name = ${lit(segments[0])})
+                OR (database_name = ${lit(segments[0])}
+                  AND schema_name = 'main'
+                  AND NOT EXISTS (SELECT 1 FROM duckdb_tables()
+                    WHERE database_name = current_database()
+                      AND schema_name = ${lit(segments[0])}
+                      AND table_name = ${table})))`
+              : `database_name = current_database()
+                AND schema_name = current_schema()`;
       return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM duckdb_columns()
-              WHERE database_name = '${escapeSqlString(database, dialect)}'
-                AND schema_name = '${escapeSqlString(schema, dialect)}'
-                AND table_name = '${escapeSqlString(table, dialect)}'
+              WHERE ${where}
+                AND table_name = ${table}
               ORDER BY column_index`;
    } else if (knownDialect === "postgres" || knownDialect === "snowflake") {
       const table = segments[segments.length - 1];

@@ -40,5 +40,15 @@ backs managed DuckLake catalogs.
 - **The `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` setting** (`persist.addressIncludesDestination`)
   is retired: it is ignored, with a startup warning.
 
+**Behaviour that changes with it.**
+
+- **Incremental refresh on DuckDB.** An incremental `#@ persist` or `#(materialize)` source on a
+  DuckDB connection is built and served in that connection, a full build then deltas, with
+  `merge_key=`, `lookback=`, late-row checks and `--reseed` as on Postgres. It was refused at plan
+  as `incremental_unsupported`.
+- **An incremental pair table rebuilds in full.** A pair table (`inline=` on a join_many) has no
+  incremental delta in a database table: its `refresh="incremental"` is accepted, the table is
+  rebuilt in full on each refresh and served, and `materialize-pair-full-refresh` says so.
+
 Tables an earlier release built in a storage destination are not dropped by Publisher. Reclaim them
 through the admin API once nothing binds them.

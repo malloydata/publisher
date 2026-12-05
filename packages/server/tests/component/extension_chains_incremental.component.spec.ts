@@ -22,8 +22,7 @@
  *    next request's `buildInstructions.ledger`, and the extension deltas;
  *  - an extension whose delta repeats its own `merge_key=` is rolled back
  *    and rebuilt in full.
- * On Postgres, when `PUBLISHER_TEST_POSTGRES_URL` names one: incremental
- * refresh reads its range out of Postgres, Snowflake or BigQuery only.
+ * On Postgres, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -414,9 +413,7 @@ class Fixture {
 
 const sumOf = (rows: Row[]) => rows.reduce((s, r) => s + r.amt, 0);
 
-// Incremental refresh reads its range out of Postgres, Snowflake or BigQuery
-// only (a DuckDB source's is refused at plan, and so is every extension over
-// it: extension_chain_verdict.spec.ts), so these run on Postgres.
+// These run on Postgres.
 const databaseTiers = POSTGRES_URL ? [POSTGRES] : [];
 
 for (const tier of databaseTiers) {

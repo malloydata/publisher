@@ -100,6 +100,9 @@ export const EVIDENCE: Readonly<
          unverified:
             "a session with no default_collation compares bytewise; no extract conformance probe yet",
       },
+      incrementalSourceRange: duck(
+         "incrementalSourceRange: a bounded range over every watermark type's literal",
+      ),
       incrementalTargetDml: duck(
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),

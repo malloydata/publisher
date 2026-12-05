@@ -424,14 +424,19 @@ describe("an extension of a parent whose incremental refresh is not built here",
    it(
       "is refused with it, never built over a parent with no table",
       async () => {
+         // The parent's window field is what an incremental refresh cannot
+         // honour.
          const { c } = await strict.plan(`${BASE}
-#(materialize) refresh="incremental" watermark="order_date"
-source: orders is orders_raw
+#@ persist refresh="incremental" watermark="order_date"
+source: orders is orders_raw -> {
+  group_by: id, order_date, amount
+  calculate: prev is lag(amount)
+}
 #(materialize)
 source: ext is orders extend { dimension: big is amount > 10 }
 `);
          const refused = (c.annotationFindings ?? [])
-            .filter((f) => f.code === "materialize-not-built")
+            .filter((f) => /-not-built$/.test(f.code ?? ""))
             .map((f) => [f.subject, f.refused?.reason]);
          expect(refused.sort()).toEqual([
             ["ext", "upstream_table_unusable"],

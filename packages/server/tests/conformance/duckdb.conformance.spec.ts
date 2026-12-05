@@ -26,6 +26,7 @@ import {
    deltaStatements,
    pairDeltaStatements,
    probeTargetColumns,
+   renderSqlBound,
 } from "../../src/service/materialization/run/incremental_apply";
 import { DUCKDB_COLLATION } from "../../src/service/materialization/serve/collation/duckdb";
 import { catalogIO } from "../../src/service/materialization/serve/collation/catalog_io";
@@ -96,6 +97,33 @@ describe("DuckDB conformance", () => {
       expect(await rows(`SELECT v FROM phys`)).toEqual([{ v: 2 }]);
       expect(await exists("stage")).toBe(false);
       expect(keptOnFailure).toBe(CAN.transactionalSwap);
+   });
+
+   it("incrementalSourceRange: a bounded range over every watermark type's literal", async () => {
+      await duck.runSQL(
+         `CREATE TABLE r (d DATE, ts TIMESTAMP, tz TIMESTAMPTZ, n DECIMAL(10,2), s TEXT)`,
+      );
+      await duck.runSQL(`INSERT INTO r VALUES
+         ('2024-01-01', '2024-01-01 00:00:00', '2024-01-01 00:00:00+00', 1, 'a'),
+         ('2024-01-02', '2024-01-02 12:00:00', '2024-01-02 12:00:00+00', 2, 'b'),
+         ('2024-01-03', '2024-01-03 00:00:00', '2024-01-03 00:00:00+00', 3, 'c')`);
+      const counts: Record<string, unknown> = {};
+      for (const [column, malloyType, start, end] of [
+         ["d", "date", "2024-01-02", "2024-01-03"],
+         ["ts", "timestamp", "2024-01-02T00:00:00", "2024-01-03T00:00:00"],
+         ["tz", "timestamp", "2024-01-02T00:00:00Z", "2024-01-03T00:00:00Z"],
+         ["n", "number", "2", "3"],
+         ["s", "string", "b", "c"],
+      ] as const) {
+         const lo = renderSqlBound({ malloyType, value: start }, "duckdb");
+         const hi = renderSqlBound({ malloyType, value: end }, "duckdb");
+         const [row] = await rows(
+            `SELECT count(*)::INT AS n FROM r WHERE ${column} >= ${lo} AND ${column} < ${hi}`,
+         );
+         counts[column] = row?.["n"];
+      }
+      expect(counts).toEqual({ d: 1, ts: 1, tz: 1, n: 1, s: 1 });
+      expect(CAN.incrementalSourceRange).toBe(true);
    });
 
    it("incrementalTargetDml: a delete and insert apply in one transaction and roll back together", async () => {
@@ -266,9 +294,19 @@ describe("DuckDB conformance", () => {
    });
 
    it("decodedTablePath: a bare and a quoted path find the table's columns through the target probe", async () => {
-      // A storage destination's path: `<destination>.[<schema>.]<name>`.
+      // A table's path as DuckDB resolves it: bare, in a schema, in a catalog's
+      // default schema, or catalog, schema and name.
       await duck.runSQL(`CREATE TABLE "MiXed" AS SELECT 1 AS a, 2 AS "B"`);
       await duck.runSQL(`CREATE TABLE plain AS SELECT 1 AS v`);
+      await duck.runSQL(`CREATE SCHEMA IF NOT EXISTS probe_s`);
+      await duck.runSQL(`CREATE TABLE probe_s.inner_t AS SELECT 1 AS w`);
+      const names = async (p: string) =>
+         (await probeTargetColumns(runner, "duckdb", p)).columns;
+      expect({
+         bare: await names("plain"),
+         schema: await names("probe_s.inner_t"),
+         missing: await names("probe_s.plain"),
+      }).toEqual({ bare: ["v"], schema: ["w"], missing: [] });
       const quoted = await probeTargetColumns(
          runner,
          "duckdb",

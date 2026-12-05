@@ -2493,7 +2493,7 @@ function pairLayoutOf(
    }
    let pairFullRefresh: string | undefined;
    if (pair && persist.refresh === "incremental") {
-      let incremental = pairIncremental({
+      const incremental = pairIncremental({
          pairs: pairBlocks?.blocks ?? [pair],
          persist,
          names:
@@ -2513,30 +2513,17 @@ function pairLayoutOf(
          },
          windowFields: args.windowFields,
       });
-      // A pair table's delta replaces whole parents in DuckDB only
-      // (pairDeltaStatements). One in any other warehouse is rebuilt in full
-      // every refresh, which the package says.
-      if (
-         "watermark" in incremental &&
-         !capabilitiesOf(def.dialect).pairDelta
-      ) {
-         incremental = {
-            fullRefresh:
-               `its table is in its source's warehouse (dialect ` +
-               `${String(def.dialect)}), and a pair table's delta is applied ` +
-               `only in a DuckDB warehouse`,
-         };
-      }
-      if ("watermark" in incremental) {
-         if (pairBlocks) {
-            pairBlocks = { ...pairBlocks, watermark: incremental.watermark };
-         } else {
-            pair = { ...pair, watermark: incremental.watermark };
-         }
-         persist.watermark = incremental.watermark.column;
-         persist.merge_key = pair.parentKey;
-      } else if ("fullRefresh" in incremental) {
-         pairFullRefresh = incremental.fullRefresh;
+      // A pair table has no delta: a refresh would replace whole parents by
+      // key, which no database build applies. It is rebuilt in full every
+      // refresh, which the package says, with why its declaration cannot be
+      // honoured where that is its own fault.
+      if ("watermark" in incremental || "fullRefresh" in incremental) {
+         pairFullRefresh =
+            "fullRefresh" in incremental
+               ? incremental.fullRefresh
+               : `a pair table has no incremental delta (a refresh would ` +
+                 `replace whole parents by their key), so each refresh ` +
+                 `rebuilds it`;
          for (const key of INCREMENTAL_KEYS) delete persist[key];
       }
    }

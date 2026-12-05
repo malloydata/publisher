@@ -11,9 +11,7 @@
  * never writes into the retyped column nor records a contract from it. The
  * served answer equals live's.
  *
- * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one: incremental
- * refresh reads its range out of Postgres, Snowflake or BigQuery only (a
- * DuckDB source's is refused at plan).
+ * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";

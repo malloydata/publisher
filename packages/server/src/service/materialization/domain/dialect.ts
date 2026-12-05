@@ -302,6 +302,7 @@ const NONE: Capabilities = Object.freeze({
 export const CAPABILITIES: Record<DialectName, Capabilities> = {
    duckdb: Object.freeze({
       ...NONE,
+      incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
       pairDelta: true,

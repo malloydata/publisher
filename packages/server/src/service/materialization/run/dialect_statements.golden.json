@@ -212,7 +212,7 @@
     "unknown_dialect": "COMMENT ON TABLE \"p`j\\\".\"d\"\"s\\`\".\"t`'x\" IS 'malloy-publisher:table owner=env%2Fpkg%27s'"
   },
   "incrementalDialects": {
-    "sourceRange": "postgres, snowflake, standardsql (BigQuery)",
+    "sourceRange": "duckdb, postgres, snowflake, standardsql (BigQuery)",
     "targetDml": "duckdb, postgres, snowflake, standardsql (BigQuery)",
     "merge": "duckdb, postgres, snowflake, standardsql (BigQuery)"
   },

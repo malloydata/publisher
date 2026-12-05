@@ -1045,7 +1045,7 @@ source:
 
 describe("a database incremental pair table", () => {
    it(
-      "plans a database incremental pair table outside DuckDB as a full rebuild, saying why",
+      "plans an incremental pair table as a full rebuild in every warehouse, saying why",
       async () => {
          const database = pairSource(
             'watermark=["order_date", "lines.loaded_on"]',
@@ -1055,12 +1055,6 @@ describe("a database incremental pair table", () => {
          );
          const pkg = await packages.create(database);
          const contents = await contentsOf(pkg);
-         // In a DuckDB warehouse its delta applies in place.
-         const [inDuckDB] = planModelMaterialize(contents).plans;
-         expect(inDuckDB.pairFullRefresh).toBeUndefined();
-         expect(inDuckDB.persist.refresh).toBe("incremental");
-         // The same source in a Postgres warehouse: rebuilt in full, which
-         // the plan says, carrying no incremental key to its build.
          const inPostgres = Object.fromEntries(
             Object.entries(contents).map(([name, def]) => [
                name,
@@ -1069,13 +1063,18 @@ describe("a database incremental pair table", () => {
                   : def,
             ]),
          );
-         const [plan] = planModelMaterialize(inPostgres).plans;
-         expect(plan.pairFullRefresh).toMatch(
-            /in its source's warehouse \(dialect postgres\), and a pair table's delta is applied only in a DuckDB warehouse/,
-         );
-         expect(plan.persist).not.toHaveProperty("refresh");
-         expect(plan.persist).not.toHaveProperty("watermark");
-         expect(plan.persist).not.toHaveProperty("merge_key");
+         for (const plan of [
+            planModelMaterialize(contents).plans[0],
+            planModelMaterialize(inPostgres).plans[0],
+         ]) {
+            expect(plan.pairFullRefresh).toMatch(
+               /a pair table has no incremental delta/,
+            );
+            // Its build carries no incremental key.
+            expect(plan.persist).not.toHaveProperty("refresh");
+            expect(plan.persist).not.toHaveProperty("watermark");
+            expect(plan.persist).not.toHaveProperty("merge_key");
+         }
       },
       { timeout: 30000 },
    );

@@ -19,7 +19,7 @@ type Flag = Exclude<keyof Capabilities, "leafBudget">;
  * a dialect is allowed to do, so it says why in its commit.
  */
 const DECIDED: Record<Flag, DialectName[]> = {
-   incrementalSourceRange: ["postgres", "snowflake", "standardsql"],
+   incrementalSourceRange: ["duckdb", "postgres", "snowflake", "standardsql"],
    incrementalTargetDml: ["duckdb", "postgres", "snowflake", "standardsql"],
    merge: ["duckdb", "postgres", "snowflake", "standardsql"],
    mergeGatedByServerVersion: ["postgres"],

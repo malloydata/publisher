@@ -115,7 +115,7 @@ describe("incrementalLineage", () => {
    });
 
    it("declines a dialect off the allowlist", () => {
-      expect(lineage({ dialect: "duckdb" })).toBeUndefined();
+      expect(lineage({ dialect: "trino" })).toBeUndefined();
    });
 
    it("declines a pair table outside DuckDB, the one engine that applies its delta", () => {

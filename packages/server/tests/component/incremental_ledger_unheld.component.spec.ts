@@ -21,8 +21,7 @@
  *   so it reads the tables those advance. The uncommitted seed above, and a
  *   committed table retyped out of band, both reseed under one.
  *
- * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one: incremental
- * refresh reads its range out of Postgres, Snowflake or BigQuery only.
+ * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";

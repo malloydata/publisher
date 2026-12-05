@@ -519,7 +519,7 @@ describe("deriveSelfInstructions", () => {
    });
 
    it("still carries forward an incremental source the delta path cannot act on", () => {
-      // Same declaration on DuckDB, which is off the incremental dialect
+      // Same declaration on Trino, which is off the incremental dialect
       // allowlist. The delta will not run, so exempting it would rebuild the
       // table in full on every run in the name of an incremental refresh that
       // never happens.
@@ -528,6 +528,7 @@ describe("deriveSelfInstructions", () => {
             s1: fakeSource({
                name: "s1",
                sourceEntityId: "b1aaaaaaaaaaaaaa",
+               dialectName: "trino",
                annotationFields: {
                   refresh: "incremental",
                   watermark: "order_date",

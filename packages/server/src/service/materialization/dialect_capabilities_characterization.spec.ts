@@ -370,7 +370,7 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
  */
 const DECIDED: Record<string, Record<Dialect, unknown>> = {
    sourceRangeSet: {
-      duckdb: false,
+      duckdb: true,
       postgres: true,
       standardsql: true,
       snowflake: true,
@@ -406,7 +406,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: false,
    },
    lineage: {
-      duckdb: false,
+      duckdb: true,
       postgres: true,
       standardsql: true,
       snowflake: true,
@@ -432,7 +432,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: false,
    },
    policyRange: {
-      duckdb: "no range",
+      duckdb: "accepted",
       postgres: "accepted",
       standardsql: "accepted",
       snowflake: "accepted",
@@ -444,7 +444,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: "no range",
    },
    policyMerge: {
-      duckdb: "no range",
+      duckdb: "accepted",
       postgres: "accepted",
       standardsql: "accepted",
       snowflake: "accepted",

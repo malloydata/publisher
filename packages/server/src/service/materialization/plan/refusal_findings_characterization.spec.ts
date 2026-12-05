@@ -46,8 +46,8 @@ source: viewed is ${ROWS} extend {
 #@ persist
 query: per_caller is viewed -> { where: region = $REGION; group_by: category }
 
-#(materialize) refresh="incremental" watermark="id"
-source: no_delta is ${ROWS}
+#@ persist refresh="incremental" watermark="id"
+source: no_delta is ${ROWS} -> { group_by: id; calculate: prev is lag(id) }
 
 #(materialize)
 source: m_baked is ${ROWS} -> { where: region = $REGION; select: * }
@@ -113,8 +113,8 @@ describe("refusal findings, byte for byte", () => {
       '#@ persist on query "per_caller" is not built, so the query is answered live: its result reads a given, so it differs per caller and a table holds one caller\'s result. To store its result, persist a source over it instead (`#@ persist` on `source: per_caller_result is per_caller`) and query that source.';
    const ROLLUP_GIVEN =
       '#(rollup) rollup of source "baked" at (category) is not built, so its measures are served live: its rows read a given, and a table holds one value\'s rows.';
-   const MAT_INCREMENTAL =
-      '#(materialize) on source "no_delta" is not built, so the source is served live: it declares refresh="incremental", which is not supported on dialect "duckdb". Incremental refresh reads a bounded watermark range out of the source and applies it transactionally, so it is enabled only where the publisher has proven both: postgres, snowflake, standardsql (BigQuery). Use refresh="full" to build it; the supported set widens in a later release.';
+   const PERSIST_INCREMENTAL =
+      '#@ persist source "no_delta" is not built, so it is answered live: it declares refresh="incremental" but computes "prev" with calculate:. A window function is not supported on an incremental source yet: a delta recomputes only rows inside its range, so a frame that reaches outside that range assigns already-materialized rows values that later data changes, below the range start where no delta ever rewrites them. Frames strictly BACKWARD along the watermark ordering are stable and will become legal; every other frame will not. Use refresh="full", or move the window computation into the query that reads this source (plain non-additive aggregates like count_distinct are fine: a delta recomputes whole output rows from full input and never merges partial aggregates).';
 
    it("warns once per refusal, in this order, with these exact words", () => {
       expect(normalized(pkg.getPackageMetadata().warnings)).toEqual([
@@ -153,8 +153,8 @@ describe("refusal findings, byte for byte", () => {
          {
             model: "m.malloy",
             subject: "no_delta",
-            message: MAT_INCREMENTAL,
-            code: "materialize-not-built",
+            message: PERSIST_INCREMENTAL,
+            code: "persist-not-built",
             reason: "incremental_unsupported",
             severity: "warn",
          },
@@ -212,8 +212,8 @@ describe("refusal findings, byte for byte", () => {
             "no_delta",
             "m.malloy",
             "incremental_unsupported",
-            MAT_INCREMENTAL,
-            "materialize",
+            PERSIST_INCREMENTAL,
+            "persist",
          ),
       });
    });
