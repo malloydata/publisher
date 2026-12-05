@@ -1523,7 +1523,9 @@ describe.skipIf(!url)("extract builds", () => {
          expect(
             deltaSql.startsWith("SELECT CAST(__o.`id` AS STRING) AS `id`"),
          ).toBe(true);
-         expect(deltaSql).toContain("TIMESTAMP '2026-01-02 00:00:00'");
+         expect(deltaSql).toContain(
+            "`updated_at` >= TIMESTAMP '2026-01-02 00:00:00.000000'",
+         );
          expect(deltaSql).not.toContain(
             "date_format(__o.`updated_at`, 'yyyy-MM-dd HH:mm:ss.SSSSSS') >=",
          );
