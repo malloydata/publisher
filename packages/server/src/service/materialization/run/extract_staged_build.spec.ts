@@ -272,7 +272,7 @@ describe("a staged build's output names", () => {
 });
 
 describe("a staged build whose read ends early", () => {
-   it("fails as retryable, the origin's count disagreeing, writing nothing", async () => {
+   it("fails, not retryable, when the stream ends before its own total, writing nothing", async () => {
       await duck.runSQL("CREATE TABLE early (id INTEGER, w INTEGER)");
       await duck.runSQL("INSERT INTO early VALUES (1, 1), (2, 2)");
       const p = { ...planned("early", "number"), incremental: undefined };
@@ -282,15 +282,20 @@ describe("a staged build whose read ends early", () => {
          originStreams: new Map([
             [
                "duckdb",
-               async function* () {
-                  yield { id: 1, w: 1 };
+               async function* (_c: unknown, _config: unknown, sql: string) {
+                  for await (const row of duck.runSQLStream(sql, {
+                     rowLimit: 100,
+                  })) {
+                     yield row;
+                     return;
+                  }
                },
             ],
-         ]),
+         ]) as never,
       });
-      expect(failed.failure).toMatchObject({ retryable: true });
+      expect(failed.failure).toMatchObject({ retryable: false });
       expect(failed.failure?.reason).toContain(
-         "streamed 1 rows of the read but counts 2: the origin changed during the read, or the read ended early",
+         "streamed 1 rows of a read whose own total is 2: the stream ended early, so nothing is written",
       );
       expect(
          await lake.query(

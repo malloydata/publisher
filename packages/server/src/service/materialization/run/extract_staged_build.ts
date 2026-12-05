@@ -24,6 +24,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
+   StagedReadShortError,
    stagingDirectory,
    type OriginRowStream,
    type StagedOrigin,
@@ -48,6 +49,7 @@ import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
    addedColumns,
    originReadFor,
+   originSubselect,
    refuseOnFindings,
    type ExtractOriginRead,
    type ExtractOriginReads,
@@ -88,8 +90,14 @@ export async function buildStagedGeneration(
    const staging = await stagingDirectory();
    const stage = (sql: string) =>
       stageOriginRead(origin, sql, columns, staging.dir, {
+         subselect: originSubselect(type),
          ...(options.signal ? { signal: options.signal } : {}),
          ...(options.originStreams ? { streams: options.originStreams } : {}),
+      }).catch((error: unknown) => {
+         // The stream, not the data, ended early: a retry is not the fix.
+         throw error instanceof StagedReadShortError
+            ? new ExtractBuildRefusedError(error.message)
+            : error;
       });
    const onSession = <T>(fn: Parameters<typeof withDestinationSession<T>>[2]) =>
       withDestinationSession<T>(
