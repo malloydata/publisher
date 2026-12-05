@@ -15,6 +15,7 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
 import { SNOWFLAKE } from "../../dialects/snowflake";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -31,6 +32,7 @@ import {
    ExtractBuildFindingError,
    ExtractBuildRefusedError,
 } from "./extract_build_errors";
+import { sqlserverOriginRead } from "./sqlserver_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -43,7 +45,10 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
  */
-export const STAGED_ORIGINS: ReadonlySet<string> = new Set([DUCKDB.type]);
+export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
+   DUCKDB.type,
+   SQLSERVER.type,
+]);
 
 /**
  * The passthrough origin types whose read is built from the query's columns
@@ -191,6 +196,7 @@ const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
    [DUCKDB.type, duckdbOriginRead],
    [SNOWFLAKE.type, snowflakeOriginRead],
+   [SQLSERVER.type, sqlserverOriginRead],
 ]);
 
 /**

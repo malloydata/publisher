@@ -2324,10 +2324,10 @@ describe("the extracts contract", () => {
       );
       const precision = row("| `extract-precision-lost`");
       expect(precision).toContain(
-         "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it;",
+         "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
       );
       expect(precision).toContain(
-         "on a Snowflake integer, `<path> holds <value> on <conn>, a <origin type> outside the signed 64-bit range; the extract stores integers as BIGINT`",
+         "on a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`",
       );
       expect(precision).toContain(
          "on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`",

@@ -146,6 +146,7 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
+import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -645,11 +646,21 @@ function unqualifiedRead(
          ? []
          : snowflake
            ? snowflakeNameParts(path)
-           : path.split(".");
+           : type === "sqlserver"
+             ? (sqlserverTableParts(path) ?? [])
+             : path.split(".");
    if (named === undefined) {
       return {
          code: "extract-table-unqualified",
          message: `${queryName} reads ${path} on ${connection}, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as ${connection}.table('"DATABASE"."SCHEMA"."TABLE"')`,
+      };
+   }
+   // A four-part SQL Server name reads through a linked server, another
+   // server the connection's identity does not cover.
+   if (type === "sqlserver" && named.length > parts) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection} through the linked server ${named[0]}: an extract's table name hashes the dataset ${connection} reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('${named.slice(1).join(".")}')`,
       };
    }
    if (path !== undefined && named.length >= parts) return undefined;

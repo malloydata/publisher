@@ -338,6 +338,29 @@ describe("an extract's connection identity", () => {
       expect(withOther("a")).toBe(withOther("b"));
    });
 
+   it("reads a SQL Server connection with no port as the port its driver dials, and an instance in place of a port", () => {
+      const ss = CONFIGS.sqlserver;
+      const at = (change: Record<string, unknown>) =>
+         name({
+            ...ss,
+            sqlserverConnection: { ...ss.sqlserverConnection, ...change },
+         } as ApiConnection);
+      expect(at({ port: undefined })).toBe(name(ss));
+      // `host,port`, as the driver reads it: its port when none is set.
+      const server = ss.sqlserverConnection!.server;
+      expect(at({ server: `${server},1444`, port: undefined })).toBe(
+         at({ port: 1444 }),
+      );
+      expect(at({ server: `${server},1444`, port: undefined })).not.toBe(
+         at({ server: `${server},1444`, port: 1433 }),
+      );
+      expect(at({ server: `${server},1444`, port: 1433 })).toBe(name(ss));
+      expect(at({ server: `${server},1433`, port: undefined })).toBe(name(ss));
+      expect(at({ port: 1434 })).not.toBe(name(ss));
+      expect(at({ instanceName: "SQLEXPRESS" })).not.toBe(name(ss));
+      expect(at({ database: "other" })).not.toBe(name(ss));
+   });
+
    it("reads a libpq keyword string's host, port and database, never its password", () => {
       const identity = extractConnectionIdentity("origin", {
          name: "origin",

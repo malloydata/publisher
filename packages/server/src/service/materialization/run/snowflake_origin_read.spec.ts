@@ -468,7 +468,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          code: "extract-precision-lost",
          retryable: false,
          reason:
-            "events_extract.big holds 9223372036854775808 on sf, a NUMBER(38,0) outside the signed 64-bit range; the extract stores integers as BIGINT",
+            "events_extract.big holds 9223372036854775808 on sf, a NUMBER(38,0) past the signed 64-bit range; the extract stores it as a BIGINT",
       });
       expect(await tableCount(table)).toEqual([{ n: "0" }]);
    });

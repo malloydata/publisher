@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 /**
+ * How a build nests a query to read from it: the plain derived table, and
+ * each dialect's own where that does not do.
+ */
+
+import { SQLSERVER } from "../dialects/sqlserver";
+import { hoistedCtes } from "./sqlserver_subselect";
+
+/**
  * `FROM (<select>) AS <alias>`, safe for any SELECT a build produces: a
  * trailing terminator would end the subselect early, and the closing paren goes
  * on its own line so a trailing `--` comment cannot swallow it. One spelling for
@@ -35,7 +43,13 @@ export const plainSubselect: SqlSubselect = (sql, alias) => ({
  * does not do: one registry for an extract's staged read and its delta.
  * Each registers with one entry.
  */
-export const SUBSELECTS: ReadonlyMap<string, SqlSubselect> = new Map();
+export const SUBSELECTS: ReadonlyMap<string, SqlSubselect> = new Map([
+   [
+      SQLSERVER.type,
+      (sql: string, alias: string) =>
+         hoistedCtes(sql, alias) ?? plainSubselect(sql, alias),
+   ],
+]);
 
 /** `dialect`'s subselect: its registered one, else {@link plainSubselect}. */
 export function subselectFor(dialect: string): SqlSubselect {

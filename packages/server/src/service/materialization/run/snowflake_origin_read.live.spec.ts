@@ -643,7 +643,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                code: "extract-precision-lost",
                retryable: false,
                reason:
-                  "big_over.BIG holds 9223372036854775808 on sf, a NUMBER(38,0) outside the signed 64-bit range; the extract stores integers as BIGINT",
+                  "big_over.BIG holds 9223372036854775808 on sf, a NUMBER(38,0) past the signed 64-bit range; the extract stores it as a BIGINT",
             });
             expect(
                await lake.query(

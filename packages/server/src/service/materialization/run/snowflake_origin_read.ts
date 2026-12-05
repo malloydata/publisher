@@ -295,8 +295,8 @@ function finding(
          code: "extract-precision-lost",
          severity: "error",
          location,
-         message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} outside the signed 64-bit range; the extract stores integers as BIGINT`,
-         why: "an extract must hold every value exactly, and its integers hold the signed 64-bit range",
+         message: `${label}.${check.column} holds ${value} on ${planned.originConnection}, a ${originType} past the signed 64-bit range; the extract stores it as a BIGINT`,
+         why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
          fix: [],
       };
    }

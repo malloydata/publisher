@@ -53,7 +53,9 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    trino: 0,
    presto: 3,
    mysql: 0,
-   sqlserver: 5,
+   // naiveWatermarkExact: the live characterization spec, which needs a
+   // SQL Server engine CI does not run.
+   sqlserver: 6,
 };
 
 const DIALECTS = Object.keys(CAPABILITIES) as DialectName[];
