@@ -972,6 +972,33 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
                "EXTRACT_REFINEMENT_REFUSED",
             ]);
          }
+         // A package dry run replacing the declaring file compiles its
+         // importer against the re-rooted copy, in no generated name.
+         for (const [model, source] of [
+            ["surf.malloy", `${SURF}\nquery: dry_extra is s_daily\n`],
+            ["surf.malloy", `// an edit that moves every line\n${SURF}`],
+            [
+               "imp.malloy",
+               `${IMPORTER}query: imp_extra is s_base -> s_by_acct\n`,
+            ],
+         ]) {
+            const dry = await post(`/models/${model}/compile`, {
+               source,
+               scope: "package",
+            });
+            expect([model, dry.status]).toEqual([model, 200]);
+            expect(JSON.stringify(dry.body)).not.toContain("__publisher");
+            expect(
+               (
+                  (dry.body.problems ?? []) as {
+                     severity?: string;
+                     message?: string;
+                  }[]
+               )
+                  .filter((p) => p.severity === "error")
+                  .map((p) => p.message),
+            ).toEqual([]);
+         }
          for (const scope of ["file", "package"]) {
             const compiled = await post("/models/surf.malloy/compile", {
                source: `${SURF}\nrun: s_daily -> { timezone: 'UTC'; group_by: d }\n`,
