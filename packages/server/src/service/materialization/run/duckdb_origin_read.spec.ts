@@ -17,7 +17,7 @@ import type { PlannedExtract } from "../domain/extract_generation";
 import { describeExtractColumns } from "../../extracts/describe_extract";
 import { duckdbOriginRead } from "./duckdb_origin_read";
 
-const SQL = `SELECT id, tsn, tsns, tsa, rec, ts FROM t`;
+const SQL = `SELECT id, tsn, tsns, rec, ts FROM t`;
 
 const planned: PlannedExtract = {
    sourceEntityId: "q__x0123456789abcdef",
@@ -46,11 +46,11 @@ describe("a DuckDB origin's exact read", () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "duckdb-origin-read-"));
       duck = new DuckDBConnection("duck", path.join(dir, "origin.duckdb"));
       await duck.runSQL(`CREATE TABLE t (
-         id INTEGER, tsn TIMESTAMP_NS, tsns TIMESTAMP_NS[], tsa TIMESTAMP_NS[2],
+         id INTEGER, tsn TIMESTAMP_NS, tsns TIMESTAMP_NS[],
          rec STRUCT("when" TIMESTAMP_NS, n INTEGER), ts TIMESTAMP)`);
       await duck.runSQL(`INSERT INTO t VALUES
-         (1, '2026-01-02 03:04:05.123456', ['2026-01-02 03:04:05.1'], ['2026-01-02 03:04:05', '2026-01-02 03:04:06'], {'when': '2026-01-02 03:04:05.000001', 'n': 1}, '2026-01-02 03:04:05.123456'),
-         (2, NULL, [], NULL, NULL, NULL)`);
+         (1, '2026-01-02 03:04:05.123456', ['2026-01-02 03:04:05.1'], {'when': '2026-01-02 03:04:05.000001', 'n': 1}, '2026-01-02 03:04:05.123456'),
+         (2, NULL, [], NULL, NULL)`);
    });
 
    afterAll(async () => {
@@ -71,6 +71,22 @@ describe("a DuckDB origin's exact read", () => {
       return (await duck.runSQL(sql, { rowLimit: 100 })).rows;
    }
 
+   /** Each check's least value and its witness on a flagged row, as a build reads them. */
+   async function verdictRow(
+      read: ReturnType<typeof duckdbOriginRead>,
+      sql: string,
+   ) {
+      const [row] = await rows(
+         `SELECT ${read.checks
+            .flatMap((c) => [
+               `min("${c}") AS "${c}"`,
+               `min("${read.witnesses![c]}") FILTER (WHERE "${c}" = 0) AS "${read.witnesses![c]}"`,
+            ])
+            .join(", ")} FROM (${read.wrap(sql)})`,
+      );
+      return row;
+   }
+
    it("describes a TIMESTAMP_NS as the TIMESTAMP the copy stores, everywhere it appears", async () => {
       const described = await describeExtractColumns(
          duck,
@@ -88,7 +104,6 @@ describe("a DuckDB origin's exact read", () => {
          id: ["INTEGER", "INTEGER"],
          tsn: ["TIMESTAMP_NS", "TIMESTAMP"],
          tsns: ["TIMESTAMP_NS[]", "TIMESTAMP[]"],
-         tsa: ["TIMESTAMP_NS[2]", "TIMESTAMP[2]"],
          rec: [
             'STRUCT("when" TIMESTAMP_NS, n INTEGER)',
             'STRUCT("when" TIMESTAMP, "n" INTEGER)',
@@ -99,36 +114,33 @@ describe("a DuckDB origin's exact read", () => {
 
    it("passes values held to the microsecond, read as the stored types", async () => {
       const read = await readOf();
-      expect(read.checks).toHaveLength(4);
+      // A TIMESTAMP_NS digit check per column, an infinity check per
+      // timestamp column.
+      expect(read.checks).toHaveLength(7);
       const got = await rows(
-         `SELECT typeof(tsn) AS t1, typeof(tsns) AS t2, typeof(tsa) AS t3, typeof(rec) AS t4, ${read.checks.map((c) => `"${c}"`).join(", ")} FROM (${read.wrap(SQL)}) ORDER BY id`,
+         `SELECT typeof(tsn) AS t1, typeof(tsns) AS t2, typeof(rec) AS t4, ${read.checks.map((c) => `"${c}"`).join(", ")} FROM (${read.wrap(SQL)}) ORDER BY id`,
       );
       expect(got[0]).toMatchObject({
          t1: "TIMESTAMP",
          t2: "TIMESTAMP[]",
-         t3: "TIMESTAMP[2]",
          t4: 'STRUCT("when" TIMESTAMP, n INTEGER)',
       });
       for (const row of got) {
-         for (const c of read.checks) expect(row[c]).toBeNull();
+         for (const c of read.checks) expect(Number(row[c])).toBe(1);
       }
-      expect(read.findings({})).toEqual([]);
+      expect(read.findings(await verdictRow(read, SQL))).toEqual([]);
    });
 
-   it("catches a digit past the microsecond at the top, in a list, a fixed array and a struct", async () => {
+   it("catches a digit past the microsecond at the top, in a list and in a struct", async () => {
       await duck.runSQL(`INSERT INTO t VALUES
          (3, '2026-01-02 03:04:05.123456789', ['2026-01-02 03:04:05', '2026-01-02 03:04:05.0000001'],
-          ['2026-01-02 03:04:05', '2026-01-02 03:04:05.000000001'], {'when': '2026-01-02 03:04:05.0000009', 'n': 3}, NULL)`);
+          {'when': '2026-01-02 03:04:05.0000009', 'n': 3}, NULL)`);
       try {
          const read = await readOf();
-         const [first] = await rows(
-            `SELECT ${read.checks.map((c) => `min("${c}") AS "${c}"`).join(", ")} FROM (${read.wrap(SQL)})`,
-         );
-         const findings = read.findings(first);
+         const findings = read.findings(await verdictRow(read, SQL));
          expect(findings.map((f) => f.location.column)).toEqual([
             "tsn",
             "tsns",
-            "tsa",
             "rec",
          ]);
          expect(findings[0]).toEqual({
@@ -159,8 +171,8 @@ describe("a DuckDB origin's exact read", () => {
             ],
          });
          // A member inside a list or a struct has no cast to offer.
-         expect(findings.slice(1).map((f) => f.fix)).toEqual([[], [], []]);
-         expect(findings[3].message).toContain(
+         expect(findings.slice(1).map((f) => f.fix)).toEqual([[], []]);
+         expect(findings[2].message).toContain(
             'q.rec holds {"when":"2026-01-02 03:04:05.0000009","n":3} on duck, a STRUCT("when" TIMESTAMP_NS, n INTEGER)',
          );
       } finally {
@@ -168,20 +180,20 @@ describe("a DuckDB origin's exact read", () => {
       }
    });
 
-   it("reads an origin with no TIMESTAMP_NS, or no describe, as its SQL", async () => {
+   it("reads an origin with nothing narrowed, or no describe, as its SQL", async () => {
       const plain = duckdbOriginRead(planned);
       expect([plain.wrap(SQL), plain.checks]).toEqual([SQL, []]);
       const described = await describeExtractColumns(
          duck,
-         { sql: "SELECT id, ts FROM t", columns: [] },
+         { sql: "SELECT id FROM t", columns: [] },
          { exactCompare: [] },
       );
       const none = duckdbOriginRead(
-         { ...planned, sql: "SELECT id, ts FROM t" },
+         { ...planned, sql: "SELECT id FROM t" },
          described.columns,
       );
-      expect([none.wrap("SELECT id, ts FROM t"), none.checks]).toEqual([
-         "SELECT id, ts FROM t",
+      expect([none.wrap("SELECT id FROM t"), none.checks]).toEqual([
+         "SELECT id FROM t",
          [],
       ]);
    });
@@ -209,12 +221,9 @@ describe("a DuckDB origin's exact read", () => {
             described.columns,
          );
          const sql = read.wrap(hugeSql);
-         const [first] = await rows(
-            `SELECT ${read.checks.map((c) => `min("${c}") AS "${c}"`).join(", ")} FROM (${sql})`,
-         );
          return {
             types: described.columns.map((c) => c.duckdbType),
-            findings: read.findings(first),
+            findings: read.findings(await verdictRow(read, hugeSql)),
             stored: await rows(
                `SELECT CAST(h AS VARCHAR) AS h, CAST(u AS VARCHAR) AS u, typeof(h) AS th, typeof(u) AS tu FROM (${sql}) ORDER BY id`,
             ),
@@ -267,6 +276,53 @@ describe("a DuckDB origin's exact read", () => {
             });
          }
       });
+   });
+
+   it("refuses an infinite date or timestamp, at the top and in a list, which a build cannot stage", async () => {
+      const sql = "SELECT d, ts, ds FROM inf";
+      await duck.runSQL("CREATE TABLE inf (d DATE, ts TIMESTAMP, ds DATE[])");
+      try {
+         await duck.runSQL(
+            "INSERT INTO inf VALUES ('2026-01-01', '2026-01-01', ['2026-01-01'])",
+         );
+         const describedOf = async () =>
+            (
+               await describeExtractColumns(
+                  duck,
+                  { sql, columns: [] },
+                  { exactCompare: [] },
+               )
+            ).columns;
+         const clean = duckdbOriginRead(
+            { ...planned, sql },
+            await describedOf(),
+         );
+         expect(clean.findings(await verdictRow(clean, sql))).toEqual([]);
+         await duck.runSQL(
+            "INSERT INTO inf VALUES ('infinity', '-infinity', ['2026-01-01', '-infinity'])",
+         );
+         const read = duckdbOriginRead(
+            { ...planned, sql },
+            await describedOf(),
+         );
+         const findings = read.findings(await verdictRow(read, sql));
+         expect(findings.map((f) => [f.location.column, f.message])).toEqual([
+            [
+               "d",
+               "q.d holds infinity on duck, a DATE that is infinite; the extract stores finite dates and timestamps",
+            ],
+            [
+               "ts",
+               "q.ts holds -infinity on duck, a TIMESTAMP that is infinite; the extract stores finite dates and timestamps",
+            ],
+            [
+               "ds",
+               'q.ds holds ["2026-01-01","-infinity"] on duck, a DATE[] that is infinite; the extract stores finite dates and timestamps',
+            ],
+         ]);
+      } finally {
+         await duck.runSQL("DROP TABLE inf");
+      }
    });
 
    it("pins DuckLake writing a HUGEINT to Parquet as a double: why no extract column is one", async () => {

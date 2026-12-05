@@ -1122,10 +1122,13 @@ describe.skipIf(!url)("extract builds", () => {
             "postgres",
             () => ({
                wrap: (sql: string) =>
-                  `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${sql}) q`,
+                  `SELECT q.*, CASE WHEN q."id" = 3 THEN 0 ELSE 1 END AS "__check", CASE WHEN q."id" = 3 THEN 'id 3' END AS "__witness" FROM (${sql}) q`,
                checks: ["__check"],
+               witnesses: { __check: "__witness" },
                findings: (row: Record<string, unknown>) =>
-                  row.__check ? [finding(String(row.__check))] : [],
+                  Number(row.__check) === 0
+                     ? [finding(String(row.__witness))]
+                     : [],
             }),
          ],
       ]);

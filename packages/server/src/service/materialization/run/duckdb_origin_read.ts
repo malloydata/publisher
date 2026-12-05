@@ -2,21 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A DuckDB origin's exact read (docs/extracts.md, "Origins"), for the types
- * the copy stores narrower than the origin, at the top of a column or
+ * A DuckDB origin's exact read (docs/extracts.md, "Origins"), for the values
+ * the copy cannot hold as the origin does, at the top of a column or
  * anywhere inside a list or a struct:
  *
  * - a `TIMESTAMP_NS` is stored as `TIMESTAMP`: timestamps map to
- *   microseconds;
- * - a `HUGEINT` or `UHUGEINT` is stored as `DECIMAL(38,0)`: DuckLake writes
- *   neither exactly.
+ *   microseconds, so a digit past the microsecond is lost;
+ * - a `HUGEINT` or `UHUGEINT` is stored as `DECIMAL(38,0)` (DuckLake writes
+ *   neither exactly), so a value of more than 38 digits is lost;
+ * - an infinite date or timestamp, which a build cannot stage.
  *
- * Each such column is read as the type the copy stores, and a check column
- * per column and kind holds the column's text on a row with a value that
- * type cannot hold (a digit past the microsecond, or more than 38 digits),
- * NULL otherwise: the build reads the first (`min`) of each and fails
- * `extract-precision-lost` before anything commits
- * (extract_origin_read.ts).
+ * Each such column is read as the type the copy stores (`TRY_CAST`: a value
+ * it cannot hold reads NULL, and its check fails the build), and each
+ * column and kind adds a check, 0 on a flagged row and 1 otherwise, with a
+ * witness holding the flagged value's text: the build fails
+ * `extract-precision-lost` before anything commits (extract_origin_read.ts).
  */
 
 import type { components } from "../../../api";
@@ -36,6 +36,16 @@ type ExtractFinding = components["schemas"]["ExtractFinding"];
 /** The largest magnitude a DECIMAL(38,0) holds. */
 const DECIMAL_38_MAX = "99999999999999999999999999999999999999";
 
+/** The DuckDB types that can hold an infinite value. */
+const INFINITE = new Set([
+   "DATE",
+   "TIMESTAMP",
+   "TIMESTAMP WITH TIME ZONE",
+   "TIMESTAMP_NS",
+   "TIMESTAMP_MS",
+   "TIMESTAMP_S",
+]);
+
 /** A value the copy's narrower type cannot hold: what each kind checks. */
 interface Narrowed {
    /** A DuckDB boolean over scalar `e` of DuckDB type `name`, or undefined when `name` is not narrowed. */
@@ -50,7 +60,9 @@ interface Narrowed {
 const NARROWED: readonly Narrowed[] = [
    {
       lost: (e, name) =>
-         name === "TIMESTAMP_NS" ? `(epoch_ns(${e}) % 1000 <> 0)` : undefined,
+         name === "TIMESTAMP_NS"
+            ? `(CASE WHEN isinf(${e}) THEN false ELSE epoch_ns(${e}) % 1000 <> 0 END)`
+            : undefined,
       says: "with a digit past the microsecond; the extract stores timestamps to the microsecond",
       why: "an extract must hold every value exactly, and its timestamps hold microseconds",
       cast: {
@@ -67,6 +79,11 @@ const NARROWED: readonly Narrowed[] = [
               : undefined,
       says: "with more than 38 digits; the extract stores it as a DECIMAL(38,0)",
       why: "an extract must hold every value exactly, and a DECIMAL(38,0) holds 38 digits",
+   },
+   {
+      lost: (e, name) => (INFINITE.has(name) ? `isinf(${e})` : undefined),
+      says: "that is infinite; the extract stores finite dates and timestamps",
+      why: "an extract must hold every value exactly, and a build stages only finite dates and timestamps",
    },
 ];
 
@@ -107,8 +124,9 @@ function loses(
    }
 }
 
-/** The `i`th check column, named by position. */
+/** The `i`th check column, and its witness, named by position. */
 const checkOf = (i: number) => `__publisher_precision_${i}`;
+const witnessOf = (i: number) => `__publisher_witness_${i}`;
 
 /**
  * `planned`'s read from a DuckDB origin whose columns are `described` at
@@ -122,6 +140,7 @@ export function duckdbOriginRead(
 ): {
    wrap(sql: string): string;
    checks: string[];
+   witnesses?: Record<string, string>;
    findings(row: Record<string, unknown>): ExtractFinding[];
 } {
    const watched = (described ?? []).flatMap((c) => {
@@ -153,26 +172,34 @@ export function duckdbOriginRead(
             : `__o.${q}`;
       })
       .join(", ");
-   const checks = watched
-      .map(
-         (w, i) =>
-            `CASE WHEN coalesce(${w.check}, false) THEN ${
-               w.top
-                  ? `CAST(${w.ref} AS VARCHAR)`
-                  : `CAST(to_json(${w.ref}) AS VARCHAR)`
-            } END AS ${quoteIdentifier(checkOf(i), STORAGE_DIALECT)}`,
-      )
+   // Each check is 0 on a flagged row, its witness the value's text there.
+   const added = watched
+      .flatMap((w, i) => {
+         const flagged = `coalesce(${w.check}, false)`;
+         const text = w.top
+            ? `CAST(${w.ref} AS VARCHAR)`
+            : `CAST(to_json(${w.ref}) AS VARCHAR)`;
+         return [
+            `CASE WHEN ${flagged} THEN 0 ELSE 1 END AS ${quoteIdentifier(checkOf(i), STORAGE_DIALECT)}`,
+            `CASE WHEN ${flagged} THEN ${text} END AS ${quoteIdentifier(witnessOf(i), STORAGE_DIALECT)}`,
+         ];
+      })
       .join(", ");
    const label = planned.label ?? planned.queryName;
    const target = extractTargetFormOf(planned);
    return {
       wrap: (sql) =>
-         `SELECT ${projection}, ${checks} ${fromSubselect(sql, "__o")}`,
+         `SELECT ${projection}, ${added} ${fromSubselect(sql, "__o")}`,
       checks: watched.map((_, i) => checkOf(i)),
+      witnesses: Object.fromEntries(
+         watched.map((_, i) => [checkOf(i), witnessOf(i)]),
+      ),
       findings: (row) =>
          watched.flatMap((w, i): ExtractFinding[] => {
-            const value = row[checkOf(i)];
-            if (value === null || value === undefined) return [];
+            if (Number(row[checkOf(i)]) !== 0 || row[checkOf(i)] === null) {
+               return [];
+            }
+            const value = row[witnessOf(i)];
             const cast = w.top ? w.kind.cast : undefined;
             return [
                {

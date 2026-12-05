@@ -185,6 +185,22 @@ describe("what an extract build reports", () => {
       expect(again.failure?.code).toBeUndefined();
    });
 
+   it("reads a passthrough origin by its configuration, never looking up its Malloy connection", async () => {
+      const looked: string[] = [];
+      const built = await build(
+         planned(),
+         1,
+         context(() => ROWS, {
+            originConnection: async (name) => {
+               looked.push(name);
+               throw new Error("a passthrough origin is never looked up");
+            },
+         }),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(looked).toEqual([]);
+   });
+
    it("refuses an origin no extract build reads", async () => {
       const ctx = context(() => ROWS, {
          environment: {
@@ -286,6 +302,31 @@ describe("what an extract build reports", () => {
          expect(failed.failure?.code).toBe(code);
       },
    );
+
+   it("refuses a passthrough delta whose column type the origin widened, rather than narrow it into the base", async () => {
+      const p = planned({
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const widened = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 9.8765::DECIMAL(14,4))) t(id, updated_at, amount)`;
+      const g2 = await build(
+         p,
+         2,
+         context(() => widened),
+         g1,
+      );
+      expect(g2.entry).toBeUndefined();
+      expect(g2.failure?.reason).toContain(
+         "orders_extract.amount reads as DECIMAL(14,4) where orders__x0123456789abcdef__g1 holds DECIMAL(12,2)",
+      );
+      expect(g2.failure?.retryable).toBe(false);
+   });
 
    it("refuses an incremental build whose base is not the table's head, and whose merge keys repeat", async () => {
       const p = planned({

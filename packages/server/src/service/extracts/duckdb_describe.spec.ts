@@ -134,9 +134,9 @@ const MODEL = (dir: string) => `
 source: t is duckdb.table('main.t')
 source: f is duckdb.table('${rowsFile(dir)}')
 query: kept is t -> {
-  select: id, big, amount, ts, tsn, tags, rec, arr3, name, note
+  select: id, big, amount, ts, tsn, tags, rec, name, note
 }
-query: refused is t -> { select: m, u, e, bl, iv }
+query: refused is t -> { select: m, u, e, bl, iv, arr3, bt, bn, tz }
 query: computed is t -> { select: upper_name is upper(note) }
 query: from_file is f -> { select: id, label }
 `;
@@ -179,7 +179,8 @@ describe("describeExtractColumns on DuckDB", () => {
          id INTEGER, big HUGEINT, amount DECIMAL(12,2), ts TIMESTAMPTZ, tsn TIMESTAMP_NS,
          tags VARCHAR[], rec STRUCT(a INTEGER, s VARCHAR), arr3 INTEGER[3],
          name VARCHAR COLLATE NOCASE, note VARCHAR,
-         m MAP(VARCHAR, INTEGER), u UNION(i INTEGER, s VARCHAR), e mood, bl BLOB, iv INTERVAL)`);
+         m MAP(VARCHAR, INTEGER), u UNION(i INTEGER, s VARCHAR), e mood, bl BLOB, iv INTERVAL,
+         bt BIT, bn BIGNUM, tz TIMETZ)`);
       await duck.runSQL(
          `COPY (SELECT 1 AS id, 'a' AS label) TO '${rowsFile(dir)}' (FORMAT parquet)`,
       );
@@ -202,7 +203,6 @@ describe("describeExtractColumns on DuckDB", () => {
          tsn: "TIMESTAMP",
          tags: "VARCHAR[]",
          rec: 'STRUCT("a" INTEGER, "s" VARCHAR)',
-         arr3: "INTEGER[3]",
          name: "VARCHAR",
          note: "VARCHAR",
       });
@@ -230,7 +230,7 @@ describe("describeExtractColumns on DuckDB", () => {
       );
    });
 
-   it("refuses MAP, UNION, ENUM, BLOB and INTERVAL, each with a cast to VARCHAR", async () => {
+   it("refuses MAP, UNION, ENUM, BLOB, INTERVAL, a fixed-size array, BIT, BIGNUM and TIME WITH TIME ZONE, each with a cast to VARCHAR", async () => {
       const d = await describeOn(duck, MODEL(dir), "refused");
       expect(d.findings.map((f) => [f.code, f.location.column])).toEqual([
          ["extract-type-unmapped", "m"],
@@ -238,6 +238,21 @@ describe("describeExtractColumns on DuckDB", () => {
          ["extract-type-unmapped", "e"],
          ["extract-type-unmapped", "bl"],
          ["extract-type-unmapped", "iv"],
+         ["extract-type-unmapped", "arr3"],
+         ["extract-type-unmapped", "bt"],
+         ["extract-type-unmapped", "bn"],
+         ["extract-type-unmapped", "tz"],
+      ]);
+      expect(
+         d.findings.slice(5).map((f) => {
+            const edit = f.fix[0]?.edits[0];
+            return edit && "expression" in edit ? edit.expression : undefined;
+         }),
+      ).toEqual([
+         'arr3::"VARCHAR"',
+         'bt::"VARCHAR"',
+         'bn::"VARCHAR"',
+         'tz::"VARCHAR"',
       ]);
       expect(d.findings[0].fix[0].edits[0]).toEqual({
          kind: "set_query_column",

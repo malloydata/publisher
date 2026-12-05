@@ -6,14 +6,17 @@
  * load with `DESCRIBE`, which plans the query and reads no row.
  *
  * DuckDB to DuckDB: every type the copy can hold is kept as DuckDB spells
- * it, `DECIMAL(p,s)`, lists, fixed arrays and structs included, but
- * `TIMESTAMP_NS`, which maps to `TIMESTAMP` (timestamps are stored to the
- * microsecond), and `HUGEINT` and `UHUGEINT`, which map to `DECIMAL(38,0)`
- * (DuckLake writes neither exactly). A build that meets a value its stored
- * type cannot hold fails `extract-precision-lost` (duckdb_origin_read.ts). Only what Malloy cannot declare on a reader is refused,
- * each with a cast to `VARCHAR`: `MAP`, `UNION`, `ENUM`, `BLOB` and
- * `INTERVAL` (`docs/materialization.md`, "Columns with no Malloy basic
- * type").
+ * it, `DECIMAL(p,s)`, lists and structs included, but `TIMESTAMP_NS`, which
+ * maps to `TIMESTAMP` (timestamps are stored to the microsecond), and
+ * `HUGEINT` and `UHUGEINT`, which map to `DECIMAL(38,0)` (DuckLake writes
+ * neither exactly). A build that meets a value its stored type cannot hold,
+ * or an infinite date or timestamp, fails `extract-precision-lost`
+ * (materialization/run/duckdb_origin_read.ts). Refused, each with a cast to
+ * `VARCHAR`: what Malloy cannot declare on a reader (`MAP`, `UNION`,
+ * `ENUM`, `BLOB`, `INTERVAL`; `docs/materialization.md`, "Columns with no
+ * Malloy basic type"), what a build cannot stage (`BIT`, `BIGNUM`), what
+ * DuckLake does not store as it is (`TIME WITH TIME ZONE`, normalized to
+ * UTC) and a fixed-size array, which DuckLake does not store.
  *
  * Collation: the copy lands in DuckLake, whose storage refuses collations,
  * so it compares every text column exactly. A DuckDB column under `NOCASE`,
@@ -97,6 +100,10 @@ export function duckdbOriginType(
             })),
          };
       case "list":
+         // DuckLake stores no fixed-size array.
+         if (t.size !== undefined) {
+            return { kind: "unmapped", origin: t.text, fix: TO_VARCHAR };
+         }
          return {
             kind: "list",
             origin: t.text,

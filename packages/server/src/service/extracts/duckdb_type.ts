@@ -18,8 +18,25 @@ export type DuckdbType =
    | { kind: "list"; text: string; element: DuckdbType; size?: number }
    | { kind: "opaque"; head: string; text: string };
 
-/** Types Malloy cannot declare on a reader: refused, with a cast to text. */
-const UNDECLARABLE = new Set(["MAP", "UNION", "ENUM", "BLOB", "INTERVAL"]);
+/**
+ * Types an extract cannot hold: refused, with a cast to text. Malloy cannot
+ * declare `MAP`, `UNION`, `ENUM`, `BLOB` or `INTERVAL` on a reader; a build
+ * cannot stage `BIT` or `BIGNUM` (`VARINT`); and DuckLake stores a `TIME
+ * WITH TIME ZONE` normalized to UTC, which is another value.
+ */
+const UNDECLARABLE = new Set([
+   "MAP",
+   "UNION",
+   "ENUM",
+   "BLOB",
+   "INTERVAL",
+   "BIT",
+   "BITSTRING",
+   "BIGNUM",
+   "VARINT",
+   "TIME WITH TIME ZONE",
+   "TIMETZ",
+]);
 
 /** Largest fixed array size a type may name (DuckDB's own limit). */
 const MAX_ARRAY_SIZE = 100_000;
