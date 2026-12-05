@@ -236,7 +236,7 @@ describe("what an extract build reports", () => {
       });
       expect(
          await lake.query(
-            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${ADDRESS}__g1'`,
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${ADDRESS}__g1'`,
          ),
       ).toEqual([{ n: "0" }]);
    });
