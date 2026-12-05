@@ -189,14 +189,15 @@ describe("describeExtractColumns on DuckDB", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("keeps every type the copy holds as DuckDB spells it, and refuses a NOCASE column until it is declared exact", async () => {
+   it("keeps every type the copy holds as DuckDB spells it, a TIMESTAMP_NS as the microsecond TIMESTAMP, and refuses a NOCASE column until it is declared exact", async () => {
       const d = await describeOn(duck, MODEL(dir), "kept", ["name"]);
       expect(types(d)).toEqual({
          id: "INTEGER",
          big: "HUGEINT",
          amount: "DECIMAL(12,2)",
          ts: "TIMESTAMP WITH TIME ZONE",
-         tsn: "TIMESTAMP_NS",
+         // Timestamps map to microseconds; a value past one fails the build.
+         tsn: "TIMESTAMP",
          tags: "VARCHAR[]",
          rec: 'STRUCT("a" INTEGER, "s" VARCHAR)',
          arr3: "INTEGER[3]",

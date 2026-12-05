@@ -6,8 +6,10 @@
  * load with `DESCRIBE`, which plans the query and reads no row.
  *
  * DuckDB to DuckDB: every type the copy can hold is kept as DuckDB spells
- * it, `HUGEINT`, `DECIMAL(p,s)`, `TIMESTAMP_NS`, lists, fixed arrays and
- * structs included. Only what Malloy cannot declare on a reader is refused,
+ * it, `HUGEINT`, `DECIMAL(p,s)`, lists, fixed arrays and structs included,
+ * but `TIMESTAMP_NS`, which maps to `TIMESTAMP`: timestamps are stored to
+ * the microsecond, and a build that meets a value past one fails
+ * `extract-precision-lost` (duckdb_origin_read.ts). Only what Malloy cannot declare on a reader is refused,
  * each with a cast to `VARCHAR`: `MAP`, `UNION`, `ENUM`, `BLOB` and
  * `INTERVAL` (`docs/materialization.md`, "Columns with no Malloy basic
  * type").
@@ -239,7 +241,9 @@ export function duckdbOriginType(
          return {
             kind: "scalar",
             origin: t.text,
-            duckdb: t.text,
+            // Timestamps map to microseconds; a value past one fails the
+            // build (duckdb_origin_read.ts).
+            duckdb: t.name === "TIMESTAMP_NS" ? "TIMESTAMP" : t.text,
             ...(t.name === "VARCHAR" ? { text: text(top) } : {}),
          };
    }

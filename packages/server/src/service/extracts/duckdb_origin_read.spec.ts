@@ -1,0 +1,181 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A DuckDB origin's exact read, on real DuckDB: a `TIMESTAMP_NS` column, at
+ * the top or inside a list, a fixed array or a struct, is read to the
+ * microsecond, and a value with a digit past one is caught by its check
+ * column as `extract-precision-lost`, with a cast to offer only at the top.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { PlannedExtract } from "../materialization/domain/extract_generation";
+import { describeExtractColumns } from "./describe_extract";
+import { duckdbOriginRead } from "./duckdb_origin_read";
+
+const SQL = `SELECT id, tsn, tsns, tsa, rec, ts FROM t`;
+
+const planned: PlannedExtract = {
+   sourceEntityId: "q__x0123456789abcdef",
+   sourceID: "q@a.malloy",
+   target: "credible.q",
+   connection: "credible",
+   address: "q__x0123456789abcdef",
+   queryName: "q",
+   modelPath: "a.malloy",
+   line: 3,
+   originConnection: "duck",
+   originDialect: "duckdb",
+   sql: SQL,
+   columns: [],
+   upstreams: [],
+   upstreamAddresses: {},
+   exactCompare: [],
+};
+
+describe("a DuckDB origin's exact read", () => {
+   let duck: DuckDBConnection;
+
+   beforeAll(async () => {
+      duck = new DuckDBConnection("duck", ":memory:");
+      await duck.runSQL(`CREATE TABLE t (
+         id INTEGER, tsn TIMESTAMP_NS, tsns TIMESTAMP_NS[], tsa TIMESTAMP_NS[2],
+         rec STRUCT("when" TIMESTAMP_NS, n INTEGER), ts TIMESTAMP)`);
+      await duck.runSQL(`INSERT INTO t VALUES
+         (1, '2026-01-02 03:04:05.123456', ['2026-01-02 03:04:05.1'], ['2026-01-02 03:04:05', '2026-01-02 03:04:06'], {'when': '2026-01-02 03:04:05.000001', 'n': 1}, '2026-01-02 03:04:05.123456'),
+         (2, NULL, [], NULL, NULL, NULL)`);
+   });
+
+   afterAll(async () => {
+      await duck.close();
+   });
+
+   async function readOf() {
+      const described = await describeExtractColumns(
+         duck,
+         { sql: SQL, columns: [] },
+         { exactCompare: [] },
+      );
+      return duckdbOriginRead(planned, described.columns);
+   }
+
+   async function rows(sql: string) {
+      return (await duck.runSQL(sql, { rowLimit: 100 })).rows;
+   }
+
+   it("describes a TIMESTAMP_NS as the TIMESTAMP the copy stores, everywhere it appears", async () => {
+      const described = await describeExtractColumns(
+         duck,
+         { sql: SQL, columns: [] },
+         { exactCompare: [] },
+      );
+      expect(
+         Object.fromEntries(
+            described.columns.map((c) => [
+               c.name,
+               [c.originType, c.duckdbType],
+            ]),
+         ),
+      ).toEqual({
+         id: ["INTEGER", "INTEGER"],
+         tsn: ["TIMESTAMP_NS", "TIMESTAMP"],
+         tsns: ["TIMESTAMP_NS[]", "TIMESTAMP[]"],
+         tsa: ["TIMESTAMP_NS[2]", "TIMESTAMP[2]"],
+         rec: [
+            'STRUCT("when" TIMESTAMP_NS, n INTEGER)',
+            'STRUCT("when" TIMESTAMP, "n" INTEGER)',
+         ],
+         ts: ["TIMESTAMP", "TIMESTAMP"],
+      });
+   });
+
+   it("passes values held to the microsecond, read as the stored types", async () => {
+      const read = await readOf();
+      expect(read.checks).toHaveLength(4);
+      const got = await rows(
+         `SELECT typeof(tsn) AS t1, typeof(tsns) AS t2, typeof(tsa) AS t3, typeof(rec) AS t4, ${read.checks.map((c) => `"${c}"`).join(", ")} FROM (${read.wrap(SQL)}) ORDER BY id`,
+      );
+      expect(got[0]).toMatchObject({
+         t1: "TIMESTAMP",
+         t2: "TIMESTAMP[]",
+         t3: "TIMESTAMP[2]",
+         t4: 'STRUCT("when" TIMESTAMP, n INTEGER)',
+      });
+      for (const row of got) {
+         for (const c of read.checks) expect(row[c]).toBeNull();
+      }
+      expect(read.findings({})).toEqual([]);
+   });
+
+   it("catches a digit past the microsecond at the top, in a list, a fixed array and a struct", async () => {
+      await duck.runSQL(`INSERT INTO t VALUES
+         (3, '2026-01-02 03:04:05.123456789', ['2026-01-02 03:04:05', '2026-01-02 03:04:05.0000001'],
+          ['2026-01-02 03:04:05', '2026-01-02 03:04:05.000000001'], {'when': '2026-01-02 03:04:05.0000009', 'n': 3}, NULL)`);
+      try {
+         const read = await readOf();
+         const [first] = await rows(
+            `SELECT ${read.checks.map((c) => `min("${c}") AS "${c}"`).join(", ")} FROM (${read.wrap(SQL)})`,
+         );
+         const findings = read.findings(first);
+         expect(findings.map((f) => f.location.column)).toEqual([
+            "tsn",
+            "tsns",
+            "tsa",
+            "rec",
+         ]);
+         expect(findings[0]).toEqual({
+            code: "extract-precision-lost",
+            severity: "error",
+            location: {
+               file: "a.malloy",
+               line: 3,
+               queryName: "q",
+               column: "tsn",
+            },
+            message:
+               "q.tsn holds 2026-01-02 03:04:05.123456789 on duck, a TIMESTAMP_NS with a digit past the microsecond; the extract stores timestamps to the microsecond",
+            why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+            fix: [
+               {
+                  requiresConfirmation: true,
+                  note: "truncates to the microsecond at the origin",
+                  edits: [
+                     {
+                        kind: "set_query_column",
+                        queryName: "q",
+                        column: "tsn",
+                        expression: "tsn::timestamp",
+                     },
+                  ],
+               },
+            ],
+         });
+         // A member inside a list or a struct has no cast to offer.
+         expect(findings.slice(1).map((f) => f.fix)).toEqual([[], [], []]);
+         expect(findings[3].message).toContain(
+            'q.rec holds {"when":"2026-01-02 03:04:05.0000009","n":3} on duck, a STRUCT("when" TIMESTAMP_NS, n INTEGER)',
+         );
+      } finally {
+         await duck.runSQL("DELETE FROM t WHERE id = 3");
+      }
+   });
+
+   it("reads an origin with no TIMESTAMP_NS, or no describe, as its SQL", async () => {
+      const plain = duckdbOriginRead(planned);
+      expect([plain.wrap(SQL), plain.checks]).toEqual([SQL, []]);
+      const described = await describeExtractColumns(
+         duck,
+         { sql: "SELECT id, ts FROM t", columns: [] },
+         { exactCompare: [] },
+      );
+      const none = duckdbOriginRead(
+         { ...planned, sql: "SELECT id, ts FROM t" },
+         described.columns,
+      );
+      expect([none.wrap("SELECT id, ts FROM t"), none.checks]).toEqual([
+         "SELECT id, ts FROM t",
+         [],
+      ]);
+   });
+});
