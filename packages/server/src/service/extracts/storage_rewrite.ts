@@ -332,6 +332,7 @@ export function storageSources(file: StorageFile): string[] {
 /** The read an `extract-not-query` message's example starts from. */
 function exampleRead(root: SourceRoot | undefined): string {
    if (root && "table" in root)
+      // malloy-text: a load line's example, never compiled: the root read as compiled
       return `${root.connection}.table('${root.table}')`;
    return "<connection>.table('x')";
 }
@@ -479,6 +480,7 @@ export function rewriteStorage(
             if (!query || at === undefined) {
                fail(
                   "extract-not-query",
+                  // malloy-text: a load line's example, never compiled
                   `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(root)} -> { select: * } extend { … }, or drop storage=`,
                );
                continue;
