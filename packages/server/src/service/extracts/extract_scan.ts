@@ -38,9 +38,11 @@
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import { Annotations, MalloyTranslator } from "@malloydata/malloy";
+import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
+import { MalloySQLStatementType } from "@malloydata/malloy-sql";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
 import {
    ImportOutsidePackageError,
@@ -48,6 +50,7 @@ import {
    readPackageURL,
 } from "../../utils";
 import { EXTRACT_KEYS } from "../annotation_reader";
+import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
    FRESHNESS_WINDOW_PROBLEM,
@@ -299,8 +302,14 @@ export const NO_EXTRACTS: ExtractScan = Object.freeze({
    findings: [],
 }) as ExtractScan;
 
-/** Cheap: whether a file's text could hold an extract note at all. */
-const MAY_DECLARE = /\(\s*extract\s*\)/;
+/**
+ * Cheap: whether text could hold an extract note, in every spelling Malloy
+ * routes to `extract` (`#`, `##`, either opening a `|` block, then the route
+ * in `()`, `[]`, `{}` or `<>`, then whitespace). Also matches one in a
+ * comment or a string, which {@link declaresExtract} rules out.
+ */
+const EXTRACT_NOTE =
+   /##?\|?(?:\(extract\)|\[extract\]|\{extract\}|<extract>)(?=\s|$)/;
 
 // ---------------------------------------------------------------------------
 // Malloy's parse, read by accessor (a minifying bundler renames classes) and
@@ -388,6 +397,61 @@ function parseFile(
       symbol: (token) => vocabulary.getSymbolicName(token.type) ?? "",
       at: (cp) => map[Math.min(cp, map.length - 1)],
    };
+}
+
+/** The tokens that open a note, which carry its route. */
+const NOTE_OPENERS = new Set([
+   "ANNOTATION",
+   "DOC_ANNOTATION",
+   "BLOCK_ANNOTATION_BEGIN",
+   "DOC_BLOCK_ANNOTATION_BEGIN",
+]);
+
+/**
+ * Whether Malloy text holds an extract note: a note token Malloy routes to
+ * `extract`, never text in a comment or a string. Text that does not parse
+ * is read as holding one.
+ */
+export function declaresExtract(text: string): boolean {
+   if (!EXTRACT_NOTE.test(text)) return false;
+   const file = parseFile("internal://extract.malloy", "extract.malloy", text);
+   if (!file) return true;
+   const at = {
+      url: file.url,
+      range: {
+         start: { line: 0, character: 0 },
+         end: { line: 0, character: 0 },
+      },
+   };
+   const notes = file.tokens
+      .filter((token) => NOTE_OPENERS.has(file.symbol(token)))
+      .map((token) => ({ text: token.text ?? "", at }));
+   return new Annotations({ notes }).forRoute(EXTRACT_ROUTE).length > 0;
+}
+
+/** A file's text digest, as {@link boundExtractFiles} names it. */
+export function extractTextDigest(text: string): string {
+   return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * The files `scan` read, each with its text's digest. A compile that reads
+ * any other text holding an extract note refuses it
+ * ({@link unboundExtractMessage}): whatever way the compile reached the
+ * file, a declaration the scan did not bind is never compiled live.
+ */
+export function boundExtractFiles(
+   scan: ExtractScan,
+): { modelPath: string; sha256: string }[] {
+   return [...(scan.texts ?? [])].map(([modelPath, text]) => ({
+      modelPath,
+      sha256: extractTextDigest(text),
+   }));
+}
+
+/** Why a compile refuses `modelPath`, whose extract note the load did not bind. */
+export function unboundExtractMessage(modelPath: string): string {
+   return `${modelPath}: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package`;
 }
 
 /**
@@ -987,6 +1051,40 @@ function extractTag(
 // The scan.
 // ---------------------------------------------------------------------------
 
+/**
+ * `text`'s statements, or undefined when it does not parse into them (a
+ * malformed import, say): it declares and imports nothing here, and its
+ * compile reports why.
+ */
+function statementsOfText(
+   url: string,
+   modelPath: string,
+   text: string,
+): FileStatements | undefined {
+   const file = parseFile(url, modelPath, text);
+   if (!file) return undefined;
+   try {
+      return statementsOf(file);
+   } catch {
+      return undefined;
+   }
+}
+
+/** An `import "…"` statement's quoted path (also matched in a comment or a string, which costs a read). */
+const IMPORT_STRING =
+   /\bimport\s+(?:\{[^}]*\}\s*from\s+)?("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/gi;
+
+/** A notebook's code cells, each as text; a notebook that does not parse, whole. */
+function notebookCells(text: string, file: string): string[] {
+   try {
+      return parseMalloynb(text, file)
+         .statements.filter((s) => s.type === MalloySQLStatementType.MALLOY)
+         .map((s) => s.text);
+   } catch {
+      return [text];
+   }
+}
+
 /** What the scan reads: the package's files, with any in-memory replacements. */
 export interface ExtractScanInput {
    packagePath: string;
@@ -1031,66 +1129,94 @@ export async function scanExtracts(
       if (text !== undefined) texts.set(abs, text);
       return text;
    };
-   // Most packages declare none, and pay one read per file. One that does is
-   // parsed whole: a refinement of an extract query may be in any importer.
-   let declares = false;
-   for (const abs of all) {
-      const text = await read(abs);
-      if (
-         text !== undefined &&
-         (MAY_DECLARE.test(text) ||
-            (input.storage !== undefined && MAY_DECLARE_STORAGE.test(text)))
-      ) {
-         declares = true;
+   const parsed = new Map<string, FileStatements | null>();
+   const statementsAt = (abs: string, text: string) => {
+      if (!parsed.has(abs)) {
+         parsed.set(
+            abs,
+            statementsOfText(
+               pathToFileURL(abs).toString(),
+               path.relative(root, abs).replace(/\\/g, "/"),
+               text,
+            ) ?? null,
+         );
       }
-   }
+      return parsed.get(abs) ?? undefined;
+   };
+   /**
+    * The package files `text` (at `url`) imports, read from its plain
+    * quoted `import` strings, never parsed: a plan of what its compile
+    * reads, which the package's reader checks whatever this misses
+    * (`boundExtractFiles`). One outside the package, its compile refuses.
+    */
+   const importsIn = (url: string, text: string): string[] =>
+      [...text.matchAll(IMPORT_STRING)].flatMap(([, quoted]) => {
+         try {
+            const importPath = path.resolve(
+               fileURLToPath(new URL(stringValue(quoted), url)),
+            );
+            return importPath.startsWith(root + path.sep) ? [importPath] : [];
+         } catch {
+            return [];
+         }
+      });
+   // Every file a compile can read: each model, and each file a model or a
+   // notebook's code cell imports (whatever its name, a dot directory's
+   // too), and theirs.
+   const reached = new Set<string>();
+   const reach = async (abs: string): Promise<void> => {
+      if (reached.has(abs)) return;
+      reached.add(abs);
+      const text = await read(abs);
+      if (text === undefined) return;
+      for (const imported of importsIn(pathToFileURL(abs).toString(), text)) {
+         await reach(imported);
+      }
+   };
+   for (const abs of all) await reach(abs);
    // A notebook's cells are compiled with the package but never bound: an
    // extract declared in one would read its target's name live.
    const notebooks: ExtractFinding[] = [];
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
-      if (text !== undefined && MAY_DECLARE.test(text)) {
+      if (text === undefined) continue;
+      const url = pathToFileURL(path.resolve(file)).toString();
+      const modelPath = path.relative(root, file).replace(/\\/g, "/");
+      const cells = notebookCells(text, file);
+      if (cells.some(declaresExtract)) {
          notebooks.push({
             code: "extract-in-notebook",
-            modelPath: path.relative(root, file).replace(/\\/g, "/"),
+            modelPath,
             message:
                "#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file",
          });
       }
+      for (const cell of cells) {
+         for (const imported of importsIn(url, cell)) await reach(imported);
+      }
    }
+   // Most packages declare none, and pay one read per file. One that does
+   // is parsed whole: a refinement of an extract query may be in any
+   // importer.
+   const declares = [...reached].some((abs) => {
+      const text = texts.get(abs);
+      return (
+         text !== undefined &&
+         (declaresExtract(text) ||
+            (input.storage !== undefined && MAY_DECLARE_STORAGE.test(text)))
+      );
+   });
    if (!declares) {
+      // By file: the tree lists a directory in the order the filesystem does.
+      notebooks.sort((x, y) => compareCodepoints(x.modelPath, y.modelPath));
       return notebooks.length > 0
          ? { declarations: [], findings: notebooks }
          : NO_EXTRACTS;
    }
-
-   const parsed = new Map<string, FileStatements | null>();
-   const load = async (abs: string): Promise<FileStatements | undefined> => {
-      if (parsed.has(abs)) return parsed.get(abs) ?? undefined;
-      parsed.set(abs, null);
-      const text = await read(abs);
-      if (text === undefined) return undefined;
-      const url = pathToFileURL(abs).toString();
-      const file = parseFile(
-         url,
-         path.relative(root, abs).replace(/\\/g, "/"),
-         text,
-      );
-      if (!file) return undefined;
-      const statements = statementsOf(file);
-      parsed.set(abs, statements);
-      for (const imported of statements.imports) {
-         let importPath: string;
-         try {
-            importPath = path.resolve(fileURLToPath(imported.url));
-         } catch {
-            continue;
-         }
-         if (importPath.startsWith(root + path.sep)) await load(importPath);
-      }
-      return statements;
-   };
-   for (const abs of all) await load(abs);
+   for (const abs of reached) {
+      const text = texts.get(abs);
+      if (text !== undefined) statementsAt(abs, text);
+   }
 
    // The retired storage= declarations, rewritten into generated extracts
    // in the text the scan reads and the compile reads, never on disk.

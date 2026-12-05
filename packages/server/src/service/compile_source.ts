@@ -47,7 +47,11 @@ import {
    packageRelativeText,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { packageURLReader, readPackageURL } from "../utils";
+import {
+   packageRelativePath,
+   packageURLReader,
+   readPackageURL,
+} from "../utils";
 import {
    ANNOTATION_GATE_NEAR_MISS_CODE,
    ANNOTATION_NEAR_MISS_CODE,
@@ -88,7 +92,10 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
-import { extractBinderOf } from "./extracts/extract_binding";
+import {
+   ExtractRerootTextChangedError,
+   extractBinderOf,
+} from "./extracts/extract_binding";
 import { formatProblem, lastRunStatementText } from "./query_text";
 import {
    refinementRefused,
@@ -521,10 +528,12 @@ async function openCompileContext(
    );
    const asCompiled = async (url: URL, text: string): Promise<string> => {
       if (!binder || url.protocol !== "file:") return text;
-      const relative = path
-         .relative(packagePath, fileURLToPath(url))
-         .replace(/\\/g, "/");
-      return binder.rerootedText(relative, text);
+      // As spelled, or through the package's realpath, which the reader
+      // also accepts; a file outside, the reader refuses.
+      const relative = packageRelativePath(packagePath, fileURLToPath(url));
+      return relative === undefined
+         ? text
+         : binder.rerootedText(relative, text);
    };
    const { fullSource, callerRegion } =
       scope === "append"
@@ -1046,6 +1055,10 @@ async function loadAppendBase(
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
+      // The saved file is not the text its extracts were bound from: the
+      // caller can act on that (reload), so it keeps its own 424 and message,
+      // which names the file package-relative.
+      if (thrown instanceof ExtractRerootTextChangedError) throw thrown;
       const error = await explainUnresolvedTables(
          thrown,
          (name) => runtime.connections.lookupConnection(name),
