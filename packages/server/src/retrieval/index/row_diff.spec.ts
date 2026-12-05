@@ -25,6 +25,8 @@ function spied(db: DuckDBConnection, failOn?: RegExp) {
    const writes: string[] = [];
    const record = (query: string) => {
       if (!/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) return;
+      // The diff's temporary staging table is not one of the store's tables.
+      if (/^\s*INSERT INTO row_diff_staging_/i.test(query)) return;
       if (failOn?.test(query)) throw new Error("injected failure");
       writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
    };

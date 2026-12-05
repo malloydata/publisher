@@ -58,7 +58,6 @@ export async function saveCatalog(
       const text = textOf(n.key);
       return {
          key: [n.key],
-         compare: [n.id, n.kind, n.sourceKey, n.name, modelPaths, text],
          params: [n.id, n.kind, n.sourceKey, n.name, modelPaths, text],
       };
    });
@@ -71,7 +70,6 @@ export async function saveCatalog(
       seen.add(id);
       edges.push({
          key: [e.kind, e.from, e.to, path],
-         compare: [],
          params: [],
       });
    }
