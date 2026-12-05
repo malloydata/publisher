@@ -134,7 +134,23 @@ export interface ExtractDeclaration {
     * package that reads it. The binder resolves what they read to columns
     * from the compiled model.
     */
-   gateReaders?: { modelPath: string; name: string }[];
+   gateReaders?: {
+      modelPath: string;
+      name: string;
+      kind: "source" | "query";
+   }[];
+   /**
+    * A generated extract's gate readers cannot all be read: a notebook in
+    * the package imports models, and its cells are not scanned. Refuses
+    * every column it would infer exact.
+    */
+   gateReadersUnreadable?: boolean;
+   /**
+    * A generated extract's target, or a definition it reads, carries a
+    * `#(classification)` or `#(carries)` note in its text: when its query
+    * cannot be compiled to check what its copy would drop, it is refused.
+    */
+   classifiedText?: boolean;
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -149,6 +165,8 @@ export interface ExtractDeclaration {
       originFinding?: { code: string; message: string; why?: string };
       /** Outputs whose annotations (`#(doc)` and the like) its copy does not carry. */
       annotationsDropped?: string[];
+      /** Why it is refused alone, whatever generation is bound. */
+      refused?: { code: string; message: string };
    };
    /**
     * Its freshness window, resolved most specific first: the tag's
@@ -1215,6 +1233,8 @@ export async function scanExtracts(
    // A notebook's cells are compiled with the package but never bound: an
    // extract declared in one would read its target's name live.
    const notebooks: ExtractFinding[] = [];
+   /** Whether a notebook's cell imports a model: its readers are not scanned. */
+   let notebookImports = false;
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
@@ -1230,7 +1250,10 @@ export async function scanExtracts(
          });
       }
       for (const cell of cells) {
-         for (const imported of importsIn(url, cell)) await reach(imported);
+         for (const imported of importsIn(url, cell)) {
+            notebookImports = true;
+            await reach(imported);
+         }
       }
    }
    // Most packages declare none, and pay one read per file. One that does
@@ -1317,6 +1340,13 @@ export async function scanExtracts(
       await packageWindowOf(root),
       generated,
    );
+   // A notebook cell's gate over a reader of a generated extract's target
+   // is not read here: fail closed.
+   if (notebookImports) {
+      for (const d of scan.declarations) {
+         if (d.generatedFrom) d.gateReadersUnreadable = true;
+      }
+   }
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
    const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
@@ -1394,11 +1424,14 @@ function storageFileOf(statements: FileStatements): StorageFile {
 function sqlEndOf(
    file: ParsedFile,
    source: ParseNode,
-): Pick<StorageDefinition, "sqlEnd"> {
+): Pick<StorageDefinition, "sqlEnd" | "tableEnd"> {
    let node = call<ParseNode>(call(source, "sqExplore"), "sqExpr");
    for (let depth = 0; node && depth < 64; depth++) {
       if (call(node, "sqlSource")) {
          return node.stop ? { sqlEnd: file.at(node.stop.stop + 1) } : {};
+      }
+      if (call(node, "exploreTable")) {
+         return node.stop ? { tableEnd: file.at(node.stop.stop + 1) } : {};
       }
       const inner = callList(node, "sqExpr");
       if (
@@ -1763,6 +1796,21 @@ function gateReadsOf(
       if (text.includes("$")) read(text.replace(/^where\s*:/i, ""));
    }
    return [...names].sort();
+}
+
+/** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
+function classifiesInText(file: ParsedFile, def: Definition): boolean {
+   const route = /#\s*\(\s*(classification|carries)\s*\)/;
+   if ([...def.blockNotes, ...def.notes].some((n) => route.test(n.text))) {
+      return true;
+   }
+   if (!def.node.start || !def.node.stop) return true;
+   return route.test(
+      file.text.slice(
+         file.at(def.node.start.start),
+         file.at(def.node.stop.stop + 1),
+      ),
+   );
 }
 
 /** Every parse node under `node`, `node` included. */
@@ -2680,6 +2728,14 @@ function declarationsOf(
          readsOf.set(declaration, reads);
          if (generatedFrom) {
             readTargetOf.set(declaration, gateSource ?? def);
+            if (
+               classifiesInText(file.file, def) ||
+               [...entryOf.values()].some((e) =>
+                  classifiesInText(e.file, e.def),
+               )
+            ) {
+               declaration.classifiedText = true;
+            }
          }
          compiledOf.set(declaration, {
             flags: [...flags],
@@ -2765,24 +2821,26 @@ function declarationsOf(
    };
    for (const [d, target] of readTargetOf) {
       const names = new Set(d.gateReads ?? []);
-      const readers: { modelPath: string; name: string }[] = [];
+      const readers: NonNullable<ExtractDeclaration["gateReaders"]> = [];
+      const reader = (file: FileStatements, def: Definition) => {
+         if (def.kind === "source" || def.kind === "query") {
+            readers.push({
+               modelPath: file.file.modelPath,
+               name: def.name,
+               kind: def.kind,
+            });
+         }
+      };
       for (const file of files) {
          for (const def of file.definitions) {
             if (def.kind === "view") continue;
             if (def === target) {
-               if (def.kind === "source") {
-                  readers.push({
-                     modelPath: file.file.modelPath,
-                     name: def.name,
-                  });
-               }
+               if (def.kind === "source") reader(file, def);
                continue;
             }
             if (!reaches(def, file, target, new Set([def]))) continue;
             for (const n of gateReadsOf(file, def, false)) names.add(n);
-            if (def.kind === "source") {
-               readers.push({ modelPath: file.file.modelPath, name: def.name });
-            }
+            reader(file, def);
          }
       }
       d.gateReads = [...names].sort();

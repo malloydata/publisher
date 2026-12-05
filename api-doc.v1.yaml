@@ -6679,6 +6679,7 @@ components:
         - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
+        - extract-origin-incompatible
         - extract-origin-unsupported
         - extract-key-not-output
         - extract-watermark-unsupported

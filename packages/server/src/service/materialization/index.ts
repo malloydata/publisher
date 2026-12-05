@@ -30,7 +30,7 @@ export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChanging } from "./run/extract_catalog";
 // A generated extract refuses an inferred-exact column its readers' gates read.
-export { gateReadsOfSource } from "./reads/gate_reads";
+export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
 // The package supplies the describe a staged extract build reads.
 export type { OriginDescribe } from "./host";
 export { isUsableTableName } from "./run/manifest_loader";

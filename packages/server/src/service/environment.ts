@@ -120,6 +120,7 @@ import {
    simulationNoteMessage,
    snapshotsChanging,
    gateReadsOfSource,
+   queryFilterReadsOfQuery,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
@@ -1402,6 +1403,11 @@ export class Environment {
          root: this.environmentPath,
          snapshotsChanging,
          gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
+         queryFilterReads: (runnable) =>
+            queryFilterReadsOfQuery(runnable, new Set(), {
+               fromStage: 0,
+               namedMeasures: true,
+            }),
       };
    }
 

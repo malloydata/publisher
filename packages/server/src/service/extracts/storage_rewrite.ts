@@ -75,6 +75,8 @@ export interface StorageDefinition {
    headEnd?: number;
    /** The UTF-16 offset just past a source's own `.sql()` read, through any `extend`, `include` or parentheses. */
    sqlEnd?: number;
+   /** The same for its own `.table()` read: where an undecided declaration is copied over it. */
+   tableEnd?: number;
    /** Its UTF-16 span: the notes inside it are its fields' and views'. */
    span: { start: number; end: number };
 }
@@ -297,8 +299,10 @@ export type SourceRoots = ReadonlyMap<
    string,
    | ReadonlyMap<string, SourceRoot>
    | { error: string }
-   /** The origins its compile could not read: the origin's state, not the file's. */
+   /** The origins its compile could not reach: the origin's state, not the file's. */
    | { unreachable: string }
+   /** The origin reads that answered without what the file reads, and the compile's errors. */
+   | { incompatible: string; error: string }
 >;
 
 /** A file whose sources declare `storage=`, as the compile of their roots reads it. */
@@ -355,11 +359,12 @@ export interface StorageRewritten {
    /** What it declared that the extract does not apply, each a warning part. */
    notApplied: string[];
    /**
-    * The origins its file's compile could not read, so it was rewritten
-    * from its text alone, undecided: it keeps serving a generation bound at
-    * its address (built when it was decided), and is never built.
+    * Why its file's compile could not decide it: an origin it could not
+    * reach, or one that answered without what the file reads. It was
+    * rewritten from its text alone, undecided: it keeps serving a generation
+    * bound at its address (built when it was decided), and is never built.
     */
-   originUnreachable?: string;
+   undecided?: { kind: "unreachable" | "incompatible"; reason: string };
 }
 
 /** A finding that fails the load, in the extract scan's shape. */
@@ -724,22 +729,34 @@ export function rewriteStorage(
          // root is a query or a `.sql()` read.
          let headEnd: number | undefined;
          /** Why its rewrite could not be decided: an origin its file's compile could not read. */
-         let undecided: string | undefined;
+         let undecided: StorageRewritten["undecided"];
          if (def.kind === "source" && !def.writtenAsQuery) {
             const compiled = roots.get(file.modelPath);
-            if (compiled && "unreachable" in compiled) {
+            if (
+               compiled &&
+               ("unreachable" in compiled || "incompatible" in compiled)
+            ) {
                // The origin's state, never the author's: rewritten from its
                // text, undecided, and served only from a generation bound
                // at its address, which was decided when it was built.
-               headEnd = def.headEnd ?? def.sqlEnd;
+               headEnd = def.headEnd ?? def.sqlEnd ?? def.tableEnd;
+               undecided =
+                  "unreachable" in compiled
+                     ? { kind: "unreachable", reason: compiled.unreachable }
+                     : {
+                          kind: "incompatible",
+                          // The compile's own errors too: an author's error
+                          // beside a read the origin could not answer is
+                          // never dropped.
+                          reason: `${compiled.incompatible}${compiled.error ? `; ${file.modelPath} does not compile as written (${compiled.error})` : ""}`,
+                       };
                if (headEnd === undefined) {
                   fail(
-                     "extract-origin-unreachable",
-                     `${compiled.unreachable}: ${subject}'s storage="${decl.destination}" is retired, and whether it converts cannot be decided while its origin cannot be read`,
+                     `extract-origin-${undecided.kind}`,
+                     `${undecided.reason}: ${subject}'s storage="${decl.destination}" is retired, and whether it converts cannot be decided while its origin cannot be read`,
                   );
                   continue;
                }
-               undecided = compiled.unreachable;
             } else {
                if (!compiled || "error" in compiled) {
                   fail(
@@ -818,9 +835,7 @@ export function rewriteStorage(
                     : { sourceName: def.name }),
             },
             notApplied: note.notApplied,
-            ...(undecided !== undefined
-               ? { originUnreachable: undecided }
-               : {}),
+            ...(undecided !== undefined ? { undecided } : {}),
          };
          result.rewritten.push(rewritten);
          if (def.kind === "source") {

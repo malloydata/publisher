@@ -805,7 +805,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(
          (pkg.warnings ?? []).some(
             (w) =>
-               w.code === "extract-origin-unreachable" &&
+               w.code === "extract-origin-incompatible" &&
                w.message.includes("it keeps serving the generation it has"),
          ),
       ).toBe(true);

@@ -54,6 +54,7 @@ import {
    PersistSource,
    Runtime,
    type Connection,
+   type QueryMaterializer,
    type FetchSchemaOptions,
    type FieldDef,
    type LookupConnection,
@@ -144,7 +145,6 @@ import {
 } from "../governance/ir/extract_query_shape";
 import {
    annotationTexts,
-   classifies,
    inferFromDescribe,
    type GeneratedDescription,
    sourceRootOf,
@@ -170,6 +170,8 @@ import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
+import { readPreparedQuery } from "../governance/ir/prepared_query";
+import { readQueryFieldReads } from "../classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -255,6 +257,15 @@ export interface ExtractEnvironment {
       struct: unknown,
       modelDef: unknown,
    ): { names: ReadonlySet<string>; unresolved?: boolean } | undefined;
+   /**
+    * What compiled query `runnable`'s own filters read, and every field
+    * those are computed from (materialization's `queryFilterReadsOfQuery`),
+    * or undefined when that cannot be read. Absent, a named query that reads
+    * a generated extract's target makes its gates unreadable.
+    */
+   queryFilterReads?(
+      runnable: QueryMaterializer,
+   ): Promise<{ names: ReadonlySet<string>; unresolved?: boolean } | undefined>;
 }
 
 /** The package a binder binds. */
@@ -2617,6 +2628,15 @@ function managedOriginOf(
    );
 }
 
+/** A compile error's problem lines, its header and file lines dropped, one space apart. */
+function compileErrorsOf(error: unknown): string {
+   return (error instanceof Error ? error.message : String(error))
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^line \d+:/.test(l))
+      .join(" ");
+}
+
 /** An error's first line that says something: a compile's header and file lines dropped. */
 function firstLineOf(error: unknown): string {
    return (
@@ -2628,17 +2648,40 @@ function firstLineOf(error: unknown): string {
 }
 
 /**
- * `connection`, its schema reads recording into `unreachable` each that
- * throws or fails: an origin that could not be read (down, or a table it no
- * longer holds) is the origin's state, which a bound generation outlasts.
+ * Whether `error` says an origin could not be reached (a refused or lost
+ * connection, a timeout), as against an origin that answered.
+ */
+function unreachableError(error: unknown): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return (
+      isTransientDatabaseError(error) ||
+      /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|could not connect|connection refused|connection terminated|timed out|timeout/i.test(
+         message,
+      )
+   );
+}
+
+/** The origin reads a file's compile could not make: unreachable, or answered without what it reads. */
+interface OriginReads {
+   unreachable: string[];
+   incompatible: string[];
+}
+
+/**
+ * `connection`, its schema reads recording into `reads` each that throws or
+ * fails: an origin that could not be reached, or one that answered without
+ * what the file reads (a table it no longer holds). Either is the origin's
+ * state, which a bound generation outlasts.
  */
 function readsRecorded(
    connection: Connection,
    name: string,
-   unreachable: string[],
+   reads: OriginReads,
 ): Connection {
    const record = (error: unknown) =>
-      unreachable.push(`${name}: ${firstLineOf(error)}`);
+      (unreachableError(error) ? reads.unreachable : reads.incompatible).push(
+         `${name}: ${firstLineOf(error)}`,
+      );
    const failed = (result: unknown) => {
       for (const message of Object.values(
          ((result ?? {}) as { errors?: Record<string, unknown> }).errors ?? {},
@@ -3326,11 +3369,14 @@ export class ExtractBinder {
                         return readsRecorded(
                            await this.base(name),
                            name ?? "",
-                           unreachable,
+                           reads,
                         );
                      } catch (error) {
+                        // A connection that cannot be opened is unreachable.
                         if (!isUnknownConnection(error)) {
-                           unreachable.push(`${name}: ${firstLineOf(error)}`);
+                           reads.unreachable.push(
+                              `${name}: ${firstLineOf(error)}`,
+                           );
                         }
                         throw error;
                      }
@@ -3342,11 +3388,12 @@ export class ExtractBinder {
                | Map<string, SourceRoot>
                | { error: string }
                | { unreachable: string }
+               | { incompatible: string; error: string }
             >();
-            /** The origins the current file's compile could not read. */
-            let unreachable: string[] = [];
+            /** The origin reads the current file's compile could not make. */
+            let reads: OriginReads = { unreachable: [], incompatible: [] };
             for (const file of files) {
-               unreachable = [];
+               reads = { unreachable: [], incompatible: [] };
                try {
                   const model = await runtime
                      .loadModel(new URL(file.url))
@@ -3372,9 +3419,20 @@ export class ExtractBinder {
                   // read is the origin's state; anything else is the file's.
                   out.set(
                      file.modelPath,
-                     unreachable.length > 0
-                        ? { unreachable: [...new Set(unreachable)].join("; ") }
-                        : { error: firstLineOf(error) },
+                     reads.unreachable.length > 0
+                        ? {
+                             unreachable: [...new Set(reads.unreachable)].join(
+                                "; ",
+                             ),
+                          }
+                        : reads.incompatible.length > 0
+                          ? {
+                               incompatible: [
+                                  ...new Set(reads.incompatible),
+                               ].join("; "),
+                               error: compileErrorsOf(error),
+                            }
+                          : { error: firstLineOf(error) },
                   );
                }
             }
@@ -3426,7 +3484,7 @@ export class ExtractBinder {
                `${d.connection}.${d.target}`.toLowerCase(),
          );
          const destination = rewritten?.destination ?? "";
-         if (rewritten?.originUnreachable !== undefined) {
+         if (rewritten?.undecided !== undefined) {
             // Undecided: its origin could not be read to decide the rewrite.
             // A generation bound at its address (built when it was decided)
             // keeps serving, warned; with none, the load fails, on the
@@ -3441,8 +3499,8 @@ export class ExtractBinder {
                      orderings: [],
                      refusals: [
                         {
-                           code: "extract-origin-unreachable",
-                           message: `${rewritten.originUnreachable}: whether ${d.queryName}'s storage="${destination}" converts could not be decided at load`,
+                           code: `extract-origin-${rewritten.undecided.kind}`,
+                           message: `${rewritten.undecided.reason}: whether ${d.queryName}'s storage="${destination}" converts could not be decided at load`,
                         },
                      ],
                   },
@@ -3470,17 +3528,28 @@ export class ExtractBinder {
             );
             continue;
          }
-         const outputs = await this.outputAnnotationsOf(d);
-         const classified = outputs.filter((o) => classifies(o.annotations));
-         if (classified.length > 0) {
+         // What its query reads, with each field's class by lineage (its
+         // own, or what it is derived from): a copy holds columns only.
+         const classified = await this.classifiedReadsOf(d);
+         if (classified !== "unreadable" && classified.length > 0) {
             fail(
                d,
                "extract-invalid",
-               `${d.queryName}'s storage="${destination}" is retired, and its copy cannot carry the #(classification) of ${classified.map((o) => o.name).join(", ")}: a copy holds columns only, so drop storage=`,
+               `${d.queryName}'s storage="${destination}" is retired, and its copy cannot carry the #(classification) of ${classified.join(", ")}: a copy holds columns only, so drop storage=`,
             );
             continue;
          }
-         const annotated = outputs
+         // Unchecked, with a class or a #(carries) in what it reads: refused
+         // alone, never served from a generation that may predate the note.
+         const unchecked =
+            classified === "unreadable" && d.classifiedText
+               ? {
+                    code: "extract-origin-unreachable",
+                    message: `${d.queryName}'s storage="${destination}" is retired, and what it reads carries a #(classification) or #(carries) note, which cannot be checked against its copy while its query cannot be compiled at its origin: it is refused until it can be`,
+                 }
+               : undefined;
+         const outputs = await this.outputAnnotationsOf(d);
+         const annotated = (outputs === "unreadable" ? [] : outputs)
             .filter((o) => annotationTexts(o.annotations).length > 0)
             .map((o) => o.name);
          const described = await this.describeGenerated(d, scan, into);
@@ -3512,12 +3581,15 @@ export class ExtractBinder {
          );
          derived.set(
             d,
-            annotated.length > 0
+            annotated.length > 0 || unchecked
                ? {
                     ...withInferred,
                     rewrite: {
                        ...withInferred.rewrite!,
-                       annotationsDropped: annotated,
+                       ...(annotated.length > 0
+                          ? { annotationsDropped: annotated }
+                          : {}),
+                       ...(unchecked ? { refused: unchecked } : {}),
                     },
                  }
                : withInferred,
@@ -3544,6 +3616,10 @@ export class ExtractBinder {
             if (!declaration.generatedFrom) continue;
             const finding = refusal ?? declaration.rewrite?.originFinding;
             if (!finding || (!refusal && generationBound)) continue;
+            // An origin that cannot be reached never fails the load: with
+            // no generation bound, the extract is refused alone, and its
+            // readers answer 409.
+            if (finding.code === "extract-origin-unreachable") continue;
             fail(declaration, finding.code, finding.message);
          }
       }
@@ -3563,8 +3639,24 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       asWritten: Map<string, Promise<unknown>>,
    ): Promise<readonly string[] | "unreadable"> {
+      if (d.gateReadersUnreadable) return "unreadable";
       const names = new Set(d.gateReads ?? []);
       for (const reader of d.gateReaders ?? []) {
+         if (reader.kind === "query") {
+            // A named query over the target: its own where: and the other
+            // filters its stages apply, resolved to the fields they read.
+            if (!this.env.queryFilterReads) return "unreadable";
+            const reads = await this.env
+               .queryFilterReads(
+                  this.asWrittenModel(reader.modelPath).loadQueryByName(
+                     reader.name,
+                  ),
+               )
+               .catch(() => undefined);
+            if (!reads || reads.unresolved) return "unreadable";
+            for (const n of reads.names) names.add(n.toLowerCase());
+            continue;
+         }
          let model = asWritten.get(reader.modelPath);
          if (!model) {
             model = this.asWrittenModel(reader.modelPath)
@@ -3611,7 +3703,7 @@ export class ExtractBinder {
     */
    private async outputAnnotationsOf(
       d: ExtractDeclaration,
-   ): Promise<{ name: string; annotations: unknown }[]> {
+   ): Promise<{ name: string; annotations: unknown }[] | "unreadable"> {
       try {
          // Its query over the model as written: the extract's own text
          // carries no notes.
@@ -3640,7 +3732,40 @@ export class ExtractBinder {
                : [];
          });
       } catch {
-         return [];
+         return "unreadable";
+      }
+   }
+
+   /**
+    * The fields a generated extract's query reads that carry a class, by
+    * lineage: a field's own `#(classification)`, or one it is derived from
+    * through a rename, an expression or a join (classification.ts, as the
+    * governance report reads it). `unreadable` when the query cannot be
+    * compiled as written, or its lineage cannot be followed in full.
+    */
+   private async classifiedReadsOf(
+      d: ExtractDeclaration,
+   ): Promise<string[] | "unreadable"> {
+      try {
+         const query = d.queryText.slice(d.queryText.indexOf(" is ") + 4);
+         const view = await readPreparedQuery(
+            // malloy-text: the author's own query, re-emitted token for token
+            this.asWrittenModel(d.modelPath).loadQuery(`run: ${query}`),
+         );
+         const reads = readQueryFieldReads(view.modelDef, view.query);
+         if (!reads || !reads.complete || reads.lineage.truncated) {
+            return "unreadable";
+         }
+         return [
+            ...new Set(
+               reads.paths.filter(
+                  (p) =>
+                     (reads.lineage.get(p)?.classifications ?? []).length > 0,
+               ),
+            ),
+         ].sort();
+      } catch {
+         return "unreadable";
       }
    }
 
@@ -3711,15 +3836,18 @@ export class ExtractBinder {
             },
          );
       } catch (error) {
-         // A query that does not compile at its origin (a table dropped or
-         // renamed there) cannot be described: with a generation bound it
-         // keeps serving, warned; with none the load fails.
+         // A query that cannot be described: an origin that cannot be
+         // reached refuses it alone; one that answers without what it reads
+         // (a table dropped or renamed there) is incompatible with it. With
+         // a generation bound either keeps serving, warned.
          return {
             columns: [],
             notices: [],
             findings: [
                {
-                  code: "extract-origin-unreachable",
+                  code: unreachableError(error)
+                     ? "extract-origin-unreachable"
+                     : "extract-origin-incompatible",
                   message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
                   why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
                   location: {},
@@ -3933,6 +4061,8 @@ export class ExtractBinder {
       for (const d of declared) {
          const identities: Record<string, string> = {};
          const refusals: ExtractRefusal[] = [];
+         // Refused alone at load, whatever generation is bound.
+         if (d.rewrite?.refused) refusals.push(d.rewrite.refused);
          /** The package files its query reads, each by path and content. */
          const files: string[] = [];
          /** Each URL it reads as written, by its normalized form where that differs. */
