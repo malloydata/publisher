@@ -23,13 +23,17 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { classifyToolError } from "../../mcp/handler_utils";
+import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
+   DuckLakeCatalogUnavailableError,
    ExtractUnavailableError,
    errorReason,
    internalErrorToHttpError,
+   UnconfiguredConnectionError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -51,6 +55,7 @@ import {
    ExtractBinder,
    ExtractBoundConnection,
    ExtractRerootTextChangedError,
+   ExtractUnboundError,
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
@@ -124,7 +129,7 @@ function binderFor(name: string, dir: string): ExtractBinder {
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg") return origin;
-         throw new Error(`no connection ${n}`);
+         throw new UnconfiguredConnectionError(n ?? "");
       },
    );
 }
@@ -663,6 +668,44 @@ query: o_extract is pg.table('main.src_orders') -> { select: id }
       expect(String((error as Error).message)).toContain(
          `m.malloy:2: [extract-into-invalid] #(extract) on o_extract: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
       );
+   });
+
+   it("fails the load as the lookup's own retryable refusal when the managed connection cannot be looked up now", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "catalogdown",
+            packagePath: writePackage("catalogdown", { "m.malloy": SALES }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") throw new DuckLakeCatalogUnavailableError(n);
+            return origin;
+         },
+      );
+      const error = await failureOf(binder.scan());
+      expect(error).toBeInstanceOf(DuckLakeCatalogUnavailableError);
+      expect(isTransientDatabaseError(error)).toBe(true);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(503);
+   });
+
+   it("fails the load as the lookup's refusal even when its message names no connection", async () => {
+      // A refusal quoting a driver's "No connection named" is still a refusal.
+      const refusal = new DuckLakeCatalogUnavailableError("credible");
+      refusal.message = `${refusal.message}: No connection named "credible"`;
+      const binder = new ExtractBinder(
+         {
+            packageName: "catalogquoted",
+            packagePath: writePackage("catalogquoted", { "m.malloy": SALES }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") throw refusal;
+            return origin;
+         },
+      );
+      expect(await failureOf(binder.scan())).toBe(refusal);
    });
 
    it("fails, rather than waits, when an extract query reads its own target", async () => {
@@ -2200,6 +2243,42 @@ query: q_extract is bq.table('p.sales.orders') -> { select: * }
          "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
       );
    });
+
+   it("refuses an extract from a DuckDB connection with setupSQL, with no address from it", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "setup",
+            packagePath: writePackage("setup", {
+               "q.malloy": `#(extract) into="credible.q" freshness.window="1h"
+query: q_extract is duck.table('lake.main.orders') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) =>
+            n === "credible"
+               ? managed
+               : (recordConnectionType(answersNothing("duck"), "duckdb", {
+                    config: {
+                       name: "duck",
+                       type: "duckdb",
+                       duckdbConnection: {
+                          setupSQL: "ATTACH 's3://bucket/lake.duckdb' AS lake",
+                       },
+                    },
+                 }) as Connection),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
+      expect(errors.t).toBe(
+         "credible.q: extract-connection-identity-incomplete: q_extract reads duck, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
+      );
+      const [target] = await bound.boundTargets();
+      expect(target.refusal?.code).toBe(
+         "extract-connection-identity-incomplete",
+      );
+      expect(target.target.address).toBe("q__xrefused");
+   });
 });
 
 describe("a declaring file's text a compile on this thread reads", () => {
@@ -2281,7 +2360,15 @@ describe("a declaring file's text a compile on this thread reads", () => {
             "new.malloy",
             `#(extract) into="credible.n"\nquery: n is pg.table('main.t') -> { select: id }\n`,
          ),
-      ).rejects.toThrow(ExtractRerootTextChangedError);
+      ).rejects.toThrow(new ExtractUnboundError("new.malloy").message);
+      expect(new ExtractUnboundError("new.malloy").message).toBe(
+         "new.malloy: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package",
+      );
+      expect(
+         internalErrorToHttpError(new ExtractUnboundError("new.malloy"), {
+            log: false,
+         }).status,
+      ).toBe(424);
       // A file with no extract compiles as written.
       const plain = "source: p is pg.table('main.t')\n";
       expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);
@@ -2291,9 +2378,20 @@ describe("a declaring file's text a compile on this thread reads", () => {
       const variant = await createModelRuntime(dir, "s.malloy", config, {
          overlay: new Map([[declaring, edited]]),
       });
-      await expect(
-         variant.runtime.loadModel(variant.modelURL).getModel(),
-      ).rejects.toThrow(/is not the text its extracts were bound from/);
+      const refused = await variant.runtime
+         .loadModel(variant.modelURL)
+         .getModel()
+         .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ExtractRerootTextChangedError);
+      // Answered as a model that does not compile here, saying why.
+      const message =
+         "s.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package";
+      expect(
+         internalErrorToHttpError(refused as Error, { log: false }),
+      ).toEqual({ status: 424, json: { code: 424, message } });
+      expect(
+         classifyToolError("compile", "e/stale", refused).message,
+      ).toContain(message);
       // A variant's copy of it, holding the text the scan read, re-roots.
       const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
       const copy = await createModelRuntime(dir, copyPath, config, {
@@ -2308,6 +2406,87 @@ describe("a declaring file's text a compile on this thread reads", () => {
       expect(copy.rerootedTextFor(copy.modelURL)).toContain(
          "orders_extract is credible.table(",
       );
+   });
+});
+
+describe("a declaration in a file a model imports by another name", () => {
+   it("binds and re-roots it as it does a .malloy file's", async () => {
+      const dir = writePackage("imported_txt", {
+         "m.malloy": `import ".x/s.txt"\nsource: o is orders\n`,
+         ".x/s.txt": SALES,
+      });
+      const binder = binderFor("imported_txt", dir);
+      binder.register(new MalloyConfig({ connections: {} }));
+      expect(await binder.rerootedText(".x/s.txt", SALES)).toContain(
+         "orders_extract is credible.table(",
+      );
+   });
+});
+
+describe("the files a binder's served scan bound", () => {
+   it("are hashed once per scan", async () => {
+      const dir = writePackage("bound_once", { "s.malloy": SALES });
+      const binder = binderFor("bound_once", dir);
+      const first = await binder.boundFiles();
+      expect(first.map((f) => f.modelPath)).toEqual(["s.malloy"]);
+      expect(await binder.boundFiles()).toBe(first);
+      // A new scan served: its own files.
+      await binder.adopt(await binder.scan());
+      const next = await binder.boundFiles();
+      expect(next).not.toBe(first);
+      expect(next).toEqual(first);
+   });
+});
+
+describe("text a compile on this thread reads that only looks like an extract", () => {
+   const MODEL = "source: p is pg.table('main.t')\n";
+   const LOOKALIKES = [
+      `// #(extract) into="credible.x"\n${MODEL}`,
+      `-- see (extract) below\n${MODEL}`,
+      `#(extract-later)\n${MODEL}`,
+      `#(extract into=x)\n${MODEL}`,
+      `#(extractor) into="credible.x"\n${MODEL}`,
+      `source: q is pg.sql("select '#(extract) x' as a")\n${MODEL}`,
+      `#|(docs)\n  #(extract) into="credible.x"\n|#\n${MODEL}`,
+   ];
+
+   it("compiles as written in a package that declares none, as read and as edited since", async () => {
+      const files = Object.fromEntries(
+         LOOKALIKES.map((text, i) => [`m${i}.malloy`, text]),
+      );
+      const binder = binderFor("lookalike", writePackage("lookalike", files));
+      binder.register(new MalloyConfig({ connections: {} }));
+      for (const [modelPath, text] of Object.entries(files)) {
+         expect(await binder.rerootedText(modelPath, text)).toBe(text);
+         const edited = `${text}source: extra is p extend {}\n`;
+         expect(await binder.rerootedText(modelPath, edited)).toBe(edited);
+      }
+   });
+
+   it("compiles a lookalike file as written beside a declaring one, and refuses a real note the scan did not read, in every spelling", async () => {
+      const dir = writePackage("lookalike_beside", {
+         "s.malloy": SALES,
+         "c.malloy": LOOKALIKES[0],
+      });
+      const binder = binderFor("lookalike_beside", dir);
+      binder.register(new MalloyConfig({ connections: {} }));
+      const edited = `${LOOKALIKES[0]}source: extra is p extend {}\n`;
+      expect(await binder.rerootedText("c.malloy", edited)).toBe(edited);
+      for (const spelling of [
+         `#(extract) into="credible.n"`,
+         `#[extract] into="credible.n"`,
+         `#<extract> into="credible.n"`,
+         `#{extract} into="credible.n"`,
+         `##(extract) into="credible.n"`,
+         `#|(extract)\n  into="credible.n"\n|#`,
+      ]) {
+         await expect(
+            binder.rerootedText(
+               "c.malloy",
+               `${spelling}\nquery: n is pg.table('main.t') -> { select: id }\n`,
+            ),
+         ).rejects.toThrow(ExtractRerootTextChangedError);
+      }
    });
 });
 

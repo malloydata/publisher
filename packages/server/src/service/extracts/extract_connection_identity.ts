@@ -23,7 +23,7 @@
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
  * | ducklake   | the data path (bucketUrl), metadataSchema, the catalog database's host, port and name |
- * | duckdb     | its name; each attachment's target, from its config and from every `ATTACH` in its `setupSQL` (credentials dropped); and the database a `USE` selects |
+ * | duckdb     | its name; each attachment's target, from its config (credentials dropped). One with any `setupSQL` has none |
  * | publisher  | the remote connection's URI, credentials dropped                |
  * | other      | the whole configuration, every secret field and URL credential dropped (logged once) |
  *
@@ -44,10 +44,11 @@
  *
  * Left out too: compute and billing (a Snowflake warehouse, a Databricks
  * HTTP path, a BigQuery billing project and location, limits), which decide
- * what a query costs, never which rows it reads; and, but for DuckDB's
- * `ATTACH` and `USE`, `setupSQL`, which can carry a secret
- * (`CREATE SECRET … KEY_ID …`) and sets session state, not which dataset a
- * fully named table is.
+ * what a query costs, never which rows it reads; and `setupSQL`, which can
+ * carry a secret (`CREATE SECRET … KEY_ID …`) and sets session state, not
+ * which dataset a fully named table is. On DuckDB it can also attach or
+ * select the data a name reads, and it is not read yet, so a DuckDB
+ * connection with any `setupSQL` has no identity.
  *
  * Refused, with the field to set, rather than guessed: a connection whose
  * identity would not tell one dataset from another (BigQuery with neither a
@@ -66,12 +67,15 @@ import { toPublicConnection } from "../connection_public_view";
 type ApiConnection = components["schemas"]["Connection"];
 
 /**
- * A connection's identity; or the fields it lacks to have one; or, for a
+ * A connection's identity; or the fields it lacks to have one; or why the
+ * configuration it has is not read for one (a DuckDB `setupSQL`), as a
+ * clause after the connection's name; or, for a
  * kind no configuration gives one (MotherDuck), why it cannot be an origin.
  */
 export type ConnectionIdentity =
    | { identity: string }
    | { missing: string[] }
+   | { unread: string }
    | { unsupported: string };
 
 /**
@@ -372,8 +376,11 @@ function requires(
 /** The dataset-locating fields of `config`, by connection type, or what it lacks. */
 function locatingFields(
    config: ApiConnection,
-   localRoot: string | undefined,
-): { fields: unknown } | { missing: string[] } | { unsupported: string } {
+):
+   | { fields: unknown }
+   | { missing: string[] }
+   | { unread: string }
+   | { unsupported: string } {
    switch (config.type) {
       case "postgres": {
          const fields = postgresIdentity(config.postgresConnection);
@@ -498,15 +505,12 @@ function locatingFields(
          );
       }
       case "duckdb": {
-         const setup = setupSqlDatasets(
-            config.duckdbConnection?.setupSQL,
-            localRoot,
-         );
-         if (setup.unread.length > 0) {
+         // Any statement can change which data a name reads, and a comment
+         // is still text: only a blank setupSQL leaves the identity readable.
+         const setupSQL = config.duckdbConnection?.setupSQL;
+         if (typeof setupSQL === "string" && setupSQL.trim()) {
             return {
-               missing: setup.unread.map(
-                  (name) => `setupSQL without SET ${name}`,
-               ),
+               unread: `whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection`,
             };
          }
          return {
@@ -515,7 +519,8 @@ function locatingFields(
                attached: (config.duckdbConnection?.attachedDatabases ?? []).map(
                   attachmentIdentity,
                ),
-               setup: setup.datasets,
+               // Kept in the shape every DuckDB extract's address hashes.
+               setup: [],
             },
          };
       }
@@ -567,12 +572,11 @@ function locatingFields(
 export function connectionIdentityOf(
    name: string,
    config: ApiConnection | undefined,
-   /** The environment's root, which local paths are named relative to. */
-   localRoot?: string,
 ): ConnectionIdentity {
    if (!config) return { identity: JSON.stringify(["unconfigured", name]) };
-   const located = locatingFields(config, localRoot);
+   const located = locatingFields(config);
    if ("missing" in located) return { missing: located.missing };
+   if ("unread" in located) return { unread: located.unread };
    if ("unsupported" in located) return { unsupported: located.unsupported };
    return {
       identity: JSON.stringify([config.type ?? "unknown", located.fields]),
@@ -583,12 +587,12 @@ export function connectionIdentityOf(
 export function extractConnectionIdentity(
    name: string,
    config: ApiConnection | undefined,
-   localRoot?: string,
 ): string {
-   const found = connectionIdentityOf(name, config, localRoot);
+   const found = connectionIdentityOf(name, config);
    if ("missing" in found) {
       throw new Error(`${name} lacks ${found.missing.join(", ")}`);
    }
+   if ("unread" in found) throw new Error(`${name}, ${found.unread}`);
    if ("unsupported" in found) throw new Error(`${name}: ${found.unsupported}`);
    return found.identity;
 }

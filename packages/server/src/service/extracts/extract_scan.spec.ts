@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+   NO_EXTRACTS,
    persistNoteSpans,
    scanExtracts,
    withGeneratedNamesMapped,
@@ -1232,6 +1233,271 @@ query: a_extract is open -> { select: id }
       expect(scan.findings.map((f) => [f.code, f.modelPath])).toEqual([
          ["extract-in-notebook", "n.malloynb"],
       ]);
+   });
+
+   it("refuses a notebook only for an extract note in a code cell, never for its text in prose, a comment or a string", async () => {
+      const refused = await scanExtracts({
+         packagePath: pkg({
+            "a.malloynb": `>>>markdown\nNo extract here.\n>>>malloy\n#[extract] into="credible.a"\nquery: a is pg.table('t') -> { select: * }\n`,
+            "b.malloynb": `>>>malloy\nsource: s is pg.table('t')\n>>>malloy\n##|(extract)\n  into="credible.b"\n|##\nquery: b is s -> { select: * }\n`,
+         }),
+      });
+      expect(refused.findings.map((f) => [f.code, f.modelPath])).toEqual([
+         ["extract-in-notebook", "a.malloynb"],
+         ["extract-in-notebook", "b.malloynb"],
+      ]);
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "n.malloynb": [
+               ">>>markdown",
+               'The (extract) step, declared as #(extract) into="credible.x".',
+               ">>>malloy",
+               '// #(extract) into="credible.x"',
+               "-- (extract)",
+               "source: s is pg.sql(\"select '#(extract) ' as a\")",
+               "#(extract-later)",
+               "query: q is s -> { select: * }",
+               "",
+            ].join("\n"),
+         }),
+      });
+      expect(scan).toBe(NO_EXTRACTS);
+   });
+
+   it("reads an extract note in every spelling Malloy routes to extract, and nothing else", async () => {
+      for (const spelling of [
+         `#(extract) into="credible.a"`,
+         `#[extract] into="credible.a"`,
+         `#<extract> into="credible.a"`,
+         `#{extract} into="credible.a"`,
+         `#|(extract)\n  into="credible.a"\n|#`,
+      ]) {
+         const scan = await scanExtracts({
+            packagePath: pkg({
+               "m.malloy": `${spelling}\nquery: a_extract is pg.table('public.t') -> { select: id }\n`,
+            }),
+         });
+         expect([spelling, scan.declarations.map((d) => d.queryName)]).toEqual([
+            spelling,
+            ["a_extract"],
+         ]);
+      }
+      const none = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": [
+               '// #(extract) into="credible.a"',
+               "-- (extract)",
+               "#(extract-later)",
+               "#(extract into=x)",
+               "source: s is pg.sql(\"select '#(extract) ' as a\")",
+               "query: a is s -> { select: * }",
+               "",
+            ].join("\n"),
+         }),
+      });
+      expect(none).toBe(NO_EXTRACTS);
+   });
+
+   it("reads a declaration in every file a compile can read: an import by any name, in a dot directory, nested, or from a notebook", async () => {
+      const declaring = `#(extract) into="credible.x"\nquery: q is pg.table('public.t') -> { select: id }\n`;
+      for (const [name, files, file] of [
+         [
+            "a .txt import",
+            {
+               "m.malloy": `import "i.txt"\nsource: t is q\n`,
+               "i.txt": declaring,
+            },
+            "i.txt",
+         ],
+         [
+            "a dot directory's file",
+            {
+               "m.malloy": `import ".hidden/i.malloy"\nsource: t is q\n`,
+               ".hidden/i.malloy": declaring,
+            },
+            ".hidden/i.malloy",
+         ],
+         [
+            "an import of an import",
+            {
+               "m.malloy": `import "a.inc"\nsource: t is q\n`,
+               "a.inc": `import ".x/b.inc"\n`,
+               ".x/b.inc": declaring,
+            },
+            ".x/b.inc",
+         ],
+         [
+            "a notebook cell's import",
+            {
+               "n.malloynb": `>>>malloy\nimport "i.txt"\nrun: q\n`,
+               "i.txt": declaring,
+            },
+            "i.txt",
+         ],
+      ] as const) {
+         const scan = await scanExtracts({ packagePath: pkg(files) });
+         expect([
+            name,
+            scan.declarations.map((d) => [d.modelPath, d.queryName]),
+         ]).toEqual([name, [[file, "q"]]]);
+      }
+   });
+
+   it("does not read an import that leaves the package, which its compile refuses", async () => {
+      const root = pkg({
+         "inner/m.malloy": `import "../outside.malloy"\nsource: t is q\n`,
+         "outside.malloy": `#(extract) into="credible.x"\nquery: q is pg.table('public.t') -> { select: id }\n`,
+      });
+      const scan = await scanExtracts({
+         packagePath: path.join(root, "inner"),
+      });
+      expect(scan).toBe(NO_EXTRACTS);
+   });
+
+   it("refuses an extract note nothing can bind, wherever Malloy attaches it, saying where it sits", async () => {
+      const MOVE =
+         "is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one";
+      for (const [where, text, line] of [
+         [
+            "on a run: statement",
+            `source: s is pg.table('public.t')\n#(extract) into="credible.a"\nrun: s -> { select: id }\n`,
+            1,
+         ],
+         [
+            "on a run: statement",
+            `source: s is pg.table('public.t')\nrun: #(extract) into="credible.a"\n  s -> { select: id }\n`,
+            1,
+         ],
+         [
+            "on an import",
+            `#(extract) into="credible.a"\nimport "x.malloy"\nsource: s is pg.table('public.t')\n`,
+            0,
+         ],
+         [
+            "on a join",
+            `source: u is pg.table('public.u')\nsource: s is pg.table('public.t') extend {\n  #(extract) into="credible.a"\n  join_one: u on u.id = id\n}\n`,
+            2,
+         ],
+         [
+            "on a field",
+            `source: s is pg.table('public.t') extend {\n  #(extract) into="credible.a"\n  dimension: d is 1\n}\n`,
+            1,
+         ],
+         [
+            "on a query stage",
+            `source: s is pg.table('public.t')\nquery: q is s -> {\n  #(extract) into="credible.a"\n  group_by: id\n}\n`,
+            2,
+         ],
+         [
+            "on a view inside a query",
+            `source: s is pg.table('public.t')\nquery: q is s -> {\n  group_by: id\n  #(extract) into="credible.a"\n  nest: x is { group_by: id }\n}\n`,
+            3,
+         ],
+         [
+            "on the model",
+            `##(extract) into="credible.a"\nsource: s is pg.table('public.t')\n`,
+            0,
+         ],
+         [
+            "on the model",
+            `##|(extract)\n  into="credible.a"\n|##\nsource: s is pg.table('public.t')\n`,
+            0,
+         ],
+      ] as const) {
+         const scan = await scanExtracts({
+            packagePath: pkg({
+               "m.malloy": text,
+               "x.malloy": "source: x is pg.table('public.t')\n",
+            }),
+         });
+         expect([where, scan.declarations]).toEqual([where, []]);
+         expect([where, scan.findings]).toEqual([
+            where,
+            [
+               {
+                  code: "extract-invalid",
+                  modelPath: "m.malloy",
+                  line,
+                  message: `#(extract) ${where} ${MOVE}`,
+               },
+            ],
+         ]);
+      }
+   });
+
+   it("never declares a view in a join's source as a view of the outer source", async () => {
+      const JOINED = `  join_one: u is pg.table('public.u') extend {\n    #(extract) into="credible.a"\n    view: v is { group_by: id }\n  } on u.id = id\n`;
+      for (const [what, outer] of [
+         ["with no view of its own", ""],
+         ["with a view of the same name", "  view: v is { group_by: name }\n"],
+      ] as const) {
+         const scan = await scanExtracts({
+            packagePath: pkg({
+               "m.malloy": `source: s is pg.table('public.t') extend {\n${outer}${JOINED}}\n`,
+            }),
+         });
+         expect([what, scan.declarations]).toEqual([what, []]);
+         expect([what, scan.findings.map((f) => [f.code, f.message])]).toEqual([
+            what,
+            [
+               [
+                  "extract-invalid",
+                  "#(extract) on a view inside a join is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one",
+               ],
+            ],
+         ]);
+      }
+      // The outer source's own view, beside the join, still declares.
+      const outerView = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: s is pg.table('public.t') extend {\n  join_one: u is pg.table('public.u') extend {\n    view: w is { group_by: id }\n  } on u.id = id\n  #(extract) into="credible.a"\n  view: v is { group_by: name }\n}\n`,
+         }),
+      });
+      expect(outerView.findings).toEqual([]);
+      expect(outerView.declarations.map((d) => d.queryName)).toEqual(["s.v"]);
+   });
+
+   it("leaves a file that does not parse to its compile, with no stray finding", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"\nquery: a is pg.sql("SELECT 1 AS id") -> { select id }\n`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+   });
+
+   it("reads an extract note in each position that declares one, with no stray finding", async () => {
+      for (const [where, text, name] of [
+         [
+            "a named query",
+            `#(extract) into="credible.a"\nquery: a is pg.table('public.t') -> { select: id }\n`,
+            "a",
+         ],
+         [
+            "a view",
+            `source: s is pg.table('public.t') extend {\n  #(extract) into="credible.a"\n  view: v is { group_by: id }\n}\n`,
+            "s.v",
+         ],
+         [
+            "a query-shaped source",
+            `#(extract) into="credible.a"\nsource: a is pg.table('public.t') -> { select: id }\n`,
+            "a",
+         ],
+         [
+            "a named query, as a block note",
+            `#|(extract)\n  into="credible.a"\n|#\nquery: a is pg.table('public.t') -> { select: id }\n`,
+            "a",
+         ],
+      ] as const) {
+         const scan = await scanExtracts({
+            packagePath: pkg({ "m.malloy": text }),
+         });
+         expect([where, scan.findings]).toEqual([where, []]);
+         expect([where, scan.declarations.map((d) => d.queryName)]).toEqual([
+            where,
+            [name],
+         ]);
+      }
    });
 
    it("declares nothing from a file that does not parse", async () => {
