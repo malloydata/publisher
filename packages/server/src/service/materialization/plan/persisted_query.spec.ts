@@ -263,9 +263,17 @@ describe("#@ persist on a named query", () => {
          "persist-query-invalid",
       ],
       [
+         // The load rewrites a named `storage=` into an extract first; one
+         // that reaches the planner is refused, named or empty.
+         "a storage=",
+         "#@ persist storage=lake",
+         "`storage=` places no table",
+         "persist-query-invalid",
+      ],
+      [
          "an empty storage=",
          '#@ persist storage=""',
-         "names no destination",
+         "`storage=` places no table",
          "persist-query-invalid",
       ],
       [

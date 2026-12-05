@@ -72,7 +72,6 @@ function servedCopy() {
                      over: bindings,
                      lane,
                      rerooted: [],
-                     aliased: [],
                      modelDef: { tag },
                   }),
                fail: reject,
@@ -374,7 +373,6 @@ describe("CompiledCopyLanes", () => {
                      generation,
                      over: bindings,
                      rerooted: [],
-                     aliased: [],
                      ...(escaped ? { escaped: true } : {}),
                   }),
                );

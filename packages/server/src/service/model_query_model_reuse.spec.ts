@@ -7,7 +7,6 @@ import {
    type Connection,
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyConfig,
    Model as MalloyModel,
    modelDefToModelInfo,
    Runtime,
@@ -387,16 +386,11 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
                modelDef,
                modelInfo: modelDefToModelInfo(modelDef),
             });
-            const serveConfig = new MalloyConfig({ connections: {} });
-            serveConfig.wrapConnections(
-               () => new FixedConnectionMap(connMap, "duckdb"),
-            );
-            model.setServeDestinationConfig(() => serveConfig);
             model.setServedCopyContext(dir, connMap);
             model.setServeBindings([
                {
                   kind: "persist",
-                  tier: "storage",
+                  tier: "database",
                   sourceName: "qm_orders",
                   destinationName: "duckdb",
                   virtualHandle: "qm_orders_h",

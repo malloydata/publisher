@@ -139,8 +139,6 @@ source: ops is orders include {
   measure: c is amount.sum()
   #(rollup) grain=["category"]
   measure: d is amount.avg()
-  #(rollup) grain=["category"] storage="lake" namespace="x"
-  measure: e is amount.sum()
 }`,
       });
       expect(plans).toEqual([]);
@@ -148,7 +146,6 @@ source: ops is orders include {
          ["big", "malformed", "rollup-not-a-measure"],
          ["a", "malformed", "rollup-invalid"],
          ["b", "malformed", "rollup-unknown-key"],
-         ["e", "malformed", "rollup-invalid"],
          ["c", "malformed", "rollup-unknown-grain"],
          ["d", "malformed", "rollup-not-mergeable"],
       ]);
@@ -372,48 +369,46 @@ source: orders is ${ROWS} extend {
       expect(refused).toEqual([]);
    });
 
-   it("plans one over a lock it inherits that reads no row field, on either tier, and marks it lock-only (g-inh-lock)", async () => {
-      for (const storage of ["", ' storage="lake"']) {
-         const { plans, refused } = await plan({
-            "orders.malloy": `##! experimental.givens
+   it("plans one over a lock it inherits that reads no row field, and marks it lock-only (g-inh-lock)", async () => {
+      const { plans, refused } = await plan({
+         "orders.malloy": `##! experimental.givens
 given: ROLE :: string is 'viewer'
 given: REGION :: string is 'x'
 #(authorize) 'admin' = $ROLE
 source: locked is ${ROWS}
 source: mid is locked extend { dimension: c2 is lower(category) }
 source: orders is mid extend {
-  #(rollup) grain=["category"]${storage}
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 #(access_filter) region = $REGION
 source: filtered is locked extend {
-  #(rollup) grain=["category", "region"]${storage}
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 #(authorize) false
 source: shut is ${ROWS}
 #(authorize) true
 source: reopened is shut extend {
-  #(rollup) grain=["category"]${storage}
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }`,
-         });
-         expect(
-            plans.map((p) => [
-               p.baseSourceName,
-               p.baseGateOwn,
-               p.baseGateLocksOnly,
-            ]),
-         ).toEqual([
-            ["orders", undefined, true],
-            ["reopened", true, true],
-         ]);
-         for (const p of plans) expect(rollupGateEnforcedAtRead(p)).toBe(true);
-         // An inherited lock beside a row filter is not lock-only.
-         expect(refused.map((r) => [r.sourceName, why(r)])).toEqual([
-            ["filtered", "access_filter"],
-         ]);
-      }
+      });
+      expect(
+         plans.map((p) => [
+            p.baseSourceName,
+            p.baseGateOwn,
+            p.baseGateLocksOnly,
+         ]),
+      ).toEqual([
+         ["orders", undefined, true],
+         ["reopened", true, true],
+      ]);
+      for (const p of plans) expect(rollupGateEnforcedAtRead(p)).toBe(true);
+      // An inherited lock beside a row filter is not lock-only.
+      expect(refused.map((r) => [r.sourceName, why(r)])).toEqual([
+         ["filtered", "access_filter"],
+      ]);
    });
 
    it("plans none over an extension that inherits the gate, and still plans the ungated", async () => {
@@ -477,66 +472,23 @@ source: orders is gated -> { select: * } extend {
          ).plans.map((p) => p.baseGateOwn),
       ).toEqual([undefined]);
    });
-
-   it("plans one in a storage destination over the base's own gate (P3/P4)", async () => {
-      const { plans, refused } = await plan({
-         "orders.malloy": `##! experimental.givens
-given: REGION :: string is 'x'
-#(access_filter) region = $REGION
-source: orders is ${ROWS} extend {
-  #(rollup) grain=["category", "region"] storage="lake"
-  measure: total is amount.sum()
-}`,
-      });
-      expect(refused).toEqual([]);
-      expect(plans.map((p) => [p.storage, p.baseGateOwn])).toEqual([
-         ["lake", true],
-      ]);
-      expect(rollupGateEnforcedAtRead(plans[0])).toBe(true);
-   });
 });
 
-describe("a storage= rollup whose grain no stored read declares", () => {
+describe("a rollup whose grain is a type no stored read declares", () => {
    const EXOTIC = `duckdb.sql("""
   SELECT 1 AS id, 10 AS amount, 'ab'::BLOB AS b, INTERVAL 2 DAY AS iv,
     MAP {'k': 1} AS m, '{"a": 1}'::JSON AS j, uuid() AS u
 """)`;
-   const rollup = (grain: string, storage: string) => ({
+   const rollup = (grain: string) => ({
       "orders.malloy": `source: orders is ${EXOTIC} extend {
-  #(rollup) grain=["${grain}"]${storage}
+  #(rollup) grain=["${grain}"]
   measure: total is amount.sum()
 }`,
    });
 
-   it("refuses a BLOB, INTERVAL, MAP or JSON grain at plan, as unreadable_grain", async () => {
-      for (const grain of ["b", "iv", "m", "j"]) {
-         const { plans, refused } = await plan(
-            rollup(grain, ' storage="lake"'),
-         );
-         expect(plans).toEqual([]);
-         expect(refused.map((r) => why(r))).toEqual(["unreadable_grain"]);
-         expect(refused[0]?.message).toContain(`\`${grain}\``);
-      }
-   });
-
-   it("refuses a dimension that reads such a column, which keeps its type", async () => {
-      const { plans, refused } = await plan({
-         "orders.malloy": `source: orders is ${EXOTIC} extend {
-  dimension: bb is b
-  #(rollup) grain=["bb"] storage="lake"
-  measure: total is amount.sum()
-}`,
-      });
-      expect(plans).toEqual([]);
-      expect(refused.map((r) => why(r))).toEqual(["unreadable_grain"]);
-   });
-
-   it("plans a UUID grain in storage, and every one of them database", async () => {
-      expect((await plan(rollup("u", ' storage="lake"'))).plans).toHaveLength(
-         1,
-      );
+   it("plans a BLOB, INTERVAL, MAP, JSON or UUID grain in the database", async () => {
       for (const grain of ["b", "iv", "m", "j", "u"]) {
-         const { plans, refused } = await plan(rollup(grain, ""));
+         const { plans, refused } = await plan(rollup(grain));
          expect(refused).toEqual([]);
          expect(plans).toHaveLength(1);
       }
@@ -709,25 +661,17 @@ source: orders is ${ROWS} extend {
 });
 
 describe("a source that sets its own time zone (#1686)", () => {
-   it("plans its rollup only where the join branch reads it: joined from a source in the same zone, stored beside a storage= rollup", async () => {
-      const zoned = (
-         name: string,
-         storage = "",
-      ) => `source: ${name} is ${ROWS} extend {
+   it("plans its rollup only where the join branch reads it: joined from a source in the same zone", async () => {
+      const zoned = (name: string) => `source: ${name} is ${ROWS} extend {
   timezone: 'America/New_York'
   primary_key: id
   dimension: order_day is order_time.day
-  #(rollup) grain=["id", "order_day"]${storage}
+  #(rollup) grain=["id", "order_day"]
   measure: total is amount.sum()
 }`;
       const { plans, refused } = await plan({
          "m.malloy": `${zoned("lonely")}
 ${zoned("joined")}
-${zoned("joined_stored", ' storage="lake"')}
-${zoned("joined_lake", ' storage="lake"')}
-${zoned("joined_persisted", ' storage="lake"')}
-${zoned("joined_other_lake", ' storage="lake"')}
-${zoned("joined_from_pond", ' storage="lake"')}
 ${zoned("joined_elsewhere")}
 source: inherits is lonely extend {
   #(rollup) grain=["category"]
@@ -740,42 +684,13 @@ source: plain is ${ROWS} extend {
 source: parent is ${ROWS} extend {
   timezone: 'America/New_York'
   join_one: j is joined on j.id = id
-  join_one: js is joined_stored on js.id = id
 }
 source: parent_utc is ${ROWS} extend {
   join_one: je is joined_elsewhere on je.id = id
-}
-#(materialize) storage="lake"
-source: parent_lake is ${ROWS} extend {
-  timezone: 'America/New_York'
-  join_one: jl is joined_lake on jl.id = id
-}
-#@ persist storage="lake"
-source: parent_persisted is ${ROWS} -> { select: * } extend {
-  timezone: 'America/New_York'
-  join_one: jp is joined_persisted on jp.id = id
-}
-source: parent_lake_extended is parent_lake extend {
-  join_one: jo is joined_other_lake on jo.id = id
-}
-#(materialize) storage="pond"
-source: parent_pond is ${ROWS} extend {
-  timezone: 'America/New_York'
-  join_one: jf is joined_from_pond on jf.id = id
 }`,
       });
-      // A storage= rollup is planned only when a source in the same zone
-      // that joins it is stored in its destination, or is built on one that
-      // is (#1704): the join leg reads it from no other source, so
-      // `joined_stored`, joined from a source on its own connection, and
-      // `joined_from_pond`, joined from one stored in another destination,
-      // do not make one; `parent_lake_extended`, built on a stored source,
-      // does.
       expect(plans.map((p) => p.baseSourceID.split("@")[0]).sort()).toEqual([
          "joined",
-         "joined_lake",
-         "joined_other_lake",
-         "joined_persisted",
          "plain",
       ]);
       expect(
@@ -786,13 +701,8 @@ source: parent_pond is ${ROWS} extend {
       ).toEqual([
          ["inherits", "total2"],
          ["joined_elsewhere", "total"],
-         ["joined_from_pond", "total"],
-         ["joined_stored", "total"],
          ["lonely", "total"],
       ]);
-      expect(
-         refused.find((r) => r.sourceName === "joined_stored")?.message,
-      ).toContain("is stored in `lake`");
       const message = refused.find((r) => r.sourceName === "lonely")?.message;
       expect(message).toContain("timezone: 'America/New_York'");
       expect(refused.find((r) => r.sourceName === "lonely")?.tier).toBe(
@@ -805,9 +715,9 @@ describe("the rollup build file", () => {
    it("declares one persisted rollup per grain over the imported base", async () => {
       const { plans } = await plan({
          "orders.malloy": `source: orders is ${ROWS} extend {
-  #(rollup) grain=["category"] storage="lake"
+  #(rollup) grain=["category"]
   measure: paid is amount.sum() { where: region = 'x' }
-  #(rollup) grain=["category"] storage="lake"
+  #(rollup) grain=["category"]
   measure: per_order is amount.sum() / count()
 }`,
       });
@@ -815,7 +725,7 @@ describe("the rollup build file", () => {
       expect(text).toContain(
          'import { orders__rollup_base is orders } from "orders.malloy"',
       );
-      expect(text).toContain('#@ persist storage="lake"');
+      expect(text).toContain("\n#@ persist\nsource: orders__rollup__category");
       expect(text).toContain(
          "    paid__partial is amount.sum() { where: region = 'x' }",
       );
@@ -832,7 +742,7 @@ describe("the rollup build file", () => {
 
    it("blanks every source-level #@ line, keeping positions", async () => {
       const text = `##! experimental.persistence
-#@ persist storage="lake"
+#@ persist name="daily"
 source: daily is ${ROWS} -> { group_by: category; aggregate: n is count() }
 `;
       const modelDef = await mz.compile({ "m.malloy": text });
@@ -845,7 +755,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: n is count() }
 
    it("blanks nothing when a file no longer holds its #@ line where it compiled", async () => {
       const text = `##! experimental.persistence
-#@ persist storage="lake"
+#@ persist name="daily"
 source: daily is ${ROWS} -> { group_by: category; aggregate: n is count() }
 `;
       const modelDef = await mz.compile({ "m.malloy": text });
@@ -882,13 +792,6 @@ source: orders is ${ROWS} extend {
       expect(refused).toEqual([]);
       expect(plans).toHaveLength(1);
       expect(plans[0]?.baseGated).toBe(true);
-      expect(rollupGateEnforcedAtRead(plans[0])).toBe(true);
-   });
-
-   it("plans a storage= rollup over a gated base on the database terms (P3/P4)", async () => {
-      const { plans, refused } = await plan(placed(' storage="lake"'));
-      expect(refused).toEqual([]);
-      expect(plans).toHaveLength(1);
       expect(rollupGateEnforcedAtRead(plans[0])).toBe(true);
    });
 
@@ -1067,7 +970,7 @@ describe("v1 #@ preaggregate read as the rollup leg's declarations (the v1 cutov
    const V1 = `##! experimental.persistence
 source: orders is ${ROWS} extend {
   dimension: order_day is order_time.day
-  #@ preaggregate grain="category" storage="lake"
+  #@ preaggregate grain="category"
   #@ preaggregate grain="order_day, category"
   measure: total is amount.sum()
   #@ preaggregate grain="category"
@@ -1083,24 +986,18 @@ source: orders is ${ROWS} extend {
       });
    }
 
-   it("plans each v1 grain as a rollup, with its own line's placement, negation applied", async () => {
+   it("plans each v1 grain as a rollup, negation applied", async () => {
       const { plans, refused } = await planV1(true);
       expect(refused).toEqual([]);
       expect(
-         plans.map((p) => [
-            p.grainDimensions,
-            p.storage ?? null,
-            p.measures.map((m) => m.name),
-         ]),
+         plans.map((p) => [p.grainDimensions, p.measures.map((m) => m.name)]),
       ).toEqual([
-         [["category"], "lake", ["total"]],
-         [["category", "order_day"], null, ["total"]],
+         [["category"], ["total"]],
+         [["category", "order_day"], ["total"]],
       ]);
       // Under the v2 rollup's name: a v1 rollup rebuilds once (decision 3).
       expect(plans[0]?.rollupSourceName).toBe(
-         rollupName("orders", "orders@orders.malloy", ["category"], {
-            storage: "lake",
-         }),
+         rollupName("orders", "orders@orders.malloy", ["category"], {}),
       );
    });
 
@@ -1124,7 +1021,7 @@ source: orders is ${ROWS} -> {
     #@ preaggregate grain="category"
     total is amount.sum()
   measure:
-    #@ preaggregate grain="category, region" storage="lake"
+    #@ preaggregate grain="category, region"
     both is amount.sum()
 }`,
       });
@@ -1135,23 +1032,19 @@ source: orders is ${ROWS} -> {
       expect(refused).toEqual([]);
       expect(
          plans
-            .map((p) => [
-               p.grainDimensions.join(","),
-               p.namespace ?? null,
-               p.storage ?? null,
-            ])
+            .map((p) => [p.grainDimensions.join(","), p.namespace ?? null])
             .sort(),
       ).toEqual([
-         ["category", "analytics", null],
-         ["category,region", null, "lake"],
-         ["region", "rollups", null],
+         ["category", "analytics"],
+         ["category,region", "analytics"],
+         ["region", "rollups"],
       ]);
    });
 });
 
 describe("#(preaggregate), #(rollup)'s deprecated spelling", () => {
    const model = (route: string) => `source: orders is ${ROWS} extend {
-  ${route} grain=["category"] storage="lake"
+  ${route} grain=["category"]
   measure: total is amount.sum()
   ${route} grain=["category"]
   measure: order_count is count()

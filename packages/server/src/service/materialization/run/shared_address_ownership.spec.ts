@@ -454,7 +454,6 @@ describe("the build loop: one ownership decision per shared table", () => {
                realization: "COPY",
             } as ManifestEntry;
          }) as never,
-         reclaimStorageTablesFromFailedRun: async () => {},
          tableNotOwned: async (_env, _pkg, target) => {
             retired.push(target.physicalTableName);
          },

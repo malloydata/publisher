@@ -151,7 +151,7 @@ describe("a package's extracts in its build plan", () => {
          // Refused, it is still never live: its readers fail EXTRACT_REFUSED.
          neverLive: true,
          reason: "extract_finding",
-         tier: "storage",
+         tier: "extract",
          origin: "query",
          extractFinding: {
             code: "extract-type-unmapped",

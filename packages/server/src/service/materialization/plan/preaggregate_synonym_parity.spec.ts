@@ -72,7 +72,6 @@ interface PinnedRollup {
    measures: string[];
    namespace?: string;
    prefix?: string;
-   storage?: string;
    freshness?: unknown;
    address?: string;
    key?: string;
@@ -648,7 +647,6 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
          measures: plan.measures.map((m) => m.name).sort(),
          ...(plan.namespace !== undefined ? { namespace: plan.namespace } : {}),
          ...(plan.prefix !== undefined ? { prefix: plan.prefix } : {}),
-         ...(plan.storage !== undefined ? { storage: plan.storage } : {}),
          ...(plan.freshness !== undefined ? { freshness: plan.freshness } : {}),
          ...(a?.address ? { address: a.address } : {}),
          ...(a?.key ? { key: a.key } : {}),

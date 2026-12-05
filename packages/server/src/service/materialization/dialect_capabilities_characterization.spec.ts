@@ -85,14 +85,12 @@ const ID_KEY = { name: "id", kind: "dimension", malloyType: "number" };
 
 function lineageFor(
    dialect: string,
-   targetDialect: string,
    d: IncrementalDeclaration = declaration(),
 ): boolean {
    return (
       incrementalLineage({
          declaration: d,
          dialect,
-         targetDialect,
          physicalTableName: "orders_v1",
          connectionName: "wh",
          sourceEntityId: "addr-1",
@@ -346,9 +344,8 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       mergeSet: await per((d) =>
          (dialectsWith("merge") as ReadonlySet<string>).has(d),
       ),
-      lineageAsSource: await per((d) => lineageFor(d, "duckdb")),
-      lineageAsTarget: await per((d) => lineageFor("postgres", d)),
-      pairLineageAsTarget: await per((d) => lineageFor("postgres", d, pair)),
+      lineage: await per((d) => lineageFor(d)),
+      pairLineage: await per((d) => lineageFor(d, pair)),
       policyRange: await per((d) => policy(d, declaration())),
       policyMerge: await per((d) => policy(d, merge)),
       probesServerVersion: await per(probesServerVersion),
@@ -408,7 +405,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: false,
       unknown_dialect: false,
    },
-   lineageAsSource: {
+   lineage: {
       duckdb: false,
       postgres: true,
       standardsql: true,
@@ -420,20 +417,10 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: false,
       unknown_dialect: false,
    },
-   lineageAsTarget: {
-      duckdb: true,
-      postgres: true,
-      standardsql: true,
-      snowflake: true,
-      databricks: false,
-      trino: false,
-      presto: false,
-      mysql: false,
-      sqlserver: false,
-      unknown_dialect: false,
-   },
-   pairLineageAsTarget: {
-      duckdb: true,
+   // A pair delta runs only in DuckDB, which has no bounded source range, so
+   // a database pair table always seeds.
+   pairLineage: {
+      duckdb: false,
       postgres: false,
       standardsql: false,
       snowflake: false,

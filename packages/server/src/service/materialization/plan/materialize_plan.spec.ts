@@ -56,7 +56,7 @@ source: regions is duckdb.sql("select 'east' as region, 'East' as label") extend
   primary_key: region
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend {
   primary_key: id
   dimension: big is amount > 10
@@ -110,21 +110,21 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "chains an extension in another destination than its parent, an incremental one in its parent's destination, and one in another file over its parent's build source",
+      "chains a full extension, an incremental one, and one in another file over its parent's build source",
       async () => {
          const c = await compiled({
             "m.malloy": `${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw
 
-#(materialize) storage="other"
-source: stored_ext is orders extend { dimension: east is region = 'east' }
+#(materialize)
+source: full_ext is orders extend { dimension: east is region = 'east' }
 
-#(materialize) refresh="incremental" watermark="order_date" storage="lake"
+#(materialize) refresh="incremental" watermark="order_date"
 source: inc_ext is orders extend { dimension: west is region = 'west' }
 `,
             "other.malloy": `import "m.malloy"
-#(materialize) storage="lake"
+#(materialize)
 source: other_ext is orders extend { dimension: n is 1 }
 `,
          });
@@ -134,16 +134,15 @@ source: other_ext is orders extend { dimension: n is 1 }
                p.sourceName === "orders" ? undefined : "orders",
             ]);
          }
-         // Read with the parent's destination attached beside its own.
          expect(
-            generatedPlans(c).find((p) => p.sourceName === "stored_ext")
+            generatedPlans(c).find((p) => p.sourceName === "full_ext")
                ?.buildsOver?.mode,
-         ).toEqual({ tier: "across_destinations", parentDestination: "lake" });
+         ).toEqual({});
          // An incremental extension of a full parent deltas over its table.
          expect(
             generatedPlans(c).find((p) => p.sourceName === "inc_ext")
                ?.buildsOver?.mode,
-         ).toEqual({ tier: "same", incremental: { coordinate: "delta" } });
+         ).toEqual({ incremental: { coordinate: "delta" } });
          // Never over the raw chain: nothing here is refused.
          expect(
             (c.annotationFindings ?? [])
@@ -157,14 +156,14 @@ source: other_ext is orders extend { dimension: n is 1 }
             (p) => p.sourceName === "other_ext",
          )!;
          expect(other.buildsOver?.crossFile?.modelFile).toMatch(/m\.malloy$/);
-         expect(other.buildsOver?.overStored?.declarations).toContain(
-            "orders is orders__mat",
+         expect(other.buildsOver?.crossFile?.buildSourceURL).toMatch(
+            /m\.malloy\.0\.materialize-level\.malloy$/,
          );
          expect(
             generatedPlans(c)
                .map((p) => p.sourceName)
                .sort(),
-         ).toEqual(["inc_ext", "orders", "other_ext", "stored_ext"]);
+         ).toEqual(["full_ext", "inc_ext", "orders", "other_ext"]);
       },
       { timeout: 30000 },
    );
@@ -174,7 +173,7 @@ source: other_ext is orders extend { dimension: n is 1 }
       async () => {
          const c = await compiled({
             "base.malloy": `${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw
 `,
             "index.malloy": `import { o is orders } from "base.malloy"
@@ -193,7 +192,7 @@ source: o2 is o
       "keeps a dimension through a reference join out of the table, and a join_many's fan-out out of the build",
       async () => {
          const c = await compiled(`${JOINED}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend {
   join_one: regions with region
   join_many: lines on lines.order_id = id
@@ -219,7 +218,7 @@ source: orders is orders_raw extend {
    for (const [name, declaration, why] of [
       [
          "a join_many to a source with no primary key",
-         `#(materialize) storage="lake" inline=["raw_lines"]
+         `#(materialize) inline=["raw_lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: raw_lines is lines_raw on raw_lines.order_id = id
@@ -231,7 +230,7 @@ source: orders is orders_raw extend {
          `source: lines_joined is lines extend {
   join_one: o is orders_raw on o.id = order_id
 }
-#(materialize) storage="lake" inline=["lj"]
+#(materialize) inline=["lj"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lj is lines_joined on lj.order_id = id
@@ -246,7 +245,7 @@ source: lines_two is lines extend {
   join_many: picks on picks.line_id = line_id
   join_many: packs on packs.line_id = line_id
 }
-#(materialize) storage="lake" inline=["lt.picks", "lt.packs"]
+#(materialize) inline=["lt.picks", "lt.packs"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lt is lines_two on lt.order_id = id
@@ -258,7 +257,7 @@ source: orders is orders_raw extend {
          `source: lines_one is lines extend {
   join_one: o is orders_raw extend { primary_key: id } on o.id = order_id
 }
-#(materialize) storage="lake" inline=["lo.o"]
+#(materialize) inline=["lo.o"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lo is lines_one on lo.order_id = id
@@ -272,7 +271,7 @@ source: lines_off is lines extend {
   join_many: picks on picks.line_id = line_id
   join_one: o is orders_raw extend { primary_key: id } on o.id = order_id
 }
-#(materialize) storage="lake" inline=["lf.picks"]
+#(materialize) inline=["lf.picks"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lf is lines_off on lf.order_id = id
@@ -285,7 +284,7 @@ source: orders is orders_raw extend {
 source: lines_unkeyed is lines extend {
   join_many: picks_raw on picks_raw.line_id = line_id
 }
-#(materialize) storage="lake" inline=["lu.picks_raw"]
+#(materialize) inline=["lu.picks_raw"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lu is lines_unkeyed on lu.order_id = id
@@ -298,7 +297,7 @@ source: orders is orders_raw extend {
 source: lines_picked is lines extend {
   join_many: picks on picks.line_id = line_id
 }
-#(materialize) storage="lake" inline=["lp.picks", "l2"]
+#(materialize) inline=["lp.picks", "l2"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lp is lines_picked on lp.order_id = id
@@ -309,7 +308,7 @@ source: orders is orders_raw extend {
       ],
       [
          "a join_many whose watermark column clashes with a dimension",
-         `#(materialize) storage="lake" inline=["lines"]
+         `#(materialize) inline=["lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -319,7 +318,7 @@ source: orders is orders_raw extend {
       ],
       [
          "a watermark list on a source with no join_many",
-         `#(materialize) storage="lake" refresh="incremental" watermark=["order_date", "id"]
+         `#(materialize) refresh="incremental" watermark=["order_date", "id"]
 source: orders is orders_raw extend {
   primary_key: id
 }`,
@@ -327,7 +326,7 @@ source: orders is orders_raw extend {
       ],
       [
          "a join_many whose flag clashes with a dimension",
-         `#(materialize) storage="lake" inline=["lines"]
+         `#(materialize) inline=["lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -337,7 +336,7 @@ source: orders is orders_raw extend {
       ],
       [
          "a join_cross",
-         `#(materialize) storage="lake" inline=["lc"]
+         `#(materialize) inline=["lc"]
 source: orders is orders_raw extend {
   primary_key: id
   join_cross: lc is lines on lc.order_id = id
@@ -458,7 +457,7 @@ ${declaration}
    for (const [name, declaration, why] of [
       [
          "two join_manys",
-         `#(materialize) storage="lake" inline=["lines", "l2"] refresh="incremental" watermark="order_date"
+         `#(materialize) inline=["lines", "l2"] refresh="incremental" watermark="order_date"
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -521,7 +520,7 @@ ${declaration}
          `refuses inline= naming ${name}, and plans nothing for it`,
          async () => {
             const pkg = await packages.create(`${JOINED}
-#(materialize) inline=${inline} storage="lake"
+#(materialize) inline=${inline}
 source: orders is orders_raw extend {
   join_one: regions with region
   join_one: r2 is duckdb.sql("""select 'east' as code""") on r2.code = region
@@ -558,7 +557,7 @@ source: orders is orders_raw extend {
       "refuses an inlined column that clashes with one of the source's own, as a package warning",
       async () => {
          const c = await compiled(`${JOINED}
-#(materialize) inline=["regions"] storage="lake"
+#(materialize) inline=["regions"]
 source: orders is orders_raw extend {
   join_one: regions with region
   dimension: regions__label is upper(region)
@@ -575,10 +574,10 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "names a storage= table after the author's source when name= is absent",
+      "names a table after the author's source when name= is absent",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw
 `);
          const [p] = generatedPlans(c);
@@ -589,7 +588,7 @@ source: orders is orders_raw
    );
 
    it(
-      "chains a database extension over its database parent, and a storage= extension of a database parent over its table in the warehouse (P10, phase 3 pull request 6)",
+      "chains a database extension over its database parent (P10, phase 3 pull request 6)",
       async () => {
          const c = await compiled(`${BASE}
 #(materialize)
@@ -597,29 +596,21 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
 
 #(materialize)
 source: orders_ext is orders extend { where: region = 'east' }
-
-#(materialize) storage="lake"
-source: stored_ext is orders extend { dimension: east is region = 'east' }
 `);
+         // Its build reads the parent's build source in the warehouse.
          expect(
             generatedPlans(c).map((p) => [
                p.sourceName,
                p.buildsOver?.sourceName,
-               p.buildsOver?.overStored === undefined,
             ]),
          ).toEqual([
-            ["orders", undefined, true],
-            // Database: its build reads the parent's build source in the
-            // warehouse, so nothing is compiled over a stored table.
-            ["orders_ext", "orders", true],
-            // Built in the warehouse over the parent's table too, then copied
-            // into its destination.
-            ["stored_ext", "orders", true],
+            ["orders", undefined],
+            ["orders_ext", "orders"],
          ]);
          expect(
-            generatedPlans(c).find((p) => p.sourceName === "stored_ext")
+            generatedPlans(c).find((p) => p.sourceName === "orders_ext")
                ?.buildsOver?.mode,
-         ).toEqual({ tier: "storage_over_database" });
+         ).toEqual({});
          expect(
             (c.annotationFindings ?? []).filter(
                (f) => f.code === "materialize-not-built",
@@ -636,10 +627,10 @@ source: stored_ext is orders extend { dimension: east is region = 'east' }
 #(materialize) name="orders_named"
 source: named is orders_raw
 
-#(materialize) nmae="typo" storage="lake"
+#(materialize) nmae="typo"
 source: misspelt is orders_raw
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw
 `);
          expect(
@@ -695,19 +686,19 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
          // their own names, so even a destination that folds case holds two
          // tables.
          const folded = await compiled(`${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: Orders is orders_raw extend { where: region = 'east' }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend { where: region = 'west' }
 `);
          expect(notBuilt(folded)).toEqual([]);
          // Two author names that differ only by case are one table there.
          const named = await compiled(`${BASE}
-#(materialize) name="T_east" storage="lake"
+#(materialize) name="T_east"
 source: east is orders_raw extend { where: region = 'east' }
 
-#(materialize) name="t_east" storage="lake"
+#(materialize) name="t_east"
 source: west is orders_raw extend { where: region = 'west' }
 `);
          expect(notBuilt(named)).toEqual(["east", "west"]);
@@ -719,7 +710,7 @@ source: west is orders_raw extend { where: region = 'west' }
       "refuses a retired partition= as malformed, and builds nothing for it",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) name="orders_all" storage="lake" partition="order_date"
+#(materialize) name="orders_all" partition="order_date"
 source: orders is orders_raw
 `);
          expect(generatedPlans(c)).toEqual([]);
@@ -740,7 +731,7 @@ source: orders is orders_raw
       "refuses constructor= and toString= as unknown keys, not retired ones",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) name="orders_all" storage="lake" constructor="x" toString="y"
+#(materialize) name="orders_all" constructor="x" toString="y"
 source: orders is orders_raw
 `);
          expect(generatedPlans(c)).toEqual([]);
@@ -767,7 +758,7 @@ source: orders is orders_raw
          const c = await compiled(`##! experimental.persistence
 ${BASE}
 #@ persist name="by_hand"
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw -> { select: * }
 `);
          expect(generatedPlans(c)).toEqual([]);
@@ -814,21 +805,15 @@ source: orders is orders_raw -> { select: * }
             annotations: notes('#(materialize) name="orders_all"\n'),
             fields: [field],
          },
-         stored: {
-            sourceID: "stored@file:///pkg/m.malloy",
-            annotations: notes('#(materialize) storage="lake"\n'),
-            fields: [field],
-         },
       });
-      // A named database source is built at its name=; one without is
-      // built under its own name (the run adds its package's or version's
-      // suffix, or a host its own name), database or stored.
+      // A named source is built at its name=; one without is built under
+      // its own name (the run adds its package's or version's suffix, or a
+      // host its own name).
       expect(
          plans.map((p) => [p.sourceName, p.persist, p.nameDefaulted]),
       ).toEqual([
          ["named", { name: "orders_all" }, undefined],
          ["orders", { name: "orders" }, true],
-         ["stored", { name: "stored", storage: "lake" }, true],
       ]);
       expect(refused).toEqual([]);
    });
@@ -872,10 +857,6 @@ source: orders is orders_raw -> { select: * }
             (p) => p.persist,
          ),
       ).toEqual([{ name: "analytics.t" }]);
-      // In a storage destination, the destination places it.
-      expect(
-         outcome('#(materialize) storage="lake"\n').plans.map((p) => p.persist),
-      ).toEqual([{ name: "orders", storage: "lake" }]);
    });
 
    it("names a source's table after it, made plain when it is not", () => {
@@ -979,14 +960,14 @@ source: orders is orders_raw -> { select: * }
       "plans only a source that declares #(materialize) itself, not an extension that inherits it",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 
 source: east_orders is orders extend { where: region = 'east' }
 
 source: renamed_orders is orders
 
-#(materialize) storage="lake"
+#(materialize)
 source: west_orders is orders extend { where: region = 'west' }
 `);
          // Malloy copies orders' note onto east_orders and renamed_orders by
@@ -1016,7 +997,7 @@ source: west_orders is orders extend { where: region = 'west' }
       async () => {
          const c = await compiled({
             "a.malloy": `${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `,
             "m.malloy": `import 'a.malloy'
@@ -1024,7 +1005,7 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
 source: east_orders is orders extend { where: region = 'east' }
 source: renamed_orders is orders
 
-#(materialize) storage="lake"
+#(materialize)
 
 // A comment and blank lines between the annotation and its statement.
 
@@ -1045,21 +1026,18 @@ source:
                .map((p) => [p.sourceName, p.buildSourceName])
                .sort(),
          ).toEqual([
+            ["first_copy", "first_copy__mat"],
             ["orders", "orders__mat"],
+            ["second_copy", "second_copy__mat"],
             ["west_orders", "west_orders__mat"],
          ]);
-         // Both copies are read as declaring it; each is a database
-         // extension of a storage= parent, whose table a database build
-         // cannot read, so each is refused rather than built from raw.
+         // Both copies are read as declaring it, each a database extension
+         // built over its parent's build source; nothing is refused.
          expect(
-            (c.annotationFindings ?? [])
-               .filter((f) => f.code === "materialize-not-built")
-               .map((f) => [f.subject, f.refused?.reason])
-               .sort(),
-         ).toEqual([
-            ["first_copy", "upstream_table_unusable"],
-            ["second_copy", "upstream_table_unusable"],
-         ]);
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-not-built",
+            ),
+         ).toEqual([]);
       },
       { timeout: 30000 },
    );
@@ -1071,7 +1049,10 @@ describe("a database incremental pair table", () => {
       async () => {
          const database = pairSource(
             'watermark=["order_date", "lines.loaded_on"]',
-         ).replace(' storage="lake"', ' name="orders_pairs"');
+         ).replace(
+            "#(materialize) inline",
+            '#(materialize) name="orders_pairs" inline',
+         );
          const pkg = await packages.create(database);
          const contents = await contentsOf(pkg);
          // In a DuckDB warehouse its delta applies in place.
@@ -1090,32 +1071,11 @@ describe("a database incremental pair table", () => {
          );
          const [plan] = planModelMaterialize(inPostgres).plans;
          expect(plan.pairFullRefresh).toMatch(
-            /in its source's warehouse \(dialect postgres\).*declare storage=/,
+            /in its source's warehouse \(dialect postgres\), and a pair table's delta is applied only in a DuckDB warehouse/,
          );
          expect(plan.persist).not.toHaveProperty("refresh");
          expect(plan.persist).not.toHaveProperty("watermark");
          expect(plan.persist).not.toHaveProperty("merge_key");
-         // A `storage=` one keeps its delta, its origin whatever it is.
-         const stored = planModelMaterialize(
-            Object.fromEntries(
-               Object.entries(
-                  await contentsOf(
-                     await packages.create(
-                        pairSource(
-                           'watermark=["order_date", "lines.loaded_on"]',
-                        ),
-                     ),
-                  ),
-               ).map(([name, def]) => [
-                  name,
-                  name === "orders"
-                     ? { ...(def as object), dialect: "postgres" }
-                     : def,
-               ]),
-            ),
-         ).plans[0];
-         expect(stored.pairFullRefresh).toBeUndefined();
-         expect(stored.persist.refresh).toBe("incremental");
       },
       { timeout: 30000 },
    );
@@ -1126,7 +1086,7 @@ describe("a gated #(materialize) source (R3, contracts at read)", () => {
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw
 `;
 
@@ -1149,34 +1109,46 @@ source: orders is orders_raw
       { timeout: 30000 },
    );
 
+   /** The entity ids `o` found eligible to serve from a database table. */
+   const entityIdsOf = (o: Awaited<ReturnType<typeof outcome>>) =>
+      [...o.outcome.databaseSourceEligibility.eligibleEntityIds].sort();
+   const entityIdOf = (
+      c: Awaited<ReturnType<typeof outcome>>["c"],
+      sourceID: string,
+   ) =>
+      computeSourceEntityId(
+         sourcesIn(c)[sourceID],
+         c.connectionDigests,
+         targetsIn(c)?.[sourceID],
+      );
+
    it(
-      "is built and served from storage (G3, its own gate)",
+      "is built and served from its database table (G3, its own gate)",
       async () => {
          const o = await outcome();
          expect(o.outcome.plan?.refusedSources ?? {}).toEqual({});
-         expect(o.outcome.sourceEligibility.eligible).toEqual([o.sourceID]);
-         expect(o.outcome.sourceEligibility.gateKept).toEqual([o.sourceID]);
+         expect(entityIdsOf(o)).toEqual([entityIdOf(o.c, o.sourceID)]);
+         expect(o.outcome.databaseSourceEligibility.refused).toEqual({});
       },
       { timeout: 30000 },
    );
 
    it(
-      "builds a gated #@ persist storage= source under its own gate (G3), as a database one",
+      "builds a gated #@ persist source under its own gate (G3), as a #(materialize) one",
       async () => {
-         const { outcome: o } = await outcome(
+         const o = await outcome(
             `##! experimental { persistence givens }
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
-#@ persist storage="lake" name="o_all"
+#@ persist name="o_all"
 source: orders is orders_raw -> { select: * }
 `,
          );
-         expect(o.plan?.refusedSources ?? {}).toEqual({});
-         expect(o.sourceEligibility.eligible).toHaveLength(1);
-         expect(o.sourceEligibility.gateKept).toEqual(
-            o.sourceEligibility.eligible,
-         );
+         expect(o.outcome.plan?.refusedSources ?? {}).toEqual({});
+         const [persistID] = Object.keys(sourcesIn(o.c));
+         expect(entityIdsOf(o)).toEqual([entityIdOf(o.c, persistID)]);
+         expect(o.outcome.databaseSourceEligibility.refused).toEqual({});
       },
       { timeout: 30000 },
    );

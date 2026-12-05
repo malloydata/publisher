@@ -46,7 +46,6 @@ import {
    hammerModels,
    releasingEach,
 } from "../test_helpers/persist_corpus";
-import { declaredStorage } from "./materialization/plan/persist_source_fields";
 import {
    admitGivenPositions,
    classifyWhereTerms,
@@ -54,7 +53,6 @@ import {
    givenTerms,
    readTimeDynamicTerms,
 } from "./materialization/plan/persist_dynamic_terms";
-import { installSettings } from "../test_helpers/settings_env";
 
 afterAll(closeCorpus);
 
@@ -141,7 +139,7 @@ function movedFields(
    if (addressSQL(source) !== legacySQL) what.push("sql");
    if (
       computeSourceEntityId(source, digests) !==
-      source.makeBuildId(digest, addressText(source, legacySQL))
+      source.makeBuildId(digest, addressText(legacySQL))
    ) {
       what.push("sourceEntityId");
    }
@@ -191,79 +189,6 @@ describe("build-target addresses over the repo's persist corpus", () => {
             `build-target corpus: ${checked} sources compared across ${corpus.length - uncompiled.length} models`,
          );
          expect(moved).toEqual([]);
-      },
-      { timeout: 180000 },
-   );
-
-   // P12 behind PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: with the
-   // switch on, the sources that move must be exactly the ones that declare
-   // `storage=`, and each by the destination alone. Listed, so the rollout
-   // note can say what a deployment rebuilds.
-   it(
-      "with the destination switch on, exactly the storage= sources move",
-      async () => {
-         const { models: corpus } = await corpusOnce();
-         const unexpected: string[] = [];
-         let storageSources = 0;
-         let databaseSources = 0;
-         for await (const model of releasingEach(corpus)) {
-            let sources: PersistSource[];
-            let digests: Record<string, string>;
-            try {
-               const runtime = new Runtime({
-                  urlReader: new InMemoryURLReader(model.files),
-                  connections: new FixedConnectionMap(
-                     new Map([...model.connections]),
-                     [...model.connections.keys()][0],
-                  ),
-               });
-               const compiled = await runtime
-                  .loadModel(new URL(model.entry))
-                  .getModel();
-               const targets = await runtime.getBuildTargets(compiled);
-               const unbuildable = new Set(
-                  targets.unbuildable.map((u) => u.source),
-               );
-               sources = plannedSources(targets).filter(
-                  (s) => !unbuildable.has(s),
-               );
-               digests = {};
-               for (const [name, c] of model.connections)
-                  digests[name] = await c.getDigest();
-            } catch {
-               continue; // reported by the no-move test above
-            }
-            const addressUnder = (env: Record<string, string>) => {
-               const { restore } = installSettings({ env });
-               try {
-                  return sources.map((s) => computeSourceEntityId(s, digests));
-               } finally {
-                  restore();
-               }
-            };
-            const off = addressUnder({});
-            const on = addressUnder({
-               PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true",
-            });
-            sources.forEach((source, i) => {
-               const stored = declaredStorage(source) !== undefined;
-               if (stored) storageSources++;
-               else databaseSources++;
-               const moved = off[i] !== on[i];
-               if (moved !== stored) {
-                  unexpected.push(
-                     `${model.label} ${source.name}: ${stored ? "storage= did not move" : "database moved"}`,
-                  );
-               }
-            });
-         }
-         console.log(
-            `destination switch: ${storageSources} storage= sources move, ` +
-               `${databaseSources} database sources stay`,
-         );
-         expect(storageSources).toBeGreaterThan(0);
-         expect(databaseSources).toBeGreaterThan(0);
-         expect(unexpected).toEqual([]);
       },
       { timeout: 180000 },
    );

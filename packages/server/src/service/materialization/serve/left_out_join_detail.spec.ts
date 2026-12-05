@@ -4,32 +4,30 @@
 /**
  * A query declined `CROSS_CONNECTION` (a join the served copy left out across
  * connections) says which join, of which source, and the two connections:
- * read off Malloy's own refusal, with a served-copy alias said as the
- * storage destination's configured name, never the alias.
+ * read off Malloy's own refusal.
  */
 
 import { describe, expect, it } from "bun:test";
 import { refusedJoinConnections } from "../text/cross_connection_text";
-import { namesServedCopyAlias, servedCopyAlias } from "./served_copy_config";
 import { leftOutJoinDetail } from "./served_copy_serve";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 
-const alias = servedCopyAlias("credible");
+const into = "lake";
 
 describe("the CROSS_CONNECTION decline's detail", () => {
    it("reads both connections off Malloy's refusal", () => {
       expect(
          refusedJoinConnections(
-            `Cannot join 'customer', which is on connection 'credible', into a source on connection '${alias}'`,
+            `Cannot join 'customer', which is on connection 'credible', into a source on connection '${into}'`,
          ),
-      ).toEqual({ joined: "credible", into: alias });
+      ).toEqual({ joined: "credible", into });
       expect(refusedJoinConnections("Reference to undefined object 'x'")).toBe(
          undefined,
       );
       expect(refusedJoinConnections(undefined)).toBe(undefined);
    });
 
-   it("names the join, its source and both connections, the destination by name", () => {
+   it("names the join, its source and both connections", () => {
       const detail = leftOutJoinDetail([
          {
             url: testFileURL("pkg", "m.malloy"),
@@ -37,13 +35,12 @@ describe("the CROSS_CONNECTION decline's detail", () => {
             name: "customer",
             declaration: "kept_orders",
             crossConnection: true,
-            connections: { joined: "credible", into: alias },
+            connections: { joined: "credible", into },
          },
       ]);
       expect(detail).toBe(
-         "The query uses the join `customer` of `kept_orders` (connection 'credible' into storage destination 'credible'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
+         "The query uses the join `customer` of `kept_orders` (connection 'credible' into connection 'lake'), whose joined source is on another connection than the one its table is read from, so it is answered live.",
       );
-      expect(namesServedCopyAlias(detail)).toBe(false);
    });
 
    it("names a join whose source is left out whole by the join, and several joins", () => {
@@ -62,11 +59,11 @@ describe("the CROSS_CONNECTION decline's detail", () => {
                name: "items",
                declaration: "kept_orders",
                crossConnection: true,
-               connections: { joined: "warehouse", into: alias },
+               connections: { joined: "warehouse", into },
             },
          ]),
       ).toBe(
-         "The query uses the joins `customer` of `kept_orders`, `items` of `kept_orders` (connection 'warehouse' into storage destination 'credible'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
+         "The query uses the joins `customer` of `kept_orders`, `items` of `kept_orders` (connection 'warehouse' into connection 'lake'), whose joined source is on another connection than the one its table is read from, so it is answered live.",
       );
    });
 });

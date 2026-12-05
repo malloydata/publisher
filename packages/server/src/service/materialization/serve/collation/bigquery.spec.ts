@@ -2,62 +2,27 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A BigQuery source's string comparison, judged at the probe boundary: a
- * BigQuery connection compiled for real, whose schema reads and SQL are
- * stubbed (no warehouse). A column with a collation (`und:ci`, written on
- * the column, or resolved into it from a table's or a dataset's default)
- * compares case-insensitively live and byte-exact in a `storage=` copy.
- *
- * The project is read first, in the connection's location: one with no
- * collated column answers for every table in it, an `.sql()` source's too.
- * Only a dataset it lists is read table by table. When the project read is
- * refused (a dataset-scoped account) and the model's tables are all known
- * (`.table()` sources) in a few datasets, each dataset's own catalog is read
- * instead, as a dataset's READER may; a view and an `.sql()` source stay
- * proved project-wide only. A COLLATE in the query's SQL, a failed or denied
- * read, and author SQL that may read a collated project each answer live.
- * Untested against a real BigQuery.
+ * A BigQuery database table's collation, judged by the lookup over what a
+ * bind recorded of the catalog: a BigQuery connection compiled for real,
+ * whose schema reads and SQL are stubbed (no warehouse). A column with a
+ * collation (`und:ci`, written on the column, or resolved into it from a
+ * table's or a dataset's default) is kept only when the table's build
+ * recorded the same collation. Untested against a real BigQuery.
  */
 
 import { BigQueryConnection } from "@malloydata/db-bigquery";
-import {
-   type Connection,
-   type QueryMaterializer,
-   SingleConnectionRuntime,
-} from "@malloydata/malloy";
-import { beforeAll, describe, expect, it } from "bun:test";
-import { BigQueryCatalog, DRY_RUN_CANARY_SQL } from "./bigquery";
-import { catalogIO } from "./catalog_io";
+import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
+import { describe, expect, it } from "bun:test";
+import { DRY_RUN_CANARY_SQL } from "./bigquery";
 import type { GateReads } from "../../reads/gate_reads_types";
-import { resultReadsOfQuery } from "../../reads/result_reads";
-import { lookupSourceDecline, lookupStoredRefusal } from "../admission_lookup";
+import { lookupStoredRefusal } from "../admission_lookup";
 import { makeSnapshot } from "../../domain/binding";
-import { bigqueryUnreadMayRead } from "../../domain/collation";
-import {
-   deriveContract,
-   parseContract,
-   stringVerdictUnread,
-} from "../../domain/column_contract";
-import {
-   captureDatabaseContract,
-   liveCollationsOf,
-} from "../../run/column_contract_capture";
-import { admitRead, type ReadFacts } from "../../domain/admission";
-import { admissionCallerDetail } from "../read_admission";
-import type { TableRead } from "../../domain/gate_policy";
+import { parseContract } from "../../domain/column_contract";
 import {
    readStringCapabilities,
    recordStringCapabilities,
 } from "../source_capability";
-import type { DryRunFallbackTold } from "../source_capability";
 import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
-
-/** The source side's refusal, as text (`lookupSourceDecline`'s). */
-async function lookupSourceRefusal(
-   args: Parameters<typeof lookupSourceDecline>[0],
-): Promise<string | undefined> {
-   return (await lookupSourceDecline(args))?.refusal;
-}
 
 /** A dry-run job the stub's client answers with: its metadata, or its error. */
 type DryRunJob =
@@ -326,15 +291,6 @@ source: plain_sql is plain extend {
 /** `ci_t` in `proj.ds` holds an und:ci column. */
 const CI_DS = { ci_t: { region: "und:ci" } };
 
-/** The refusal a BigQuery query under a collation, or unread, answers. */
-const LIVE = "a query that reads a string under a collation";
-
-/** The refusal of an `.sql()` source's `region` no dry run judged. */
-const UNREAD_REGION = "`region` compares under a unknown collation";
-
-/** The refusal of a `COLLATE` in the query's own SQL. */
-const CALLER_COLLATE = "a COLLATE in the query's own SQL";
-
 /** Reads that compare a string, as a gate's or a query's filter's would. */
 const STRING_READS: GateReads = {
    names: new Set(["region"]),
@@ -347,299 +303,6 @@ const STRING_READS: GateReads = {
    entryPathsComplete: true,
    comparesNoString: false,
 };
-
-function runnable(connection: Connection, query: string): QueryMaterializer {
-   return new SingleConnectionRuntime({ connection })
-      .loadModel(MODEL)
-      .loadQuery(query);
-}
-
-async function refusal(
-   catalog: Catalog,
-   query: string,
-   reads: GateReads | undefined = STRING_READS,
-   /** The bind's dataset bound; 0 reads every table project-wide first. */
-   datasetReadLimit?: number,
-): Promise<{ why: string | undefined; sent: string[]; regions: string[] }> {
-   // Looked up over what a bind records of the catalog.
-   const { connection, sent, regions } = stubBigQuery(catalog);
-   const runtime = new SingleConnectionRuntime({ connection });
-   const materializer = runtime.loadModel(MODEL);
-   recordStringCapabilities(
-      runtime,
-      await readStringCapabilities({
-         modelDef: (await materializer.getModel())._modelDef,
-         load: (q) => materializer.loadQuery(q),
-         connection: async () => connection,
-         ...(datasetReadLimit !== undefined ? { datasetReadLimit } : {}),
-      }),
-   );
-   const why = await lookupSourceRefusal({
-      authorRunnable: materializer.loadQuery(query),
-      reads,
-   });
-   return { why, sent, regions };
-}
-
-describe("a BigQuery source's string comparison, with a location", () => {
-   it("is binary when the project holds no collated column and the read sees the table, reading no dataset's own catalog", async () => {
-      const { why, sent } = await refusal(
-         { location: "US" },
-         "run: plain -> { group_by: region; order_by: region }",
-      );
-      expect(why).toBeUndefined();
-      expect(sent.join("\n")).toContain(
-         "`proj`.`region-us`.INFORMATION_SCHEMA.TABLES",
-      );
-      expect(sent.join("\n")).toContain(
-         "`proj`.`region-us`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS",
-      );
-      // Nothing is collated, so no dataset is read table by table.
-      expect(sent.join("\n")).not.toContain("`ds`.INFORMATION_SCHEMA");
-   });
-
-   it("never proves an .sql() source project-wide: with no dry run it answers live, whatever its project holds", async () => {
-      const { why, sent } = await refusal(
-         { location: "US" },
-         "run: authored -> { group_by: region }",
-      );
-      expect(why).toBe(UNREAD_REGION);
-      // No project its text names is read for it.
-      expect(sent.join("\n")).not.toContain("`other-project`");
-   });
-
-   it("reads a collated dataset table by table: a collated table live, another served", async () => {
-      const catalog: Catalog = {
-         location: "US",
-         projects: { proj: ["ds"] },
-         datasets: { "proj.ds": CI_DS },
-      };
-      const ci = await refusal(
-         catalog,
-         "run: ci -> { group_by: region; order_by: region }",
-      );
-      expect(ci.why).toBe(LIVE);
-      expect(
-         ci.sent.some((q) =>
-            q.includes("`proj`.`ds`.INFORMATION_SCHEMA.TABLES"),
-         ),
-      ).toBe(true);
-      const plain = await refusal(
-         catalog,
-         "run: plain -> { group_by: region; order_by: region }",
-      );
-      expect(plain.why).toBeUndefined();
-   });
-
-   it("does not read a dataset the project does not list", async () => {
-      const { why } = await refusal(
-         {
-            location: "US",
-            projects: { proj: ["ds2"] },
-            datasets: { "proj.ds": CI_DS },
-         },
-         "run: ci -> { group_by: region }",
-      );
-      expect(why).toBeUndefined();
-   });
-
-   it("serves a .table() source when the project read is refused, from its dataset's own read", async () => {
-      const { why } = await refusal(
-         { location: "US", projects: { proj: "fail" } },
-         "run: plain -> { group_by: region }",
-      );
-      expect(why).toBeUndefined();
-   });
-
-   it("past the dataset bound, answers live when the project read is refused", async () => {
-      const { why } = await refusal(
-         { location: "US", projects: { proj: "fail" } },
-         "run: plain -> { group_by: region }",
-         STRING_READS,
-         0,
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("answers live when a collated dataset's read fails", async () => {
-      const { why } = await refusal(
-         {
-            location: "US",
-            projects: { proj: ["ds"] },
-            datasets: { "proj.ds": "fail" },
-         },
-         "run: plain -> { group_by: region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("answers live when the query's SQL names a COLLATE", async () => {
-      // The text check, as on DuckDB: any COLLATE in the query's own SQL,
-      // here only a literal's, over a project that holds no collated column.
-      const { why } = await refusal(
-         { location: "US" },
-         "run: plain -> { where: region = 'a COLLATE b'; group_by: region }",
-      );
-      expect(why).toBe(CALLER_COLLATE);
-   });
-});
-
-describe("a BigQuery source's coverage, by table", () => {
-   it("answers live when the project read is refused and the dataset's own read does not see the table", async () => {
-      const { why } = await refusal(
-         {
-            location: "US",
-            projects: { proj: "fail" },
-            unseenInDataset: ["ds.plain_t"],
-         },
-         "run: plain -> { group_by: region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("answers live when the project-wide read does not see the table", async () => {
-      const { why } = await refusal(
-         { location: "US", unseen: ["ds.plain_t"] },
-         "run: plain -> { group_by: region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("answers live when a collated dataset's read does not see the table", async () => {
-      // A hidden collated table beside visible ones: its dataset is listed
-      // as collated, but the table itself must be seen.
-      const { why } = await refusal(
-         {
-            location: "US",
-            projects: { proj: ["ds"] },
-            datasets: { "proj.ds": CI_DS },
-            unseenInDataset: ["ds.ci_t"],
-         },
-         "run: ci -> { group_by: region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("serves a view only when its project holds no collated column", async () => {
-      const view = { "ds.plain_t": "VIEW" };
-      const clean = await refusal(
-         { location: "US", types: view },
-         "run: plain -> { group_by: region }",
-      );
-      expect(clean.why).toBeUndefined();
-      // A collated column anywhere in the project: the view's columns are
-      // not documented to carry what it reads, so it answers live.
-      const dirty = await refusal(
-         { location: "US", types: view, projects: { proj: ["ds2"] } },
-         "run: plain -> { group_by: region }",
-      );
-      expect(dirty.why).toBe(LIVE);
-   });
-});
-
-describe("a BigQuery source's string comparison, with no location set", () => {
-   it("reads each region datasets.list names, a .table() source served", async () => {
-      const { why, regions } = await refusal(
-         { listed: "EU" },
-         "run: plain -> { group_by: region }",
-      );
-      expect(why).toBeUndefined();
-      expect(regions).toContain("eu");
-   });
-
-   it("answers a collated table live when a derived region lists its dataset", async () => {
-      const { why } = await refusal(
-         {
-            listed: "EU",
-            projects: { proj: ["ds"] },
-            datasets: { "proj.ds": CI_DS },
-         },
-         "run: ci -> { group_by: region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-});
-
-describe("a BigQuery source's string comparison, with no location and no client", () => {
-   it("reads each dataset a .table() source reads", async () => {
-      const catalog: Catalog = { datasets: { "proj.ds": CI_DS } };
-      const plain = await refusal(
-         catalog,
-         "run: plain -> { group_by: region }",
-      );
-      expect(plain.why).toBeUndefined();
-      expect(plain.sent[0]).toContain("`proj`.`ds`.INFORMATION_SCHEMA");
-      const ci = await refusal(catalog, "run: ci -> { group_by: region }");
-      expect(ci.why).toBe(LIVE);
-   });
-
-   it("answers live when a joined table in another dataset holds one", async () => {
-      const { why } = await refusal(
-         { datasets: { ds2: { other_t: { region: "und:ci" } } } },
-         "run: joined -> { group_by: o.region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("answers a view live: no project to read", async () => {
-      const { why } = await refusal(
-         { types: { "ds.plain_t": "VIEW" } },
-         "run: plain -> { group_by: region }",
-      );
-      expect(why).toBe(LIVE);
-   });
-
-   it("answers an .sql() source or a raw SQL expression live: no dry run judges it", async () => {
-      expect(
-         (await refusal({}, "run: authored -> { group_by: region }")).why,
-      ).toBe(UNREAD_REGION);
-      expect(
-         (
-            await refusal({}, "run: plain_sql -> { group_by: r }", {
-               ...STRING_READS,
-               names: new Set(["r"]),
-               columns: [["r"]],
-               entryPaths: [["r"]],
-            })
-         ).why,
-      ).toBe("`r` compares under a unknown collation");
-   });
-});
-
-describe("a BigQuery result's re-grouping and ordering", () => {
-   it("is judged by the same lookup, as the result rule reads it", async () => {
-      // A rollup answering a coarser group_by, or the served copy ordering a
-      // string, re-groups and orders the copy's bytes: the result rule asks
-      // the source-side probe, which runs only for a dialect whose
-      // collation is read.
-      const { connection } = stubBigQuery({
-         location: "US",
-         projects: { proj: ["ds"] },
-         datasets: { "proj.ds": CI_DS },
-      });
-      const q = "run: ci -> { group_by: region; order_by: region }";
-      const reads = await resultReadsOfQuery(
-         runnable(connection, q),
-         new Set(),
-         { fromStage: 0 },
-      );
-      expect(reads?.stringCollation).toBe("dataset");
-      expect(reads?.grouped.comparesNoString).toBe(false);
-      expect(
-         (
-            await refusal(
-               {
-                  location: "US",
-                  projects: { proj: ["ds"] },
-                  datasets: { "proj.ds": CI_DS },
-               },
-               q,
-               reads?.grouped,
-            )
-         ).why,
-      ).toBe(LIVE);
-   });
-});
 
 /**
  * A BigQuery database table's stored side, looked up: the source's side from
@@ -778,10 +441,3 @@ describe("a BigQuery database table, looked up", () => {
       ).toBe(UNMATCHED);
    });
 });
-
-/**
- * The build side's read (a `storage=` build's column contract): the same
- * catalog reads over the build's SQL and the tables its source reads, so a
- * build records its strings compared `exact` exactly where an answer's
- * check would compare them byte-exact, and `none` (fail closed) otherwise.
- */

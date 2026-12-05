@@ -434,7 +434,6 @@ describe("a failed re-derivation", () => {
 
    /** The facade's plan lifecycle, whose fields these specs read. */
    function internals(pkg: Package): {
-      sourceEligibility: unknown;
       databaseSourceEligibility: unknown;
       buildPlan: unknown;
       servingPlan(): unknown;
@@ -463,9 +462,7 @@ describe("a failed re-derivation", () => {
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const state = internals(v1);
       const planBefore = v1.getBuildPlan();
-      const storageBefore = state.sourceEligibility;
       const [address] = planned(v1);
-      expect(storageBefore).toBeDefined();
       expect(database(v1).eligibleEntityIds.has(address)).toBe(true);
 
       failNextRefresh();
@@ -476,7 +473,6 @@ describe("a failed re-derivation", () => {
       // No route or run sees the pre-edit plan...
       expect(v1.getBuildPlan()).toBeNull();
       // ...but binding still matches entries as it did before the edit.
-      expect(state.sourceEligibility).toBe(storageBefore);
       expect(state.servingPlan()).toBe(planBefore);
       // Except a database table on the connection the edit changed: it was
       // built through that connection as it was, and would be read through it

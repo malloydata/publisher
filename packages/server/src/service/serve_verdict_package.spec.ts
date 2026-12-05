@@ -31,9 +31,7 @@ import { MATERIALIZATION_UNREACHABLE_CODE } from "./materialization/serve/serve_
 import { recordConnectionsAsForTests } from "./connection_type";
 import { contractFor } from "../test_helpers/contract_fixture";
 
-// The package sandbox stands in for a warehouse in these fixtures: a
-// `storage=` build cannot read the sandbox, and the plan refuses a `storage=`
-// source on it (storage_source_unsupported).
+// The package sandbox stands in for a warehouse in these fixtures.
 let restoreConnectionTypes: () => void;
 beforeAll(() => {
    restoreConnectionTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
@@ -214,16 +212,16 @@ export { orders_public, top_regions }
       const GATED = `##! experimental { persistence givens }
 given: ROLE :: string[]
 
-#@ persist name="orders_t" storage="lake"
+#@ persist name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 #(authorize) 'finance' in $ROLE
 source: secure_orders is orders -> { select: * }
 `;
 
-      // g-mixed (question 14): an ungated `storage=` table read only
-      // through gated entry points is a G3 table, as a database table is:
-      // the gate is grafted on the answer, so the verdict is that it serves.
+      // g-mixed (question 14): an ungated table read only through gated
+      // entry points is a G3 table: the gate is grafted on the answer, so
+      // the verdict is that it serves.
       it("serves a stored source holding only ungated rows when every published entry point over it is gated (g-mixed)", async () => {
          restoreSettings = installSettings({
             env: {},
@@ -235,7 +233,7 @@ source: secure_orders is orders -> { select: * }
          expect(
             byName(loaded.pkg.materialization().serveVerdicts()).orders,
          ).toMatchObject({
-            tier: "storage",
+            tier: "database",
             verdict: "awaiting_build",
          });
       });
@@ -256,7 +254,7 @@ source: secure_orders is orders -> { select: * }
          expect(
             byName(loaded.pkg.materialization().serveVerdicts()).orders,
          ).toMatchObject({
-            tier: "storage",
+            tier: "database",
             verdict: "awaiting_build",
          });
       });
@@ -278,7 +276,7 @@ export { by_one }
          expect(
             byName(loaded.pkg.materialization().serveVerdicts()).orders,
          ).toMatchObject({
-            tier: "storage",
+            tier: "database",
             verdict: "awaiting_build",
          });
       });
@@ -404,7 +402,6 @@ describe("the deployment facts (P13) on the memoized path-report verdicts", () =
       loaded = await loadTempPackage({ "orders.malloy": ORDERS });
       let canHold: boolean | undefined = true;
       loaded.pkg.materialization().setDeploymentFacts({
-         destinationNames: () => [],
          connectionCanHoldTable: () => canHold,
       });
       const materialization = loaded.pkg.materialization();

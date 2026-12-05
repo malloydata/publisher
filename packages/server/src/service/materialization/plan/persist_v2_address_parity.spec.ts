@@ -16,7 +16,7 @@
  *
  * Beside the address, each retained source keeps the facts the goldens
  * record or imply, each compared as a fact of its own: its `annotationFields`
- * (the full chain's `name=`, `storage=`, `refresh=` and incremental keys),
+ * (the full chain's `name=`, `refresh=` and incremental keys),
  * its stored tier, its `queryMetadata`, freshness and refresh, its incremental
  * declaration (the keys as written, and the strategy they imply over the
  * recorded columns), and whether its address is folded. Physical table names
@@ -56,7 +56,7 @@ import {
 import { derivePackagePlan } from "./build_plan";
 import type { FinishedBuildPlan } from "./build_plan";
 import { collectIncrementalDeclarations } from "./build_plan";
-import { declaredStorage } from "./persist_source_fields";
+import { EMPTY_STORAGE_REASON } from "./declaration";
 import { deriveSelfInstructions } from "../run/run_instructions";
 import type { RunPlan } from "../run/run_plan";
 import type { ManifestEntry } from "../domain/types";
@@ -132,7 +132,8 @@ function recordedPersist(
       wirePlan?: { sources?: Record<string, RecordedFacts> };
    };
    const kinds = plan.internal?.kinds ?? {};
-   const facts = (sourceID: string) => plan.wirePlan?.sources?.[sourceID];
+   const facts = (sourceID: string) =>
+      withoutStorage(plan.wirePlan?.sources?.[sourceID]);
    const out = new Map<string, RecordedSource>();
    let current: { sourceID?: string; address?: string } = {};
    for (const line of fs.readFileSync(buildFile, "utf8").split("\n")) {
@@ -166,6 +167,20 @@ function recordedPersist(
       }
    }
    return out;
+}
+
+/**
+ * A source's recorded facts without the destination v1 recorded in
+ * `annotationFields`: a corpus model that declared `storage=` when the
+ * goldens were recorded and builds in its own warehouse now is compared
+ * as the database table it is.
+ */
+function withoutStorage(
+   facts: RecordedFacts | undefined,
+): RecordedFacts | undefined {
+   if (!facts?.annotationFields.storage) return facts;
+   const { storage: _storage, ...annotationFields } = facts.annotationFields;
+   return { ...facts, annotationFields };
 }
 
 /** What the parity check reads off a package's plan, beside its addresses. */
@@ -307,7 +322,6 @@ function factsMoved(
          ? [`${stem} ${sourceID}: in the wire plan, refused in v1's`]
          : [];
    }
-   const wantTier = facts.annotationFields.storage?.trim() || "database";
    const wantFolded =
       planned.unfolded !== undefined && planned.unfolded !== want.address;
    const pairs: [string, string, string][] = [
@@ -316,7 +330,7 @@ function factsMoved(
          canonical(facts.annotationFields),
          canonical(planned.wire?.annotationFields ?? {}),
       ],
-      ["tier", wantTier, planned.tier],
+      ["tier", "database", planned.tier],
       [
          "queryMetadata",
          canonical(facts.queryMetadata ?? null),
@@ -384,7 +398,7 @@ function v1TableName(sharing: RecordedSource[]): string | undefined {
       },
       label: namer.label,
       dialect: namer.s.facts!.dialect,
-      inDestination: !!namer.s.facts!.annotationFields.storage?.trim(),
+      inDestination: false,
    });
 }
 
@@ -471,19 +485,10 @@ function namesMoved(
          continue;
       }
       const table = facts.runPlan.tables[wireSource.get(address)!];
-      let destination: string | undefined;
-      try {
-         destination = table
-            ? declaredStorage(table.source)?.trim()
-            : undefined;
-      } catch {
-         destination = undefined;
-      }
       priors[wire] = {
          sourceEntityId: wire,
          physicalTableName: want,
          ...(table ? { connectionName: table.source.connectionName } : {}),
-         ...(destination ? { storageDestinationName: destination } : {}),
       };
       kept.push([address, want]);
    }
@@ -499,19 +504,6 @@ function namesMoved(
       }
    }
    return { moved, compared, kept: kept.length };
-}
-
-/**
- * Where `sourceID`'s table is stored: its `storage=` destination, or
- * `database`.
- */
-function tierOf(compiled: FinishedBuildPlan, sourceID: string): string {
-   const table = compiled.tables[sourceID];
-   try {
-      return (table && declaredStorage(table.source)?.trim()) || "database";
-   } catch {
-      return "database";
-   }
 }
 
 /** `sourceID`'s address under the fixed digests with no table fold. */
@@ -550,23 +542,13 @@ function sharingIDOf(
 /**
  * The corpus's inherited-only extensions (E1), each a `<stem> <sourceID>`
  * the goldens record and the persist leg no longer plans, at the address of
- * a source it still plans.
+ * a source it still plans (an extension over a `storage=` source leaves with
+ * it, counted in {@link STORAGE_REFUSED}).
  */
 const INHERITED_ONLY_LEFT: string[] = [
-   "hammer/06-a-query-term-over-materialized-sources-still-scopes/qts__qts visible_orders@<hammer>/qts/qts.malloy",
-   "hammer/102-a-persisted-extension-builds-its-own-table-under-strict/pex__pex daily_wide@<hammer>/pex/pex.malloy",
-   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals_alias@<hammer>/frp/frp.malloy",
-   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp pipeline_now@<hammer>/frp/frp.malloy",
-   "hammer/118-an-orchestrator-can-refuse-the-warehouse-recompute/owr__owr daily_regional@<hammer>/owr/owr.malloy",
    "hammer/129-an-own-name-over-an-inherited-persist-keeps-its-own-table/onx__onx a_daily@<hammer>/onx/onx.malloy",
    "hammer/130-query-metadata-alone-claims-no-table/qmo__qmo qm_ext@<hammer>/qmo/qmo.malloy",
-   "hammer/55-extended-source-inherits-persist/esi__esi daily_with_avg@<hammer>/esi/esi.malloy",
    "hammer/56-extended-source-inherits-persist-database/esc__esc daily_with_avg@<hammer>/esc/esc.malloy",
-   "hammer/77-extend-routes-to-the-base-table/erb__erb daily_with_avg@<hammer>/erb/erb.malloy",
-   "hammer/86-an-intermediate-reaching-the-warehouse-is-recomputed-and-says-so/cir__cir daily_regional@<hammer>/cir/cir.malloy",
-   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp joined@<hammer>/ctp/ctp.malloy",
-   "hammer/91-a-chain-mixing-reused-and-recomputed-sources-builds-in-one-strict-run/cmx__cmx daily_regional@<hammer>/cmx/cmx.malloy",
-   "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag__uag shares@<hammer>/uag/uag.malloy",
 ];
 
 /**
@@ -579,10 +561,15 @@ const MATERIALIZE_OVER_PERSIST: string[] = [
    "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__base east@<hammer>/mpd/base.malloy",
    "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__top east@<hammer>/mpd/base.malloy",
    "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__top west@<hammer>/mpd/top.malloy",
-   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__base east@<hammer>/mps/base.malloy",
-   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__top east@<hammer>/mps/base.malloy",
-   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__top west@<hammer>/mps/top.malloy",
 ];
+
+/**
+ * How many recorded sources the planner refuses for `storage=`, with the
+ * extensions sharing their tables. The corpus compiles its models as
+ * written, so a `storage=` the extract rewrite would consume at load
+ * (docs/extracts.md) reaches the planner, which refuses it.
+ */
+const STORAGE_REFUSED = 182;
 
 afterAll(closeCorpus);
 
@@ -608,6 +595,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
          let namesCompared = 0;
          let namesKept = 0;
          const dropped: string[] = [];
+         const storageRefused = new Set<string>();
          try {
             const { models } = await hammerModels(materializes);
             // Every source the goldens record in each package, which v1's
@@ -640,6 +628,15 @@ describe("#@ persist address parity over the hammer corpus", () => {
                   continue;
                }
                const facts = plannedFacts(compiled);
+               // Refused for `storage=`: out of the comparison both ways.
+               const pkgDir = model.entry
+                  .slice(HAMMER_URL.length)
+                  .split("/")[0];
+               const refused = new Set(
+                  compiled.annotationFindings
+                     .filter((f) => f.message.includes(EMPTY_STORAGE_REASON))
+                     .map((f) => `${f.subject}@<hammer>/${pkgDir}/${f.model}`),
+               );
                const incremental = collectIncrementalDeclarations(
                   compiled.tables,
                );
@@ -647,6 +644,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                const plannedIDs = new Map<string, string>();
                for (const a of addressesOf(compiled)) {
                   if (compiled.tables[a.sourceID]?.kind !== "persist") continue;
+                  if (refused.has(label(a.sourceID))) continue;
                   // An address or key that cannot be computed is compared
                   // too: it fails against the one the goldens recorded.
                   planned.set(label(a.sourceID), {
@@ -660,8 +658,23 @@ describe("#@ persist address parity over the hammer corpus", () => {
                   [...planned.values()].map((p) => p.address),
                );
                for (const [sourceID, want] of recorded) {
+                  if (refused.has(sourceID)) {
+                     storageRefused.add(`${stem} ${sourceID}`);
+                     continue;
+                  }
                   const got = planned.get(sourceID);
                   if (!got) {
+                     // An extension sharing the table of a source refused for
+                     // `storage=` leaves with it.
+                     if (
+                        [...recorded].some(
+                           ([other, r]) =>
+                              refused.has(other) && r.address === want.address,
+                        )
+                     ) {
+                        storageRefused.add(`${stem} ${sourceID}`);
+                        continue;
+                     }
                      // Expected only of an inherited-only extension sharing a
                      // retained source's table.
                      if (retained.has(want.address))
@@ -689,7 +702,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
                         want,
                         {
                            wire: facts.wire[id],
-                           tier: tierOf(compiled, id),
+                           // The planner plans the database tier alone.
+                           tier: "database",
                            incremental: plannedIncrementalFacts(
                               incremental[id],
                            ),
@@ -736,11 +750,15 @@ describe("#@ persist address parity over the hammer corpus", () => {
             fs.rmSync(root, { recursive: true, force: true });
          }
          // The corpus must be real, or the check passes vacuously.
-         expect(compared).toBeGreaterThan(100);
-         expect(namesCompared).toBeGreaterThan(50);
+         expect(compared).toBeGreaterThan(30);
+         expect(namesCompared).toBeGreaterThan(25);
          console.log(
             `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
          );
+         // Every source the planner refuses for `storage=`, and each extension
+         // sharing its table, leaves the comparison. Pinned, so a change in
+         // which sources it refuses is seen.
+         expect(storageRefused.size).toBe(STORAGE_REFUSED);
          expect(moved).toEqual([]);
          // The persist leg plans no extension that only inherits #@ persist
          // (E1): each left the plan at an address a retained source holds,

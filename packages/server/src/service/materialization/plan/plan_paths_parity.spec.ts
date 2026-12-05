@@ -160,11 +160,6 @@ function judged(outcome: BuildPlanOutcome) {
       findings: outcome.annotationFindings
          .map((f) => `${f.tier}:${f.code}:${f.subject ?? ""}`)
          .sort(),
-      sourceEligibility: {
-         eligible: sorted(outcome.sourceEligibility.eligible),
-         refused: sorted(Object.keys(outcome.sourceEligibility.refused)),
-         gateKept: sorted(outcome.sourceEligibility.gateKept ?? []),
-      },
       databaseSourceEligibility: {
          eligible: sorted(outcome.databaseSourceEligibility.eligibleEntityIds),
          refused: sorted(

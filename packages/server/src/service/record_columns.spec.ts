@@ -86,10 +86,10 @@ describe("a DuckDB schema with STRUCT columns", () => {
    };
    beforeAll(async () => {
       await malloy.runSQL(
-         "create table orders as select 1 as order_id, {'city': 'Denver', 'address': {'zip': '80202'}} as delivery, [{'sku': 'a', 'qty': 2}] as lines, ['gift'] as tags",
+         "create or replace table orders as select 1 as order_id, {'city': 'Denver', 'address': {'zip': '80202'}} as delivery, [{'sku': 'a', 'qty': 2}] as lines, ['gift'] as tags",
       );
       await malloy.runSQL(
-         "create table shipments as select 1 as shipment_id, 'Denver' as warehouse_town",
+         "create or replace table shipments as select 1 as shipment_id, 'Denver' as warehouse_town",
       );
    });
    afterAll(() => malloy.close());

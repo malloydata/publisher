@@ -375,16 +375,6 @@ describe("incrementalPolicyRejections", () => {
       }
    });
 
-   it("accepts incremental into a storage= destination", () => {
-      // A stored table's rows are computed by the source warehouse and its DML is
-      // issued in the destination engine, so the source dialect (checked by rule
-      // 6) is the only dialect an author can get wrong here: a destination can
-      // only be a DuckDB-family one, whose transactional apply is proven.
-      expect(
-         rejections({ declaration: COHERENT, storageDestination: "lake" }),
-      ).toEqual([]);
-   });
-
    // ── Rules 8 to 11: what the names resolved to ─────────────────────────
 
    it("rule 8: a dangling name lists the available columns", () => {
@@ -644,7 +634,7 @@ describe("incrementalPolicyAdvisories", () => {
       ).toEqual([]);
    });
 
-   it("states the keyless delta's cost for the engine the table lives in", () => {
+   it("states the keyless delta's cost in the warehouse the table lives in", () => {
       const keyless = {
          refresh: "incremental",
          incremental: true,
@@ -652,21 +642,11 @@ describe("incrementalPolicyAdvisories", () => {
          watermark: DATE_WATERMARK,
          watermarkOrderable: true,
       };
-      const [stored] = incrementalPolicyAdvisories([
-         source({
-            declaration: declaration(keyless),
-            storageDestination: "lake",
-         }),
-      ]);
-      // A stored table has no partitioning knob to point the author at, so the
-      // advisory names what the DELETE actually does there instead.
-      expect(stored.message).toContain("stored file");
-      expect(stored.message).not.toContain("partitioned or clustered");
-
       const [database] = incrementalPolicyAdvisories([
          source({ declaration: declaration(keyless) }),
       ]);
       expect(database.message).toContain("partitioned or clustered");
+      expect(database.message).not.toContain("stored file");
    });
 
    it("warns about a keyless delta with both consequences", () => {

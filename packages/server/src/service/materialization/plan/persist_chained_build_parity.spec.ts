@@ -4,7 +4,7 @@
 /**
  * Chained-build parity for `#@ persist`: every `persist` source over the
  * hammer corpus whose build reads another planned source (a chain: hammer
- * 11, 54, 71 to 74, 85, 91, 95, 96, 101, 106, 107 and 114 among them) keeps
+ * 7, 15, 93, 99, 100 and 107) keeps
  * the build edges and the chained build SQL the materialization goldens
  * recorded. The chained SQL is the build SQL with every other planned source
  * already built, which shows the build reading its persisted upstream's
@@ -21,6 +21,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { EMPTY_STORAGE_REASON } from "./declaration";
 import {
    addressesOf,
    planCorpusModel,
@@ -41,29 +42,18 @@ const GOLDENS = path.resolve(
 
 /**
  * The scenarios the design names as the corpus's chained persist cases
- * whose chain is in the plan. One more it names, 91, chains only at run
- * time (two planned sources with no build edge between them), so only a
- * real build shows its chain.
+ * whose chain is in the plan. The others it names (11, 54, 85, 95, 96, 101,
+ * 106, 114) chain `storage=` sources, which this planner refuses, and 91
+ * chains only at run time (two planned sources with no build edge between
+ * them), so only a real build shows its chain.
  */
-const NAMED_CHAINS = [11, 54, 85, 95, 96, 101, 106, 107, 114];
+const NAMED_CHAINS = [107];
 
 /** One chained source as a golden records it. */
 interface RecordedChain {
    reads: string[];
    chainedSQL: string;
 }
-
-/**
- * The planned edges the goldens record that run through an extension that
- * only inherits `#@ persist` and declares a join to another stored source
- * of its own, whose build v1 read without listing it: the persist leg's
- * nearest-stored rule lists it. Each is for a person to confirm, as the
- * design's heuristic classes are.
- */
-const EDGES_THROUGH_AN_INHERITED_ONLY_JOIN: Readonly<Record<string, string>> = {
-   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp rollup@<hammer>/ctp/ctp.malloy":
-      "daily_counts@<hammer>/ctp/ctp.malloy",
-};
 
 /** Each source's recorded address, by sourceID, from a `.build.sql`. */
 function recordedAddresses(stem: string): Map<string, string> {
@@ -81,8 +71,7 @@ function recordedAddresses(stem: string): Map<string, string> {
 }
 
 /**
- * The golden stem of a corpus model: `/`-separated on every platform, as
- * {@link EDGES_THROUGH_AN_INHERITED_ONLY_JOIN} spells it.
+ * The golden stem of a corpus model: `/`-separated on every platform.
  */
 function stemOf(model: CorpusModel): string {
    const [, scenario, ...rest] = model.label.split("/");
@@ -121,8 +110,11 @@ function recordedChains(stem: string): Map<string, RecordedChain> {
    return out;
 }
 
-/** How many chained persist sources the goldens record today. */
-const RECORDED_CHAINS = 40;
+/**
+ * How many chained persist sources the goldens record that this planner
+ * plans: the rest are, or chain, `storage=` sources it refuses.
+ */
+const RECORDED_CHAINS = 8;
 
 /**
  * Every chained `persist` source the goldens record, as `<stem> <sourceID>`:
@@ -157,6 +149,24 @@ function recordedPersistChains(): Map<string, RecordedChain> {
    return out;
 }
 
+/**
+ * The sources of a compiled model the planner refused for `storage=`, as
+ * `<name>@<hammer>/<package>/<model>`. At load the extract rewrite turns each
+ * into a generated extract (docs/extracts.md); this planner runs no rewrite
+ * and refuses a `storage=` that reaches it, so such a source is never the
+ * persist chain v1 recorded.
+ */
+function refusedForStorage(
+   compiled: Awaited<ReturnType<typeof planCorpusModel>>,
+   pkg: string,
+): Set<string> {
+   return new Set(
+      compiled.annotationFindings
+         .filter((f) => f.message.includes(EMPTY_STORAGE_REASON))
+         .map((f) => `${f.subject}@<hammer>/${pkg}/${f.model}`),
+   );
+}
+
 afterAll(closeCorpus);
 
 describe("#@ persist chained-build parity over the hammer corpus", () => {
@@ -172,6 +182,8 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
             forms.reduce((t, f) => t.split(f).join("<hammer>"), text).trim();
          const moved: string[] = [];
          const matched = new Set<string>();
+         // Refused for `storage=`, so out of the comparison both ways.
+         const storageRefused = new Set<string>();
          const scenarios = new Set<number>();
          let compared = 0;
          let substituted = 0;
@@ -186,6 +198,10 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   continue;
                }
                const recorded = recordedChains(stem);
+               const pkg = model.entry.slice(HAMMER_URL.length).split("/")[0];
+               for (const id of refusedForStorage(compiled, pkg)) {
+                  storageRefused.add(`${stem} ${id}`);
+               }
                // An extension that only inherits #@ persist leaves the plan
                // (E1): an edge or a table read naming it names the retained
                // source at its address, which is the table it always meant.
@@ -246,13 +262,8 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   scenarios.add(Number(stem.split("/")[1].split("-")[0]));
                   // Edges as a set: their order means nothing.
                   const reads = [...new Set(a.reads.map(norm))].sort();
-                  const extra =
-                     EDGES_THROUGH_AN_INHERITED_ONLY_JOIN[`${stem} ${id}`];
                   const wantReads = [
-                     ...new Set([
-                        ...want.reads.map(viaE1),
-                        ...(extra ? [extra] : []),
-                     ]),
+                     ...new Set([...want.reads.map(viaE1)]),
                   ].sort();
                   if (JSON.stringify(reads) !== JSON.stringify(wantReads)) {
                      moved.push(
@@ -278,11 +289,13 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
          // The other direction: every chained persist source the goldens
          // record is still planned as a chain.
          for (const [key] of recordedPersistChains()) {
-            if (!matched.has(key)) moved.push(`${key}: no longer a chain`);
+            if (!matched.has(key) && !storageRefused.has(key)) {
+               moved.push(`${key}: no longer a chain`);
+            }
          }
          // The corpus's chains must be found, or the check passes vacuously.
          expect(compared).toBe(RECORDED_CHAINS);
-         expect(substituted).toBeGreaterThan(10);
+         expect(substituted).toBe(4);
          expect(
             NAMED_CHAINS.filter((n) => !scenarios.has(n)),
             "named chained scenarios with no chained persist source found",

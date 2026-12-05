@@ -252,7 +252,7 @@ describe("each mechanism's refusal projector", () => {
                   malformed: "materialization-table-collision",
                   whenRelaxed: {
                      reason: "table_name_collision",
-                     tier: "storage",
+                     tier: "database",
                   },
                },
             },
@@ -268,7 +268,7 @@ describe("each mechanism's refusal projector", () => {
          refused: {
             sourceID: `s@${URL}`,
             name: "s",
-            tier: "storage",
+            tier: "database",
             reason: "table_name_collision",
          },
       });
@@ -295,7 +295,7 @@ describe("each mechanism's refusal projector", () => {
       });
    });
 
-   it("a persisted view: invalid, and not built in its destination", () => {
+   it("a persisted view: invalid, and not built", () => {
       const view = { sourceID: `s@${URL}`, sourceName: "s", viewName: "v" };
       expect(
          persistedViewRefusalFinding(
@@ -321,7 +321,6 @@ describe("each mechanism's refusal projector", () => {
                ...view,
                reason: "off",
                outcome: { refused: "materialization_off" },
-               storage: "lake",
             },
             "m.malloy",
          ),
@@ -336,7 +335,7 @@ describe("each mechanism's refusal projector", () => {
          refused: {
             sourceID: `s__v__view@${COMPANION}`,
             name: "s__v__view",
-            tier: "storage",
+            tier: "database",
             reason: "materialization_off",
          },
       });
@@ -350,7 +349,6 @@ describe("each mechanism's refusal projector", () => {
                reason: "multi",
                refusal: "multi_line_annotation",
                declaringURL: URL,
-               storage: "lake",
             },
             "m.malloy",
          ),
@@ -365,7 +363,7 @@ describe("each mechanism's refusal projector", () => {
          refused: {
             sourceID: `q__query@${COMPANION}`,
             name: "q__query",
-            tier: "storage",
+            tier: "database",
             reason: "multi_line_annotation",
          },
       });
