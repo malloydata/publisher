@@ -31,6 +31,7 @@ import {
    runAsInternalStatement,
    runInternalSQL,
    sandboxedDuckDBOptions,
+   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
 import { unrecordedAudit } from "./access_record";
 import { QueryPrivileges } from "./model_query_request";
@@ -177,6 +178,38 @@ async function expectCommonVectorsRefused(
       "SELECT * FROM query_table('duckdb_' || 'logs')",
    ]) {
       expect(await refused(connection, statement)).toContain("locked down");
+   }
+   // Whitespace as DuckDB reads it.
+   const spaceDir = await fs.promises.mkdtemp(path.join(root, "import-"));
+   for (const space of [
+      "\t",
+      "\v",
+      "\f",
+      "\r",
+      "\u00a0",
+      "\u2000",
+      "\u2005",
+      "\u200a",
+      "\u200b",
+      "\u202f",
+      "\u205f",
+      "\u2060",
+      "\u3000",
+      "\ufeff",
+   ]) {
+      for (const statement of [
+         "CREATE SECRET x (TYPE http, BEARER_TOKEN 't')",
+         "CREATE OR REPLACE TEMPORARY SECRET x (TYPE http, BEARER_TOKEN 't')",
+         "DROP SECRET IF EXISTS x",
+         "CALL enable_logging()",
+         "PRAGMA enable_profiling",
+         "SELECT * FROM duckdb_secrets()",
+         `IMPORT DATABASE '${spaceDir}'`,
+      ]) {
+         expect(
+            await refused(connection, statement.replace(/ /g, space)),
+         ).toContain("locked down");
+      }
    }
    // Catalog and settings introspection, and the functions that reach an
    // attached database beyond its tables, in any casing, quoting or position.
@@ -1114,5 +1147,72 @@ describe("duckdbStatements", () => {
       expect(duckdbStatements("USE a; /* x; y").map((s) => s.text)).toEqual([
          "USE a",
       ]);
+   });
+});
+
+describe("the lexer reads characters as DuckDB does", () => {
+   let instance: DuckDBInstance;
+   let duck: Awaited<ReturnType<DuckDBInstance["connect"]>>;
+
+   beforeAll(async () => {
+      instance = await DuckDBInstance.create(":memory:");
+      duck = await instance.connect();
+   });
+
+   afterAll(() => {
+      duck.closeSync();
+      instance.closeSync();
+   });
+
+   const runs = async (sql: string) => {
+      try {
+         await duck.run(sql);
+         return true;
+      } catch {
+         return false;
+      }
+   };
+
+   /** Every space DuckDB reads, those JavaScript's `\s` adds, and a sample of the rest. */
+   const candidates = (): string[] => {
+      const codes = new Set<number>();
+      for (let cp = 1; cp < 0x100; cp++) codes.add(cp);
+      for (let cp = 0x2000; cp < 0x2070; cp++) codes.add(cp);
+      for (const cp of [0x1680, 0x180e, 0x3000, 0x3001, 0xfeff, 0xfffd]) {
+         codes.add(cp);
+      }
+      for (let cp = 0x100; cp < 0xd800; cp += 251) codes.add(cp);
+      return [...codes].map((cp) => String.fromCharCode(cp));
+   };
+
+   it("whitespace", async () => {
+      const differ: string[] = [];
+      for (const c of candidates()) {
+         if (/[!-~]/.test(c)) continue;
+         const tokens = tokenizeDuckDBSQL(`SELECT${c}1`);
+         const lexer = tokens.length === 2 && tokens[0].value === "select";
+         const duckdb =
+            c === "\v" ? await runs(`\vSELECT 1`) : await runs(`SELECT${c}1`);
+         if (lexer !== duckdb) differ.push(c.charCodeAt(0).toString(16));
+      }
+      expect(differ).toEqual([]);
+   });
+
+   it("identifier characters", async () => {
+      const differ: string[] = [];
+      for (const c of candidates()) {
+         if (c < "\u0080") continue;
+         const tokens = tokenizeDuckDBSQL(`x${c}y`);
+         const lexer = tokens.length === 1 && tokens[0].kind === "word";
+         let duckdb = false;
+         try {
+            const reader = await duck.runAndReadAll(`SELECT 1 AS x${c}y`);
+            duckdb = reader.columnNames()[0] === `x${c}y`;
+         } catch {
+            duckdb = false;
+         }
+         if (lexer !== duckdb) differ.push(c.charCodeAt(0).toString(16));
+      }
+      expect(differ).toEqual([]);
    });
 });

@@ -903,16 +903,17 @@ type Token = {
 };
 
 /**
- * Whitespace as DuckDB's scanner reads it: tab, line feed, form feed,
- * carriage return and space, and U+00A0, U+2000–U+200B, U+202F, U+205F,
- * U+2060, U+3000 and U+FEFF. Not JavaScript's `\s`: DuckDB reads U+1680,
- * U+2028 and U+2029 as identifier characters. A vertical tab, which DuckDB
- * refuses to parse at all, is read as whitespace too. Checked against
- * DuckDB for every character of the Basic Multilingual Plane
- * (duckdb_lexer_differential.spec.ts).
+ * Whitespace as DuckDB reads it, as the inside of a regular-expression
+ * character class: tab, line feed, form feed, carriage return and space,
+ * U+00A0, U+2000–U+200B, U+202F, U+205F, U+2060, U+3000 and U+FEFF; and a
+ * vertical tab, which DuckDB skips before a statement and refuses inside
+ * one. Not JavaScript's `\s`: DuckDB reads U+1680, U+2028 and U+2029 as
+ * identifier characters. Checked against DuckDB (duckdb_lockdown.spec.ts).
  */
-const DUCKDB_SPACE =
-   /[\t\n\v\f\r \u00a0\u2000-\u200b\u202f\u205f\u2060\u3000\ufeff]/;
+export const DUCKDB_SPACE_CHARS =
+   "\\t\\n\\v\\f\\r \\u00a0\\u2000-\\u200b\\u202f\\u205f\\u2060\\u3000\\ufeff";
+
+const DUCKDB_SPACE = new RegExp(`[${DUCKDB_SPACE_CHARS}]`);
 
 /** Whether `c` starts a DuckDB identifier: a letter, `_`, or non-ASCII other than whitespace. */
 function isIdentStart(c: string): boolean {
@@ -1120,12 +1121,14 @@ function dollarTagAt(sql: string, i: number): string | undefined {
  * so a word is found whichever of the two a character is.
  */
 function rawWords(text: string): string[] {
-   return (
-      text
-         .toLowerCase()
-         .match(/(?:(?![\s\u200b\u2060])[a-z0-9_$\u0080-\uffff])+/g) ?? []
-   );
+   return text.toLowerCase().match(RAW_WORD) ?? [];
 }
+
+/** A word for {@link rawWords}: split at whitespace as JavaScript or DuckDB reads it. */
+const RAW_WORD = new RegExp(
+   `(?:(?![\\s${DUCKDB_SPACE_CHARS}])[a-z0-9_$\\u0080-\\uffff])+`,
+   "g",
+);
 
 /** A CREATE or DROP of a secret starting at `words[w]`, as `CREATE SECRET`/`DROP SECRET`. */
 function secretStatementAt(words: string[], w: number): string | undefined {
