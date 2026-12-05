@@ -1422,22 +1422,23 @@ describe.skipIf(!url)("extract builds", () => {
       () =>
          withSqlServer(async (mssql, db) => {
             await mssql.runSQL(
-               "CREATE TABLE dbo.orders (id int, amount decimal(38,10), fee money, big bigint, ratio float, at datetime2(7), zoned datetimeoffset(7), day date, name nvarchar(20) COLLATE Latin1_General_100_CI_AS)",
+               "CREATE TABLE dbo.orders (id int, amount decimal(38,10), fee money, big bigint, wide decimal(38,0), ratio float, at datetime2(7), zoned datetimeoffset(7), day date, name nvarchar(20) COLLATE Latin1_General_100_CI_AS)",
             );
             await mssql.runSQL(
                "INSERT INTO dbo.orders VALUES " +
-                  "(1, 1234567890123456789012345678.0123456789, 922337203685477.5807, 9223372036854775807, 0.1, '2026-01-01T00:00:00.123456', '2026-01-01T05:30:00.654321+05:30', '2026-01-01', N'Ünïcode '), " +
-                  "(2, -0.0000000001, -922337203685477.5808, -9223372036854775808, -1.5e300, '2026-01-02T23:59:59.999999', '2026-01-02T00:00:00-08:00', '0001-01-01', N'b')",
+                  "(1, 1234567890123456789012345678.0123456789, 922337203685477.5807, 9223372036854775807, 99999999999999999999999999999999999999, 0.1, '2026-01-01T00:00:00.123456', '2026-01-01T05:30:00.654321+05:30', '2026-01-01', N'Ünïcode '), " +
+                  "(2, -0.0000000001, -922337203685477.5808, -9223372036854775808, -90071992547409930000001, -1.5e300, '2026-01-02T23:59:59.999999', '2026-01-02T00:00:00-08:00', '0001-01-01', N'b')",
             );
             const p = planned("mssql_orders", {
                originConnection: "mssql",
                originDialect: "sqlserver",
-               sql: `SELECT base."id" AS "id", base."amount" AS "amount", base."fee" AS "fee", base."big" AS "big", base."ratio" AS "ratio", base."at" AS "at", base."zoned" AS "zoned", base."day" AS "day", base."name" AS "name" FROM "${db}"."dbo"."orders" AS base`,
+               sql: `SELECT base."id" AS "id", base."amount" AS "amount", base."fee" AS "fee", base."big" AS "big", base."wide" AS "wide", base."ratio" AS "ratio", base."at" AS "at", base."zoned" AS "zoned", base."day" AS "day", base."name" AS "name" FROM "${db}"."dbo"."orders" AS base`,
                columns: [
                   { name: "id", type: "number" },
                   { name: "amount", type: "number" },
                   { name: "fee", type: "number" },
                   { name: "big", type: "number" },
+                  { name: "wide", type: "number" },
                   { name: "ratio", type: "number" },
                   { name: "at", type: "timestamp" },
                   { name: "zoned", type: "timestamptz" },
@@ -1454,6 +1455,7 @@ describe.skipIf(!url)("extract builds", () => {
                { name: "amount", type: "DECIMAL(38,10)" },
                { name: "fee", type: "DECIMAL(19,4)" },
                { name: "big", type: "BIGINT" },
+               { name: "wide", type: "DECIMAL(38,0)" },
                { name: "ratio", type: "DOUBLE" },
                { name: "at", type: "TIMESTAMP" },
                { name: "zoned", type: "TIMESTAMP WITH TIME ZONE" },
@@ -1462,7 +1464,7 @@ describe.skipIf(!url)("extract builds", () => {
             ]);
             const copied = await lake([
                "SET TimeZone = 'UTC'",
-               `SELECT list(amount::VARCHAR ORDER BY id) AS amount, list(fee::VARCHAR ORDER BY id) AS fee, list(big::VARCHAR ORDER BY id) AS big, list(ratio ORDER BY id) AS ratio, list(strftime("at", '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS "at", list(strftime(zoned, '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS zoned, list(day::VARCHAR ORDER BY id) AS day, list(name ORDER BY id) AS name FROM credible.extracts.${p.address}__g1`,
+               `SELECT list(amount::VARCHAR ORDER BY id) AS amount, list(fee::VARCHAR ORDER BY id) AS fee, list(big::VARCHAR ORDER BY id) AS big, list(wide::VARCHAR ORDER BY id) AS wide, list(ratio ORDER BY id) AS ratio, list(strftime("at", '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS "at", list(strftime(zoned, '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS zoned, list(day::VARCHAR ORDER BY id) AS day, list(name ORDER BY id) AS name FROM credible.extracts.${p.address}__g1`,
             ]);
             expect(copied[0]).toEqual({
                amount: [
@@ -1471,6 +1473,10 @@ describe.skipIf(!url)("extract builds", () => {
                ],
                fee: ["922337203685477.5807", "-922337203685477.5808"],
                big: ["9223372036854775807", "-9223372036854775808"],
+               wide: [
+                  "99999999999999999999999999999999999999",
+                  "-90071992547409930000001",
+               ],
                ratio: [0.1, -1.5e300],
                at: ["2026-01-01 00:00:00.123456", "2026-01-02 23:59:59.999999"],
                zoned: [
@@ -1533,6 +1539,21 @@ describe.skipIf(!url)("extract builds", () => {
                   past: "3.125",
                   text: "wm::VARCHAR",
                   expected: ["1.5000000000", "2.2500000001", "3.1250000000"],
+               },
+               {
+                  name: "dec0",
+                  type: "decimal(38,0)",
+                  malloy: "number",
+                  seed: ["1", "90071992547409930000001"],
+                  // A double reads the mark as 90071992547409930000000.
+                  under: "90071992547409930000000",
+                  past: "99999999999999999999999999999999999999",
+                  text: "wm::VARCHAR",
+                  expected: [
+                     "1",
+                     "90071992547409930000001",
+                     "99999999999999999999999999999999999999",
+                  ],
                },
                {
                   name: "big",

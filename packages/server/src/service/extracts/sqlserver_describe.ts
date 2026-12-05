@@ -18,7 +18,7 @@
  * `tinyint`, `smallint` and `int` are `INTEGER` (SQL Server has no boolean
  * values, and Malloy reads a `bit` as a number); `bigint` is `BIGINT`;
  * `decimal(p,s)` is `DECIMAL(p,s)`, and `decimal(p,0)` `BIGINT` to 18 digits
- * and `HUGEINT` past them; `money` and `smallmoney` are `DECIMAL(19,4)` and
+ * and `DECIMAL(p,0)` past them; `money` and `smallmoney` are `DECIMAL(19,4)` and
  * `DECIMAL(10,4)`, their exact fixed scale; `float` is `DOUBLE` and `real`
  * `FLOAT`. `date` is `DATE`; `smalldatetime` and `datetime2` are
  * `TIMESTAMP`, `datetimeoffset` `TIMESTAMP WITH TIME ZONE`, the offset not
@@ -218,9 +218,10 @@ export function sqlserverOriginType(row: SqlServerDescribedRow): OriginType {
    if (base === "decimal" || base === "numeric") {
       const p = Number(args[0]);
       const s = Number(args[1]);
+      // Past 18 digits it stays DECIMAL(p,0): DuckLake writes a HUGEINT to
+      // Parquet as a double, which does not hold every value.
       if (args.length === 2 && s === 0 && Number.isInteger(p) && p >= 1) {
          if (p <= 18) return { kind: "scalar", origin, duckdb: "BIGINT" };
-         if (p <= 38) return { kind: "scalar", origin, duckdb: "HUGEINT" };
       }
       const duckdb = args.length === 2 ? decimalType(p, s) : undefined;
       return duckdb === undefined

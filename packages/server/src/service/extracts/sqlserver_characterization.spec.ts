@@ -202,7 +202,7 @@ describe.skipIf(!host)("SQL Server describe, live", () => {
          i: "INTEGER",
          bi: "BIGINT",
          d0: "BIGINT",
-         d38: "HUGEINT",
+         d38: "DECIMAL(38,0)",
          d: "DECIMAL(12,2)",
          n: "DECIMAL(38,10)",
          m: "DECIMAL(19,4)",
