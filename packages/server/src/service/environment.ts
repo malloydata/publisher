@@ -3589,8 +3589,10 @@ export class Environment {
                   ...this.extractEnvironment(),
                   ...(manifest
                      ? {
-                          entriesAtLoad: manifest.then((fetched) =>
-                             extractEntriesOf(fetched.storageEntries),
+                          entriesAtLoad: manifest.then(
+                             (fetched) =>
+                                extractEntriesOf(fetched.storageEntries),
+                             () => [],
                           ),
                        }
                      : {}),
@@ -5932,9 +5934,14 @@ export class Environment {
          return [];
       }
       if (typeof location !== "string" || location === "") return [];
-      return extractEntriesOf(
-         (await this.fetchManifestEntriesWithTimeout(location)).storageEntries,
-      );
+      try {
+         return extractEntriesOf(
+            (await this.fetchManifestEntriesWithTimeout(location))
+               .storageEntries,
+         );
+      } catch {
+         return [];
+      }
    }
 
    private async writePackageManifest(
