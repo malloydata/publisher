@@ -9,12 +9,13 @@ import {
    inheritDigestConnections,
    recordDigestConnections,
 } from "./connection_digest_peers";
-import type { BoundTables } from "./materialization";
+import type { BoundTables, OriginDescribe } from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
+import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
 import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
@@ -2309,6 +2310,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public getExtractPlan(): readonly PlannedExtract[] {
       return this.extractPlan.current();
    }
+
+   /** An extract origin's columns as it describes them now: a staged build's types. */
+   public readonly describeExtractOrigin: OriginDescribe = (
+      connection,
+      sql,
+      options,
+   ) => describeExtractColumns(connection, { sql, columns: [] }, options);
 
    /**
     * Plan the extracts the served models declare again (each one's address,

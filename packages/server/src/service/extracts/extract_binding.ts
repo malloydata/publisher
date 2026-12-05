@@ -74,6 +74,7 @@ import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
 import { pathToFileURL } from "url";
+import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
@@ -643,17 +644,15 @@ function unqualifiedRead(
    path: string | undefined,
    type: string | undefined,
    packageRoot: string,
-): ExtractRefusal | { file: string } | undefined {
-   // A file read by URL is named by its URL, which the address hashes with
-   // the query's text; the ETag a build reads is its provenance, never its
-   // name, so a load needs no network request.
-   if (path !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
-      return undefined;
-   }
+): ExtractRefusal | { file: string } | { url: string } | undefined {
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
    });
+   // A `file://` URL is an absolute path; any other URL names its file by
+   // itself (extract_url_identity.ts).
+   if (path !== undefined && /^file:\/\//i.test(path)) return outside();
+   if (path !== undefined && URL_SCHEME.test(path)) return { url: path };
    // An absolute local path is the server's, never the package's: the same
    // path can hold other data on another server, or tomorrow.
    if (path !== undefined && /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)) {
@@ -684,6 +683,28 @@ function unqualifiedRead(
    return {
       code: "extract-table-unqualified",
       message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** The `why` of `extract-origin-unsupported` for a DuckLake read outside a chain. */
+const DUCKLAKE_UNCHAINED =
+   "a DuckLake table that is not another extract's target has no generation a build reads it at, so its copy could change with no change to its table name";
+
+/** `d` with each URL `urls` maps written in its normalized form. */
+function withUrlsNormalized(
+   d: ExtractDeclaration,
+   urls: ReadonlyMap<string, string>,
+): ExtractDeclaration {
+   if (urls.size === 0) return d;
+   const normalized = (text: string) => {
+      let out = text;
+      for (const [raw, url] of urls) out = out.split(raw).join(url);
+      return out;
+   };
+   return {
+      ...d,
+      queryText: normalized(d.queryText),
+      ancestors: d.ancestors.map((a) => ({ ...a, text: normalized(a.text) })),
    };
 }
 
@@ -766,19 +787,20 @@ function hashOf(
  * named. Each file is opened once (never blocking, so a FIFO is not waited
  * on) and judged by the descriptor's own fstat: a regular file whose real
  * path is inside the package, or refused (a link out of it, a FIFO, a
- * device). The files one pattern matches may number at most
+ * device). A pattern that matches no file is `missing`. The files one pattern matches may number at most
  * {@link PACKAGE_FILE_COUNT_CAP} and total at most
  * {@link PACKAGE_FILE_HASH_CAP} bytes.
  */
 async function packageFilesIdentity(
    root: string,
    relative: string,
-): Promise<{ identity: string } | { refused: string }> {
+): Promise<{ identity: string } | { refused: string } | { missing: true }> {
    const pattern = globRe(relative);
    const files = (await listPackageTree(root))
       .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
       .filter((f) => pattern.test(f))
       .sort();
+   if (files.length === 0) return { missing: true };
    if (files.length > PACKAGE_FILE_COUNT_CAP) {
       return {
          refused: `${relative} matches ${files.length} files, more than the ${PACKAGE_FILE_COUNT_CAP} an extract names by their content at load`,
@@ -2524,32 +2546,23 @@ function isUnknownConnection(error: unknown): boolean {
 
 /**
  * The managed DuckLake connection a generated extract's query reads as its
- * origin, if any: a connection configured `managed` whose read is not one of
- * the package's own extract targets (a chained extract reads those, and is
- * not refused). A `storage=` on such a source has no extract form: the
- * source builds in that connection itself.
+ * origin, if any: a connection configured `managed` that the package does not
+ * extract into, or one it does that the query reads outside a chain (a
+ * `.table()` naming none of its extracts' targets). A chained extract reads
+ * an upstream's copy there, and is not refused. A `storage=` on such a source
+ * has no extract form: the source builds in that connection itself.
  */
 function managedOriginOf(
    d: ExtractDeclaration,
    scan: ExtractScan,
    managed: ReadonlySet<string>,
 ): string | undefined {
-   const targets = new Set(
-      scan.declarations.map((x) => `${x.connection}.${x.target}`.toLowerCase()),
+   const bound = new Set(scan.declarations.map((x) => x.connection));
+   return d.readsConnections.find(
+      (connection) =>
+         managed.has(connection) &&
+         (!bound.has(connection) || d.unchainedRead?.connection === connection),
    );
-   return d.readsConnections.find((connection) => {
-      if (!managed.has(connection)) return false;
-      const reads = (d.boundTableReads ?? []).filter(
-         (r) => r.connection === connection,
-      );
-      return (
-         reads.length === 0 ||
-         reads.some((r) => {
-            const leaf = (r.path ?? "").split(".").pop() ?? "";
-            return !targets.has(`${connection}.${leaf}`.toLowerCase());
-         })
-      );
-   });
 }
 
 /** The extract binder of package config `config`, when its package has one. */
@@ -2616,7 +2629,7 @@ export class ExtractBinder {
     */
    private packageFiles(
       relative: string,
-   ): Promise<{ identity: string } | { refused: string }> {
+   ): ReturnType<typeof packageFilesIdentity> {
       return packageFilesIdentity(
          nodePath.resolve(this.pkg.packagePath),
          relative,
@@ -3630,6 +3643,8 @@ export class ExtractBinder {
          const refusals: ExtractRefusal[] = [];
          /** The package files its query reads, each by path and content. */
          const files: string[] = [];
+         /** Each URL it reads as written, by its normalized form where that differs. */
+         const urls = new Map<string, string>();
          const configs = new Map<
             string,
             { config?: ApiConnection } | undefined
@@ -3671,6 +3686,29 @@ export class ExtractBinder {
                   why: found.unsupported,
                });
                break;
+            }
+         }
+         // A DuckLake catalog is an origin only as a chain: another extract's
+         // target, read through the connection the package extracts into.
+         if (refusals.length === 0) {
+            const extractedInto = new Set(
+               s.declarations.map((x) => x.connection),
+            );
+            const outside = [...configs].find(
+               ([c, config]) =>
+                  config?.config?.type === "ducklake" && !extractedInto.has(c),
+            );
+            const read = d.unchainedRead
+               ? `${d.unchainedRead.connection}.table('${d.unchainedRead.path}')`
+               : outside
+                 ? `${outside[0]}`
+                 : undefined;
+            if (read !== undefined) {
+               refusals.push({
+                  code: "extract-origin-unsupported",
+                  message: `${d.queryName} reads ${read}, a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
+                  why: DUCKLAKE_UNCHAINED,
+               });
             }
          }
          // A connection that cannot be looked up is an origin that cannot be
@@ -3725,9 +3763,24 @@ export class ExtractBinder {
                   config?.config?.type,
                   nodePath.resolve(this.pkg.packagePath),
                );
-               if (verdict && "file" in verdict) {
+               if (verdict && "url" in verdict) {
+                  const named = urlIdentity(verdict.url);
+                  if ("refused" in named) {
+                     refusals.push(
+                        urlRefusal(named.refused, d.queryName, verdict.url, c),
+                     );
+                  } else if (named.identity !== verdict.url) {
+                     urls.set(verdict.url, named.identity);
+                  }
+               } else if (verdict && "file" in verdict) {
                   const named = await this.packageFiles(verdict.file);
-                  if ("identity" in named) {
+                  if ("missing" in named) {
+                     refusals.push({
+                        code: "extract-origin-unreachable",
+                        message: `${c} could not describe ${d.queryName}: ${read.path} matches no file`,
+                        why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                     });
+                  } else if ("identity" in named) {
                      files.push(named.identity);
                   } else {
                      refusals.push({
@@ -3745,11 +3798,19 @@ export class ExtractBinder {
          // ancestors, into=, the other connections' identities, its files),
          // that address; a bound generation at it outlasts the finding
          // (settled 29). Per process: a restart remembers none, and refuses.
+         // Hashed with each URL in its normalized form: a credential in a
+         // URL's userinfo never reaches the address.
+         const hashed = withUrlsNormalized(d, urls);
          if (refusals.length === 0 && unreachable) {
             const lastAddress =
                failed.size === 1
                   ? this.lastAddresses.get(
-                       addressInputsKey(d, identities, files, [...failed][0]),
+                       addressInputsKey(
+                          hashed,
+                          identities,
+                          files,
+                          [...failed][0],
+                       ),
                     )
                   : undefined;
             if (lastAddress) {
@@ -3791,7 +3852,7 @@ export class ExtractBinder {
                : extractPhysicalName({
                     environmentName: this.env.environmentName,
                     packageName: this.pkg.packageName,
-                    declaration: d,
+                    declaration: hashed,
                     connectionIdentities: identities,
                     files,
                  });
@@ -3800,7 +3861,7 @@ export class ExtractBinder {
             // for the compile at which it cannot be reached.
             for (const c of d.readsConnections) {
                this.lastAddresses.set(
-                  addressInputsKey(d, identities, files, c),
+                  addressInputsKey(hashed, identities, files, c),
                   address,
                );
             }

@@ -29,6 +29,8 @@ export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChanging } from "./run/extract_catalog";
+// The package supplies the describe a staged extract build reads.
+export type { OriginDescribe } from "./host";
 export { isUsableTableName } from "./run/manifest_loader";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).

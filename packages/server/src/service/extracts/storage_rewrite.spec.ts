@@ -181,7 +181,7 @@ source: more is orders include { except: n }
          `source: orders is credible.table('m__orders__${hex("m.malloy")}') extend {`,
       );
       expect(more.compileText).not.toContain("pg . sql");
-      expect(more.readsConnections).toEqual(["credible"]);
+      expect(more.readsConnections).toEqual(["credible", "pg"]);
    });
 
    it("decides from the text when a file does not compile: a source that starts from a name is copied over it, a table read is refused", async () => {

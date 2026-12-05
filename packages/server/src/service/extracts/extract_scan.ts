@@ -183,8 +183,12 @@ export interface ExtractDeclaration {
     * in full for its connection's dialect.
     */
    tableReads?: { connection: string; path?: string }[];
-   /** Every `.table()` the query and its ancestors read on a connection the package extracts into. */
-   boundTableReads?: { connection: string; path?: string }[];
+   /**
+    * The first `.table()` the query and its ancestors read on a connection
+    * the package extracts into that names none of its extracts' targets: a
+    * DuckLake read outside a chain, which refuses the extract.
+    */
+   unchainedRead?: { connection: string; path: string };
    /**
     * A model that defines the query alone: the compiler flags of the files
     * it reads, its ancestors (each before what reads it), and the query.
@@ -359,6 +363,8 @@ interface ParsedFile {
    symbol: (token: ParseToken) => string;
    /** UTF-16 index of a code point index (ANTLR indexes code points). */
    at: (codePoint: number) => number;
+   /** The parse logged an error: its compile reports it. */
+   syntaxError: boolean;
 }
 
 function codePointMap(text: string): Int32Array {
@@ -380,7 +386,8 @@ function parseFile(
    const translator = new MalloyTranslator(url, null, {
       urls: { [url]: text },
    });
-   const parse = translator.parseStep.step(translator).parse;
+   const step = translator.parseStep.step(translator);
+   const parse = step.parse;
    if (!parse) return undefined;
    const stream = parse.tokenStream as unknown as {
       tokenSource?: {
@@ -400,6 +407,7 @@ function parseFile(
       tokens,
       symbol: (token) => vocabulary.getSymbolicName(token.type) ?? "",
       at: (cp) => map[Math.min(cp, map.length - 1)],
+      syntaxError: (step.problems ?? []).some((p) => p.severity === "error"),
    };
 }
 
@@ -524,18 +532,13 @@ const NOTE_TOKENS = new Set([
    "DOC_BLOCK_ANNOTATION_BEGIN",
 ]);
 
-/** The default-channel tokens of `node`, notes dropped, and those of `outside` with them. */
-function codeTokens(
-   file: ParsedFile,
-   node: ParseNode,
-   outside?: ParseNode,
-): ParseToken[] {
+/** The default-channel tokens of `node`, notes dropped. */
+function codeTokens(file: ParsedFile, node: ParseNode): ParseToken[] {
    if (!node.start || !node.stop) return [];
    const from = node.start.tokenIndex;
    const to = node.stop.tokenIndex;
    const out: ParseToken[] = [];
    for (let i = from; i <= to; i++) {
-      if (within(outside, i)) continue;
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
       if (NOTE_TOKENS.has(file.symbol(token))) continue;
@@ -544,28 +547,11 @@ function codeTokens(
    return out;
 }
 
-/** Whether token `index` is in `node`. */
-function within(node: ParseNode | undefined, index: number): boolean {
-   return (
-      !!node?.start &&
-      !!node.stop &&
-      index >= node.start.tokenIndex &&
-      index <= node.stop.tokenIndex
-   );
-}
-
-/** `node` canonical: its code tokens, one space apart, `replace.node` written as `replace.text`. */
-function canonicalText(
-   file: ParsedFile,
-   node: ParseNode,
-   replace?: { node: ParseNode; text: string },
-): string {
-   const parts = codeTokens(file, node).map((t) =>
-      within(replace?.node, t.tokenIndex) ? undefined : (t.text ?? ""),
-   );
-   const at = parts.indexOf(undefined);
-   if (replace && at >= 0) parts.splice(at, 0, replace.text);
-   return parts.filter((p) => p !== undefined).join(" ");
+/** `node` canonical: its code tokens, one space apart. */
+function canonicalText(file: ParsedFile, node: ParseNode): string {
+   return codeTokens(file, node)
+      .map((t) => t.text ?? "")
+      .join(" ");
 }
 
 /** A terminal node's text. */
@@ -1014,6 +1000,9 @@ function viewsOf(
          }
          return;
       }
+      // A join's own source is not `parent`: a view declared in it is no
+      // view of `parent`'s.
+      if (call<ParseNode>(node, "joinNameDef")) return;
       for (const child of (node as { children?: ParseNode[] }).children ?? []) {
          if (child && typeof child === "object") walk(child, depth + 1);
       }
@@ -1316,10 +1305,12 @@ export async function scanExtracts(
    );
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
+   const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
    const findings = [
       ...notebooks,
       ...(storage?.findings ?? []),
       ...scan.findings,
+      ...files.flatMap(strayNoteFindings),
    ].sort(
       (x, y) =>
          compareCodepoints(x.modelPath, y.modelPath) ||
@@ -1412,6 +1403,122 @@ function sqlEndOf(
 }
 
 /**
+ * An `extract-invalid` finding for each extract note in `statements`'s file
+ * that no definition carries (one on a `run:`, on a field, on the model):
+ * nothing can bind it, and its target's readers would otherwise read the
+ * managed connection's own table.
+ */
+function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
+   const { file, definitions } = statements;
+   // A file that does not parse is its compile's to report: what carries
+   // a note there is not known.
+   if (file.syntaxError) return [];
+   const carried = new Set(
+      definitions.flatMap((d) =>
+         [...d.blockNotes, ...d.notes].map((n) => n.line),
+      ),
+   );
+   const findings: ExtractFinding[] = [];
+   // The braces the note is inside: a source's extension, or a query's.
+   const blocks: ("source" | "join" | "query")[] = [];
+   let lastCode = "";
+   /** A join's definition has begun, and its source's braces not yet opened. */
+   let inJoin = false;
+   for (let i = 0; i < file.tokens.length; i++) {
+      const token = file.tokens[i];
+      const symbol = file.symbol(token);
+      if ((token.channel ?? 0) === 0 && !NOTE_TOKENS.has(symbol)) {
+         if (symbol === "OCURLY" || symbol === "OPEN_CODE") {
+            blocks.push(
+               /^extend$/i.test(lastCode)
+                  ? inJoin
+                     ? "join"
+                     : "source"
+                  : (blocks.at(-1) ?? "query"),
+            );
+            inJoin = false;
+            if (
+               lastCode === "->" ||
+               lastCode === "+" ||
+               /^is$/i.test(lastCode)
+            ) {
+               blocks[blocks.length - 1] = "query";
+            }
+         } else if (symbol === "CCURLY") {
+            blocks.pop();
+            inJoin = false;
+         }
+         if (/^join_(one|many|cross)\s*:?$/i.test(token.text ?? "")) {
+            inJoin = true;
+         }
+         lastCode = token.text ?? "";
+      }
+      if (!NOTE_OPENERS.has(symbol)) continue;
+      const text = token.text ?? "";
+      const line = token.line - 1;
+      if (carried.has(line) || !isExtractNote(text)) continue;
+      const code = (t: ParseToken) =>
+         (t.channel ?? 0) === 0 &&
+         !NOTE_TOKENS.has(file.symbol(t)) &&
+         file.symbol(t) !== "EOF";
+      const next = file.tokens.slice(i + 1).find(code)?.text ?? "";
+      const previous = file.tokens.slice(0, i).reverse().find(code)?.text ?? "";
+      const where = strayNotePlace(text, blocks.at(-1), previous, next);
+      findings.push({
+         code: "extract-invalid",
+         modelPath: file.modelPath,
+         line,
+         message: `#(extract) ${where} is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`,
+      });
+   }
+   return findings;
+}
+
+/**
+ * Where a stray extract note sits, for its finding: from its own text, the
+ * braces it is inside (a source's extension or a query's), and the code
+ * tokens before and after it.
+ */
+function strayNotePlace(
+   text: string,
+   block: "source" | "join" | "query" | undefined,
+   previous: string,
+   next: string,
+): string {
+   const is = (word: string, token: string) =>
+      new RegExp(`^${word}\\s*:?$`, "i").test(token);
+   if (text.startsWith("##")) return "on the model";
+   if (is("run", previous) || is("run", next)) return "on a run: statement";
+   if (is("import", next)) return "on an import";
+   if (/^join_(one|many|cross)\s*:?$/i.test(next)) return "on a join";
+   // A view no definition carries: one a join's source or a query
+   // declares, or one a query nests.
+   if (is("view", next) || is("nest", next)) {
+      return block === "join"
+         ? "on a view inside a join"
+         : "on a view inside a query";
+   }
+   if (block === "query") return "on a query stage";
+   if (block === "source" || block === "join") return "on a field";
+   return "where no definition carries it";
+}
+
+/** Whether note text `text` is routed to `extract`, as Malloy routes it. */
+function isExtractNote(text: string): boolean {
+   const at = {
+      url: "internal://note",
+      range: {
+         start: { line: 0, character: 0 },
+         end: { line: 0, character: 0 },
+      },
+   };
+   return (
+      new Annotations({ notes: [{ text, at }] }).forRoute(EXTRACT_ROUTE)
+         .length > 0
+   );
+}
+
+/**
  * The package's `materialization.freshness.window` in `publisher.json`, the
  * least specific layer of an extract's window; undefined when it sets none
  * (or the manifest does not parse, which the package's load reports).
@@ -1497,15 +1604,13 @@ export interface SourceRead {
 function referencesOf(
    file: ParsedFile,
    node: ParseNode,
-   /** Leave out what this node holds. */
-   outside?: ParseNode,
 ): {
    names: Set<string>;
    connections: Set<string>;
    reads: SourceRead[];
    givens: Set<string>;
 } {
-   const tokens = codeTokens(file, node, outside);
+   const tokens = codeTokens(file, node);
    const names = new Set<string>();
    const connections = new Set<string>();
    const reads: SourceRead[] = [];
@@ -2008,26 +2113,6 @@ function targetOf(
    };
 }
 
-/** The table an extract's copy is read at, as a chained extract reads it. */
-interface ChainedUpstream {
-   connection: string;
-   target: string;
-}
-
-/** The part of a named query or query-shaped source its extract copies. */
-function copiedPartOf(def: Definition): ParseNode | undefined {
-   return def.kind === "query"
-      ? call<ParseNode>(def.node, "sqExpr")
-      : def.queryNode;
-}
-
-/** `def`'s copied part, read from its copy. */
-function chainedRead(def: Definition, upstream: ChainedUpstream): string {
-   // malloy-text: the upstream's own connection and target, each an identifier (extract-into-invalid)
-   const table = `${upstream.connection}.table('${upstream.target}')`;
-   return def.kind === "query" ? `${table} -> { select: * }` : table;
-}
-
 /** The prefix of every name a compile generates for an extract; no author's definition may use it. */
 export const GENERATED_PREFIX = "__publisher_extract";
 
@@ -2171,6 +2256,64 @@ function rerootOf(
    };
 }
 
+/**
+ * `def`'s canonical text with the part `upstream`, its extract, copies
+ * read from that copy: a named query's expression, or a query-shaped
+ * source's query part (its extension kept). Undefined when the parse does
+ * not place the part.
+ */
+function rerootedText(
+   file: ParsedFile,
+   def: Definition,
+   upstream: ExtractDeclaration,
+): string | undefined {
+   // malloy-text: the upstream's own connection and target, each an identifier (extract-into-invalid)
+   const table = `${upstream.connection}.table('${upstream.target}')`;
+   const part =
+      upstream.targetKind === "source"
+         ? def.queryNode
+         : call<ParseNode>(def.node, "sqExpr");
+   if (!part?.start || !part.stop) return undefined;
+   const from = part.start.tokenIndex;
+   const to = part.stop.tokenIndex;
+   if (!def.node.start || !def.node.stop) return undefined;
+   const out: string[] = [];
+   let placed = false;
+   for (let i = def.node.start.tokenIndex; i <= def.node.stop.tokenIndex; i++) {
+      const t = file.tokens[i];
+      if (!t || (t.channel ?? 0) !== 0 || NOTE_TOKENS.has(file.symbol(t))) {
+         continue;
+      }
+      if (i < from || i > to) {
+         out.push(t.text ?? "");
+      } else if (!placed) {
+         out.push(
+            upstream.targetKind === "source"
+               ? table
+               : `${table} -> { select: * }`,
+         );
+         placed = true;
+      }
+   }
+   return placed ? out.join(" ") : undefined;
+}
+
+/**
+ * A call of view `view` on source `source` in canonical text (code tokens
+ * one space apart), either name as written or backquoted: the text before
+ * and after it are groups 1 and 2.
+ */
+function viewCallPattern(source: string, view: string): RegExp {
+   const name = (n: string) => {
+      const plain = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return `(?:${plain}|\`${plain}\`)`;
+   };
+   return new RegExp(
+      `(^|[\\s(])${name(source)} -> ${name(view)}(?=$|[\\s)])()`,
+      "g",
+   );
+}
+
 function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
@@ -2207,6 +2350,18 @@ function declarationsOf(
    }
    /** What each declaration's query and ancestors read. */
    const readsOf = new Map<ExtractDeclaration, SourceRead[]>();
+   /** Each declaration's compile text, in parts: what a chained upstream re-roots. */
+   const compiledOf = new Map<
+      ExtractDeclaration,
+      {
+         flags: string[];
+         ordered: string[];
+         entryOf: Map<
+            string,
+            { index: number; file: ParsedFile; def: Definition }
+         >;
+      }
+   >();
    /**
     * Why a target's extension filters its rows per caller through a source
     * it reads there (a join, a compose argument): a given that source, or
@@ -2249,21 +2404,6 @@ function declarationsOf(
     * for no caller.
     */
    const callerWhatOf = new Map<ExtractDeclaration, string>();
-   /**
-    * Each named query and query-shaped source an extract copies, with the
-    * table its copy is read at: a generated extract that reads one by name
-    * reads that copy (a chained extract), never its query at the origin.
-    */
-   const copies = new Map<Definition, ChainedUpstream>();
-   for (const file of files) {
-      for (const def of file.definitions) {
-         if (def.kind === "view") continue;
-         const read = extractTag(file.file, def);
-         if (!read || "notQuery" in targetOf(file.file, def)) continue;
-         const declared = readDeclaration(read.tag, def.name, () => {});
-         if (declared) copies.set(def, declared);
-      }
-   }
 
    for (const file of files) {
       for (const def of file.definitions) {
@@ -2336,27 +2476,19 @@ function declarationsOf(
          const ancestors = new Map<string, ExtractAncestor>();
          // Each ancestor's definition, after those it reads.
          const ordered: string[] = [];
+         /** Each ancestor's entry in `ordered`, by its definition: a chained upstream's is re-rooted below. */
+         const entryOf = new Map<
+            string,
+            { index: number; file: ParsedFile; def: Definition }
+         >();
          const flags = new Set(file.flags);
-         const generatedFrom = generated.get(
-            `${file.file.modelPath}\u0000${line}`,
-         );
          const visit = (names: Iterable<string>, from: FileStatements) => {
             const visible = scopeOf(from, byUrl);
             for (const name of names) {
                const found = visible.get(name);
                if (!found || found.def === def) continue;
                const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
-               const upstream = generatedFrom
-                  ? copies.get(found.def)
-                  : undefined;
-               const copied = upstream ? copiedPartOf(found.def) : undefined;
-               const text = canonicalText(
-                  found.file.file,
-                  found.def.node,
-                  copied && upstream
-                     ? { node: copied, text: chainedRead(found.def, upstream) }
-                     : undefined,
-               );
+               const text = canonicalText(found.file.file, found.def.node);
                if (!ancestors.has(id)) {
                   ancestors.set(id, {
                      name: found.def.name,
@@ -2370,23 +2502,16 @@ function declarationsOf(
                   ]) {
                      gated.push({ source: found.def.name, kind });
                   }
-                  const refs = referencesOf(
-                     found.file.file,
-                     found.def.node,
-                     copied,
-                  );
-                  if (copied && upstream) {
-                     connections.add(upstream.connection);
-                     reads.push({
-                        connection: upstream.connection,
-                        method: "table",
-                        path: upstream.target,
-                     });
-                  }
+                  const refs = referencesOf(found.file.file, found.def.node);
                   for (const c of refs.connections) connections.add(c);
                   for (const g of refs.givens) givens.add(g);
                   reads.push(...refs.reads);
                   visit(refs.names, found.file);
+                  entryOf.set(id, {
+                     index: ordered.length,
+                     file: found.file.file,
+                     def: found.def,
+                  });
                   ordered.push(`${found.def.kind}: ${text}`);
                }
                // A selective import's rename, as the reader spells it.
@@ -2434,6 +2559,9 @@ function declarationsOf(
                       def.name,
                    );
          }
+         const generatedFrom = generated.get(
+            `${file.file.modelPath}\u0000${line}`,
+         );
          const gateSource =
             target.kind === "view"
                ? sourceOf(def)
@@ -2503,6 +2631,7 @@ function declarationsOf(
          };
          declarations.push(declaration);
          readsOf.set(declaration, reads);
+         compiledOf.set(declaration, { flags: [...flags], ordered, entryOf });
          const what = callerDependent ?? perCaller;
          if (what) callerWhatOf.set(declaration, what);
       }
@@ -2539,9 +2668,21 @@ function declarationsOf(
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
-      d.boundTableReads = reads.filter(
-         (r) => r.method === "table" && bound.has(r.connection),
-      );
+      const unchained = reads.find((r) => {
+         if (r.method !== "table" || !bound.has(r.connection)) return false;
+         const named = extractTargetTableOf(r.connection, r.path ?? "");
+         return !declarations.some(
+            (u) =>
+               u.connection === r.connection &&
+               u.target.toLowerCase() === named,
+         );
+      });
+      if (unchained) {
+         d.unchainedRead = {
+            connection: unchained.connection,
+            path: unchained.path ?? "",
+         };
+      }
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
@@ -2554,6 +2695,60 @@ function declarationsOf(
    for (const d of declarations) {
       if (d.targetKind === "view") continue;
       targetOfDef.set(`${d.modelPath}\u0000${d.queryName}`, d);
+   }
+
+   // An extract that reads another extract's target by name (a named query,
+   // a query-shaped source, a source built on one) is chained, as through
+   // .table(): its compile reads the upstream's copy, never the upstream's
+   // query from its origin. Each such ancestor's text is re-rooted on its
+   // copy (its extension kept), which the binding then names by address;
+   // the connection it copies from is one it reads, as through .table().
+   for (const d of declarations) {
+      const compiled = compiledOf.get(d)!;
+      const copiedFrom = new Set<string>();
+      for (const [id, entry] of compiled.entryOf) {
+         const upstream = targetOfDef.get(id);
+         if (!upstream || upstream === d) continue;
+         const text = rerootedText(entry.file, entry.def, upstream);
+         if (text === undefined) continue;
+         compiled.ordered[entry.index] = `${entry.def.kind}: ${text}`;
+         copiedFrom.add(upstream.connection);
+      }
+      // A view target, called by name (`s -> v`), reads its copy through
+      // the query its readers are re-rooted on.
+      let query = `query: ${d.queryText}`;
+      const generated: string[] = [];
+      for (const u of declarations) {
+         if (u === d || u.targetKind !== "view" || !u.generatedQuery) continue;
+         const call = viewCallPattern(u.sourceName!, u.viewName!);
+         const calls = (text: string) => new RegExp(call.source).test(text);
+         if (!calls(query) && !compiled.ordered.some(calls)) continue;
+         const replace = (text: string) =>
+            text.replace(
+               call,
+               (_m, before: string, after: string) =>
+                  `${before}${identifier(u.generatedQuery!)}${after}`,
+            );
+         query = replace(query);
+         compiled.ordered = compiled.ordered.map(replace);
+         // malloy-text: the upstream's own connection and target, each an identifier (extract-into-invalid)
+         generated.push(
+            `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
+         );
+         copiedFrom.add(u.connection);
+      }
+      if (copiedFrom.size > 0) {
+         d.readsConnections = [
+            ...new Set([...d.readsConnections, ...copiedFrom]),
+         ].sort();
+         d.compileText = [
+            // malloy-text: the author's own flags and definitions, re-emitted token for token, an upstream extract's target read from its copy
+            ...compiled.flags,
+            ...generated,
+            ...compiled.ordered,
+            query,
+         ].join("\n");
+      }
    }
    const tableTarget = (r: SourceRead) => {
       if (r.method !== "table" || !bound.has(r.connection)) return undefined;
