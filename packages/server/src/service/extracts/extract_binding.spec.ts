@@ -1995,7 +1995,7 @@ query: q_extract is duck.table('lake.main.orders') -> { select: * }
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
       expect(errors.t).toBe(
-         "credible.q: extract-connection-identity-incomplete: duck's setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL; remove the setupSQL (attach the data another way) or extract from another connection",
+         "credible.q: extract-connection-identity-incomplete: q_extract reads duck, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
       );
       const [target] = await bound.boundTargets();
       expect(target.refusal?.code).toBe(

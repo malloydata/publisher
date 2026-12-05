@@ -416,13 +416,14 @@ describe("an extract's connection identity", () => {
          } as ApiConnection);
       const unread = {
          unread:
-            "origin's setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL; remove the setupSQL (attach the data another way) or extract from another connection",
+            "whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
       };
       for (const setupSQL of [
          `CREATE SECRET s (TYPE s3, KEY_ID '${SECRET}'); ATTACH 's3://bucket/a.duckdb' AS lake; USE lake`,
          "ATTACH 'x.duckdb' AS one",
          "SET threads=4",
          `SET s3_secret_access_key='${SECRET}'`,
+         "SELECT 1",
          "-- only a comment",
          "/* a block comment */",
       ]) {
@@ -434,9 +435,13 @@ describe("an extract's connection identity", () => {
             type: "duckdb",
             duckdbConnection: { setupSQL: "SET threads=4" },
          } as ApiConnection),
-      ).toThrow(unread.unread);
+      ).toThrow(`origin, ${unread.unread}`);
       // Blank text is no setupSQL: the address is the one it has without.
       expect(duck(" \n\t")).toEqual(duck(""));
+      // A setupSQL that is not text is not run as SQL: it is no setupSQL here.
+      for (const setupSQL of [1, ["ATTACH 'x.duckdb'"], { sql: "x" }]) {
+         expect(duck(setupSQL as never)).toEqual(duck(""));
+      }
    });
 
    it("keeps a DuckDB connection's address without setupSQL", () => {

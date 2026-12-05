@@ -3195,7 +3195,7 @@ export class ExtractBinder {
             } else if ("unread" in found) {
                refusals.push({
                   code: "extract-connection-identity-incomplete",
-                  message: found.unread,
+                  message: `${d.queryName} reads ${c}, ${found.unread}`,
                });
             } else {
                identities[c] = found.identity;

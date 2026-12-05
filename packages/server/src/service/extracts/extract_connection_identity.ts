@@ -68,7 +68,8 @@ type ApiConnection = components["schemas"]["Connection"];
 
 /**
  * A connection's identity; or the fields it lacks to have one; or why the
- * configuration it has is not read for one (a DuckDB `setupSQL`); or, for a
+ * configuration it has is not read for one (a DuckDB `setupSQL`), as a
+ * clause after the connection's name; or, for a
  * kind no configuration gives one (MotherDuck), why it cannot be an origin.
  */
 export type ConnectionIdentity =
@@ -506,9 +507,10 @@ function locatingFields(
       case "duckdb": {
          // Any statement can change which data a name reads, and a comment
          // is still text: only a blank setupSQL leaves the identity readable.
-         if (config.duckdbConnection?.setupSQL?.trim()) {
+         const setupSQL = config.duckdbConnection?.setupSQL;
+         if (typeof setupSQL === "string" && setupSQL.trim()) {
             return {
-               unread: `${config.name}'s setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL; remove the setupSQL (attach the data another way) or extract from another connection`,
+               unread: `whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection`,
             };
          }
          return {
@@ -590,7 +592,7 @@ export function extractConnectionIdentity(
    if ("missing" in found) {
       throw new Error(`${name} lacks ${found.missing.join(", ")}`);
    }
-   if ("unread" in found) throw new Error(found.unread);
+   if ("unread" in found) throw new Error(`${name}, ${found.unread}`);
    if ("unsupported" in found) throw new Error(`${name}: ${found.unsupported}`);
    return found.identity;
 }
