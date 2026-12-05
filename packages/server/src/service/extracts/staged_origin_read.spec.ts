@@ -134,7 +134,7 @@ describe("an extract's staged origin read", () => {
             yield { n: 2n ** 100n, x: Number.NaN };
             yield { n: -(2n ** 64n), x: Number.POSITIVE_INFINITY };
             yield { n: 1n, x: Number.NEGATIVE_INFINITY, ignored: "y" };
-            yield { x: 0.1 };
+            yield { n: null, x: 0.1 };
          }
          expect(await stageRows(rows(), columns, file)).toBe(4);
          const read = await dest.runSQL(
@@ -147,6 +147,76 @@ describe("an extract's staged origin read", () => {
             { n: "1", x: "-inf" },
             { n: null, x: "0.1" },
          ]);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("refuses a row that lacks a column's key, rather than staging a NULL the origin never held", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const columns = [
+            { name: "id", type: "INTEGER" },
+            { name: "x", type: "DOUBLE" },
+         ];
+         async function* rows() {
+            yield { id: 1, x: null };
+            yield { id: 2, x: undefined };
+            yield { id: 3 };
+         }
+         await expect(
+            stageRows(rows(), columns, path.join(staging.dir, "short.ndjson")),
+         ).rejects.toThrow("row 3 of the origin's read has no value for x");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("reads columns named __proto__, constructor and toString from the row itself", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            { connection: origin },
+            `SELECT 1 AS "__proto__", 2 AS "constructor", 3 AS "toString"`,
+            [
+               { name: "__proto__", type: "INTEGER" },
+               { name: "constructor", type: "INTEGER" },
+               { name: "toString", type: "INTEGER" },
+            ],
+            staging.dir,
+         );
+         expect(rows).toBe(1);
+         expect(
+            (await dest.runSQL(`SELECT * FROM (${select})`, { rowLimit: 2 }))
+               .rows,
+         ).toEqual([{ __proto__: 1, constructor: 2, toString: 3 }]);
+      } catch (error) {
+         // A driver that sets __proto__ as a prototype gives the row no own
+         // key of that name: refused, never staged from the prototype.
+         expect(String(error)).toContain("has no value for __proto__");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("never reads a key a row lacks from its prototype", async () => {
+      const staging = await stagingDirectory();
+      try {
+         async function* rows() {
+            yield { id: 1 };
+         }
+         await expect(
+            stageRows(
+               rows(),
+               [
+                  { name: "id", type: "INTEGER" },
+                  { name: "toString", type: "VARCHAR" },
+               ],
+               path.join(staging.dir, "proto.ndjson"),
+            ),
+         ).rejects.toThrow(
+            "row 1 of the origin's read has no value for toString",
+         );
       } finally {
          await staging.remove();
       }

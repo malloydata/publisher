@@ -53,8 +53,12 @@ function jsonValue(_key: string, value: unknown): unknown {
 }
 
 /**
- * Write `rows`, `columns`' values only (a missing one as NULL), to `file` as
- * newline-delimited JSON, as they arrive. Returns how many it wrote.
+ * Write `rows`, `columns`' values only, to `file` as newline-delimited JSON,
+ * as they arrive. Returns how many it wrote. Only a value the row holds as
+ * null or undefined is NULL: a row that lacks a column's key fails, since
+ * the copy would hold a NULL the origin never had. Keys are read as the
+ * row's own (a column named `__proto__`, `constructor` or `toString` is
+ * never read from a prototype).
  */
 export async function stageRows(
    rows: AsyncIterable<Record<string, unknown>>,
@@ -69,8 +73,15 @@ export async function stageRows(
    try {
       for await (const row of rows) {
          if (signal?.aborted) throw new Error("the build was cancelled");
-         const picked: Record<string, unknown> = {};
-         for (const c of columns) picked[c.name] = row[c.name] ?? null;
+         const picked: Record<string, unknown> = Object.create(null);
+         for (const c of columns) {
+            if (!Object.hasOwn(row, c.name)) {
+               throw new Error(
+                  `row ${n + 1} of the origin's read has no value for ${c.name}`,
+               );
+            }
+            picked[c.name] = row[c.name] ?? null;
+         }
          if (!out.write(`${JSON.stringify(picked, jsonValue)}\n`)) {
             await Promise.race([
                new Promise<void>((r) => out.once("drain", () => r())),
