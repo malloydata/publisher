@@ -990,6 +990,8 @@ export async function scanExtracts(
       return text !== undefined && declaresExtract(text);
    });
    if (!declares) {
+      // By file: the tree lists a directory in the order the filesystem does.
+      notebooks.sort((x, y) => compareCodepoints(x.modelPath, y.modelPath));
       return notebooks.length > 0
          ? { declarations: [], findings: notebooks }
          : NO_EXTRACTS;
