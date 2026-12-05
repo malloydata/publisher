@@ -16,7 +16,11 @@
  * Whether a source is query-shaped is the compiler's answer, as Malloy reads
  * it for `persist` (`isQueryShaped`): its compiled root, through every
  * alias, `extend`, `include` and import, is a query or a `.sql()` read. A
- * source rooted on a table is refused (`extract-not-query`).
+ * source rooted on a table is refused (`extract-not-query`), and so is one
+ * built on a named source (its head) whose compiled definition holds
+ * anything a copy of its rows cannot carry: a measure, a view, a join, a
+ * dimension read through a join, a primary_key, or an internal or private
+ * field.
  *
  * - `into=` names the managed DuckLake connection over the destination's
  *   catalog, and the table `<file>__<target>__<4 hex of the model path>`, or
@@ -40,7 +44,7 @@
  */
 
 import { createHash } from "crypto";
-import { Annotations } from "@malloydata/malloy";
+import { Annotations, expressionIsScalar } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import { isQueryShaped } from "../materialization/domain/query_shaped";
 import { parseRouteTag } from "../motly";
@@ -90,23 +94,145 @@ export interface StorageFile {
  * connection, or anything else (a composite, a virtual source).
  */
 export type SourceRoot =
-   | { query: true }
+   | {
+        query: true;
+        /** What its head's compiled definition holds that a copy of its rows cannot carry. */
+        uncarried?: Uncarried[];
+     }
    | { connection: string; table: string }
    | { other: true };
+
+/** One thing a head defines that `-> { select: * }` does not carry. */
+export interface Uncarried {
+   kind:
+      | "measures"
+      | "views"
+      | "joins"
+      | "dimensions read through a join"
+      | "primary_key"
+      | "internal fields"
+      | "private fields";
+   name: string;
+}
+
+const UNCARRIED_ORDER: Uncarried["kind"][] = [
+   "measures",
+   "views",
+   "joins",
+   "dimensions read through a join",
+   "primary_key",
+   "internal fields",
+   "private fields",
+];
+
+/** The join element types of a real join, as against a record or array column. */
+const JOIN_TYPES = new Set([
+   "composite",
+   "table",
+   "sql_select",
+   "query_source",
+   "virtual",
+]);
+
+/** Whether compiled expression `e` reads a field through one of `joins`. */
+function readsThroughJoin(e: unknown, joins: ReadonlySet<string>): boolean {
+   if (Array.isArray(e)) return e.some((x) => readsThroughJoin(x, joins));
+   if (!e || typeof e !== "object") return false;
+   const n = e as { node?: unknown; path?: unknown };
+   if (
+      n.node === "field" &&
+      Array.isArray(n.path) &&
+      n.path.length > 1 &&
+      joins.has(String(n.path[0]))
+   ) {
+      return true;
+   }
+   return Object.values(e).some((x) => readsThroughJoin(x, joins));
+}
+
+/**
+ * What compiled source `head` defines that a copy of its rows
+ * (`head -> { select: * }`) cannot carry, in a stable order; empty for a
+ * named query or anything that is not a source.
+ */
+export function uncarriedOf(head: unknown): Uncarried[] {
+   const h = (head ?? {}) as { fields?: unknown; primaryKey?: unknown };
+   if (!Array.isArray(h.fields)) return [];
+   const fields = h.fields as {
+      name: string;
+      as?: string;
+      type?: string;
+      join?: unknown;
+      e?: unknown;
+      expressionType?: Parameters<typeof expressionIsScalar>[0];
+      accessModifier?: string;
+   }[];
+   const nameOf = (f: (typeof fields)[number]) => f.as ?? f.name;
+   const isJoin = (f: (typeof fields)[number]) =>
+      f.join !== undefined && JOIN_TYPES.has(f.type ?? "");
+   const joins = new Set(fields.filter(isJoin).map(nameOf));
+   const out: Uncarried[] = [];
+   for (const f of fields) {
+      const name = nameOf(f);
+      if (f.type === "turtle") out.push({ kind: "views", name });
+      else if (isJoin(f)) out.push({ kind: "joins", name });
+      else if (f.expressionType && !expressionIsScalar(f.expressionType)) {
+         out.push({ kind: "measures", name });
+      } else if (readsThroughJoin(f.e, joins)) {
+         out.push({ kind: "dimensions read through a join", name });
+      } else if (f.accessModifier === "internal") {
+         out.push({ kind: "internal fields", name });
+      } else if (f.accessModifier === "private") {
+         out.push({ kind: "private fields", name });
+      }
+   }
+   if (typeof h.primaryKey === "string") {
+      out.push({ kind: "primary_key", name: h.primaryKey });
+   }
+   return out.sort(
+      (a, b) =>
+         UNCARRIED_ORDER.indexOf(a.kind) - UNCARRIED_ORDER.indexOf(b.kind),
+   );
+}
+
+/** `items` for a load line: up to three names, by kind, then how many more. */
+function uncarriedText(items: readonly Uncarried[]): string {
+   const shown = items.slice(0, 3);
+   const groups = UNCARRIED_ORDER.flatMap((kind) => {
+      const names = shown.filter((i) => i.kind === kind).map((i) => i.name);
+      return names.length ? [`${kind} (${names.join(", ")})`] : [];
+   });
+   const more = items.length - shown.length;
+   return more > 0
+      ? `${groups.join(", ")} and ${more} more`
+      : groups.join(", ");
+}
 
 /**
  * A compiled source's root (`SourceRoot`), by the check Malloy's `persist`
  * reads (`isQueryShaped`): Malloy compiles an alias, an `extend` or an
  * `include` of a query or `.sql()` source, here or imported, to one of
- * the same type.
+ * the same type. `head`, the compiled definition it is built on, decides
+ * what a copy of its rows cannot carry: what `head` holds that `def` still
+ * does (an `include` may leave some out), its own body being re-applied
+ * over the copy.
  */
-export function sourceRootOf(def: unknown): SourceRoot {
+export function sourceRootOf(def: unknown, head?: unknown): SourceRoot {
    const d = (def ?? {}) as {
       type?: unknown;
       connection?: unknown;
       tablePath?: unknown;
    };
-   if (isQueryShaped(d)) return { query: true };
+   if (isQueryShaped(d)) {
+      const own = def as { fields?: { name: string; as?: string }[] };
+      const kept = new Set((own.fields ?? []).map((f) => f.as ?? f.name));
+      const keptKey = (def as { primaryKey?: unknown }).primaryKey;
+      const uncarried = (head === undefined ? [] : uncarriedOf(head)).filter(
+         (u) =>
+            u.kind === "primary_key" ? keptKey === u.name : kept.has(u.name),
+      );
+      return uncarried.length ? { query: true, uncarried } : { query: true };
+   }
    if (
       d.type === "table" &&
       typeof d.connection === "string" &&
@@ -124,7 +250,8 @@ export type SourceRoots = ReadonlyMap<string, ReadonlyMap<string, SourceRoot>>;
 export interface StorageSourceFile {
    url: string;
    modelPath: string;
-   sources: string[];
+   /** Each source, with the name it is built on when it is copied over one. */
+   sources: { name: string; head?: string }[];
 }
 
 /** What the rewrite reads of the environment. */
@@ -323,10 +450,16 @@ function storageDeclaration(def: StorageDefinition):
 }
 
 /** The sources in `file` that declare `storage=`. */
-export function storageSources(file: StorageFile): string[] {
+export function storageSources(
+   file: StorageFile,
+): StorageSourceFile["sources"] {
    return file.definitions
       .filter((def) => def.kind === "source" && storageDeclaration(def))
-      .map((def) => def.name);
+      .map((def) =>
+         def.head !== undefined && !def.writtenAsQuery
+            ? { name: def.name, head: def.head }
+            : { name: def.name },
+      );
 }
 
 /** The read an `extract-not-query` message's example starts from. */
@@ -482,6 +615,17 @@ export function rewriteStorage(
                   "extract-not-query",
                   // malloy-text: a load line's example, never compiled
                   `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(root)} -> { select: * } extend { … }, or drop storage=`,
+               );
+               continue;
+            }
+            const uncarried =
+               root && "query" in root && def.headEnd !== undefined
+                  ? (root.uncarried ?? [])
+                  : [];
+            if (uncarried.length > 0) {
+               fail(
+                  "extract-not-query",
+                  `${retired}, and ${subject} builds on ${def.head}, whose ${uncarriedText(uncarried)} a copy of its rows cannot carry: write ${subject} as a query that selects the columns it needs, then extend it, or drop storage=`,
                );
                continue;
             }

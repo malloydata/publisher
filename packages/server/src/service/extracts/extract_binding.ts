@@ -3223,9 +3223,12 @@ export class ExtractBinder {
                   out.set(
                      file.modelPath,
                      new Map(
-                        file.sources.map((name) => [
+                        file.sources.map(({ name, head }) => [
                            name,
-                           sourceRootOf(contents[name]),
+                           sourceRootOf(
+                              contents[name],
+                              head === undefined ? undefined : contents[head],
+                           ),
                         ]),
                      ),
                   );

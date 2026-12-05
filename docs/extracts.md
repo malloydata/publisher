@@ -399,8 +399,12 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   text. Any other such source is copied as a query over the name it starts from, or over its own
   `.sql()` read: `source: b is a extend { … }` reads as `source: b is a -> { select: * } extend
   { … }`, `a include { … }` as `a -> { select: * } include { … }`, and a bare `b is a` as `b is a
-  -> { select: * }`. The copy holds the columns `select: *` gives (`a`'s dimensions; its measures,
-  views and joins are not columns), and `b`'s own extension applies over the copy. A source rooted
+  -> { select: * }`. The copy holds the columns `select: *` gives, and `b`'s own extension applies
+  over the copy. When `a`'s compiled definition holds anything a copy of its rows cannot carry, and
+  `b` still holds it (an `include` that leaves it out is fine), `b` fails the load
+  (`extract-not-query`, below), whether `b` reads it or not: a measure, a view, a join, a dimension
+  read through a join, a `primary_key`, or an internal or private field, inherited through `a`'s
+  own chain included. A head of columns only converts. A source rooted
   on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
   load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
   `a`'s copy, a chained extract (above): its plan entry depends on `a`'s, its build echoes `a`'s
@@ -462,7 +466,13 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   - `extract-not-query`, for a source whose compiled root is a table, directly or through other
     sources: `<q>'s storage="<dest>" is retired, and <q> is not a query: write it as a query, e.g.
     source: <name> is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`, the
-    example's read the root's own (`<connection>.table('<path>')`) when the compile names it.
+    example's read the root's own (`<connection>.table('<path>')`) when the compile names it. And
+    for a source built on a head whose compiled definition holds what a copy of its rows cannot
+    carry: `<q>'s storage="<dest>" is retired, and <q> builds on <head>, whose <what> a copy of its
+    rows cannot carry: write <q> as a query that selects the columns it needs, then extend it, or
+    drop storage=`, where `<what>` names up to three items by kind (`measures (a, b)`, `views (v)`,
+    `joins (j)`, `dimensions read through a join (d)`, `primary_key (id)`, `internal fields (f)`,
+    `private fields (f)`), then `and <N> more`.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
     given-reading `where:` reads: `<q>'s access gate reads <column>, which compares differently at
     the origin, or whose comparison could not be read: extracted, it compares exactly, so a
