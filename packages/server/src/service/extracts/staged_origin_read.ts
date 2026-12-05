@@ -92,6 +92,8 @@ export async function stageRows(
          }
          n++;
       }
+      // A stream cut short by the abort ends quietly, as if it were whole.
+      if (signal?.aborted) throw new Error("the build was cancelled");
    } finally {
       await Promise.race([
          new Promise<void>((resolve, reject) =>

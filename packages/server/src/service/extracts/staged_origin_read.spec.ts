@@ -224,6 +224,28 @@ describe("an extract's staged origin read", () => {
       }
    });
 
+   it("fails a stream the build's cancel ends quietly, rather than staging its rows as whole", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const abort = new AbortController();
+         async function* rows() {
+            yield { id: 1 };
+            // A stream that stops on its signal returns, with no error.
+            abort.abort();
+         }
+         await expect(
+            stageRows(
+               rows(),
+               [{ name: "id", type: "INTEGER" }],
+               path.join(staging.dir, "cut.ndjson"),
+               abort.signal,
+            ),
+         ).rejects.toThrow("the build was cancelled");
+      } finally {
+         await staging.remove();
+      }
+   });
+
    it("loads an empty read as an empty table of the described types", async () => {
       const staging = await stagingDirectory();
       try {
