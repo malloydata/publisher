@@ -10,11 +10,14 @@
 #   concurrency group debounces: one run at a time, and while one runs, only
 #   the newest push waits. A push that arrives while another waits replaces
 #   it, so after a run ends the next one tests the newest commit, which holds
-#   every change since. A push that ships nothing (paths-ignore, mirroring
-#   scripts/release/paths.mjs) does not start a run.
+#   every change since. A push that changes only docs, CI or the tests the
+#   gates do not run (paths-ignore) does not start one. A push that changes
+#   only a test the gates run does, though it ships nothing: the test decides
+#   the gates' result, and its run is how a fix to it reaches a release.
 # - workflow_dispatch: gate main's head now.
 #
-# Nothing on the merge path waits on a gate.
+# Nothing on the merge path waits on a gate. When a run on main ends, the
+# "Next release" issue is rewritten with what it found (preview.mjs).
 
 name: Release gates
 
@@ -22,9 +25,6 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - "**/*.spec.*"
-      - "**/*.test.*"
-      - "**/tests/**"
       - "e2e/**"
       - "hammer/**"
       - ".github/**"
@@ -122,3 +122,37 @@ jobs:
             "Gate (macOS, Windows) / Platform: (windows-latest)")"
           mark publisher/main-thread "$(verdict "$MAIN_THREAD" \
             "Gate (main thread) / main-thread regression")"
+
+  preview:
+    name: Next release issue
+    needs: mark
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The issue is best effort: its failure, or a cancellation by a shared
+    # concurrency group, would read as the gates' own. Outside release.yml's
+    # release-preview group for the same reason; a push's rewrite racing this
+    # one can leave the issue a push behind until the next rewrite.
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      statuses: read
+      actions: read
+    env:
+      EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
+    steps:
+      # main's head, not the commit this run tested: the issue is of main now.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Rewrite the Next release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"

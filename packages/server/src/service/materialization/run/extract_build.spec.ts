@@ -1,0 +1,633 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * `buildExtracts` end to end over a DuckLake destination on local files
+ * (test_helpers/extract_lake.ts) and a stubbed Postgres origin: what each
+ * build reports, entry or `SourceFailure` (its code, `retryable` and
+ * reason), and the verdicts of a commit whose reply was lost (its own
+ * commit, none, unreadable, another build's). The races two writers run
+ * stay in tests/integration/extracts/, over a Postgres catalog.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import type { components } from "../../../api";
+import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { checkExtractInstructions } from "../domain/extract_instructions";
+import { tagCommitSql } from "../domain/extract_snapshots";
+import type { ManifestEntry } from "../domain/types";
+import { autoExtractOrders } from "./extract_auto_orders";
+import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import type { BuildSessionDeps } from "./materialization_build_session";
+
+type ExtractFinding = components["schemas"]["ExtractFinding"];
+
+const ADDRESS = "orders__x0123456789abcdef";
+
+const ROWS = `SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2026-01-01 00:00:00', 1.10::DECIMAL(12,2)), (2, TIMESTAMP '2026-01-02 00:00:00', 2.20)) t(id, updated_at, amount)`;
+
+let lake: FileLake;
+
+beforeEach(async () => {
+   lake = await fileLake();
+});
+
+afterEach(() => {
+   lake.restore();
+});
+
+function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
+   return {
+      sourceEntityId: ADDRESS,
+      sourceID: "orders_extract@a.malloy",
+      target: "credible.orders",
+      connection: "credible",
+      address: ADDRESS,
+      queryName: "orders_extract",
+      modelPath: "a.malloy",
+      line: 0,
+      destination: { name: "lake", schema: "main" },
+      originConnection: "pg",
+      originDialect: "postgres",
+      sql: "SELECT id, updated_at, amount FROM orders",
+      columns: [
+         { name: "id", type: "number" },
+         { name: "updated_at", type: "timestamp" },
+         { name: "amount", type: "number" },
+      ],
+      upstreams: [],
+      upstreamAddresses: {},
+      exactCompare: [],
+      ...over,
+   };
+}
+
+/** The stubbed origin: each read answers `selectSQL` (or throws). */
+function deps(read: () => string): BuildSessionDeps {
+   return {
+      federate: async () => ({
+         handle: "wh",
+         sourceType: "postgres" as const,
+         close: async () => {},
+      }),
+      read: async () => ({ selectSQL: read(), jobId: null, cost: null }),
+      numericColumns: async () => ({ columns: [], numeric: [] }),
+   };
+}
+
+function context(
+   read: () => string,
+   over: Partial<ExtractBuildContext> = {},
+): ExtractBuildContext {
+   return {
+      environment: {
+         getApiConnection: () => ({ name: "pg", type: "postgres" }) as never,
+         getStorageDestination: () => lake.destination,
+         getEnvironmentPath: () => lake.environmentPath,
+      },
+      managedSchemas: async () => new Set(["main"]),
+      deps: deps(read),
+      // The origin's exact read adds no check column here.
+      originReads: new Map([
+         [
+            "postgres",
+            (p: PlannedExtract) => ({
+               sql: p.sql,
+               checks: [],
+               findings: () => [],
+            }),
+         ],
+      ]),
+      ...over,
+   };
+}
+
+async function build(
+   p: PlannedExtract,
+   generation: number,
+   ctx: ExtractBuildContext,
+   base?: ManifestEntry,
+) {
+   const checked = checkExtractInstructions(
+      [
+         {
+            sourceEntityId: p.sourceEntityId,
+            materializedTableId: `m-${generation}`,
+            physicalTableName: base
+               ? base.physicalTableName
+               : `${p.address}__g${generation}`,
+            destination: "lake",
+            extract: {
+               generation,
+               ...(base
+                  ? {
+                       mode: "incremental" as const,
+                       base: {
+                          generation: base.extract!.generation,
+                          entry: base,
+                       },
+                    }
+                  : {}),
+            },
+         },
+      ],
+      [p],
+   );
+   expect(checked.problems).toEqual([]);
+   const result = await buildExtracts(checked.extracts, ctx);
+   return {
+      entry: result.entries[p.sourceEntityId],
+      failure: result.failures[p.sourceEntityId],
+   };
+}
+
+const ids = async (table: string, snapshot?: number) =>
+   (
+      await lake.query(
+         `SELECT list(id::INTEGER ORDER BY id) AS ids FROM lake.main.${table}${snapshot !== undefined ? ` AT (VERSION => ${snapshot})` : ""}`,
+      )
+   )[0]?.ids;
+
+describe("what an extract build reports", () => {
+   it("writes a full generation once, at its tagged snapshot", async () => {
+      const p = planned();
+      const first = await build(
+         p,
+         1,
+         context(() => ROWS),
+      );
+      expect(first.failure).toBeUndefined();
+      expect(first.entry).toMatchObject({
+         physicalTableName: `${ADDRESS}__g1`,
+         storageDestinationName: "lake",
+         rowCount: 2,
+         extract: {
+            target: "credible.orders",
+            address: ADDRESS,
+            generation: 1,
+         },
+      });
+      expect(typeof first.entry.extract?.snapshot).toBe("number");
+      expect(
+         await ids(`${ADDRESS}__g1`, first.entry.extract!.snapshot!),
+      ).toEqual([1, 2]);
+      const again = await build(
+         p,
+         1,
+         context(() => ROWS),
+      );
+      expect(again.failure).toMatchObject({
+         reason: `extract credible.orders generation 1: generation 1 is already written (generations are write-once): build the next one`,
+         retryable: false,
+      });
+      expect(again.failure?.code).toBeUndefined();
+   });
+
+   it("refuses an origin no extract build reads", async () => {
+      const ctx = context(() => ROWS, {
+         environment: {
+            getApiConnection: () => ({ name: "pg", type: "mysql" }) as never,
+            getStorageDestination: () => lake.destination,
+            getEnvironmentPath: () => lake.environmentPath,
+         },
+      });
+      const failed = await build(planned(), 1, ctx);
+      expect(failed.failure).toMatchObject({ retryable: false });
+      expect(failed.failure?.code).toBeUndefined();
+      expect(failed.failure?.reason).toContain(
+         "its origin pg is a mysql connection, which no extract build reads",
+      );
+   });
+
+   it("fails a value the origin's read finds the copy cannot hold, writing nothing", async () => {
+      const finding: ExtractFinding = {
+         code: "extract-precision-lost",
+         severity: "error",
+         location: { file: "a.malloy", line: 0, queryName: "orders_extract" },
+         message: "orders_extract.amount holds NaN on pg, a numeric",
+         why: "a DECIMAL holds no NaN",
+         fix: [],
+      };
+      const ctx = context(
+         () =>
+            "SELECT *, 0 AS __check FROM (VALUES (1::BIGINT, TIMESTAMP '2026-01-01', 1.10::DECIMAL(12,2))) t(id, updated_at, amount)",
+         {
+            originReads: new Map([
+               [
+                  "postgres",
+                  (p: PlannedExtract) => ({
+                     sql: p.sql,
+                     checks: ["__check"],
+                     findings: (row: Record<string, unknown>) =>
+                        Number(row.__check) === 0 ? [finding] : [],
+                  }),
+               ],
+            ]),
+         },
+      );
+      const failed = await build(planned(), 1, ctx);
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         extractFinding: finding,
+         reason: finding.message,
+         retryable: false,
+      });
+      expect(
+         await lake.query(
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${ADDRESS}__g1'`,
+         ),
+      ).toEqual([{ n: "0" }]);
+   });
+
+   it.each([
+      [
+         "a transient origin error",
+         "ECONNRESET: the server closed the connection",
+         true,
+         undefined,
+      ],
+      [
+         "a deterministic origin error",
+         'syntax error at or near "FROM"',
+         false,
+         undefined,
+      ],
+      [
+         "a value the copy cannot take",
+         "Conversion Error: Could not convert string 'x' to INT64",
+         false,
+         undefined,
+      ],
+      [
+         "a marker only inside the echoed SQL",
+         `Failed to execute query "COPY (SELECT 'syntax error' AS s) TO STDOUT (FORMAT "binary");": ECONNRESET`,
+         true,
+         undefined,
+      ],
+      [
+         "DuckLake's lost race",
+         "Failed to commit DuckLake transaction: Transaction conflict - attempting to update table",
+         true,
+         "extract-build-conflict",
+      ],
+   ] as const)(
+      "maps %s on the read",
+      async (_what, message, retryable, code) => {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => {
+               throw new Error(message);
+            }),
+         );
+         expect(failed.failure?.retryable).toBe(retryable);
+         expect(failed.failure?.code).toBe(code);
+      },
+   );
+
+   it("refuses an incremental build whose base is not the table's head, and whose merge keys repeat", async () => {
+      const p = planned({
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const repeated = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 3.30::DECIMAL(12,2)), (3, TIMESTAMP '2026-01-03 00:00:00', 3.30)) t(id, updated_at, amount)`;
+      const keys = await build(
+         p,
+         2,
+         context(() => repeated),
+         g1,
+      );
+      expect(keys.failure).toMatchObject({
+         code: "extract-merge-key-invalid",
+         reason:
+            'orders_extract\'s merge_key="id" is not unique in the delta of generation 2: a merge needs a key that is non-null and unique within each delta, so 2 was not written',
+         retryable: false,
+      });
+      // A standalone run reseeds the same number, in full.
+      const reseeded = await build(
+         p,
+         2,
+         context(() => repeated, { reseedInRun: true }),
+         g1,
+      );
+      expect(reseeded.failure).toBeUndefined();
+      expect(reseeded.entry).toMatchObject({
+         physicalTableName: `${ADDRESS}__g2`,
+         extract: { generation: 2 },
+      });
+      expect(reseeded.entry.extract?.base).toBeUndefined();
+      // A base snapshot the table does not hold cannot be extended.
+      const forged = await build(
+         p,
+         3,
+         context(() => ROWS),
+         {
+            ...g1,
+            extract: { ...g1.extract!, snapshot: 999_999 },
+         },
+      );
+      expect(forged.failure).toMatchObject({ retryable: false });
+      expect(forged.failure?.code).toBeUndefined();
+      expect(forged.failure?.reason).toContain("reseed with a full generation");
+   });
+});
+
+describe("a commit whose reply was lost", () => {
+   /** Make the session's tagged COMMIT do `then` instead of answering. */
+   function onTaggedCommit(
+      then: (
+         run: (sql: string) => Promise<unknown>,
+         commit: () => Promise<unknown>,
+      ) => Promise<never>,
+   ) {
+      const original = DuckDBConnection.prototype.runSQL;
+      let tagged = false;
+      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
+         async function (
+            this: DuckDBConnection,
+            sql: string,
+            ...rest: never[]
+         ) {
+            if (sql.includes("set_commit_message")) tagged = true;
+            if (tagged && sql === "COMMIT") {
+               tagged = false;
+               return then(
+                  (s) => original.call(this, s, ...rest),
+                  () => original.call(this, sql, ...rest),
+               );
+            }
+            return original.call(this, sql, ...rest);
+         } as typeof original,
+      );
+   }
+
+   it("reports the generation when its own commit landed", async () => {
+      const spy = onTaggedCommit(async (_run, commit) => {
+         await commit();
+         throw new Error("server closed the connection unexpectedly");
+      });
+      try {
+         const built = await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         expect(built.failure).toBeUndefined();
+         expect(typeof built.entry.extract?.snapshot).toBe("number");
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("lets the error stand when nothing committed", async () => {
+      const spy = onTaggedCommit(async () => {
+         throw new Error("server closed the connection unexpectedly");
+      });
+      try {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         expect(failed.entry).toBeUndefined();
+         expect(failed.failure?.code).toBeUndefined();
+         expect(failed.failure?.retryable).toBe(true);
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("is extract-build-conflict when another build's commit holds the generation", async () => {
+      const spy = onTaggedCommit(async (run) => {
+         await run("ROLLBACK");
+         await run("BEGIN TRANSACTION");
+         await run(
+            `CREATE TABLE lake.main.${ADDRESS}__g1 AS SELECT 7::BIGINT AS id`,
+         );
+         await run(tagCommitSql("lake", ADDRESS, 1, "another-build"));
+         await run("COMMIT");
+         throw new Error(
+            'duplicate key value violates unique constraint "ducklake_snapshot_pkey"',
+         );
+      });
+      try {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         expect(failed.failure).toMatchObject({
+            code: "extract-build-conflict",
+            retryable: true,
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("is extract-generation-unconfirmed when the catalog cannot be read back", async () => {
+      const original = DuckDBConnection.prototype.runSQL;
+      let lost = false;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "runSQL",
+      ).mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         if (lost && sql.includes("ducklake_snapshots")) {
+            throw new Error("catalog unreachable");
+         }
+         const result = await original.call(this, sql, ...rest);
+         if (sql.includes("set_commit_message")) lost = true;
+         if (lost && sql === "COMMIT") {
+            throw new Error("server closed the connection unexpectedly");
+         }
+         return result;
+      } as typeof original);
+      try {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         expect(failed.failure).toMatchObject({
+            code: "extract-generation-unconfirmed",
+            reason: `generation 1 of ${ADDRESS} committed, but its snapshot could not be confirmed: build generation 2 next, and never build 1 again`,
+            retryable: false,
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("is extract-generation-unconfirmed when its own tag holds a snapshot that did not change its table", async () => {
+      let nonce = "";
+      const spy = onTaggedCommit(async (run) => {
+         await run("ROLLBACK");
+         // This build's tag, on a commit that wrote some other table.
+         await run("BEGIN TRANSACTION");
+         await run("CREATE TABLE lake.main.elsewhere AS SELECT 1 AS a");
+         await run(tagCommitSql("lake", ADDRESS, 1, nonce));
+         await run("COMMIT");
+         throw new Error("server closed the connection unexpectedly");
+      });
+      const original = spy.getMockImplementation()!;
+      spy.mockImplementation(async function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: never[]
+      ) {
+         nonce = / build (\S+)'/.exec(sql)?.[1] ?? nonce;
+         return original.call(this, sql, ...rest);
+      } as typeof original);
+      try {
+         const failed = await build(
+            planned(),
+            1,
+            context(() => ROWS),
+         );
+         expect(failed.failure).toMatchObject({
+            code: "extract-generation-unconfirmed",
+            retryable: false,
+         });
+      } finally {
+         spy.mockRestore();
+      }
+   });
+});
+
+describe("a destination's configured metadata schema", () => {
+   const configured = async (attached: string, named: string) => {
+      lake.restore();
+      lake = await fileLake("lake", { attached, configured: named });
+   };
+
+   it("builds a full generation, reading its table's id in that schema", async () => {
+      await configured("meta", "meta");
+      const g1 = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(g1.failure).toBeUndefined();
+      expect(typeof g1.entry.extract?.snapshot).toBe("number");
+   });
+
+   it("extends a generation, its head read in that schema", async () => {
+      await configured("meta", "meta");
+      const p = planned({ incremental: { watermark: "updated_at" } });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const later = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 3.30::DECIMAL(12,2))) t(id, updated_at, amount)`;
+      const g2 = await build(
+         p,
+         2,
+         context(() => later),
+         g1,
+      );
+      expect(g2.failure).toBeUndefined();
+      expect(g2.entry.extract?.base).toEqual({ generation: 1 });
+      // The range at or past the mark (row 2's) is replaced by what the
+      // stubbed origin answers: row 3 alone.
+      expect(await ids(`${ADDRESS}__g1`, g2.entry.extract!.snapshot!)).toEqual([
+         1, 3,
+      ]);
+   });
+
+   it("fails closed, unconfirmed and not retryable, when the configured schema is not the attached one", async () => {
+      await configured("meta", "other");
+      const failed = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(failed.failure).toMatchObject({
+         code: "extract-generation-unconfirmed",
+         retryable: false,
+      });
+   });
+});
+
+describe("a standalone run's extract orders", () => {
+   const orderOf = async (
+      p: PlannedExtract,
+      prior: Record<string, ManifestEntry>,
+      reseed = false,
+   ) => {
+      const [order] = await autoExtractOrders([p], prior, {
+         environment: context(() => ROWS).environment,
+         runId: "run",
+         reseed,
+      });
+      return {
+         generation: order.generation,
+         mode: order.mode,
+         table: order.table,
+         base: order.base,
+      };
+   };
+
+   it("starts at a full generation 1, then extends the newest one while it is the table's head", async () => {
+      const p = planned({ incremental: { watermark: "updated_at" } });
+      expect(await orderOf(p, {})).toEqual({
+         generation: 1,
+         mode: "full",
+         table: `${ADDRESS}__g1`,
+         base: undefined,
+      });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      expect(await orderOf(p, { [ADDRESS]: g1 })).toEqual({
+         generation: 2,
+         mode: "incremental",
+         table: `${ADDRESS}__g1`,
+         base: 1,
+      });
+      // A reseed, or an extract that is not incremental, builds in full.
+      expect((await orderOf(p, { [ADDRESS]: g1 }, true)).mode).toBe("full");
+      expect((await orderOf(planned(), { [ADDRESS]: g1 })).mode).toBe("full");
+   });
+
+   it("numbers past a generation the catalog tags, in full, when the run's records do not know it", async () => {
+      const p = planned({ incremental: { watermark: "updated_at" } });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      await lake.query(
+         "BEGIN TRANSACTION",
+         `INSERT INTO lake.main.${ADDRESS}__g1 VALUES (3, TIMESTAMP '2026-01-03', 3.30)`,
+         tagCommitSql("lake", ADDRESS, 4),
+         "COMMIT",
+      );
+      expect(await orderOf(p, { [ADDRESS]: g1 })).toEqual({
+         generation: 5,
+         mode: "full",
+         table: `${ADDRESS}__g5`,
+         base: undefined,
+      });
+   });
+});

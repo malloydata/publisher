@@ -33,6 +33,7 @@ import {
    ModelServing,
    type ModelServingHost,
    querySpanAttributes,
+   servedByExtracts,
 } from "./model_serving";
 import type { QueryPrivileges } from "./model_query_request";
 
@@ -648,5 +649,56 @@ describe("the query pipeline over a fake leg list", () => {
          servedFromOf({ ...LIVE_ANSWER, databaseRead: new Set(["a"]) }),
       ).toBe("database");
       expect(servedFromOf(routed("view", { virtualMap }))).toBe("storage");
+   });
+});
+
+describe("the path report of a query that read extracts", () => {
+   const read = {
+      target: "credible.orders",
+      address: "orders__x0000000000000001",
+      physicalTableName: "orders__x0000000000000001__g1",
+      generation: 1,
+      snapshot: 7,
+   } as never;
+
+   it("is the extract report alone beside a stored table that answered: none of the table's fields", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "storage:credible.main.kept",
+               tier: "storage",
+               origin: "materialize",
+               dataAsOf: "2026-12-04T00:00:00.000Z",
+               via: "served_copy",
+               measuredOn: "table",
+               tableSql: "SELECT * FROM kept",
+            },
+            [read],
+            "published",
+         ),
+      ).toEqual({ kind: "extract", extracts: [read], mode: "published" });
+   });
+
+   it("is the extract report alone when a stored attempt fell back live", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "storage:credible.main.kept",
+               tier: "storage",
+               measuredOn: "live",
+               tableSql: "SELECT * FROM kept",
+            },
+            [read],
+            undefined,
+         ),
+      ).toEqual({ kind: "extract", extracts: [read] });
+   });
+
+   it("is the report as it was when no extract was read", () => {
+      const live = { kind: "live" as const };
+      expect(servedByExtracts(live, [], undefined)).toBe(live);
+      expect(servedByExtracts(live, undefined, undefined)).toBe(live);
    });
 });

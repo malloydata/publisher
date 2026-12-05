@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
    type DigestPeers,
@@ -14,6 +15,13 @@ import {
    planChainBuildText,
 } from "./materialization";
 import type { BoundTables } from "./materialization";
+import {
+   ExtractBinder,
+   extractBinderOf,
+   type ExtractEnvironment,
+} from "./extracts/extract_binding";
+import { extractRefinedLines } from "./extracts/extract_query_checks";
+import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type {
    BoundStorageColumns,
    BoundStorageContract,
@@ -27,6 +35,7 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incrementa
 import {
    managedSchemas,
    managedSchemasOf,
+   extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
 import {
@@ -53,7 +62,7 @@ import {
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { pathToFileURL } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -80,7 +89,10 @@ import {
 import type { SourceAddress } from "./entities/internal_types";
 import { toApiEntities } from "./entities/to_api";
 import { indexedDimensionsOf } from "./entities/index_reach_record";
-import type { IndexedDimension } from "./materialization/domain/index_upstreams";
+import type {
+   IndexedDimension,
+   WorkerIndexReach,
+} from "./materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
@@ -141,6 +153,10 @@ import {
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
+import { errorCodeOf } from "../error_code";
+import { withExtractPlan } from "./extracts/extract_plan";
+import { ExtractStatusCache } from "./extracts/extract_status_cache";
+import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
@@ -1347,6 +1363,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * the schema caches, which keep it after.
           */
          refreshSchemas?: boolean;
+         /**
+          * The environment's storage destinations, which a package that
+          * declares `#(extract)` binds its targets in. Absent, nothing is
+          * bound, and a reader of a target reads the managed connection.
+          */
+         extracts?: ExtractEnvironment;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1370,6 +1392,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.versionId,
                   options.database,
                   options.refreshSchemas === true,
+                  options.extracts,
                ),
             ),
       );
@@ -1385,6 +1408,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
+      extracts?: ExtractEnvironment,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1406,6 +1430,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             typeof environmentMalloyConfig === "function"
                ? environmentMalloyConfig
                : () => Package.toMalloyConfig(environmentMalloyConfig),
+            extracts ? { packageName, environment: extracts } : undefined,
          );
 
          return await Package.loadViaWorker(
@@ -1737,10 +1762,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageName: string,
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
+      /**
+       * The environment's destinations, so a reader of an extract compiles
+       * against its binding, as the load does: without them every package
+       * with an extract would fail to compile here, and a reader of a target
+       * would compile against the managed connection's own table.
+       */
+      extracts?: ExtractEnvironment,
    ): Promise<{ modelPath: string; problems: unknown[] }[]> {
       const malloyConfig = Package.buildPackageMalloyConfig(
          packagePath,
          getEnvironmentMalloyConfig,
+         extracts ? { packageName, environment: extracts } : undefined,
       );
       try {
          const outcome = await getPackageLoadPool().loadPackage({
@@ -1884,6 +1917,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            adoptExtracts: true,
          }),
       );
       const [outcome, databases, databaseEntries] = await Promise.all([
@@ -2061,13 +2095,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
+         // The generation each extract's readers read, and its dataAsOf,
+         // from the entries a host binds, read per statement
+         // (extracts/extract_binding.ts).
+         extractBinderOf(malloyConfig)?.setManifestEntries(() =>
+            pkg.mz.boundTables().boundExtractEntries(),
+         );
+         // What the build plan and `/status` say of each extract.
+         await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
-         indexUpstreamsMs = pkg.recordIndexUpstreams();
+         indexUpstreamsMs = await pkg.recordIndexUpstreams(outcome.indexReach);
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -2124,6 +2166,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.packageMetadata.versionId ?? undefined;
    }
 
+   /** See `BuildPlanPackage.extractReaderStored`. */
+   public async extractReaderStored(): Promise<
+      readonly ExtractReaderStoredSource[]
+   > {
+      return (await extractBinderOf(this.malloyConfig)?.readerStored()) ?? [];
+   }
+
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
    public plansProxiesAsHost(): boolean {
       return plansProxiesAsHost({
@@ -2176,6 +2225,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.forgetKeyUniqueness(sourceEntityIds);
    }
 
+   /**
+    * The extract targets this package declares into `connectionName`, lower
+    * case, or "every" when its declarations cannot be read: what a run's
+    * `storage=` build is refused over (run/storage_build_strategy.ts).
+    */
+   public async extractTargetsOf(
+      connectionName: string,
+   ): Promise<ReadonlySet<string> | "every"> {
+      return (
+         (await extractBinderOf(this.malloyConfig)?.targetsOf(
+            connectionName,
+         )) ?? new Set()
+      );
+   }
+
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();
@@ -2188,6 +2252,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
       }
       return [...names];
+   }
+
+   /** The host port's `boundStorageTableNames`. */
+   public boundStorageTableNames(destination?: string): string[] {
+      return this.mz
+         .boundTables()
+         .boundStorageEntries()
+         .filter(
+            (e) =>
+               (destination === undefined ||
+                  e.storageDestinationName === destination) &&
+               e.physicalTableName,
+         )
+         .map((e) => e.physicalTableName!);
    }
 
    /**
@@ -2250,9 +2328,79 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return this.mz.withIndexUpstreams(
-         this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+      return withExtractPlan(
+         this.mz.withIndexUpstreams(
+            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+         ),
+         this.getExtractPlan(),
       );
+   }
+
+   /** The extracts the served models declare, as their binding plans them. */
+   private readonly extractPlan = new ExtractPlanState(
+      () => this.packageName,
+      (error) =>
+         logger.warn("Could not plan the package's extracts", {
+            packageName: this.packageName,
+            code: errorCodeOf(error),
+         }),
+   );
+
+   /**
+    * The extracts the package declares (`PlannedExtract`), as its load
+    * planned them; while that planning outlasts its bound, a
+    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    */
+   public getExtractPlan(): readonly PlannedExtract[] {
+      return this.extractPlan.current();
+   }
+
+   /**
+    * Plan the extracts the served models declare again (each one's address,
+    * destination, compiled query and refusal), and read their states again.
+    * Never fails the load: an extract that cannot be planned is left out of
+    * the plan, one whose planning outlasts its bound leaves the plan
+    * pending, and one whose status cannot be read reports none.
+    */
+   public async refreshExtracts(): Promise<void> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return;
+      await this.extractPlan.refresh(() => binder.planExtracts());
+      await this.refreshExtractStatuses();
+   }
+
+   /** `/status`'s extract states, made once the package binds extracts. */
+   private extractStatusCache: ExtractStatusCache | undefined;
+
+   private extractStatuses(): ExtractStatusCache | undefined {
+      if (!extractBinderOf(this.malloyConfig)) return undefined;
+      this.extractStatusCache ??= new ExtractStatusCache({
+         statuses: async () =>
+            (await extractBinderOf(this.malloyConfig)?.statuses()) ?? [],
+         boundEntries: () => this.mz.boundTables().boundExtractEntries(),
+         readFailed: (error) =>
+            logger.warn("Could not read the package's extract states", {
+               packageName: this.packageName,
+               code: errorCodeOf(error),
+            }),
+      });
+      return this.extractStatusCache;
+   }
+
+   /** Read each extract's state on this replica again, for `/status`. */
+   public async refreshExtractStatuses(): Promise<void> {
+      await this.extractStatuses()?.refresh();
+   }
+
+   /**
+    * Each extract target's state on this replica, for `/status`
+    * (`ExtractStatus`), or undefined when the package declares none
+    * (extracts/extract_status_cache.ts).
+    */
+   public extractStatusesNow():
+      | components["schemas"]["ExtractStatus"][]
+      | undefined {
+      return this.extractStatuses()?.now();
    }
 
    /** The plan of a package that declares no persist source. */
@@ -2268,11 +2416,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Record each fingerprinted `#(index)` dimension's reach against the plan
     * now in force, counting the dimensions the plan lists as unknown. Never
     * fails the load: what it cannot compute is unknown. Returns the ms the
-    * reach took, the fingerprint compiles' recordings included.
+    * reach took on this thread, the fingerprint compiles' recordings
+    * included. `computed` is the load worker's reach of each indexed source
+    * (`LoadPackageOutcome.indexReach`).
     */
-   private recordIndexUpstreams(): number {
+   private async recordIndexUpstreams(
+      computed: WorkerIndexReach | undefined,
+   ): Promise<number> {
       const started = performance.now();
-      const unknown = this.mz.recordIndexUpstreams(this.indexedDimensions);
+      const unknown = await this.mz.recordIndexUpstreams(
+         this.indexedDimensions,
+         computed,
+      );
       if (unknown.length > 0) {
          logger.info("Package indexes whose upstreams are unknown", {
             packageName: this.packageName,
@@ -2588,9 +2743,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             absolutePath,
             model: new MalloyModel(modelDef, [], []),
             // The text the model compiled from, so a field's code is sliced
-            // from the revision its range describes.
+            // from the revision its range describes (a re-rooted file's
+            // rewrite, which the IR's locations index).
             text:
-               model.getCompiledSourceText() ??
+               model.getIndexedSourceText() ??
                (await readPackageURL(
                   this.packagePath,
                   pathToFileURL(absolutePath),
@@ -2704,6 +2860,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.readerWarnings,
          ...this.reportWarnings,
          ...this.manifestFindings,
+         // What the extract describe noticed of the served declarations'
+         // columns (docs/extracts.md, extract-collation-order).
+         ...(extractBinderOf(this.malloyConfig)
+            ?.noticeWarnings()
+            .map(
+               (n): ApiPackageWarning => ({
+                  code: n.code,
+                  model: n.modelPath,
+                  subject: n.subject,
+                  message: n.message,
+                  severity: "warn",
+               }),
+            ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
          ...this.mz.warnings(this.annotationNearMissWarnings()),
@@ -3042,6 +3211,32 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * check of Publisher's can follow what that join reads. Every model is
     * read, listed or not, since a published source can import a hidden one.
     */
+   /**
+    * Each model-level query or source that reads a refinement of an
+    * extract target whose `where:` its copy cannot answer, one
+    * `extract-refined` line each (extracts/extract_query_checks.ts), read
+    * from the compiled models.
+    */
+   public formatExtractRefined(): string[] {
+      const targets = extractBinderOf(this.malloyConfig)?.queryTargets() ?? [];
+      const root = path.resolve(this.packagePath);
+      return extractRefinedLines(
+         [...this.models.values()].map((m) => m.getModelDef()),
+         targets,
+         (url) => {
+            let file: string;
+            try {
+               file = path.resolve(fileURLToPath(url));
+            } catch {
+               return undefined;
+            }
+            return file.startsWith(root + path.sep)
+               ? path.relative(root, file).replace(/\\/g, "/")
+               : undefined;
+         },
+      );
+   }
+
    public formatArrayQueryJoins(): string {
       const messages: string[] = [];
       for (const [modelPath, model] of this.models) {
@@ -3070,14 +3265,38 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => managedSchemasOf(connection),
             () => managedSchemas(),
          );
+      // A connection bound to this package's extracts holds its SQL to its
+      // own scope, and refuses author SQL outright.
+      const extractScope = (connectionName: string) =>
+         this.getMalloyConnection(connectionName).then(
+            (connection) => extractScopeOf(connection),
+            () => undefined,
+         );
+      // A refusal names the package file and line of the definition it is in.
+      const modelPathOf = (url: string): string | undefined => {
+         try {
+            const relative = path.relative(
+               path.resolve(this.packagePath),
+               fileURLToPath(url),
+            );
+            return relative.startsWith("..") || path.isAbsolute(relative)
+               ? undefined
+               : relative.replace(/\\/g, "/");
+         } catch {
+            return undefined;
+         }
+      };
       for (const [modelPath, model] of this.models) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
                managedSchemas: schemasOf,
+               extractScope,
+               modelPathOf,
             })),
          );
       }
-      return lines.join("\n");
+      // A definition each importer compiles is refused once.
+      return [...new Set(lines)].join("\n");
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */
@@ -4136,6 +4355,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                defaultConnectionName: "duckdb",
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
+               adoptExtracts: true,
             }),
          );
       } catch (error) {
@@ -5559,10 +5779,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       };
    }
 
+   /**
+    * The package's connections: its own DuckDB sandbox and the
+    * environment's. With `extracts`, the package's identity and its
+    * environment's destinations, a connection the package declares extracts
+    * into resolves to its own extract-bound connection
+    * (extracts/extract_binding.ts), whose targets every compile the load pool
+    * runs reads again.
+    */
    private static buildPackageMalloyConfig(
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
+      extracts?: { packageName: string; environment: ExtractEnvironment },
    ): MalloyConfig {
+      let unbound: ((name?: string) => Promise<Connection>) | undefined;
+      const binder = extracts
+         ? new ExtractBinder(
+              { packageName: extracts.packageName, packagePath },
+              extracts.environment,
+              (name) => unbound!(name),
+           )
+         : undefined;
       const malloyConfig = new MalloyConfig({ connections: {} });
       // One sandbox per package config, built on its first lookup.
       let sandbox: DuckDBConnection | undefined;
@@ -5588,8 +5825,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       // Its environment's connections: those that may share a digest.
       inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
-      malloyConfig.wrapConnections(() => ({
-         lookupConnection: async (name?: string) => {
+      malloyConfig.wrapConnections(() => {
+         unbound = async (name?: string): Promise<Connection> => {
             if (!name || name === "duckdb") {
                for (let attempt = 0; ; attempt++) {
                   if (setupCrash) throw setupCrash;
@@ -5658,8 +5895,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             return getEnvironmentMalloyConfig().connections.lookupConnection(
                name,
             );
-         },
-      }));
+         };
+         const lookup = unbound;
+         return {
+            lookupConnection: async (name?: string) =>
+               (binder && name && name !== "duckdb"
+                  ? await binder.lookup(name)
+                  : undefined) ?? lookup(name),
+         };
+      });
+      binder?.register(malloyConfig);
 
       return malloyConfig;
    }

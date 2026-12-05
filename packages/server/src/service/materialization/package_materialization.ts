@@ -77,8 +77,14 @@ import type {
    IndexedDimension,
    IndexUpstreamsEntry,
    IndexUpstreamsUnknown,
+   WorkerIndexReach,
 } from "./domain/index_upstreams";
-import { indexReaches, renderIndexes } from "./plan/index_upstreams";
+import {
+   declaredSourceIn,
+   indexReachesYielding,
+   renderIndexes,
+   workerRootReaches,
+} from "./plan/index_upstreams";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
@@ -268,19 +274,31 @@ export class PackageMaterialization {
     * plan renders its own addresses. Returns the cause of each entry the
     * plan in force lists as `null`. Never throws: a reach that cannot be
     * computed is unknown.
+    *
+    * `computed` is the load worker's reach of each indexed source, used when
+    * it was computed against what is in force here (`workerRootReaches`);
+    * any source it lacks is walked here, one per task.
     */
-   recordIndexUpstreams(
+   async recordIndexUpstreams(
       dimensions: readonly IndexedDimension[],
-   ): IndexUpstreamsUnknown[] {
+      computed?: WorkerIndexReach,
+   ): Promise<IndexUpstreamsUnknown[]> {
       const models = this.owner.models();
+      const inputs = {
+         modelDefOf: (modelPath: string) =>
+            models.get(modelPath)?.getModelDef(),
+         plan: this.plan.buildPlan,
+         compilerKeys: this.plan.compilerKeys,
+         connectionDigests: this.plan.connectionDigests,
+         declaredSource: (sourceID: string) => this.declaredSource(sourceID),
+         storesNothing: this.plan.storesNothing(),
+      };
       try {
-         this.indexEntries = indexReaches(dimensions, {
-            modelDefOf: (modelPath) => models.get(modelPath)?.getModelDef(),
-            plan: this.plan.buildPlan,
-            compilerKeys: this.plan.compilerKeys,
-            connectionDigests: this.plan.connectionDigests,
-            declaredSource: (sourceID) => this.declaredSource(sourceID),
-         });
+         this.indexEntries = await indexReachesYielding(
+            dimensions,
+            inputs,
+            workerRootReaches(computed, inputs),
+         );
       } catch {
          this.indexEntries = dimensions.map(
             ({ recorded: _, ...dimension }) => ({
@@ -308,32 +326,13 @@ export class PackageMaterialization {
       return rendered;
    }
 
-   /**
-    * A sourceID's declaration in the model file its URL names, by its name
-    * there; undefined when no model of the package declares it.
-    */
+   /** See `declaredSourceIn` (plan/index_upstreams.ts). */
    private declaredSource(
       sourceID: string,
    ): { struct: object; modelDef: ModelDef } | undefined {
-      const at = splitSourceID(sourceID);
-      if (!at) return undefined;
-      let modelPath: string;
-      try {
-         modelPath = path
-            .relative(
-               path.resolve(this.owner.packagePath()),
-               fileURLToPath(at.url),
-            )
-            .split(path.sep)
-            .join("/");
-      } catch {
-         return undefined;
-      }
-      const modelDef = this.owner.models().get(modelPath)?.getModelDef();
-      const struct = modelDef?.contents[at.name];
-      return modelDef && struct && typeof struct === "object"
-         ? { struct, modelDef }
-         : undefined;
+      return declaredSourceIn(this.owner.packagePath(), sourceID, (modelPath) =>
+         this.owner.models().get(modelPath)?.getModelDef(),
+      );
    }
 
    private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {

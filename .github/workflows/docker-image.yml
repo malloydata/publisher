@@ -83,12 +83,16 @@ jobs:
       # `context: git` takes `sha` and `ref` from the checkout above rather than from
       # the event, so the image's revision label names the commit that is built. On a
       # release that is `inputs.ref`, not the commit the release was dispatched on.
+      # The version label is the version the image is built as. From the checkout
+      # alone, a commit checked out by SHA takes whatever branch name the action
+      # finds pointing at it.
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY_IMAGE }}
           context: git
+          labels: ${{ inputs.current_version != '' && format('org.opencontainers.image.version={0}', inputs.current_version) || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

@@ -27,6 +27,7 @@ export const PUBLISHER: ConnectionDialect = Object.freeze({
    validateShape: validatePublisherShape,
    coreEntry: buildPublisherEntry,
    introspector: Object.freeze({
+      forwardsTableReads: true,
       schemas: getSchemasForPublisher,
       tables: (
          connection: ApiConnection,

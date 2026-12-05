@@ -21,6 +21,11 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import {
+   assertRefinementWhere,
+   assertTimezoneReads,
+   type ExtractQueryTarget,
+} from "./extracts/extract_query_checks";
 import { DUCKLAKE_CATALOG_UNAVAILABLE } from "./ducklake_catalog_unavailable";
 import {
    EMPTY_BUILD_MANIFEST,
@@ -153,6 +158,10 @@ import { quotedIdentifier } from "./malloy_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
+import {
+   recordingExtractReads,
+   type ExtractRead,
+} from "./extracts/extract_binding";
 
 type ApiSource = components["schemas"]["Source"];
 type ApiGiven = components["schemas"]["Given"];
@@ -307,6 +316,11 @@ export function countingExclusions(pinned: Pinned): Pinned {
 
 /** What the pipeline reads from the model that owns the query. */
 export interface ModelServingHost {
+   /**
+    * The package's extract targets, as a query's checks read them
+    * (extracts/extract_query_checks.ts); empty, or absent, with none.
+    */
+   extractQueryTargets?(): readonly ExtractQueryTarget[];
    readonly packageName: string;
    readonly modelPath: string;
    readonly governor: QueryGovernor;
@@ -400,6 +414,8 @@ interface Ran {
    readonly measuredOn?: "table" | "live";
    /** A routed answer's: the SQL that reads its table (`path.servedBy.tableSql`). */
    readonly tableSql?: string;
+   /** The extract generations the run's statements read (`path.servedBy.extracts`). */
+   readonly extractReads?: readonly ExtractRead[];
 }
 
 /** What a routed answer's run reads, as the run stage resolved it. */
@@ -422,6 +438,26 @@ interface QueryContext {
     * stored one.
     */
    mode?: Snapshot["mode"];
+}
+
+/**
+ * `servedBy`, unless the query read extracts: then it was answered by them,
+ * their tables the only answer its readers get (docs/extracts.md, "The path
+ * report"), and the report is theirs alone. No stored table's fields carry
+ * over, whether one answered beside them or an attempt at one fell back
+ * live; how a mixed answer reports both is not settled yet.
+ */
+export function servedByExtracts(
+   servedBy: ApiQueryPath["servedBy"],
+   extractReads: readonly ExtractRead[] | undefined,
+   mode: QueryContext["mode"],
+): ApiQueryPath["servedBy"] {
+   if (!extractReads || extractReads.length === 0) return servedBy;
+   return {
+      kind: "extract",
+      extracts: [...extractReads],
+      ...(mode ? { mode } : {}),
+   };
 }
 
 export class ModelServing {
@@ -470,6 +506,8 @@ export class ModelServing {
          throw this.preparationError(ctx, error);
       }
       const governed = await this.govern(ctx, admitted, prepared, answer);
+      // After the gates, so a denied caller learns nothing of the target.
+      await this.assertExtractReads(prepared);
       await this.refuseUnbuiltIndexSource(ctx, {
          pinned,
          prepared,
@@ -477,14 +515,19 @@ export class ModelServing {
          governed,
          servedCopy,
       });
-      const ran = await this.execute(ctx, {
-         pinned,
-         viewManifest,
-         admitted,
-         prepared,
-         answer,
-         governed,
-      });
+      // The extract generations its statements read, for the path report.
+      const { value: executed, reads: extractReads } =
+         await recordingExtractReads(() =>
+            this.execute(ctx, {
+               pinned,
+               viewManifest,
+               admitted,
+               prepared,
+               answer,
+               governed,
+            }),
+         );
+      const ran: Ran = { ...executed, extractReads };
       try {
          return await this.report(ctx, {
             pinned,
@@ -606,6 +649,25 @@ export class ModelServing {
          );
       }
       return { queryString, liveRunnable: runnable, surfaceGivens };
+   }
+
+   /**
+    * Refuse a query an extract's copy would answer differently from live
+    * (extracts/extract_query_checks.ts): a refinement's `where:` on an
+    * output that is not a plain projection of its source's field
+    * (`EXTRACT_REFINEMENT_REFUSED`), and a `timezone:` query reading a
+    * stored zone-dependent truncation (`EXTRACT_TIMEZONE_REFUSED`). Read
+    * from the caller's own compile, before any gate is grafted onto it.
+    */
+   private async assertExtractReads(prepared: Prepared): Promise<void> {
+      const targets = this.host.extractQueryTargets?.() ?? [];
+      if (targets.length === 0) return;
+      const compiled = (await prepared.liveRunnable.getPreparedQuery()) as {
+         _query?: unknown;
+         _modelDef?: ModelDef;
+      };
+      assertRefinementWhere(compiled._query, compiled._modelDef, targets);
+      assertTimezoneReads(compiled._query, compiled._modelDef, targets);
    }
 
    /** The text a request runs, or the refusal of a malformed request. */
@@ -1578,6 +1640,13 @@ export class ModelServing {
          },
       );
       if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
+      if (path) {
+         path.servedBy = servedByExtracts(
+            path.servedBy,
+            ran.extractReads,
+            ctx.mode,
+         );
+      }
       const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
       if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";
