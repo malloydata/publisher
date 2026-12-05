@@ -196,7 +196,7 @@ source: c is raw extend { measure: n is count() }
             modelPath: "m.malloy",
             line: 6,
             message:
-               'b\'s storage="lake" is retired, and its inline= cannot be rewritten into an extract yet: drop inline= (join the source to an extract of its own), or drop storage=',
+               'b\'s storage="lake" is retired, and its inline= has no extract form: drop inline= and join the source to an extract of its own, or drop storage=',
          },
          {
             code: "extract-not-query",

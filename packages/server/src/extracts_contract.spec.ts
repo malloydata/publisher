@@ -947,7 +947,7 @@ describe("the extracts contract", () => {
             "persist",
          ]);
          expect(keys(gen ?? {})).toEqual(
-            sorted(["modelPath", "annotation", ...TARGET_FORM, "joinName"]),
+            sorted(["modelPath", "annotation", ...TARGET_FORM]),
          );
          expect(schemas.ExtractPlan.required ?? []).not.toContain(
             "generatedFrom",
@@ -1104,7 +1104,7 @@ describe("the extracts contract", () => {
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
          "its statement-scope check accepting an incremental generation's read",
          "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
-         "a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by co-extracting the joined source and keeping the join. Neither changes the wire",
+         "`inline=` refused (`extract-invalid`), with no co-extraction; and a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise, which does not change the wire",
          "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);

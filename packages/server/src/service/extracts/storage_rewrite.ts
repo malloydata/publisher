@@ -285,7 +285,7 @@ function extractNote(
    if (decl.has("inline")) {
       return {
          problem:
-            "its inline= cannot be rewritten into an extract yet: drop inline= (join the source to an extract of its own), or drop storage=",
+            "its inline= has no extract form: drop inline= and join the source to an extract of its own, or drop storage=",
       };
    }
    const parts = [`#(extract) into=${quoted(into)}`];
