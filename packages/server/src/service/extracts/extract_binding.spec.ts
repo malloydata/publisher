@@ -1772,9 +1772,16 @@ query: q_extract is src.table('${path}') -> { select: * }
    });
 
    it("refuses a Snowflake path that is not a well-formed name, never splitting it on its dots", async () => {
-      for (const path of ["a.b.c-x", "my-db.s.t", "a..b.c", "`a`.b.c"]) {
+      for (const path of [
+         "a.b.c-x",
+         "my-db.s.t",
+         "a..b.c",
+         "db..t",
+         "`a`.b.c",
+         "café.s.t",
+      ]) {
          expect(await errorFor("snowflake", path)).toContain(
-            `extract-table-unqualified: q_extract reads ${path} on src without naming its database and schema`,
+            `extract-table-unqualified: q_extract reads ${path} on src, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as src.table('"DATABASE"."SCHEMA"."TABLE"')`,
          );
       }
    });

@@ -638,13 +638,20 @@ function unqualifiedRead(
    }
    const { parts, part, prefixes } = partsRequired(type);
    // A Snowflake path that is not a well-formed name names no table: it is
-   // refused, never split on its dots.
+   // refused as such (an empty part, a character a bare name cannot hold),
+   // never split on its dots.
    const named =
       path === undefined
          ? []
          : snowflake
-           ? (snowflakeNameParts(path) ?? [])
+           ? snowflakeNameParts(path)
            : path.split(".");
+   if (named === undefined) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection}, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as ${connection}.table('"DATABASE"."SCHEMA"."TABLE"')`,
+      };
+   }
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [
