@@ -1910,7 +1910,7 @@ describe("the extracts contract", () => {
          // 2: the closed cast set.
          'A `set_query_column` edit\'s `expression` must be exactly `<head>::"<type>"`.',
          "The head is the requested column's `code`, or its name when it has no code, written as it is when it is a name or a call (`^[A-Za-z_][\\w.]*(\\([^()]*\\))?$`) and as `(<code>)` otherwise; never the output name.",
-         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers).",
+         "The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`.",
          "The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).",
          // 3: every relayed fix needs confirmation.
          "Every relayed fix is `requiresConfirmation: true`, whatever the remote says",
@@ -1970,7 +1970,7 @@ describe("the extracts contract", () => {
       ];
       for (const text of texts) {
          for (const rule of [
-            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`), numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float (`float8` only).",
+            "Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`), numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float (`float8` only).",
             "`extract-type-unmapped` a text or numeric cast, and `float8` only when the relayed column's `originType` is `real` or `float4`; `extract-numeric-unconstrained` a numeric cast only; `extract-collation-unacknowledged` a text cast only; any other code no `set_query_column` at all.",
             "A cast that does not fit fails the whole describe as `extract-origin-unreachable`.",
             "Every relayed fix's `note` is the client's own, and the remote's note is never shown",
@@ -2005,9 +2005,11 @@ describe("the extracts contract", () => {
       ).toContain(
          "`<q> reads <path> on <conn>, which does not parse as a URL: an extract reads a URL only in a form it can name`",
       );
-      // DECIMAL(p,s) is no cast a describer writes, so the relay rule never names it.
+      // DECIMAL(p,s) and CHAR are MySQL's casts, the relay rule's only DECIMAL.
       for (const text of texts) {
-         expect(text).not.toContain("`DECIMAL(p,s)`");
+         expect(text).toContain(
+            "`CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`",
+         );
       }
    });
 

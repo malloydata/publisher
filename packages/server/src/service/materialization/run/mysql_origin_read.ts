@@ -29,18 +29,28 @@ import { quoteIdentifier } from "../../quoting";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { fromSubselect } from "../subselect";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
-import type { ExtractOriginRead } from "./extract_origin_read";
 
 type ApiConnection = components["schemas"]["Connection"];
 
 /** How long the read's prepare may take. */
 const PREPARE_TIMEOUT_MS = 30_000;
 
+/**
+ * A MySQL origin's read, in extract_origin_read.ts's shape: its SQL, its
+ * check columns, and what their first values fail the build with (a zero
+ * date throws; no finding code names one).
+ */
+export interface MysqlOriginRead {
+   readonly sql: string;
+   readonly checks: readonly string[];
+   findings(row: Record<string, unknown>): never[];
+}
+
 /** {@link mysqlOriginRead}'s SQL and checks over prepared `fields`. */
 export function mysqlReadOf(
    planned: PlannedExtract,
    fields: readonly MysqlField[],
-): ExtractOriginRead {
+): MysqlOriginRead {
    const q = (name: string) => quoteIdentifier(name, MYSQL.type);
    // By position: a check named after its column could meet another's.
    const checkOf = (i: number) => `__publisher_zero_date_${i}`;
@@ -79,7 +89,7 @@ export function mysqlReadOf(
 export function mysqlOriginRead(
    planned: PlannedExtract,
    origin: ApiConnection,
-): Promise<ExtractOriginRead> {
+): Promise<MysqlOriginRead> {
    const deadline = new DescribeDeadline(PREPARE_TIMEOUT_MS);
    return withMysqlSession(origin.mysqlConnection, deadline, (session) =>
       withPreparedFields(session, planned.sql, deadline, async (fields) =>

@@ -46,10 +46,16 @@ describe("watermark types and lookback", () => {
    });
 
    it("reads a naive timestamp exactly on the pinned dialects only", () => {
-      for (const d of ["postgres", "standardsql", "snowflake", "duckdb"]) {
+      for (const d of [
+         "postgres",
+         "standardsql",
+         "snowflake",
+         "duckdb",
+         "mysql",
+      ]) {
          expect(naiveTimestampExact(d)).toBe(true);
       }
-      expect(naiveTimestampExact("mysql")).toBe(false);
+      expect(naiveTimestampExact("presto")).toBe(false);
    });
 });
 
