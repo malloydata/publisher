@@ -46,7 +46,7 @@ const RETIRED = `#@ persist storage="lake" freshness.window="1h"
 query: order_rows is pg.table('public.orders') -> { select: id, amount, code, total }
 
 #(materialize) storage="lake" freshness.fallback="live"
-source: orders is pg.table('public.orders') -> { select: id, amount } extend {
+source: orders is pg.table('public.amounts') -> { select: id, amount } extend {
   measure: n is count()
 }
 
@@ -81,6 +81,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
    let dataPath: string;
    const dirs: Record<string, string> = {};
    let server: SpawnedServer;
+   let spawnOptions: Parameters<typeof spawnServer>[0];
 
    const api = (pkg: string) =>
       `${server.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
@@ -173,6 +174,9 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       await origin.runSQL(
          "INSERT INTO public.orders VALUES (1, 1.10, 'a', 1.5), (2, 2.20, 'B', 2.25)",
       );
+      await origin.runSQL(
+         "CREATE TABLE public.amounts AS SELECT id, amount FROM public.orders",
+      );
       const data = tempDir("storage-rewrite-data-");
       cleanups.push(data.cleanup);
       dataPath = data.dir + "/";
@@ -203,7 +207,11 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const catalog = {
          postgresConnection: { ...pg, databaseName: catalogDb },
       };
-      server = await spawnServer({
+      // Its own root, so a restart finds the versions and bindings it left.
+      const root = tempDir("storage-rewrite-root-");
+      cleanups.push(root.cleanup);
+      spawnOptions = {
+         serverRoot: root.dir,
          config: {
             frozenConfig: false,
             environments: [
@@ -243,7 +251,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                },
             ],
          },
-      });
+      };
+      server = await spawnServer(spawnOptions);
       await server.waitUntilServing(150_000);
    });
 
@@ -411,5 +420,35 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")},`,
          `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")},`,
       ]);
+   });
+
+   it("keeps serving its bound generation across a restart when its origin cannot be described", async () => {
+      // The built extract's origin table is gone: its query no longer
+      // compiles or describes at its origin, which a bound generation
+      // outlasts. (`orders`, never built, reads another table.)
+      await origin.runSQL("ALTER TABLE public.orders RENAME TO orders_gone");
+      await server.stop();
+      server = await spawnServer(spawnOptions);
+      await server.waitUntilServing(150_000);
+      const errors = (await status()).loadErrors ?? [];
+      expect(
+         errors.filter((e) => JSON.stringify(e).includes("retired")),
+      ).toEqual([]);
+      const answer = await query(
+         "retired",
+         "run: order_totals -> { aggregate: n }",
+      );
+      expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
+      expect(answer.rows).toEqual([{ n: 2 }]);
+      const pkg = (await (await fetch(api("retired"))).json()) as {
+         warnings?: { code: string; message: string }[];
+      };
+      expect(
+         (pkg.warnings ?? []).some(
+            (w) =>
+               w.code === "extract-origin-unreachable" &&
+               w.message.includes("it keeps serving the generation it has"),
+         ),
+      ).toBe(true);
    });
 });

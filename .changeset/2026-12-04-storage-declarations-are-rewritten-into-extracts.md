@@ -33,4 +33,11 @@ rewritten source is refused on its own.
   - a column no stored type holds;
   - an origin that cannot be described, unless a generation is already bound.
 
+- A generated extract is described at its origin at load. On an origin with no describer yet (any
+  connection but Postgres, BigQuery, DuckDB and a `publisher` proxy), the package fails to load
+  with `extract-origin-unsupported`; drop `storage=` there until that origin is supported.
+- When more than one managed DuckLake connection, or more than one storage destination, is over a
+  destination's catalog, name the managed connection after the destination, or the load fails
+  naming the candidates.
+
 See [docs/extracts.md](https://github.com/malloydata/publisher/blob/main/docs/extracts.md#rewritten-storage-declarations).

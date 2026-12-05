@@ -79,8 +79,14 @@ export interface StorageFile {
 
 /** What the rewrite reads of the environment. */
 export interface StorageRewriteContext {
-   /** The managed DuckLake connection over destination `destination`'s catalog, if any. */
-   managedOver(destination: string): string | undefined;
+   /**
+    * The managed DuckLake connection over destination `destination`'s
+    * catalog: its name, undefined when there is none, or the candidates
+    * when the choice is ambiguous.
+    */
+   managedOver(
+      destination: string,
+   ): string | { candidates: string[]; destinations: string[] } | undefined;
 }
 
 /** The retired declaration a generated extract comes from (`ExtractPlan.generatedFrom`). */
@@ -373,6 +379,13 @@ export function rewriteStorage(
             fail(
                "extract-destination-unconfigured",
                `${decl.destination} has no managed DuckLake connection over its catalog: add one`,
+            );
+            continue;
+         }
+         if (typeof managed === "object") {
+            fail(
+               "extract-destination-unconfigured",
+               `${decl.destination} has more than one managed DuckLake connection or storage destination over its catalog (connections ${managed.candidates.join(", ")}; destinations ${managed.destinations.join(", ")}): name the managed connection to extract into ${decl.destination}`,
             );
             continue;
          }

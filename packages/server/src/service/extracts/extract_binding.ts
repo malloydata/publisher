@@ -174,6 +174,15 @@ export interface ExtractEnvironment {
     * (describe_extract.ts), which its rewrite infers from. Absent, it infers
     * nothing.
     */
+   /**
+    * The extract entries of the manifest this load will bind, read before
+    * it compiles (a version's manifest, or the manifest a reload's package
+    * has bound). Until the package's own bound entries are set, a generated
+    * extract's origin-state finding is weighed against them, so a restart
+    * keeps serving a generation bound at its address as a running server
+    * does.
+    */
+   entriesAtLoad?: Promise<readonly ExtractManifestEntry[]>;
    describe?(
       origin: Connection,
       query: { sql: string; columns: ReturnType<typeof extractColumnShapes> },
@@ -1214,12 +1223,11 @@ export class ExtractBoundConnection implements Connection {
     * has no address, when it has none, and whether the manifest bound at
     * (re)load binds a generation at the address it has.
     */
-   loadVerdicts(): {
+   loadVerdicts(entries: readonly ExtractManifestEntry[]): {
       declaration: ExtractDeclaration;
       refusal?: ExtractRefusal;
       generationBound: boolean;
    }[] {
-      const entries = this.args.destination ? this.args.manifestEntries() : [];
       return [...this.args.targets.values()].map((t) => ({
          declaration: t.declaration,
          ...(t.unaddressable ? { refusal: t.unaddressable } : {}),
@@ -2395,9 +2403,11 @@ export class ExtractRerootTextChangedError extends Error {
 
 /**
  * Generated extract `d` with what it inferred from its origin: the
- * inferred columns declared exact, each cast a final stage of its query (so
- * its text, and its address, change with the cast), and the BigQuery
- * projects it reads in.
+ * inferred columns declared exact, each cast a final stage of the query it
+ * compiles and builds (never of the text its address hashes, so a describe
+ * that fails at a restart keeps the address of its bound generation; the
+ * built table's column types carry the cast), and the BigQuery projects it
+ * reads in.
  */
 function withInference(
    d: ExtractDeclaration,
@@ -2411,7 +2421,8 @@ function withInference(
    /** Its query's output columns, in order. */
    columns: readonly string[],
 ): ExtractDeclaration {
-   let { queryText, compileText } = d;
+   let { compileText } = d;
+   const { queryText } = d;
    if (inferred.casts.length > 0) {
       const at = queryText.indexOf(" is ");
       const cast = new Map(inferred.casts.map((c) => [c.column, c.type]));
@@ -2428,11 +2439,9 @@ function withInference(
       const last = compileText.lastIndexOf("\nquery: ") + 1;
       // malloy-text: the extract's own model, its last definition replaced by the recast one
       compileText = `${compileText.slice(0, last)}query: ${recast}`;
-      queryText = recast;
    }
    return {
       ...d,
-      queryText,
       compileText,
       exactCompare: [...new Set([...d.exactCompare, ...inferred.exact])],
       rewrite: {
@@ -2492,7 +2501,17 @@ export class ExtractBinder {
     * The bound manifest entries that name an extract's generation: set by
     * the package once it loads, read per statement.
     */
-   private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
+   private manifestEntries: () => readonly ExtractManifestEntry[] = () =>
+      this.entriesAtLoad;
+
+   /**
+    * The entries of the manifest this load will bind
+    * (`ExtractEnvironment.entriesAtLoad`), read by the first scan: what a
+    * statement and a generated extract's load verdict read until the
+    * package sets its own bound entries, so a restart reads a bound
+    * generation, never its origin.
+    */
+   private entriesAtLoad: readonly ExtractManifestEntry[] = [];
 
    /**
     * The package files `relative` names, by content: read at each compile,
@@ -2780,6 +2799,9 @@ export class ExtractBinder {
     * {@link ExtractDeclarationError} when any cannot be bound.
     */
    async scan(overlay?: ReadonlyMap<string, string>): Promise<ExtractScan> {
+      if (this.env.entriesAtLoad) {
+         this.entriesAtLoad = await this.env.entriesAtLoad.catch(() => []);
+      }
       const scan = await scanExtracts({
          packagePath: this.pkg.packagePath,
          ...(overlay && overlay.size > 0 ? { overlay } : {}),
@@ -2817,22 +2839,34 @@ export class ExtractBinder {
 
    /**
     * Where each retired `storage=` declaration extracts into: the managed
-    * DuckLake connection over its destination's catalog, one of the
-    * destination's name first, else the first by name.
+    * DuckLake connection over its destination's catalog. When more than one
+    * managed connection, or more than one destination, is over that catalog,
+    * only a managed connection of the destination's name is chosen; with
+    * none, the candidates are named and the load fails.
     */
    private storageRewriteContext(): StorageRewriteContext {
       const destinations = this.env.destinations();
-      const over = new Map<string, string>();
       const managed = (this.env.connections?.() ?? [])
          .filter((c) => c.managed === true && c.type === "ducklake" && c.name)
-         .sort((a, b) => (a.name! < b.name! ? -1 : 1));
-      for (const c of managed) {
-         const d = destinationFor(c.name!, c, destinations);
-         if (d && (!over.has(d.name) || c.name === d.name)) {
-            over.set(d.name, c.name!);
-         }
-      }
-      return { managedOver: (destination) => over.get(destination) };
+         .map((c) => c as ApiConnection & { name: string });
+      return {
+         managedOver: (name) => {
+            const destination = destinations.find((d) => d.name === name);
+            if (!destination) return undefined;
+            const over = managed.filter((c) => isSameCatalog(c, destination));
+            const named = over.find((c) => c.name === name);
+            if (named) return named.name;
+            const shared = destinations.filter(
+               (d) => d.name && isSameCatalog(destination, d),
+            );
+            if (over.length === 1 && shared.length === 1) return over[0].name;
+            if (over.length === 0) return undefined;
+            return {
+               candidates: over.map((c) => c.name).sort(),
+               destinations: shared.map((d) => d.name!).sort(),
+            };
+         },
+      };
    }
 
    /**
@@ -2895,7 +2929,9 @@ export class ExtractBinder {
          declarations: scan.declarations.map((d) => derived.get(d) ?? d),
       };
       // What only a binding can say: an address it cannot have, and
-      // whether a generation is bound at the one it has.
+      // whether a generation is bound at the one it has, in the manifest
+      // bound now or, on a load before one is, the manifest it will bind.
+      const entries = this.manifestEntries();
       for (const name of new Set(
          [...derived.values()].map((d) => d.connection),
       )) {
@@ -2905,7 +2941,7 @@ export class ExtractBinder {
             declaration,
             refusal,
             generationBound,
-         } of bound.loadVerdicts()) {
+         } of bound.loadVerdicts(entries)) {
             if (!declaration.generatedFrom) continue;
             const finding = refusal ?? declaration.rewrite?.originFinding;
             if (!finding || (!refusal && generationBound)) continue;
@@ -2927,6 +2963,9 @@ export class ExtractBinder {
       scan: ExtractScan,
       into: ReadonlySet<string>,
    ): Promise<GeneratedDescription | undefined> {
+      if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
+         return undefined;
+      }
       try {
          const runtime = new Runtime({
             urlReader: {
@@ -2943,7 +2982,6 @@ export class ExtractBinder {
             .loadQueryByName(d.compileQueryName)
             .getPreparedQuery();
          const connection = query.getPreparedResult().connectionName;
-         if (into.has(connection) || !this.env.describe) return undefined;
          return await this.env.describe(
             await this.base(connection),
             {
@@ -2961,8 +2999,23 @@ export class ExtractBinder {
                exactCompare: d.exactCompare,
             },
          );
-      } catch {
-         return undefined;
+      } catch (error) {
+         // A query that does not compile at its origin (a table dropped or
+         // renamed there) cannot be described: with a generation bound it
+         // keeps serving, warned; with none the load fails.
+         return {
+            columns: [],
+            notices: [],
+            findings: [
+               {
+                  code: "extract-origin-unreachable",
+                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+                  why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                  location: {},
+                  fix: [],
+               },
+            ],
+         };
       }
    }
 

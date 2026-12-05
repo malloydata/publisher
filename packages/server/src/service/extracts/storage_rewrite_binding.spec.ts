@@ -65,7 +65,9 @@ let destinations: MalloyConfig;
 const env = (
    connections: object[] = [managedConfig],
    describe: Describe = describing(),
+   entriesAtLoad?: readonly ExtractManifestEntry[],
 ): ExtractEnvironment => ({
+   ...(entriesAtLoad ? { entriesAtLoad: Promise.resolve(entriesAtLoad) } : {}),
    environmentName: "e",
    snapshotsChanging,
    destinations: () => [lakeConfig as never],
@@ -92,12 +94,16 @@ function packageDir(files: Record<string, string>): string {
 
 function binderFor(
    files: Record<string, string> | string,
-   options: { describe?: Describe; connections?: object[] } = {},
+   options: {
+      describe?: Describe;
+      connections?: object[];
+      entriesAtLoad?: readonly ExtractManifestEntry[];
+   } = {},
 ): ExtractBinder {
    const dir = typeof files === "string" ? files : packageDir(files);
    return new ExtractBinder(
       { packageName: path.basename(dir), packagePath: dir },
-      env(options.connections, options.describe),
+      env(options.connections, options.describe, options.entriesAtLoad),
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg") return origin;
@@ -109,6 +115,13 @@ function binderFor(
 
 const table = (modelPath: string, name: string) =>
    generatedTableName(modelPath, { name });
+
+/** What `p` rejects with, as text, or undefined. */
+const failureOf = (p: Promise<unknown>) =>
+   p.then(
+      () => undefined,
+      (e: unknown) => String(e),
+   );
 
 /** The load error `p` rejects with, as its text. */
 const loadError = async (p: Promise<unknown>) => {
@@ -310,8 +323,12 @@ describe("a rewritten storage= declaration, bound", () => {
       await binder.adopt(scan);
       const [d] = scan.declarations;
       expect(d.exactCompare).toEqual(["name"]);
+      // The cast is in what it builds, never in the text its address hashes.
       expect(d.queryText).toBe(
-         `order_rows is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
+         "order_rows is pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }",
+      );
+      expect(d.compileText.split("\n").pop()).toBe(
+         `query: order_rows is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
       );
       const [planned] = await binder.planExtracts();
       expect(planned.exactCompare).toEqual(["name"]);
@@ -396,6 +413,43 @@ describe("a rewritten storage= declaration, bound", () => {
          message: "pg could not describe orders: down",
          why: "why",
       });
+      // A fresh load (a restart), before its package sets the bound
+      // entries: the manifest it will bind is weighed instead.
+      const restarted = binderFor(dir, {
+         describe: unreachable,
+         entriesAtLoad: entries,
+      });
+      expect(
+         (await restarted.scan()).declarations[0].rewrite?.originFinding?.code,
+      ).toBe("extract-origin-unreachable");
+   });
+
+   it("fails the load when more than one managed connection is over its destination's catalog, and none has its name", async () => {
+      expect(
+         await loadError(
+            binderFor(
+               { "m.malloy": ORDERS },
+               {
+                  connections: [
+                     managedConfig,
+                     { ...managedConfig, name: "credible2" },
+                  ],
+               },
+            ).scan(),
+         ),
+      ).toContain(
+         "m.malloy:2: [extract-destination-unconfigured] lake has more than one managed DuckLake connection or storage destination over its catalog (connections credible, credible2; destinations lake): name the managed connection to extract into lake",
+      );
+      // One of the destination's name is chosen.
+      const named = binderFor(
+         { "m.malloy": ORDERS },
+         {
+            connections: [managedConfig, { ...managedConfig, name: "lake" }],
+         },
+      );
+      expect((await failureOf(named.scan())) ?? "").not.toContain(
+         "more than one",
+      );
    });
 
    it("fails the load when an access gate reads a column it would infer exact", async () => {
@@ -464,7 +518,7 @@ source: orders is bq.table('sales.orders') -> { select: id }
       const scan = await binder.scan();
       await binder.adopt(scan);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      expect(bound.loadVerdicts().map((v) => v.refusal)).toEqual([undefined]);
+      expect(bound.loadVerdicts([]).map((v) => v.refusal)).toEqual([undefined]);
       expect(binder.noticeWarnings()[0].message).toContain(
          "sales.orders is read in project acme-data, the connection's default.",
       );
