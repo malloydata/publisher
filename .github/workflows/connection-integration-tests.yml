@@ -397,6 +397,18 @@ jobs:
           cd packages/server
           bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts
 
+      # A MySQL extract origin on this job's MySQL: the describe from a
+      # prepared statement that never runs, and full, incremental and refused
+      # builds into a DuckLake catalog on this job's Postgres. The spec creates
+      # and drops its own database, user and catalog.
+      - name: Run MySQL extract origin integration tests
+        env:
+          PUBLISHER_TEST_MYSQL_URL: mysql://root:mysql@127.0.0.1:3306
+          PUBLISHER_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 180000 ./tests/integration/extracts/extract_mysql_origin.integration.spec.ts
+
       # The MySQL and Trino rows of the capability table observed on this job's
       # servers (their conformance specs, the probes test_helpers/dialect_evidence.ts
       # names): a database and a grant-limited user on MySQL, a schema in

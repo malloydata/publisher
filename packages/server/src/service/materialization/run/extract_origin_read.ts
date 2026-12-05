@@ -11,6 +11,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
+import { MYSQL } from "../../dialects/mysql";
 import { POSTGRES } from "../../dialects/postgres";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -22,14 +23,17 @@ import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
+import { mysqlOriginRead } from "./mysql_origin_read";
 import { ExtractBuildFindingError } from "./extract_build_errors";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
+type ApiConnection = components["schemas"]["Connection"];
 
 /** The origin types whose rows a build reads: the passthrough warehouses. */
-export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
-   PASSTHROUGH_SOURCE_TYPES,
-);
+export const ORIGIN_BUILDS: ReadonlySet<string> = new Set([
+   ...PASSTHROUGH_SOURCE_TYPES,
+   MYSQL.type,
+]);
 
 /**
  * How one origin's rows are read exactly: the SQL the origin runs, which may
@@ -41,14 +45,24 @@ export interface ExtractOriginRead {
    readonly sql: string;
    /** The check columns `sql` adds: each read, then left out of the copy. */
    readonly checks: readonly string[];
-   /** The findings the checks' first values (`min` of each) fail the build with. */
+   /**
+    * The findings the checks' first values (`min` of each) fail the build
+    * with; it throws an `ExtractBuildRefusedError` for a value no finding
+    * code names.
+    */
    findings(row: Record<string, unknown>): ExtractFinding[];
 }
 
-/** Each origin type's exact read of an extract's SQL, where it has one. */
+/**
+ * Each origin type's exact read of an extract's SQL, where it has one, from
+ * the plan and the origin connection's configuration.
+ */
 export type ExtractOriginReads = ReadonlyMap<
    string,
-   (planned: PlannedExtract) => ExtractOriginRead
+   (
+      planned: PlannedExtract,
+      origin: ApiConnection,
+   ) => ExtractOriginRead | Promise<ExtractOriginRead>
 >;
 
 /** The read of an origin with no exact read of its own: the extract's SQL as it is. */
@@ -125,20 +139,28 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 }
 
 /** The exact reads production builds use, by origin connection type. */
-const ORIGIN_READS: ExtractOriginReads = new Map([
+const ORIGIN_READS: ExtractOriginReads = new Map<
+   string,
+   (
+      planned: PlannedExtract,
+      origin: ApiConnection,
+   ) => ExtractOriginRead | Promise<ExtractOriginRead>
+>([
    [POSTGRES.type, postgresOriginRead],
+   [MYSQL.type, mysqlOriginRead],
 ]);
 
 /**
- * `planned`'s read from an origin of connection type `type`: its exact read
- * (`reads`, production's by default), or its SQL as it is.
+ * `planned`'s read from the origin connection `origin`: its type's exact
+ * read (`reads`, production's by default), or its SQL as it is.
  */
-export function originReadFor(
-   type: string,
+export async function originReadFor(
+   origin: ApiConnection,
    planned: PlannedExtract,
    reads: ExtractOriginReads = ORIGIN_READS,
-): ExtractOriginRead {
-   return reads.get(type)?.(planned) ?? plainRead(planned.sql);
+): Promise<ExtractOriginRead> {
+   const read = reads.get(origin.type ?? "");
+   return read ? await read(planned, origin) : plainRead(planned.sql);
 }
 
 /**

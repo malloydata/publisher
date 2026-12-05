@@ -156,7 +156,7 @@ export interface Capabilities {
     * at an origin of this dialect: the naive literal is compared with a naive
     * column as written (Postgres, DuckDB), BigQuery's TIMESTAMP is UTC by
     * definition, or the passthrough session's zone is pinned to UTC
-    * (Snowflake). Elsewhere such an extract is refused at load
+    * (Snowflake, MySQL). Elsewhere such an extract is refused at load
     * (`extract-watermark-unsupported`).
     */
    naiveWatermarkExact: boolean;
@@ -449,6 +449,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       ...NONE,
       catalogHidesTables: true,
       tableOwnership: true,
+      naiveWatermarkExact: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,
