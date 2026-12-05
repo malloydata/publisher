@@ -2,47 +2,46 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An extract's build read from a Trino origin, staged
- * (extracts/staged_origin_read.ts): the SQL the coordinator runs, and the
- * rows it streams.
+ * An extract's exact read from a Trino origin, staged
+ * (extracts/staged_origin_read.ts, its rows streamed by
+ * extracts/trino_row_stream.ts): the SQL the coordinator runs around the
+ * extract's SQL, or its delta, keeping every column's name and type. Three
+ * things change:
  *
- * - **The SQL** ({@link trinoOriginRead}) wraps the extract's SQL, or its
- *   delta, keeping every column's name and type. Two things change: a `timestamp with time zone`, at any depth, is
- *   moved to UTC (`AT TIME ZONE 'UTC'`), the same instant, since the
- *   protocol writes a value in its own zone, which can be a region whose
- *   wall clock repeats an hour; and a check column is added per column
- *   holding a `timestamp(p)`, `timestamp(p) with time zone` or `time(p)`
- *   with p past 6, the first value with a digit past the microsecond as
- *   text, which fails the build `extract-precision-lost` before it commits.
- * - **The rows** ({@link trinoRowStream}) come from the extract's own
- *   session (trino_session.ts), pinned to UTC, page by page as they arrive,
- *   every number as its source text, each `row` (written by position) as an
- *   object of its field names. Every scalar then reaches the staged file as
- *   text DuckDB reads exactly into the described type: decimals and
- *   timestamps already are text, and a `bigint` past 2^53 stays exact.
+ * - a `timestamp with time zone`, at any depth, is moved to UTC (`AT TIME
+ *   ZONE 'UTC'`), the same instant, since the protocol writes a value in its
+ *   own zone, which can be a region whose wall clock repeats an hour;
+ * - a row is cast to the type described, its field names quoted, so a field
+ *   name `DESCRIBE OUTPUT` wrote ambiguously fails the read rather than
+ *   renaming its fields;
+ * - a check column is added per column holding a `timestamp(p)`,
+ *   `timestamp(p) with time zone` or `time(p)` with p past 6: the first
+ *   value with a digit past the microsecond, as text, which fails the build
+ *   `extract-precision-lost` before it commits.
  */
 
-import type { Connection } from "@malloydata/malloy";
-import type { components } from "../../api";
-import { quoteIdentifier } from "../quoting";
-import { extractTargetFormOf } from "../materialization/domain/extract_generation";
-import type { PlannedExtract } from "../materialization/domain/extract_generation";
-import { type ExtractOriginRead, fromSubselect } from "../materialization";
-import { castFix, targetText } from "./extract_findings";
-import { castHead, type ExtractDescribedColumn } from "./extract_types";
+import type { components } from "../../../api";
+import { castFix, targetText } from "../../extracts/extract_findings";
 import {
-   parseTrinoType,
-   type TrinoType,
-   trinoSessionOfConnection,
-} from "./trino_describe";
+   castHead,
+   type ExtractDescribedColumn,
+} from "../../extracts/extract_types";
+import { parseTrinoType, type TrinoType } from "../../extracts/trino_describe";
+import { quoteIdentifier } from "../../quoting";
 import {
-   type TrinoTypeSignature,
-   trinoPages,
-   trinoSessionOf,
-} from "./trino_session";
+   extractTargetFormOf,
+   type PlannedExtract,
+} from "../domain/extract_generation";
+import { fromSubselect } from "../subselect";
 
-type ApiConnection = components["schemas"]["Connection"];
 type ExtractFinding = components["schemas"]["ExtractFinding"];
+
+/** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
+export interface TrinoOriginRead {
+   wrap(sql: string): string;
+   readonly checks: readonly string[];
+   findings(row: Record<string, unknown>): ExtractFinding[];
+}
 
 const q = (name: string) => quoteIdentifier(name, "trino");
 
@@ -174,7 +173,7 @@ function pastMicrosecondsValue(
 export function trinoOriginRead(
    planned: PlannedExtract,
    described: readonly ExtractDescribedColumn[] = [],
-): ExtractOriginRead {
+): TrinoOriginRead {
    const v = lambdaVars();
    const typed = described.map((c) => ({
       name: c.name,
@@ -248,82 +247,4 @@ export function trinoOriginRead(
                };
             }),
    };
-}
-
-/**
- * `value`, of the type `sig` describes as the protocol writes it, with each
- * `row` (written by position) an object of its field names; throws for a
- * row whose field has no name.
- */
-export function namedValue(value: unknown, sig: TrinoTypeSignature): unknown {
-   if (value === null || value === undefined) return null;
-   const args = sig.arguments ?? [];
-   switch (sig.rawType) {
-      case "array": {
-         const element = args[0]?.value as TrinoTypeSignature;
-         return Array.isArray(value)
-            ? value.map((e) => namedValue(e, element))
-            : value;
-      }
-      case "row": {
-         if (!Array.isArray(value)) return value;
-         const out: Record<string, unknown> = {};
-         args.forEach((a, i) => {
-            const field = a.value as {
-               fieldName?: { name?: string };
-               typeSignature: TrinoTypeSignature;
-            };
-            const name = field.fieldName?.name;
-            if (name === undefined) {
-               throw new Error("Trino answered a row field with no name");
-            }
-            out[name] = namedValue(value[i], field.typeSignature);
-         });
-         return out;
-      }
-      default:
-         return value;
-   }
-}
-
-/**
- * The rows of `sql` on a Trino origin, from the extract's own session
- * (`config`, else the configuration `connection` was resolved from), each
- * an object of its column names, as they arrive.
- */
-export async function* trinoRowStream(
-   connection: Connection,
-   config: ApiConnection | undefined,
-   sql: string,
-   signal?: AbortSignal,
-): AsyncGenerator<Record<string, unknown>> {
-   const session =
-      config !== undefined
-         ? trinoSessionOf(config)
-         : trinoSessionOfConnection(connection);
-   let columns: { name: string; sig: TrinoTypeSignature }[] | undefined;
-   for await (const page of trinoPages(session, sql, {
-      ...(signal ? { signal } : {}),
-   })) {
-      if (columns === undefined && page.columns) {
-         columns = page.columns.map((c) => {
-            if (c.typeSignature === undefined) {
-               throw new Error(
-                  `Trino described ${c.name} with no type signature`,
-               );
-            }
-            return { name: c.name, sig: c.typeSignature };
-         });
-      }
-      for (const row of page.rows) {
-         if (columns === undefined) {
-            throw new Error("Trino answered rows before their columns");
-         }
-         const out: Record<string, unknown> = {};
-         columns.forEach((c, i) => {
-            out[c.name] = namedValue(row[i], c.sig);
-         });
-         yield out;
-      }
-   }
 }

@@ -14,7 +14,7 @@ import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
-import { trinoOriginRead } from "../../extracts/trino_origin_read";
+import { TRINO } from "../../dialects/trino";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -26,6 +26,7 @@ import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { ExtractBuildFindingError } from "./extract_build_errors";
+import { trinoOriginRead } from "./trino_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -40,7 +41,7 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
  */
 export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
    DUCKDB.type,
-   "trino",
+   TRINO.type,
 ]);
 
 /**
@@ -152,7 +153,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 /** The exact reads production builds use, by origin connection type. */
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
-   ["trino", trinoOriginRead],
+   [TRINO.type, trinoOriginRead],
 ]);
 
 /**

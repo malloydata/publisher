@@ -33,7 +33,7 @@ import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { connectionTypeOf } from "../connection_type";
-import { trinoRowStream } from "./trino_origin_read";
+import { trinoRowStream } from "./trino_row_stream";
 import { quoteIdentifier, sqlStringLiteral } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];

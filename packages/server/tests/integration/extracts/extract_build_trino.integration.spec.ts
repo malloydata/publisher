@@ -25,6 +25,7 @@ import {
 } from "bun:test";
 import type { components } from "../../../src/api";
 import { recordConnectionType } from "../../../src/service/connection_type";
+import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import {
    trinoQuery,
    trinoSessionOf,
@@ -215,6 +216,8 @@ describe.skipIf(!trinoUrl || !pgUrl)("extract builds from Trino", () => {
             if (name !== "tr") throw new Error(`no connection ${name}`);
             return trino;
          },
+         describeOrigin: (connection, sql, options) =>
+            describeExtractColumns(connection, { sql, columns: [] }, options),
       };
       await run(`CREATE SCHEMA memory.${schema}`);
       await run(
