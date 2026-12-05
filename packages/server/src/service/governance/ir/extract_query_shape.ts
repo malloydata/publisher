@@ -319,3 +319,33 @@ export function extractColumnShapes(
       .filter((n): n is string => n !== undefined)
       .map((name) => stageColumn(source, stages, last, name, 0));
 }
+
+/**
+ * The names of a prepared query's nested results: each output field a
+ * `nest:` (or a view used as one) produces, as Malloy's result shape records
+ * it (a repeated record the query made, `resultMetadata.fieldKind`
+ * `struct`). A record or array column the query only selects is not one.
+ */
+export function extractNestedOutputs(prepared: unknown): string[] {
+   const explore = (
+      prepared as {
+         getPreparedResult?: () => { resultExplore?: { allFields?: unknown } };
+      }
+   ).getPreparedResult?.().resultExplore;
+   const fields = Array.isArray(explore?.allFields) ? explore.allFields : [];
+   return fields.flatMap((f) => {
+      const field = f as {
+         name?: unknown;
+         _structDef?: {
+            type?: unknown;
+            resultMetadata?: { fieldKind?: unknown };
+         };
+      };
+      const def = field._structDef;
+      return def?.type === "array" &&
+         def.resultMetadata?.fieldKind === "struct" &&
+         typeof field.name === "string"
+         ? [field.name]
+         : [];
+   });
+}

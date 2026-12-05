@@ -413,6 +413,22 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   is declared; two that collide fail the load. The plan entry carries `extract.generatedFrom`
   (`modelPath`, `annotation`, and the declaration's target form): its extract query exists in no
   file, and the build runs it from Publisher's compiled model.
+- **Which sources convert.** Whether a source is a query is the compiler's answer, by the check
+  Malloy's `persist` makes (`isQueryShaped`): its compiled root, through every alias, `extend`,
+  `include` and import, is a query or a `.sql()` read. A source written as a query keeps its
+  text. Any other such source is copied as a query over the name it starts from, or over its own
+  `.sql()` read: `source: b is a extend { … }` reads as `source: b is a -> { select: * } extend
+  { … }`, `a include { … }` as `a -> { select: * } include { … }`, and a bare `b is a` as `b is a
+  -> { select: * }`. The copy holds the columns `select: *` gives, and `b`'s own extension applies
+  over the copy. When `a`'s compiled definition holds anything a copy of its rows cannot carry, and
+  `b` still holds it (an `include` that leaves it out is fine), `b` fails the load
+  (`extract-not-query`, below), whether `b` reads it or not: a measure, a view, a join, a dimension
+  read through a join, a `primary_key`, or an internal or private field, inherited through `a`'s
+  own chain included. A head of columns only converts. A source rooted
+  on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
+  load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
+  `a`'s copy, a chained extract (above): its plan entry depends on `a`'s, its build echoes `a`'s
+  generation in `extract.upstreams`, and its `dataAsOf` is `a`'s.
 - **What it infers, each named in the `storage-rewritten` warning.** `compare="exact"` on every
   column that compares case-insensitively at the origin, or whose comparison cannot be read; the
   connection's default project on a BigQuery table that names none (refused when the connection
@@ -429,7 +445,7 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   extract would read; an access gate, or a given-reading `where:` kept on the re-root, that reads a
   column given an inferred `compare="exact"` (a deny-list term fails open over it); an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
-  no inferred `compare=` can acknowledge; a definition that cannot be carried, a chained upstream in another package, a MotherDuck
+  no inferred `compare=` can acknowledge; a definition that cannot be carried, a source rooted on a table, a chained upstream in another package, a managed-database origin, a MotherDuck
   origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
   refusals still refuse that extract alone. So a generated extract is never refused alone, and a
   host's empty-`fix` rejection never applies to it.
@@ -449,6 +465,60 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   upstream's copy, so it is not a stored reader.
 - **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
   and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy.
+- **Load lines and warnings.** Each finding the rewrite itself raises, as a load line
+  `<file>:<line>: [<code>] <message>`, `<q>` the declaration's target and `<dest>` its `storage=`:
+  - `extract-destination-unconfigured`, with no managed DuckLake connection over the destination's
+    catalog: `<dest> has no managed DuckLake connection over its catalog: add one`; with more than
+    one managed connection, or more than one destination, over that catalog and none of the
+    destination's name (a managed connection of the destination's name is chosen):
+    `<dest> has more than one managed DuckLake connection or storage destination over its catalog
+    (connections <names>; destinations <names>): name the managed connection to extract into <dest>`.
+  - `extract-invalid`, for `inline=`, which has no extract form and is always refused: `<q>'s
+    storage="<dest>" is retired, and its inline= has no extract form: drop inline= and join the
+    source to an extract of its own, or drop storage=`; and for a nested result (a `nest:`, or a
+    view used as one, in the output), which has no extract form and is always refused: `<q>'s
+    storage="<dest>" is retired, and its nested result <field> has no extract form: drop the nest
+    from the stored query (store the flat rows, and nest at read), or drop storage=`.
+  - `extract-invalid`, for a declaration whose source's own connection is a managed database (a
+    `managed` DuckLake connection), outside a chain over the package's own extracts, which is always
+    refused: `<q>'s storage="<dest>" is retired, and <conn> is a managed database: drop storage= and
+    it builds in <conn> itself`.
+  - `extract-not-query`, for a source whose compiled root is a table, directly or through other
+    sources: `<q>'s storage="<dest>" is retired, and <q> is not a query: write it as a query, e.g.
+    source: <name> is <connection>.table('x') -> { select: * } extend { … }, or drop storage=`, the
+    example's read the root's own (`<connection>.table('<path>')`) when the compile names it. And
+    for a source built on a head whose compiled definition holds what a copy of its rows cannot
+    carry: `<q>'s storage="<dest>" is retired, and <q> builds on <head>, whose <what> a copy of its
+    rows cannot carry: write <q> as a query that selects the columns it needs, then extend it, or
+    drop storage=`, where `<what>` names up to three items by kind (`measures (a, b)`, `views (v)`,
+    `joins (j)`, `dimensions read through a join (d)`, `primary_key (id)`, `internal fields (f)`,
+    `private fields (f)`), then `and <N> more`.
+  - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
+    given-reading `where:` reads: `<q>'s access gate reads <column>, which compares differently at
+    the origin, or whose comparison could not be read: extracted, it compares exactly, so a
+    deny-list term over it could fail open. Change <column>'s collation at the origin, keep the gate
+    off <column>, or drop storage= from <q>`.
+  - Any other describe finding that refuses the extract: the finding's message, then `: change <q>'s
+    own query, or drop storage= from it`.
+  - `extract-reader-stored`, for a rollup on a rewritten source (refused alone, a warning, not a
+    load line): `<q> stores a table over <q>, which reads the extract into <target>: an extract's
+    refresh would not rebuild it. Drop the rollup, or drop storage= from <q>`.
+
+  The `storage-rewritten` warning is `<file>:<line>: [storage-rewritten] <q>'s storage="<dest>" is
+  retired: it is read only from its extract into <target>, never live.`, then each part that applies,
+  in this order: `compare="exact" is inferred on <columns>: each compares case-insensitively at the
+  origin, or its comparison could not be read, and the copy compares it exactly.`; `<columns>
+  order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
+  <type>: the origin gives it no fixed scale.`; per BigQuery table `<table> is read in project
+  <project>, the connection's default.`; then `freshness.fallback="<value>" is not applied: an
+  extract is never answered live.`, `queryMetadata= is not applied: an extract's build carries
+  none.` and, per reader, `#@ -persist on <reader> is not applied: <reader> reads the copy.` A
+  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten raises
+  `<file>:<line>: [storage-rewritten] a rollup on <source> declares storage=, which is retired: it
+  is built in <source>'s own warehouse instead`. Any other key on a `storage=` declaration is
+  carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
+  A generated extract on an origin with no describer (every dialect but Postgres, BigQuery, DuckDB
+  and a `publisher` proxy today) fails its load (`extract-origin-unsupported`).
 - **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite
   each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There
   is no pre-build. A host builds each first generation once it plans the new release; a standalone
@@ -789,7 +859,7 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
 | `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`. A `.sql()` on an origin, in an extract's reads, is not refused: it is identified by its SQL text and its connection's identity ([The table's name](#the-tables-name)). Only SQL on the connection the package extracts into is refused. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix), `A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`, names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
-| `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one` |
+| `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one`, or, with more than one candidate and none of the destination's name, `<dest> has more than one managed DuckLake connection or storage destination over its catalog (connections <names>; destinations <names>): name the managed connection to extract into <dest>` |
 
 **Refusals refuse that extract alone.** Its readers fail `EXTRACT_REFUSED` and the rest of the
 package serves. One exception, for a hand-written extract and a generated one alike: only a finding
@@ -817,7 +887,7 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 
 | Code | Class | Message | Why | Fix |
 |---|---|---|---|---|
-| `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')`. A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning (`<part>` depends on the dialect: `schema` on Postgres, `project` on BigQuery, `database and schema` on Snowflake and SQL Server (where `dbo` is never assumed), `database` on MySQL, `catalog and schema` on Trino and Databricks). A SQL Server four-part name reads through a linked server, which the connection's identity does not cover, and is refused too: `<q> reads <path> on <conn> through the linked server <server>: an extract's table name hashes the dataset <conn> reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('<database>.<schema>.<table>')`. A file is read by a path inside the package root or by a URL; a path that escapes the root, or an absolute local path, is `extract-file-outside-package` | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
+| `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')`. A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project, from the connection's data project (`defaultProjectId`, else its key's `project_id`), named in its `storage-rewritten` warning; any other missing part fails its load (`<part>` depends on the dialect: `schema` on Postgres, `project` on BigQuery, `database and schema` on Snowflake and SQL Server (where `dbo` is never assumed), `database` on MySQL, `catalog and schema` on Trino and Databricks). A SQL Server four-part name reads through a linked server, which the connection's identity does not cover, and is refused too: `<q> reads <path> on <conn> through the linked server <server>: an extract's table name hashes the dataset <conn> reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('<database>.<schema>.<table>')`. A file is read by a path inside the package root or by a URL; a path that escapes the root, or an absolute local path, is `extract-file-outside-package` | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
 | `extract-file-outside-package` | refusal | `<q> reads the file <path> on <conn>, outside the package: an extract reads a file by a path inside the package or by a URL` | `an extract's table name hashes a file by its path in the package and its content, which a file outside the package does not have: the same path can hold other data on another server, or tomorrow` | none |
 | `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`). A DuckDB connection with any `setupSQL` (a comment or filler such as `SELECT 1` counts; only blank text does not) gets `<q> reads <conn>, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection` | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
@@ -872,7 +942,7 @@ extract's copy, never the origin.
 
 | Code | Class | v0 / v1 `reason` | Message |
 |---|---|---|---|
-| `extract-reader-stored` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read |
+| `extract-reader-stored` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. A rollup on a source rewritten from `storage=`: `<q> stores a table over <q>, which reads the extract into <target>: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from <q>` |
 
 ### The path report
 
@@ -1059,11 +1129,9 @@ item is owed by the PR or step named.
   `compare="exact"`, BigQuery project and numeric cast; the `storage-rewritten` warning; the failure
   scope and the origin-state rule with a generation bound; refusing the conversion when an access
   gate, or a given-reading `where:` kept on the re-root, reads an inferred-exact column (settled 8
-  and 24); `generatedFrom.joinName` on a co-extracted source; rollups and stored readers over a
-  rewritten base; the second `extract-destination-unconfigured` message; a nested result extracted
-  as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by
-  co-extracting the joined source and keeping the join. Neither changes the wire: a nested result is
-  a column type, and a co-extracted source is one more generated extract.
+  and 24); rollups and stored readers over a rewritten base; the second
+  `extract-destination-unconfigured` message; and `inline=`, a nested result and a managed-database
+  origin each refused (`extract-invalid`), with no co-extraction and no nested conversion.
 - **the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination`
   described as the `storage=` axis; the `storage` tier and the `storage_source_unsupported` text in
   `RefusedSource`; the `ManifestReference` storage fields; and the `delete-storage-destination-table`

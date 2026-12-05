@@ -69,7 +69,8 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, isQueryShaped, tableOwnerOf } from "./declaration";
+import { isQueryShaped } from "../domain/query_shaped";
+import { declares, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,

@@ -947,7 +947,7 @@ describe("the extracts contract", () => {
             "persist",
          ]);
          expect(keys(gen ?? {})).toEqual(
-            sorted(["modelPath", "annotation", ...TARGET_FORM, "joinName"]),
+            sorted(["modelPath", "annotation", ...TARGET_FORM]),
          );
          expect(schemas.ExtractPlan.required ?? []).not.toContain(
             "generatedFrom",
@@ -1095,7 +1095,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "One exception, for a hand-written extract and a generated one alike: only a finding from the origin's state",
          "With no generation bound it refuses the extract, and every other finding refuses the extract whatever is bound.",
-         "A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning",
+         "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
          "A `storage=` build of a source on a connection the package extracts into is refused (`storage_source_unsupported`), whatever table it reads there, a declared target or any other",
          // The conservative reading: no stored truncation is carried to read time.
@@ -1104,7 +1104,7 @@ describe("the extracts contract", () => {
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
          "its statement-scope check accepting an incremental generation's read",
          "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
-         "a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by co-extracting the joined source and keeping the join. Neither changes the wire",
+         "and `inline=`, a nested result and a managed-database origin each refused (`extract-invalid`), with no co-extraction and no nested conversion",
          "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);

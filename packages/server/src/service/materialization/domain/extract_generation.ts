@@ -104,6 +104,8 @@ export interface PlannedExtract {
    freshnessMaxSeconds?: number;
    /** The columns declared to compare exactly once extracted. */
    exactCompare: string[];
+   /** The retired `storage=` declaration it was generated from, when it was. */
+   generatedFrom?: ExtractPlanWire["generatedFrom"];
    /** Why it was refused at load, when it was. */
    refusal?: {
       code: string;
@@ -367,6 +369,9 @@ export function extractPlanWire(planned: PlannedExtract): ExtractPlanWire {
       address: planned.address,
       ...extractTargetFormOf(planned),
       modelPath: planned.modelPath,
+      ...(planned.generatedFrom
+         ? { generatedFrom: { ...planned.generatedFrom } }
+         : {}),
       exactCompare: [...planned.exactCompare],
    };
 }

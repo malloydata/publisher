@@ -166,6 +166,29 @@ describe("a package's extracts in its build plan", () => {
       });
    });
 
+   it("marks every extract entry neverLive: planned and refused, hand-written and generated from storage=", () => {
+      const generatedFrom = {
+         modelPath: "a.malloy",
+         annotation: "persist" as const,
+         queryName: "x",
+      };
+      const refusal = { code: "extract-type-unmapped", message: "m" };
+      const plan = withExtractPlan(EMPTY, [
+         planned("written"),
+         planned("generated", { generatedFrom }),
+         planned("written_refused", { refusal }),
+         planned("generated_refused", { generatedFrom, refusal }),
+      ]);
+      expect(
+         [
+            plan.sources["written_extract@a.malloy"],
+            plan.sources["generated_extract@a.malloy"],
+            plan.refusedSources?.["written_refused_extract@a.malloy"],
+            plan.refusedSources?.["generated_refused_extract@a.malloy"],
+         ].map((entry) => entry?.neverLive),
+      ).toEqual([true, true, true, true]);
+   });
+
    it("places each extract in its origin's graph, after the extracts it reads", () => {
       const down = planned("down", {
          originConnection: "credible",

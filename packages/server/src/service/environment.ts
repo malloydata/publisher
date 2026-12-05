@@ -128,6 +128,7 @@ import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
 import type { ExtractEnvironment } from "./extracts/extract_binding";
+import { describeExtractColumns } from "./extracts/describe_extract";
 import { resolvePatchedSettings } from "./package_patch";
 import { environmentResource, packageResource } from "../api_resource";
 import { parsePackageName, type PackageName, VersionRef } from "./identity";
@@ -284,6 +285,13 @@ export function resetAdmissionTelemetryForTesting(): void {
  * throws to refuse it.
  */
 export type AdmitUpdate = (body: ApiPackage, target: ApiPackage) => ApiPackage;
+
+/** A fetched manifest's extract entries. */
+function extractEntriesOf(
+   entries: Record<string, ManifestEntry>,
+): ManifestEntry[] {
+   return Object.values(entries).filter((e) => e.extract !== undefined);
+}
 
 /** The publisher.json fields a metadata write may set. */
 type PackageManifestUpdate = {
@@ -1456,6 +1464,8 @@ export class Environment {
       return {
          environmentName: this.environmentName,
          destinations: () => this.namedDestinations(),
+         connections: () => this.apiConnections,
+         describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
          snapshotsChanging,
@@ -3575,7 +3585,18 @@ export class Environment {
             false,
             {
                versionId: version.versionId,
-               extracts: this.extractEnvironment(),
+               extracts: {
+                  ...this.extractEnvironment(),
+                  ...(manifest
+                     ? {
+                          entriesAtLoad: manifest.then(
+                             (fetched) =>
+                                extractEntriesOf(fetched.storageEntries),
+                             () => [],
+                          ),
+                       }
+                     : {}),
+               },
                database: manifest?.then(
                   (fetched) => fetched.tableNameManifest,
                   () => undefined,
@@ -4360,7 +4381,13 @@ export class Environment {
                      () => this.malloyConfig.malloyConfig,
                      false,
                      {
-                        extracts: this.extractEnvironment(),
+                        extracts: {
+                           ...this.extractEnvironment(),
+                           entriesAtLoad: this.extractEntriesAtLoad(
+                              packagePath,
+                              existingPackage,
+                           ),
+                        },
                         ...(refreshSchemas ? { refreshSchemas } : {}),
                      },
                   );
@@ -5875,6 +5902,46 @@ export class Environment {
          }
          return pkg.getModelFileText(modelPath);
       });
+   }
+
+   /**
+    * The extract entries an unversioned package's load will bind: those its
+    * running copy has bound (a reload), else those of the manifest its
+    * publisher.json names (a restart); none when it names none or the read
+    * fails, which its bind reports.
+    */
+   private async extractEntriesAtLoad(
+      packagePath: string,
+      existing: Package | undefined,
+   ): Promise<readonly ManifestEntry[]> {
+      if (existing) {
+         return existing.materialization().boundTables().boundExtractEntries();
+      }
+      if (simulationActive()) return [];
+      let location: unknown;
+      try {
+         location = (
+            JSON.parse(
+               await readPackageURL(
+                  packagePath,
+                  pathToFileURL(
+                     safeJoinUnderRoot(packagePath, "publisher.json"),
+                  ),
+               ),
+            ) as { manifestLocation?: unknown }
+         ).manifestLocation;
+      } catch {
+         return [];
+      }
+      if (typeof location !== "string" || location === "") return [];
+      try {
+         return extractEntriesOf(
+            (await this.fetchManifestEntriesWithTimeout(location))
+               .storageEntries,
+         );
+      } catch {
+         return [];
+      }
    }
 
    private async writePackageManifest(

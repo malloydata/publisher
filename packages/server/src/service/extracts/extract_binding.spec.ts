@@ -2341,7 +2341,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       );
       // Its own re-rooted text, read back (a variant's copy of it, through
       // the re-rooting reader), as it is, and with its #@ notes blanked.
-      const persisted = `##! experimental.persistence\n${text}#@ persist storage="credible"\nsource: kept_note is pg.table('main.src_orders') extend { dimension: tag is '#@ x'; dimension: y is 1 }\n`;
+      const persisted = `##! experimental.persistence\n${text}#@ persist name="kept"\nsource: kept_note is pg.table('main.src_orders') extend { dimension: tag is '#@ x'; dimension: y is 1 }\n`;
       const persistDir = writePackage("stale_note", { "s.malloy": persisted });
       const noted = binderFor("stale_note", persistDir);
       noted.register(new MalloyConfig({ connections: {} }));
@@ -2356,10 +2356,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       for (const changed of [
          blanked.replace("kept_note", "kept_nots"),
          blanked.replace("dimension: y is 1", "dimension: y is 2"),
-         once.replace(
-            '#@ persist storage="credible"',
-            '#@ persist storage="credibl2"',
-         ),
+         once.replace('#@ persist name="kept"', '#@ persist name="kep2"'),
       ]) {
          expect(changed).not.toBe(blanked);
          await expect(noted.rerootedText("s.malloy", changed)).rejects.toThrow(

@@ -15548,13 +15548,6 @@ components:
             viewName:
               type: string
               description: The declaration's view, when it is a view of `sourceName`.
-            joinName:
-              type: string
-              description: >-
-                Present when this extract is a joined source co-extracted for
-                an `inline=` join of the declaration's source: that join's
-                name. Absent on the declaration's own extract, so each
-                generated extract of one declaration is told apart.
         exactCompare:
           type: array
           description: >-

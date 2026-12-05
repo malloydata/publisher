@@ -105,7 +105,7 @@ const SERVED = `##! experimental.persistence
 #(extract) into="credible.sorders" freshness.window="1h"
 query: so_extract is pg.table('public.orders') -> { select: id, account_id, name }
 
-#(materialize) storage="credible"
+#(materialize)
 source: kept is credible.table('customers') extend { primary_key: id }
 
 source: kept_x is kept extend {
@@ -682,7 +682,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             "b.malloy": `##! experimental.persistence
 import "a.malloy"
 
-#(materialize) storage="credible"
+#(materialize)
 source: st_kept is credible.table('customers') extend { primary_key: id }
 
 source: st_kept_x is st_kept extend {
@@ -696,10 +696,10 @@ source: st_kept_x is st_kept extend {
             "b.malloy": `##! experimental.persistence
 import "a.malloy"
 
-#(materialize) storage="credible"
+#(materialize)
 source: st_over is st_reader extend { primary_key: id }
 
-#@ persist storage="credible"
+#@ persist
 query: pq is st_reader -> { group_by: name }
 `,
          },
@@ -714,13 +714,13 @@ source: mx_orders is pg.table('public.mx_src') -> {
 }
 
 source: mx_rolled is pg.table('public.mx_src') extend {
-  #(rollup) grain=[account_id] storage="credible"
+  #(rollup) grain=[account_id]
   measure: total is amount.sum()
 }
 
 source: mx_viewed is pg.table('public.mx_src') extend {
   measure: total is amount.sum()
-  #@ persist storage="credible"
+  #@ persist
   view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
 }
 `,
@@ -743,7 +743,7 @@ source: mid is q2 extend { measure: cnt is count() }
             "b.malloy": `##! experimental.persistence
 import { mid } from "m.malloy"
 
-#(materialize) storage="credible"
+#(materialize)
 source: kept2 is credible.table('customers') extend { primary_key: id }
 
 source: kept2_x is kept2 extend {
@@ -1653,20 +1653,36 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                ),
             );
             await bindGeneration("mixed", "credible.mx_orders", 2);
-            // A row only the origin holds, after every build.
+            // The rollup and the persisted view are stored in the origin's
+            // own database: a value only their tables hold says they serve.
             const origin = new PostgresConnection({
                name: "seed-mixed",
                connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
             });
+            const storedTable = (prefix: string) =>
+               (
+                  Object.values(built.entries ?? {}) as {
+                     sourceName?: string;
+                     physicalTableName?: string;
+                  }[]
+               ).find((e) => e.sourceName?.startsWith(prefix))!
+                  .physicalTableName!;
+            await origin.runSQL(
+               `UPDATE ${storedTable("mx_rolled__rollup")} SET total__partial = total__partial + 1000`,
+            );
+            await origin.runSQL(
+               `UPDATE ${storedTable("mx_viewed__by_acct")} SET total = total + 1000`,
+            );
+            // A row only the origin holds, after every build.
             await origin.runSQL(
                "INSERT INTO public.mx_src VALUES (77, 7, 'LIVEONLY', 999.00)",
             );
             await origin.close();
-            // Stored before the live-only row (account 7) was added; group
-            // keys that are not strings, whose comparison needs no probe.
+            // Group keys that are not strings, whose comparison needs no
+            // probe.
             const stored = [
-               { account_id: 1, total: 150.35 },
-               { account_id: 2, total: 10 },
+               { account_id: 1, total: 1150.35 },
+               { account_id: 2, total: 1010 },
             ];
             expect(
                await answered(
