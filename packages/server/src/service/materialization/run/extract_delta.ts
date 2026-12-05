@@ -296,6 +296,7 @@ export async function commitDelta(
          planned.address,
          order.generation,
          nonce,
+         planned.decision,
       );
       claimed = true;
    }).catch((error: unknown) =>

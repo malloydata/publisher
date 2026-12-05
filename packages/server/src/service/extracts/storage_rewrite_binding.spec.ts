@@ -112,6 +112,8 @@ function binderFor(
       originDown?: boolean;
       /** The origin connection, in place of the shared one. */
       pg?: Connection;
+      /** What opening the origin connection throws. */
+      originError?: Error;
    } = {},
 ): ExtractBinder {
    const dir = typeof files === "string" ? files : packageDir(files);
@@ -120,6 +122,7 @@ function binderFor(
       env(options.connections, options.describe, options.entriesAtLoad),
       async (n) => {
          if (n === "credible") return managed;
+         if (n === "pg" && options.originError) throw options.originError;
          if (n === "pg" && options.originDown) {
             throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
          }
@@ -716,6 +719,56 @@ source: report is activity extend { }
       ).toEqual([false]);
    });
 
+   it("decides a .table()-rooted source from its text while its origin cannot be reached: not a query, the load fails", async () => {
+      expect(
+         await loadError(
+            binderFor(
+               {
+                  "m.malloy": `#(materialize) storage="lake"
+source: t is pg.table('main.src_orders_r') extend { measure: n is count() }
+`,
+               },
+               { originDown: true },
+            ).scan(),
+         ),
+      ).toContain(
+         `m.malloy:2: [extract-not-query] t's storage="lake" is retired, and t is not a query`,
+      );
+   });
+
+   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a refused login fail the load", async () => {
+      expect(
+         await loadError(
+            binderFor({
+               "m.malloy": `source: activity is pg.table('main.timeout_events') -> { select: id }
+
+#(materialize) storage="lake"
+source: report is activity extend { }
+`,
+            }).scan(),
+         ),
+      ).toContain("m.malloy:4: [extract-origin-incompatible]");
+      expect(
+         await loadError(
+            binderFor(
+               {
+                  "m.malloy": `source: activity is pg.table('main.src_orders_r') -> { select: id }
+
+#(materialize) storage="lake"
+source: report is activity extend { }
+`,
+               },
+               {
+                  originError: Object.assign(
+                     new Error('password authentication failed for user "x"'),
+                     { code: "28P01" },
+                  ),
+               },
+            ).scan(),
+         ),
+      ).toContain("m.malloy:4: [extract-origin-incompatible]");
+   });
+
    it("fails the load when a head reads a table its origin does not hold, and reports an author's error beside it", async () => {
       const message = await loadError(
          binderFor({
@@ -859,6 +912,136 @@ source: report is patients -> { select: * } extend { dimension: twice is id * 2 
             ),
          ]);
       }
+   });
+
+   it("holds a bound generation while its origin cannot be read only while its text, notes included, is what that generation was decided from", async () => {
+      const fresh = () =>
+         new DuckDBConnection("pg", path.join(tmp, "pg.duckdb"));
+      const before = fresh();
+      await before.runSQL(
+         "CREATE OR REPLACE TABLE src_gone5 AS SELECT 1::BIGINT AS id, 'a' AS tenant, 'n' AS name",
+      );
+      const text = (headNote = "", targetNote = "", carries = "") =>
+         `${carries}source: activity is pg.table('main.src_gone5') -> { select: id, tenant, name } extend {
+  ${headNote}
+  dimension: full_name is name
+}
+
+${targetNote}
+#(materialize) storage="lake"
+source: report is activity extend { }
+`;
+      const dir = packageDir({ "m.malloy": text() });
+      const healthy = binderFor(dir, { pg: before });
+      const decided = await healthy.scan();
+      const address = [
+         ...(
+            (await healthy.lookup(
+               "credible",
+               decided,
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      const target = `credible.${table("m.malloy", "report")}`;
+      // Its build, by hand: a tagged generation recording its decision.
+      const tag = JSON.stringify({
+         publisherExtract: {
+            address,
+            generation: 1,
+            decision: decided.declarations[0].decisionDigest,
+         },
+      });
+      await destination.runSQL("BEGIN TRANSACTION");
+      await destination.runSQL(
+         `CALL lake.set_commit_message('malloy-publisher', 'extract ${address}__g1', extra_info => '${tag}')`,
+      );
+      await destination.runSQL(
+         `CREATE TABLE lake.extracts.${address}__g1 AS SELECT 1::BIGINT AS id, 'a' AS tenant, 'n' AS name, 'n' AS full_name`,
+      );
+      await destination.runSQL("COMMIT");
+      const snapshot = Number(
+         (
+            await destination.runSQL(
+               "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('lake')",
+            )
+         ).rows[0].s,
+      );
+      await before.runSQL("DROP TABLE src_gone5");
+      const entries: ExtractManifestEntry[] = [
+         {
+            physicalTableName: `${address}__g1`,
+            storageDestinationName: "lake",
+            dataAsOf: new Date().toISOString(),
+            extract: { target, address, generation: 1, snapshot },
+         },
+      ];
+      const stateOf = async (written: string) => {
+         fs.writeFileSync(path.join(dir, "m.malloy"), written);
+         const restarted = binderFor(dir, {
+            pg: fresh(),
+            entriesAtLoad: entries,
+         });
+         restarted.setManifestEntries(() => entries);
+         const scan = await restarted.scan();
+         await restarted.adopt(scan);
+         const bound = (await restarted.lookup(
+            "credible",
+            scan,
+         )) as ExtractBoundConnection;
+         // What a reader of the target gets: its generation, or a 409.
+         return bound
+            .admit(`SELECT * FROM lake.extracts.${address}`, destination)
+            .then(
+               () => "served",
+               (e: unknown) =>
+                  /EXTRACT_[A-Z_]+/.exec(
+                     String((e as Error).message ?? e),
+                  )?.[0] ?? String(e),
+            );
+      };
+      expect(await stateOf(text())).toBe("served");
+      for (const [label, written] of [
+         [
+            "a #(classification) added upstream",
+            text(`#(classification) "phi.direct_identifier"`),
+         ],
+         ["a #(carries) added upstream", text("", "", `#(carries) "phi"\n`)],
+         [
+            "a gate added on the target",
+            text("", `#(access_filter) tenant != 'blocked'`),
+         ],
+      ] as const) {
+         expect([label, await stateOf(written)]).toEqual([
+            label,
+            "EXTRACT_REFUSED",
+         ]);
+      }
+      // A generation that records no decision (built before decisions were
+      // recorded) never holds.
+      const untagged = JSON.stringify({
+         publisherExtract: { address, generation: 2 },
+      });
+      await destination.runSQL("BEGIN TRANSACTION");
+      await destination.runSQL(
+         `CALL lake.set_commit_message('malloy-publisher', 'extract ${address}__g2', extra_info => '${untagged}')`,
+      );
+      await destination.runSQL(
+         `CREATE TABLE lake.extracts.${address}__g2 AS SELECT 1::BIGINT AS id, 'a' AS tenant, 'n' AS name, 'n' AS full_name`,
+      );
+      await destination.runSQL("COMMIT");
+      const second = Number(
+         (
+            await destination.runSQL(
+               "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('lake')",
+            )
+         ).rows[0].s,
+      );
+      entries[0] = {
+         ...entries[0],
+         physicalTableName: `${address}__g2`,
+         extract: { target, address, generation: 2, snapshot: second },
+      };
+      expect(await stateOf(text())).toBe("EXTRACT_REFUSED");
    });
 
    it("refuses alone, whatever generation is bound, a target whose reads gain a #(classification) while its query cannot be compiled", async () => {

@@ -30,9 +30,22 @@ import { commitMessageSql, duckdbString } from "./duckdb_sql";
 /** The author every build's commit names. */
 export const SNAPSHOT_AUTHOR = "malloy-publisher";
 
-/** The tag of a generation's snapshot: its commit's `commit_extra_info`. */
-export function snapshotTag(address: string, generation: number): string {
-   return JSON.stringify({ publisherExtract: { address, generation } });
+/**
+ * The tag of a generation's snapshot: its commit's `commit_extra_info`, and
+ * a generated extract's decision digest, which a load reads back.
+ */
+export function snapshotTag(
+   address: string,
+   generation: number,
+   decision?: string,
+): string {
+   return JSON.stringify({
+      publisherExtract: {
+         address,
+         generation,
+         ...(decision !== undefined ? { decision } : {}),
+      },
+   });
 }
 
 /** The address and generation a commit's `commit_extra_info` tags, or undefined. */
@@ -72,12 +85,13 @@ export function tagCommitSql(
    address: string,
    generation: number,
    nonce?: string,
+   decision?: string,
 ): string {
    return commitMessageSql(
       catalog,
       SNAPSHOT_AUTHOR,
       `extract ${address}__g${generation}${nonce ? ` build ${nonce}` : ""}`,
-      snapshotTag(address, generation),
+      snapshotTag(address, generation, decision),
    );
 }
 

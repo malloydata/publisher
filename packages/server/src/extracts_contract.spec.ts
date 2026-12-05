@@ -1214,7 +1214,7 @@ describe("the extracts contract", () => {
 
    it("the origin streams' additions", () => {
       const origin =
-         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
+         "`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-collation-unsupported",

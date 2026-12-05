@@ -106,6 +106,11 @@ export interface PlannedExtract {
    exactCompare: string[];
    /** The retired `storage=` declaration it was generated from, when it was. */
    generatedFrom?: ExtractPlanWire["generatedFrom"];
+   /**
+    * A generated extract's decision digest (extract_scan.ts), which its
+    * build records in its generation's snapshot tag. Never on the wire.
+    */
+   decision?: string;
    /** Why it was refused at load, when it was. */
    refusal?: {
       code: string;

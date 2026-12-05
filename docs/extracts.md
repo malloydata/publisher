@@ -427,20 +427,34 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   only while `b` keeps it. A head of columns only converts. Whether a source converts is always
   the compiler's answer, from its file compiled as written, never decided from its text. A
   declaring file that does not compile as written fails the load (`extract-invalid`, below),
-  unless what failed is a schema read at an origin: that is the origin's state, and the
-  declaration is undecided. A generation bound at its address keeps serving, warned (the address
-  covers its text and every definition it reads, so that generation was built when it was
-  decided). With none, an origin that cannot be reached (a connection that cannot be opened, or a
-  read that fails as one) refuses that extract alone (`extract-origin-unreachable`; its readers
-  answer 409 `EXTRACT_REFUSED`, and the package keeps loading), while an origin that answers
-  without what the file reads (a table it does not hold, a copy the file reads through `.table()`
-  not built yet) is `extract-origin-incompatible` and fails the load, its message naming the
-  read and the file's compile errors, an author's own included.
+  unless what failed is a schema read at an origin: that is the origin's state. Where the text
+  settles the shape, it still decides: a source's own `.sql()` read is a query, and a `.table()`
+  root with no name to start from is not one (`extract-not-query`, the load fails, as it would
+  with the origin up). Only a source built on a name, whose shape the compiler alone can tell, is
+  undecided. Its bound generation keeps serving, warned, only while its decision digest matches
+  (below). With none, an origin that cannot be reached refuses that extract alone
+  (`extract-origin-unreachable`; its readers answer 409 `EXTRACT_REFUSED`, and the package keeps
+  loading), while an origin that answers without what the file reads (a table it does not hold, a
+  copy the file reads through `.table()` not built yet), or refuses the connection for its
+  credentials or configuration, is `extract-origin-incompatible` and fails the load, its message
+  naming the read and the file's compile errors, an author's own included. Unreachable is the
+  transient-failure verdict of the driver's error code, or of its message when it has none: a
+  refused or lost connection, a connect timeout; a refused login, an unknown database or host, and
+  a statement's own timeout are not.
   A source rooted
   on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
   load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
   `a`'s copy, a chained extract (above): its plan entry depends on `a`'s, its build echoes `a`'s
   generation in `extract.upstreams`, and its `dataAsOf` is `a`'s.
+- **The decision digest.** A generated extract's build records, in its generation's snapshot tag
+  (`commit_extra_info`), a digest of the text as written, notes included, of its target, every
+  definition it reads (imports included), every definition that reads it, and those files'
+  compiler flags and model-level gate notes. A generated extract held on its bound generation by
+  a finding of its origin's state (an undecided declaration among them) keeps serving only while
+  its current digest equals the one that generation recorded; otherwise, an edit to a gate, a
+  class or a `#(carries)` that its address does not cover included, it is refused alone (409),
+  never served. A generation that records none (built before digests were recorded) never
+  matches.
 - **What it infers, each named in the `storage-rewritten` warning.** `compare="exact"` on every
   column that compares case-insensitively at the origin, or whose comparison cannot be read; the
   connection's default project on a BigQuery table that names none (refused when the connection
@@ -892,7 +906,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 |---|---|
 | `bound` | answers from the bound table. A replica that has not yet found a newer generation the manifest names keeps serving the one it has (`manifestGeneration` ahead of `generation`, `problem` saying so) |
 | `not_built` | 409 `EXTRACT_NOT_BUILT`: a replica whose cached statuses were read under different bound entries (it reports `manifestGeneration` from its bound entries and the `problem` `the bound manifest names generation <n>, not yet verified on this replica`), no generation named, or the named one not found here (its snapshot missing, or not tagged with its address and generation) with none bound before, or the entry not accepted |
-| `refused` | 409 `EXTRACT_REFUSED`: refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves; it is not a `refusedSources` entry. Any other finding refuses the extract whatever is bound |
+| `refused` | 409 `EXTRACT_REFUSED`: refused at load by a finding. The file's other sources still serve. Only a finding from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves; it is not a `refusedSources` entry. Any other finding refuses the extract whatever is bound |
 | `expired` | 409 `EXTRACT_EXPIRED`: the bound generation's `dataAsOf` is older than the declaration's `freshness.max`. It answers again once a newer generation binds |
 
 There is no separate "not bound on this replica" state or error: a lagging replica serves its
@@ -924,7 +938,7 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 
 **Refusals refuse that extract alone.** Its readers fail `EXTRACT_REFUSED` and the rest of the
 package serves. One exception, for a hand-written extract and a generated one alike: only a finding
-from the origin's state (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation bound at its
+from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation bound at its
 current address in the manifest bound at (re)load, does not refuse it. It keeps serving that
 generation, `bound`, with `finding` set and a package warning naming the finding, and the next build
 fails without changing what serves. It is not a `refusedSources` entry, so a host's empty-`fix`

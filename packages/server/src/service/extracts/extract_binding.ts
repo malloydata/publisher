@@ -2048,6 +2048,26 @@ export class ExtractBoundConnection implements Connection {
             });
             continue;
          }
+         // A generated extract held while its origin's state stops a load
+         // from deciding it again: only while its text, notes included, is
+         // what its generation was decided from. A generation that records
+         // no decision never matches.
+         const generated = target.declaration.generatedFrom;
+         if (
+            outlasted &&
+            generated &&
+            tags.get(named!.snapshot)?.decision !==
+               target.declaration.decisionDigest
+         ) {
+            states.set(target.address, {
+               state: "refused",
+               refusal: {
+                  code: outlasted.code,
+                  message: `${target.declaration.queryName}'s text, its notes included, changed since its bound generation was decided, and ${outlasted.message}: it is refused until it can be decided again`,
+               },
+            });
+            continue;
+         }
          this.args.outlasted(target.declaration, outlasted);
          if (holds(named, target.address)) {
             this.lastServed.set(target.address, named!);
@@ -2304,12 +2324,17 @@ export class ExtractBoundConnection implements Connection {
    private async snapshotTags(
       snapshots: readonly number[],
       destination: Connection,
-   ): Promise<Map<number, { address: string; generation: number }>> {
+   ): Promise<
+      Map<number, { address: string; generation: number; decision?: string }>
+   > {
       const d = this.args.destination!;
       const ids = [...new Set(snapshots)].filter((s) =>
          Number.isSafeInteger(s),
       );
-      const tags = new Map<number, { address: string; generation: number }>();
+      const tags = new Map<
+         number,
+         { address: string; generation: number; decision?: string }
+      >();
       if (ids.length === 0) return tags;
       const rows = (
          await this.internalSQL(
@@ -2324,6 +2349,7 @@ export class ExtractBoundConnection implements Connection {
                   publisherExtract?: {
                      address?: unknown;
                      generation?: unknown;
+                     decision?: unknown;
                   };
                }
             ).publisherExtract;
@@ -2334,6 +2360,9 @@ export class ExtractBoundConnection implements Connection {
                tags.set(Number(row.snapshot_id), {
                   address: tag.address,
                   generation: tag.generation,
+                  ...(typeof tag.decision === "string"
+                     ? { decision: tag.decision }
+                     : {}),
                });
             }
          } catch {
@@ -2652,13 +2681,16 @@ function firstLineOf(error: unknown): string {
  * connection, a timeout), as against an origin that answered.
  */
 function unreachableError(error: unknown): boolean {
+   // The transient module's verdict, from a driver's code first and its
+   // message after, on the error and on each line a compile reports it in:
+   // a refused login, an unknown database or host, and a statement's own
+   // timeout are permanent, never unreachable.
+   if (isTransientDatabaseError(error)) return true;
    const message = error instanceof Error ? error.message : String(error);
-   return (
-      isTransientDatabaseError(error) ||
-      /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|could not connect|connection refused|connection terminated|timed out|timeout/i.test(
-         message,
-      )
-   );
+   return message
+      .split("\n")
+      .map((l) => l.trim().replace(/^line \d+: /, ""))
+      .some((l) => l !== "" && isTransientDatabaseError(l));
 }
 
 /** The origin reads a file's compile could not make: unreachable, or answered without what it reads. */
@@ -3372,11 +3404,14 @@ export class ExtractBinder {
                            reads,
                         );
                      } catch (error) {
-                        // A connection that cannot be opened is unreachable.
+                        // A connection that cannot be opened for a network
+                        // failure is unreachable; one refused for its
+                        // credentials or configuration is not.
                         if (!isUnknownConnection(error)) {
-                           reads.unreachable.push(
-                              `${name}: ${firstLineOf(error)}`,
-                           );
+                           (unreachableError(error)
+                              ? reads.unreachable
+                              : reads.incompatible
+                           ).push(`${name}: ${firstLineOf(error)}`);
                         }
                         throw error;
                      }
@@ -4087,7 +4122,13 @@ export class ExtractBinder {
                   (error: unknown) => {
                      failed.add(c);
                      unreachable ??= {
-                        code: "extract-origin-unreachable",
+                        // A generated extract's origin refused for its
+                        // credentials or configuration is not unreachable:
+                        // it fails the load with nothing bound.
+                        code:
+                           d.generatedFrom && !unreachableError(error)
+                              ? "extract-origin-incompatible"
+                              : "extract-origin-unreachable",
                         message: `${c} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
                      };
                      return undefined;
@@ -4583,6 +4624,7 @@ export class ExtractBinder {
             ...(d.generatedFrom
                ? { generatedFrom: { ...d.generatedFrom } }
                : {}),
+            ...(d.decisionDigest ? { decision: d.decisionDigest } : {}),
             ...(refusal
                ? {
                     refusal: {
