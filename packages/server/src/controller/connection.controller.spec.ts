@@ -9,7 +9,10 @@ import type {
 } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import * as net from "net";
 import * as util from "util";
 import sinon from "sinon";
@@ -1894,12 +1897,28 @@ describe("ConnectionController getTable quotes the table path", () => {
    });
 
    describe("on DuckDB", () => {
-      const duckdb = new DuckDBConnection("warehouse", ":memory:");
-      const ready = duckdb.runSQL(
-         `CREATE TABLE orders AS SELECT 1 AS id; CREATE TABLE "Odd Name" AS SELECT 2 AS x`,
-      );
+      // A database file of its own: an in-memory DuckDB instance is shared
+      // with every other spec in the process that opens one.
+      let dir: string;
+      let duckdb: DuckDBConnection;
+
+      beforeAll(async () => {
+         dir = mkdtempSync(join(tmpdir(), "table-path-quoting-"));
+         duckdb = new DuckDBConnection(
+            "warehouse",
+            join(dir, "warehouse.duckdb"),
+         );
+         await duckdb.runSQL(
+            `CREATE TABLE orders AS SELECT 1 AS id; CREATE TABLE "Odd Name" AS SELECT 2 AS x`,
+         );
+      });
+
+      afterAll(async () => {
+         await duckdb.close();
+         rmSync(dir, { recursive: true, force: true });
+      });
+
       const getTable = async (tablePath: string) => {
-         await ready;
          return tableController("duckdb", duckdb).getTable(
             "env",
             "warehouse",
