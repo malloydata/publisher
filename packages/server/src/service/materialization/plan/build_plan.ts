@@ -2302,6 +2302,7 @@ export function projectRefusals(
          ...(finding.code === EXTRACT_READER_STORED_CODE && finding.at
             ? { line: finding.at.range.start.line + 1 }
             : {}),
+         ...(key.origin ? { origin: key.origin } : {}),
       };
       countRefusal(counts, key.reason);
    }
@@ -3125,12 +3126,16 @@ function refuseExtractReaderStored<
                end: { line: entry.line, character: 0 },
             },
          },
-         refused: refusalKey(
-            sourceID,
-            source.name,
-            "extract_reader_stored",
-            "database",
-         ),
+         refused: {
+            ...refusalKey(
+               sourceID,
+               source.name,
+               "extract_reader_stored",
+               "database",
+            ),
+            // Its table is dropped here, before origins are read off it.
+            origin: originOfTable(table.kind, sourceID),
+         },
       });
    }
    return withoutSources(compiled, findings, dropped);
@@ -3348,6 +3353,8 @@ function withRefusalOrigins(
       }
       const table = tables[sourceID];
       if (table) return originOfTable(table.kind, sourceID);
+      const declared = notices[sourceID]?.origin;
+      if (declared) return declared;
       return (
          ORIGIN_OF_NOT_BUILT_CODE[notices[sourceID]?.code ?? ""] ?? "persist"
       );

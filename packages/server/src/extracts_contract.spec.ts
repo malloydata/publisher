@@ -1134,7 +1134,7 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         'an access gate, or a given-reading `where:`, that reads a column given an inferred `compare="exact"`',
+         'a column given an inferred `compare="exact"` (a deny-list term fails open over it) that an access gate or a `where:` reads',
          "reads an inferred-exact column (settled 8 and 24)",
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
          "It is not a `refusedSources` entry, so a host's empty-`fix` rejection cannot fire on it.",

@@ -16,7 +16,7 @@
 
 import type { components } from "../../../api";
 import type { IncrementalDeclaration } from "./incremental";
-import type { MaterializePlan, TablePlan } from "./table_plans";
+import type { MaterializePlan, TablePlan, TableOrigin } from "./table_plans";
 import type { BuildPlan } from "./types";
 import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
@@ -108,6 +108,8 @@ export type RefusalNotices = Record<
       subject?: string;
       /** 1-based line its warning names (`<file>:<line>: [code] message`). */
       line?: number;
+      /** The mechanism that declared it, from its refusal key. */
+      origin?: TableOrigin;
    }
 >;
 

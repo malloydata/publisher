@@ -157,7 +157,7 @@ function readsThroughJoin(e: unknown, joins: ReadonlySet<string>): boolean {
 }
 
 /** The note texts of a compiled annotation, those it inherits included. */
-function annotationTexts(annotation: unknown): string[] {
+export function annotationTexts(annotation: unknown): string[] {
    const a = (annotation ?? {}) as {
       notes?: { text?: unknown }[];
       blockNotes?: { text?: unknown }[];
@@ -172,7 +172,7 @@ function annotationTexts(annotation: unknown): string[] {
 }
 
 /** Whether `annotation` holds an access-relevant note: `#(classification)` or `#(carries)`. */
-function classifies(annotation: unknown): boolean {
+export function classifies(annotation: unknown): boolean {
    return annotationTexts(annotation).some((t) =>
       /^#\s*\(\s*(classification|carries)\s*\)/.test(t),
    );
@@ -295,7 +295,10 @@ export function sourceRootOf(def: unknown, head?: unknown): SourceRoot {
 /** Each source's root, by model path, then source name. */
 export type SourceRoots = ReadonlyMap<
    string,
-   ReadonlyMap<string, SourceRoot> | { error: string }
+   | ReadonlyMap<string, SourceRoot>
+   | { error: string }
+   /** The origins its compile could not read: the origin's state, not the file's. */
+   | { unreachable: string }
 >;
 
 /** A file whose sources declare `storage=`, as the compile of their roots reads it. */
@@ -351,6 +354,12 @@ export interface StorageRewritten {
    generatedFrom: GeneratedFrom;
    /** What it declared that the extract does not apply, each a warning part. */
    notApplied: string[];
+   /**
+    * The origins its file's compile could not read, so it was rewritten
+    * from its text alone, undecided: it keeps serving a generation bound at
+    * its address (built when it was decided), and is never built.
+    */
+   originUnreachable?: string;
 }
 
 /** A finding that fails the load, in the extract scan's shape. */
@@ -714,35 +723,52 @@ export function rewriteStorage(
          // name it starts from, or its own `.sql()` read, when its compiled
          // root is a query or a `.sql()` read.
          let headEnd: number | undefined;
+         /** Why its rewrite could not be decided: an origin its file's compile could not read. */
+         let undecided: string | undefined;
          if (def.kind === "source" && !def.writtenAsQuery) {
             const compiled = roots.get(file.modelPath);
-            if (!compiled || "error" in compiled) {
-               fail(
-                  "extract-invalid",
-                  `${retired}, and ${file.modelPath} does not compile as written${compiled ? ` (${compiled.error})` : ""}, so whether ${subject} is a query cannot be decided: fix the file, or drop storage=`,
-               );
-               continue;
+            if (compiled && "unreachable" in compiled) {
+               // The origin's state, never the author's: rewritten from its
+               // text, undecided, and served only from a generation bound
+               // at its address, which was decided when it was built.
+               headEnd = def.headEnd ?? def.sqlEnd;
+               if (headEnd === undefined) {
+                  fail(
+                     "extract-origin-unreachable",
+                     `${compiled.unreachable}: ${subject}'s storage="${decl.destination}" is retired, and whether it converts cannot be decided while its origin cannot be read`,
+                  );
+                  continue;
+               }
+               undecided = compiled.unreachable;
+            } else {
+               if (!compiled || "error" in compiled) {
+                  fail(
+                     "extract-invalid",
+                     `${retired}, and ${file.modelPath} does not compile as written${compiled ? ` (${compiled.error})` : ""}, so whether ${subject} is a query cannot be decided: fix the file, or drop storage=`,
+                  );
+                  continue;
+               }
+               const root = compiled.get(def.name);
+               const at = def.headEnd ?? def.sqlEnd;
+               if (!root || !("query" in root) || at === undefined) {
+                  fail(
+                     "extract-not-query",
+                     // malloy-text: a load line's example, never compiled
+                     `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(root)} -> { select: * } extend { … }, or drop storage=`,
+                  );
+                  continue;
+               }
+               const uncarried =
+                  def.headEnd !== undefined ? (root.uncarried ?? []) : [];
+               if (uncarried.length > 0) {
+                  fail(
+                     "extract-not-query",
+                     `${retired}, and ${subject} builds on ${def.head}, whose ${uncarriedText(uncarried)} a copy of its rows cannot carry: write ${subject} as a query that selects the columns it needs, then extend it, or drop storage=`,
+                  );
+                  continue;
+               }
+               headEnd = at;
             }
-            const root = compiled.get(def.name);
-            const at = def.headEnd ?? def.sqlEnd;
-            if (!root || !("query" in root) || at === undefined) {
-               fail(
-                  "extract-not-query",
-                  // malloy-text: a load line's example, never compiled
-                  `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(root)} -> { select: * } extend { … }, or drop storage=`,
-               );
-               continue;
-            }
-            const uncarried =
-               def.headEnd !== undefined ? (root.uncarried ?? []) : [];
-            if (uncarried.length > 0) {
-               fail(
-                  "extract-not-query",
-                  `${retired}, and ${subject} builds on ${def.head}, whose ${uncarriedText(uncarried)} a copy of its rows cannot carry: write ${subject} as a query that selects the columns it needs, then extend it, or drop storage=`,
-               );
-               continue;
-            }
-            headEnd = at;
          }
          const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
@@ -792,6 +818,9 @@ export function rewriteStorage(
                     : { sourceName: def.name }),
             },
             notApplied: note.notApplied,
+            ...(undecided !== undefined
+               ? { originUnreachable: undecided }
+               : {}),
          };
          result.rewritten.push(rewritten);
          if (def.kind === "source") {
@@ -894,7 +923,8 @@ const rootColumn = (path: string) => path.split(/[.[]/)[0];
 export function inferFromDescribe(
    description: Pick<GeneratedDescription, "findings" | "notices">,
    subject: string,
-   gateReads: readonly string[] = [],
+   /** What its gates read; `unreadable` when that cannot be resolved, which refuses every column it would infer exact. */
+   gateReads: readonly string[] | "unreadable" = [],
 ): StorageInference {
    const out: StorageInference = {
       exact: [],
@@ -902,16 +932,19 @@ export function inferFromDescribe(
       orderings: [],
       refusals: [],
    };
-   const gated = new Set(gateReads.map((g) => g.toLowerCase()));
+   const gated =
+      gateReads === "unreadable"
+         ? undefined
+         : new Set(gateReads.map((g) => g.toLowerCase()));
    for (const f of description.findings) {
       const column = f.location.column
          ? rootColumn(f.location.column)
          : undefined;
       if (f.code === "extract-collation-unacknowledged" && column) {
-         if (gated.has(column.toLowerCase())) {
+         if (!gated || gated.has(column.toLowerCase())) {
             out.refusals.push({
                code: f.code,
-               message: `${subject}'s access gate, or one on a source that reads it, reads ${column}, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change ${column}'s collation at the origin, keep the gate off ${column}, or drop storage= from ${subject}`,
+               message: `${gated ? `${subject}'s access gate, or one on a source that reads it, reads ${column}` : `${subject}'s access gates, or those of a source that reads it, cannot be resolved to the columns they read, and ${column} may be one of them`}, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change ${column}'s collation at the origin, keep the gate off ${column}, or drop storage= from ${subject}`,
                why: f.why,
             });
          } else if (!out.exact.includes(column)) {
@@ -949,6 +982,8 @@ export function storageRewrittenWarning(
    inferred: Pick<StorageInference, "exact" | "casts" | "orderings"> & {
       /** BigQuery tables read without a project, each given the connection's. */
       projects?: { table: string; project: string }[];
+      /** Outputs whose annotations (`#(doc)` and the like) the copy does not carry. */
+      annotationsDropped?: string[];
    },
 ): string {
    const parts = [
@@ -972,6 +1007,11 @@ export function storageRewrittenWarning(
    for (const p of inferred.projects ?? []) {
       parts.push(
          `${p.table} is read in project ${p.project}, the connection's default.`,
+      );
+   }
+   if (inferred.annotationsDropped?.length) {
+      parts.push(
+         `the annotations on ${inferred.annotationsDropped.join(", ")} (#(doc) and the like) are not applied: a copy of its rows holds columns only.`,
       );
    }
    parts.push(...rewritten.notApplied.map((n) => `${n}.`));

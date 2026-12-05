@@ -48,10 +48,13 @@ only `a`'s columns, so when `a` defines anything else, `b` fails to load (below)
     measures (…) a copy of its rows cannot carry: write <q> as a query that selects the columns it
     needs, then extend it, or drop storage=`;
   - a declaring file that does not compile as written (the rewrite never decides from the text);
+    when what failed is a read at the origin, the declaration keeps serving a generation already
+    bound at its address, and fails only without one;
   - two `storage=` declarations on one definition, or one note over a statement of several;
   - a copied query that reads a given or a gated source;
-  - an access gate, or a given-reading `where:`, that reads a column inferred to compare exactly,
-    on the source itself or on any source or query that reads it;
+  - an access gate, or a `where:`, that reads a column inferred to compare exactly, through any
+    dimension, rename or join, on the source itself or on any source or query that reads it;
+  - a target whose output carries a field's `#(classification)`, which its copy cannot carry;
   - a column no stored type holds;
   - an origin that cannot be described, unless a generation is already bound.
 
