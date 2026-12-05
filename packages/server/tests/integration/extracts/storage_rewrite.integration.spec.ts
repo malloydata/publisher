@@ -9,8 +9,9 @@
  * what it inferred from the origin's describe in its `storage-rewritten`
  * warning; its readers answer 409 EXTRACT_NOT_BUILT before its first
  * generation, and from that generation once a host builds and binds it,
- * never live; a declaration the rewrite cannot convert fails the load; and a
- * publish dry run shows the rewrite.
+ * never live; a chain of rewritten sources is built link by link, each from
+ * its upstream's copy; a declaration the rewrite cannot convert fails the
+ * load; and a publish dry run shows the rewrite.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -51,6 +52,22 @@ source: orders is pg.table('public.amounts') -> { select: id, amount } extend {
 }
 
 source: order_totals is order_rows extend { measure: n is count() }
+`;
+
+/**
+ * A chain of storage= sources: a bare alias of a query, an extension of it,
+ * and an extension of that.
+ */
+const CHAINED = `query: base is pg.table('public.amounts') -> { select: id, amount }
+
+#(materialize) storage="lake"
+source: step_one is base
+
+#@ persist storage="lake"
+source: step_two is step_one extend { dimension: twice is id * 2 }
+
+#(materialize) storage="lake"
+source: step_three is step_two extend { measure: n is count() }
 `;
 
 /** A storage= destination with no managed connection over its catalog. */
@@ -193,6 +210,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       instance.closeSync();
       for (const [name, text] of [
          ["retired", RETIRED],
+         ["chained", CHAINED],
          ["orphaned", ORPHANED],
       ] as const) {
          const dir = tempDir(`storage-rewrite-${name}-`);
@@ -428,6 +446,103 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const answer = await query("retired", "run: orders -> { aggregate: n }");
       expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
       expect(answer.rows).toEqual([{ n: 2 }]);
+   });
+
+   it("builds a chain of rewritten sources link by link, each from its upstream's copy, and reads the last", async () => {
+      const plan = (await (
+         await fetch(`${api("chained")}/build-plan`)
+      ).json()) as {
+         sources: Record<string, Record<string, unknown>>;
+         graphs: {
+            connectionName: string;
+            nodes: { sourceID: string; dependsOn?: string[] }[][];
+         }[];
+      };
+      const addressOf = (name: string) =>
+         String(plan.sources[`${name}@chained.malloy`].sourceEntityId);
+      const target = (name: string) => `credible.${table("chained", name)}`;
+      expect(
+         ["step_one", "step_two", "step_three"].map(
+            (name) => plan.sources[`${name}@chained.malloy`].connectionName,
+         ),
+      ).toEqual(["pg", "credible", "credible"]);
+      const nodes = plan.graphs.flatMap((g) => g.nodes.flat());
+      const dependsOn = (name: string) =>
+         nodes.find((n) => n.sourceID === `${name}@chained.malloy`)?.dependsOn;
+      expect(dependsOn("step_two")).toEqual(["step_one@chained.malloy"]);
+      expect(dependsOn("step_three")).toEqual(["step_two@chained.malloy"]);
+      // Upstream first; each downstream echoes the entry it reads.
+      const entries: Record<string, Entry> = {};
+      let upstream: Entry | undefined;
+      for (const name of ["step_one", "step_two", "step_three"]) {
+         const address = addressOf(name);
+         const built = await run("chained", {
+            buildInstructions: {
+               sources: [
+                  {
+                     sourceEntityId: address,
+                     materializedTableId: `${name}-1`,
+                     physicalTableName: `${address}__g1`,
+                     destination: "lake",
+                     extract: {
+                        generation: 1,
+                        ...(upstream ? { upstreams: [upstream] } : {}),
+                     },
+                  },
+               ],
+            },
+         });
+         expect([name, built.status, built.error ?? null]).toEqual([
+            name,
+            "MANIFEST_FILE_READY",
+            null,
+         ]);
+         const entry = built.manifest!.entries![address] as Entry & {
+            dataAsOf?: string;
+            extract: { upstreams?: unknown[] };
+         };
+         if (upstream) {
+            expect(entry.dataAsOf).toBe(
+               (upstream as Entry & { dataAsOf?: string }).dataAsOf,
+            );
+         }
+         entries[address] = entry;
+         upstream = entry;
+      }
+      expect(
+         ["step_two", "step_three"].map(
+            (name) =>
+               (entries[addressOf(name)].extract as { upstreams?: unknown[] })
+                  .upstreams,
+         ),
+      ).toEqual([
+         [{ target: target("step_one"), generation: 1 }],
+         [{ target: target("step_two"), generation: 1 }],
+      ]);
+      const file = path.join(dirs.chained, "manifest.json");
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries,
+         }),
+      );
+      const bound = await fetch(api("chained"), {
+         method: "PATCH",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "chained", manifestLocation: file }),
+      });
+      expect(bound.status).toBe(200);
+      // public.amounts held three rows when the chain was built (two
+      // seeded, one added above); a fourth at the origin is not seen.
+      await origin.runSQL("INSERT INTO public.amounts VALUES (40, 4.40)");
+      const answer = await query(
+         "chained",
+         "run: step_three -> { aggregate: n, total_twice is twice.sum() }",
+      );
+      expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
+      expect(answer.rows).toEqual([{ n: 3, total_twice: 12 }]);
    });
 
    it("fails the load of a package whose storage= destination has no managed connection over its catalog", async () => {

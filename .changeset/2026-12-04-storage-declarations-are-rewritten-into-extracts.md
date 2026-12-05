@@ -16,6 +16,11 @@ project for a BigQuery table that names none. It names what was not applied as w
 source that is not rewritten drops `storage=` and becomes a database rollup. A rollup over a
 rewritten source is refused on its own.
 
+Whether a source converts is the compiler's answer: one whose root, through aliases, `extend`,
+`include` and imports, is a query or a `.sql()` read is copied as a query over the name it starts
+from (`source: b is a extend { … }` reads as `b is a -> { select: * } extend { … }`). When that
+name is itself a rewritten source, the extract reads its copy, as a chained extract.
+
 **What to do before upgrading.**
 
 - Add a managed DuckLake connection (`"managed": true`) over the catalog of each storage destination
@@ -28,7 +33,10 @@ rewritten source is refused on its own.
   each, until you edit the source or drop `storage=`:
   - a declaration the rewrite cannot convert: `inline=`, a nested result (a `nest:`) in its
     output, a source whose own connection is a managed database (drop `storage=`: it builds in that
-    connection itself), or a table-shaped source that extends another source;
+    connection itself), or a source rooted on a table (`conn.table('x')`, directly or under other
+    sources): `[extract-not-query] <q>'s storage="<dest>" is retired, and <q> is not a query: write
+    it as a query, e.g. source: <name> is <connection>.table('x') -> { select: * } extend { … }, or
+    drop storage=`;
   - a copied query that reads a given or a gated source;
   - an access gate that reads a column inferred to compare exactly;
   - a column no stored type holds;

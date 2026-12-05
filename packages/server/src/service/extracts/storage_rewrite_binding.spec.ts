@@ -556,6 +556,128 @@ source: orders is bq.table('sales.orders') -> { select: id }
       );
    });
 
+   it("copies a source the compiler roots on a query (an include, an extend, a bare alias, a head imported from another file, a .sql() read) as a query over it", async () => {
+      const binder = binderFor({
+         "base.malloy": `source: rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+`,
+         "m.malloy": `import "base.malloy"
+
+#(materialize) storage="lake"
+source: included is rows include { except: name }
+
+#@ persist storage="lake"
+source: extended is rows extend { measure: n is count() }
+
+#(materialize) storage="lake"
+source: aliased is rows
+
+#(materialize) storage="lake"
+source: by_sql is pg.sql("select id, name from main.src_orders_r") extend { measure: n is count() }
+`,
+      });
+      const scan = await binder.scan();
+      const lines = scan.texts?.get("m.malloy")?.split("\n") ?? [];
+      expect([lines[3], lines[6], lines[9], lines[12]]).toEqual([
+         "source: included is rows -> { select: * } include { except: name }",
+         "source: extended is rows -> { select: * } extend { measure: n is count() }",
+         "source: aliased is rows -> { select: * }",
+         `source: by_sql is pg.sql("select id, name from main.src_orders_r") -> { select: * } extend { measure: n is count() }`,
+      ]);
+      await binder.adopt(scan);
+      const planned = await binder.planExtracts();
+      expect(
+         planned.map((p) => [p.queryName, p.originConnection, p.upstreams]),
+      ).toEqual([
+         ["aliased", "pg", []],
+         ["by_sql", "pg", []],
+         ["extended", "pg", []],
+         ["included", "pg", []],
+      ]);
+      // The copy holds every column; the include applies to its reader.
+      expect(
+         planned
+            .find((p) => p.queryName === "included")
+            ?.columns.map((c) => c.name),
+      ).toEqual(["amount", "id", "name"]);
+   });
+
+   it("builds each source of a chain of rewritten sources from its upstream's copy, never from the origin", async () => {
+      const binder = binderFor({
+         "m.malloy": `query: base is pg.table('main.src_orders_r') -> { select: id, name, amount }
+
+#(materialize) storage="lake"
+source: step_one is base
+
+#@ persist storage="lake"
+source: step_two is step_one extend { dimension: twice is id * 2 }
+
+#(materialize) storage="lake"
+source: step_three is step_two extend { measure: n is count() }
+`,
+      });
+      const scan = await binder.scan();
+      await binder.adopt(scan);
+      const planned = await binder.planExtracts();
+      const byName = new Map(planned.map((p) => [p.queryName, p]));
+      const target = (name: string) =>
+         `credible.${table("m.malloy", name)}`.toLowerCase();
+      expect(byName.get("step_one")).toMatchObject({
+         originConnection: "pg",
+         upstreams: [],
+      });
+      expect(byName.get("step_two")).toMatchObject({
+         originConnection: "credible",
+         upstreams: [target("step_one")],
+         upstreamAddresses: {
+            [target("step_one")]: byName.get("step_one")!.address,
+         },
+      });
+      expect(byName.get("step_three")).toMatchObject({
+         originConnection: "credible",
+         upstreams: [target("step_two")],
+         upstreamAddresses: {
+            [target("step_two")]: byName.get("step_two")!.address,
+         },
+      });
+      // Each chained build reads its upstream's copy, never the origin.
+      for (const name of ["step_two", "step_three"]) {
+         expect(byName.get(name)!.sql).not.toContain("src_orders_r");
+      }
+      expect(byName.get("step_three")!.columns.map((c) => c.name)).toEqual([
+         "amount",
+         "id",
+         "name",
+         "twice",
+      ]);
+   });
+
+   it("fails the load for a source rooted on a table: a .table() read, extended or not, and a source over one", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `source: raw is pg.table('main.src_orders_r')
+
+#(materialize) storage="lake"
+source: direct is pg.table('main.src_orders_r') extend { measure: n is count() }
+
+#@ persist storage="lake"
+source: over is raw extend { measure: n is count() }
+
+#(materialize) storage="lake"
+source: alias is over
+`,
+         }).scan(),
+      );
+      for (const [line, name] of [
+         [4, "direct"],
+         [7, "over"],
+         [10, "alias"],
+      ] as const) {
+         expect(message).toContain(
+            `m.malloy:${line}: [extract-not-query] ${name}'s storage="lake" is retired, and ${name} is not a query: write it as a query, e.g. source: ${name} is pg.table('main.src_orders_r') -> { select: * } extend { … }, or drop storage=`,
+         );
+      }
+   });
+
    it("fails the load when no managed DuckLake connection is over its destination's catalog", async () => {
       expect(
          await loadError(
