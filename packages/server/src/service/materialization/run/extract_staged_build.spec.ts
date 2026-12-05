@@ -523,3 +523,29 @@ describe("a staged build whose origin sends text that is not valid Unicode", () 
       );
    });
 });
+
+describe("a staged build of a UBIGINT", () => {
+   it("copies 2^64-1 exactly as a UBIGINT, which DuckLake and Malloy both hold exactly", async () => {
+      await duck.runSQL("CREATE TABLE ubig (id INTEGER, u UBIGINT)");
+      await duck.runSQL("INSERT INTO ubig VALUES (1, 18446744073709551615)");
+      const p = {
+         ...planned("ubig", "number"),
+         incremental: undefined,
+         sql: "SELECT id, u FROM ubig",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "u", type: "number" },
+         ],
+      };
+      const built = await build(p, 1, {
+         ...context([]),
+         originReads: undefined,
+      });
+      expect(built.failure).toBeUndefined();
+      expect(
+         await lake.query(
+            `SELECT CAST(u AS VARCHAR) AS u, typeof(u) AS t FROM lake.main.${p.address}__g1`,
+         ),
+      ).toEqual([{ u: "18446744073709551615", t: "UBIGINT" }]);
+   });
+});
