@@ -76,19 +76,37 @@ async function describeOne(
 
 describe("the catalog reads a projection makes, by table path (characterization)", () => {
    it.each([
-      ["ANALYTICS.PUBLIC.CUSTOMERS", '"ANALYTICS"', ["PUBLIC", "CUSTOMERS"]],
-      ["analytics.public.customers", '"ANALYTICS"', ["PUBLIC", "CUSTOMERS"]],
-      ['analytics."Sales".orders', '"ANALYTICS"', ["Sales", "ORDERS"]],
-      ['"my.db"."s.x"."T"', '"my.db"', ["s.x", "T"]],
-      ['"a""b".S.T', '"a""b"', ["S", "T"]],
+      [
+         "ANALYTICS.PUBLIC.CUSTOMERS",
+         '"ANALYTICS"',
+         ["PUBLIC", "CUSTOMERS"],
+         '"ANALYTICS"."PUBLIC"."CUSTOMERS"',
+      ],
+      [
+         "analytics.public.customers",
+         '"ANALYTICS"',
+         ["PUBLIC", "CUSTOMERS"],
+         '"ANALYTICS"."PUBLIC"."CUSTOMERS"',
+      ],
+      [
+         'analytics."Sales".orders',
+         '"ANALYTICS"',
+         ["Sales", "ORDERS"],
+         '"ANALYTICS"."Sales"."ORDERS"',
+      ],
+      ['"my.db"."s.x"."T"', '"my.db"', ["s.x", "T"], '"my.db"."s.x"."T"'],
+      ['"a""b".S.T', '"a""b"', ["S", "T"], '"a""b"."S"."T"'],
    ])(
-      "%s reads INFORMATION_SCHEMA in %s with binds %j, and nothing else",
-      async (tablePath, db, binds) => {
+      "%s reads INFORMATION_SCHEMA in %s with binds %j, and its default IN TABLE %s",
+      async (tablePath, db, binds, fqn) => {
          const { sent } = await describeOne(tablePath, "C", { C: null });
          expect(sent).toEqual([
             {
                sql: `SELECT c.COLUMN_NAME AS "column", c.COLLATION_NAME AS "collation", t.TABLE_TYPE AS "table_type" FROM ${db}.INFORMATION_SCHEMA.COLUMNS c JOIN ${db}.INFORMATION_SCHEMA.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = ? AND c.TABLE_NAME = ?`,
                binds,
+            },
+            {
+               sql: `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE ${fqn}`,
             },
          ]);
       },
@@ -120,7 +138,7 @@ describe("a projected column's name is matched by Snowflake's identifier rules a
 
    it("prefers the column spelled as written over its upper-cased twin", async () => {
       const { text } = await describeOne("A.B.T", "name", {
-         name: "utf8",
+         name: null,
          NAME: "en-ci",
       });
       expect(text).toEqual({ kind: "bytewise" });
@@ -133,10 +151,10 @@ describe("a projected column's name is matched by Snowflake's identifier rules a
 
    it("keeps a double-quoted name exact", async () => {
       expect(
-         (await describeOne("A.B.T", '"Name"', { Name: "utf8" })).text,
+         (await describeOne("A.B.T", '"Name"', { Name: null })).text,
       ).toEqual({ kind: "bytewise" });
       expect(
-         (await describeOne("A.B.T", '"Name"', { NAME: "utf8" })).text,
+         (await describeOne("A.B.T", '"Name"', { NAME: null })).text,
       ).toEqual({
          kind: "unknown",
          reason: `its column "Name" is not in its table's INFORMATION_SCHEMA`,
@@ -145,8 +163,7 @@ describe("a projected column's name is matched by Snowflake's identifier rules a
 
    it("leaves a name unknown when several columns equal it ignoring case", async () => {
       expect(
-         (await describeOne("A.B.T", "name", { Name: "utf8", nAME: "utf8" }))
-            .text,
+         (await describeOne("A.B.T", "name", { Name: null, nAME: null })).text,
       ).toMatchObject({ kind: "unknown" });
    });
 });
