@@ -1278,14 +1278,34 @@ query: a_extract is open -> { select: id }
             1,
          ],
          [
+            "on a run: statement",
+            `source: s is pg.table('public.t')\nrun: #(extract) into="credible.a"\n  s -> { select: id }\n`,
+            1,
+         ],
+         [
+            "on an import",
+            `#(extract) into="credible.a"\nimport "x.malloy"\nsource: s is pg.table('public.t')\n`,
+            0,
+         ],
+         [
+            "on a join",
+            `source: u is pg.table('public.u')\nsource: s is pg.table('public.t') extend {\n  #(extract) into="credible.a"\n  join_one: u on u.id = id\n}\n`,
+            2,
+         ],
+         [
             "on a field",
             `source: s is pg.table('public.t') extend {\n  #(extract) into="credible.a"\n  dimension: d is 1\n}\n`,
             1,
          ],
          [
-            "on a field",
+            "on a query stage",
             `source: s is pg.table('public.t')\nquery: q is s -> {\n  #(extract) into="credible.a"\n  group_by: id\n}\n`,
             2,
+         ],
+         [
+            "on a view inside a query",
+            `source: s is pg.table('public.t')\nquery: q is s -> {\n  group_by: id\n  #(extract) into="credible.a"\n  nest: x is { group_by: id }\n}\n`,
+            3,
          ],
          [
             "on the model",
@@ -1299,7 +1319,10 @@ query: a_extract is open -> { select: id }
          ],
       ] as const) {
          const scan = await scanExtracts({
-            packagePath: pkg({ "m.malloy": text }),
+            packagePath: pkg({
+               "m.malloy": text,
+               "x.malloy": "source: x is pg.table('public.t')\n",
+            }),
          });
          expect([where, scan.declarations]).toEqual([where, []]);
          expect([where, scan.findings]).toEqual([
@@ -1314,6 +1337,15 @@ query: a_extract is open -> { select: id }
             ],
          ]);
       }
+   });
+
+   it("leaves a file that does not parse to its compile, with no stray finding", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"\nquery: a is pg.sql("SELECT 1 AS id") -> { select id }\n`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
    });
 
    it("reads an extract note in each position that declares one, with no stray finding", async () => {

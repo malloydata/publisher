@@ -309,6 +309,8 @@ interface ParsedFile {
    symbol: (token: ParseToken) => string;
    /** UTF-16 index of a code point index (ANTLR indexes code points). */
    at: (codePoint: number) => number;
+   /** The parse logged an error: its compile reports it. */
+   syntaxError: boolean;
 }
 
 function codePointMap(text: string): Int32Array {
@@ -330,7 +332,8 @@ function parseFile(
    const translator = new MalloyTranslator(url, null, {
       urls: { [url]: text },
    });
-   const parse = translator.parseStep.step(translator).parse;
+   const step = translator.parseStep.step(translator);
+   const parse = step.parse;
    if (!parse) return undefined;
    const stream = parse.tokenStream as unknown as {
       tokenSource?: {
@@ -350,6 +353,7 @@ function parseFile(
       tokens,
       symbol: (token) => vocabulary.getSymbolicName(token.type) ?? "",
       at: (cp) => map[Math.min(cp, map.length - 1)],
+      syntaxError: (step.problems ?? []).some((p) => p.severity === "error"),
    };
 }
 
@@ -1166,39 +1170,49 @@ export async function scanExtracts(
  */
 function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
    const { file, definitions } = statements;
+   // A file that does not parse is its compile's to report: what carries
+   // a note there is not known.
+   if (file.syntaxError) return [];
    const carried = new Set(
       definitions.flatMap((d) =>
          [...d.blockNotes, ...d.notes].map((n) => n.line),
       ),
    );
    const findings: ExtractFinding[] = [];
-   let depth = 0;
+   // The braces the note is inside: a source's extension, or a query's.
+   const blocks: ("source" | "query")[] = [];
+   let lastCode = "";
    for (let i = 0; i < file.tokens.length; i++) {
       const token = file.tokens[i];
       const symbol = file.symbol(token);
       if ((token.channel ?? 0) === 0 && !NOTE_TOKENS.has(symbol)) {
-         if (symbol === "OCURLY" || symbol === "OPEN_CODE") depth++;
-         else if (symbol === "CCURLY") depth = Math.max(0, depth - 1);
+         if (symbol === "OCURLY" || symbol === "OPEN_CODE") {
+            blocks.push(
+               /^extend$/i.test(lastCode)
+                  ? "source"
+                  : (blocks.at(-1) ?? "query"),
+            );
+            if (
+               lastCode === "->" ||
+               lastCode === "+" ||
+               /^is$/i.test(lastCode)
+            ) {
+               blocks[blocks.length - 1] = "query";
+            }
+         } else if (symbol === "CCURLY") blocks.pop();
+         lastCode = token.text ?? "";
       }
       if (!NOTE_OPENERS.has(symbol)) continue;
       const text = token.text ?? "";
       const line = token.line - 1;
       if (carried.has(line) || !isExtractNote(text)) continue;
-      const next = file.tokens
-         .slice(i + 1)
-         .find(
-            (t) =>
-               (t.channel ?? 0) === 0 &&
-               !NOTE_TOKENS.has(file.symbol(t)) &&
-               file.symbol(t) !== "EOF",
-         );
-      const where = text.startsWith("##")
-         ? "on the model"
-         : depth > 0
-           ? "on a field"
-           : /^run\s*:?$/i.test(next?.text ?? "")
-             ? "on a run: statement"
-             : "where no definition carries it";
+      const code = (t: ParseToken) =>
+         (t.channel ?? 0) === 0 &&
+         !NOTE_TOKENS.has(file.symbol(t)) &&
+         file.symbol(t) !== "EOF";
+      const next = file.tokens.slice(i + 1).find(code)?.text ?? "";
+      const previous = file.tokens.slice(0, i).reverse().find(code)?.text ?? "";
+      const where = strayNotePlace(text, blocks.at(-1), previous, next);
       findings.push({
          code: "extract-invalid",
          modelPath: file.modelPath,
@@ -1207,6 +1221,30 @@ function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
       });
    }
    return findings;
+}
+
+/**
+ * Where a stray extract note sits, for its finding: from its own text, the
+ * braces it is inside (a source's extension or a query's), and the code
+ * tokens before and after it.
+ */
+function strayNotePlace(
+   text: string,
+   block: "source" | "query" | undefined,
+   previous: string,
+   next: string,
+): string {
+   const is = (word: string, token: string) =>
+      new RegExp(`^${word}\\s*:?$`, "i").test(token);
+   if (text.startsWith("##")) return "on the model";
+   if (is("run", previous) || is("run", next)) return "on a run: statement";
+   if (is("import", next)) return "on an import";
+   if (/^join_(one|many|cross)\s*:?$/i.test(next)) return "on a join";
+   // A view no definition carries: one a query declares, or nests.
+   if (is("view", next) || is("nest", next)) return "on a view inside a query";
+   if (block === "query") return "on a query stage";
+   if (block === "source") return "on a field";
+   return "where no definition carries it";
 }
 
 /** Whether note text `text` is routed to `extract`, as Malloy routes it. */
