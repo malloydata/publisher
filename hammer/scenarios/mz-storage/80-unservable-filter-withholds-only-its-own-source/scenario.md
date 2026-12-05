@@ -16,10 +16,11 @@ is ONE compiled model per author model, covering every source re-rooted in it, s
 the blunt version of that rule sends the whole model live over one bad filter.
 
 `north_orders` filters through a join to `regions`, which is not materialized and
-stays on `orders_pg`, so Malloy refuses the join from `north_orders`'s stored table.
-The served copy leaves the join out with what reads it, and `north_orders`'s
-`where:` reads it. A `where:` is not a definition that can be left out alone, so
-`north_orders` is left out of the served copy and answers live. `big_orders`, in
+is read live from `orders_pg`, beside `north_orders`'s stored table. Its `where:`
+compares `regions.region_name`, a string, and a stored table does not keep its
+source's collation, so the served copy cannot show the filter selects the rows it
+selects live (`served_copy_row_scope_comparison`). A `where:` is not a definition
+that can be left out alone, so `north_orders` answers live. `big_orders`, in
 the same model, has a filter that reads only its stored columns. Only
 `north_orders` loses the tier.
 
@@ -91,7 +92,7 @@ Expect:
 
 ## Query north total
 
-Correct, and served live — the filter reaches a join the served copy leaves out.
+Correct, and served live — the filter compares a string through the join.
 
 ```malloy
 run: north_orders -> { aggregate: total is amount.sum() }

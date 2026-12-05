@@ -19,9 +19,11 @@ re-rooted on its table: each wrapper is kept as written and reads the re-rooted
 fact by name. The fact's own `where:` still applies per caller underneath it. A
 wrapper that reaches past the fact — here, a join to a warehouse table nothing
 materializes — joins it from the fact's table in the same warehouse, and is
-served too. One that reads through a join of the fact's own (`fr`) is answered
-live, and it costs only itself: the other wrappers, and the fact's view, keep
-the tier.
+served too. One that orders by a string it reads through a join of the fact's
+own (`fr`) is answered live on Postgres: a stored table does not keep its
+source's collation, and the serve check cannot trace that column through the
+wrapper's query to a stored column it can compare, so it fails closed. It costs
+only itself: the other wrappers, and the fact's view, keep the tier.
 
 ## Publisher
 
@@ -214,7 +216,10 @@ Expect:
 
 ## Query org 1 by the fact's region (again)
 
-Live too: it reads through `fr`, which the served copy leaves out.
+Live too: it orders by `fr.region` through the wrapper's query, a string whose
+order the serve check cannot prove the stored table keeps
+(`served_copy_result_order_comparison`). A serving gap, not a wrong answer: on
+DuckDB, which compares strings one way everywhere, the same wrapper serves.
 
 givens: ORG_ID=1
 

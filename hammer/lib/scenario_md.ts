@@ -209,7 +209,7 @@ type Step =
         expect?: Table;
         givens?: Record<string, string>;
         exactColumns: boolean;
-        /** `servedFrom: storage` — assert which tier produced the answer. */
+        /** `servedFrom: database` — assert which tier produced the answer. */
         servedFrom?: string;
         /** `(version=…)`: the published version to query; omitted, latest. */
         versionId?: string;
@@ -834,7 +834,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
             const exactColumns = /^exact$/i.test(
                firstKey(sec.body, "columns") ?? "",
             );
-            // `servedFrom: storage` — the only direct evidence a materialized
+            // `servedFrom: database` — the only direct evidence a materialized
             // table was read. Rows cannot supply it: a correct tier and a live
             // fallback return the same answer by design, so a scenario that
             // asserts only rows passes whether or not the tier was used.

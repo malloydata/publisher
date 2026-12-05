@@ -13,10 +13,11 @@ SPDX-License-Identifier: MIT
 `north_orders` filters through a join to `regions`, and `regions` IS materialized
 into the same warehouse, so in the served copy both are re-rooted there, the join is
 kept as written, and the filter resolves over the stored tables. `broken_orders`
-next to it filters through a join to `tiers`, which is NOT materialized and stays
-on `orders_pg`. Malloy refuses that join across connections, and the served copy
-leaves it out with what reads it, which through its `where:` is `broken_orders`
-itself, so `broken_orders` answers live.
+next to it filters through a join to `tiers`, which is NOT materialized and is
+read live from `orders_pg`. Its `where:` compares `tiers.tier_name`, a string, and a
+stored table does not keep its source's collation, so the served copy cannot show
+the filter selects the rows it selects live (`served_copy_row_scope_comparison`),
+and `broken_orders` answers live.
 
 This scenario deliberately does NOT assert which tier answers `north_orders`: the
 rule is that the rows are the rows the filter selects, whichever path answers
