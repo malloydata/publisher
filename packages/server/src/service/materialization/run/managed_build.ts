@@ -27,6 +27,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { BadRequestError } from "../../../errors";
 import { managedSearchPathSql } from "../../dialects/ducklake";
+import { managedCatalogRefusal } from "../../managed_catalog_scope";
 import { runInternalSQL } from "../../duckdb_lockdown";
 import { quoteIdentifier, tablePathParts } from "../../quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
@@ -79,9 +80,14 @@ export async function withManagedBuildSession<T>(
    const name = connection.name ?? "";
    const readable = readableSchemasOf(connection);
    const parts = tablePathParts(args.physicalTableName, STORAGE_DIALECT) ?? [];
-   const schema = (
+   // `<alias>.t` is the catalog's `main`, as DuckDB resolves it (and as
+   // managed_catalog_scope.ts reads it); DuckDB refuses it as ambiguous
+   // should the catalog hold a schema of the catalog's name.
+   const named = (
       parts.length >= 2 ? parts[parts.length - 2] : "main"
    ).toLowerCase();
+   const schema =
+      parts.length === 2 && named === name.toLowerCase() ? "main" : named;
    const inCatalog =
       parts.length < 3 ||
       (parts.length === 3 && parts[0].toLowerCase() === name.toLowerCase());
@@ -237,8 +243,11 @@ async function namesReadIn(
 }
 
 /**
- * Refuse a build whose SQL reads what its managed connection could not: a
- * view of the catalog, a table in a schema it does not read, or a base table
+ * Refuse a build whose SQL reads what its managed connection could not:
+ * anything the serve connection's own check refuses
+ * (`managedCatalogRefusal`: another catalog, a replacement scan, a table or
+ * catalog function, a schema it does not read), a view of the catalog, or a
+ * base table
  * holding a file outside the connection's storage scope
  * (`fileOutsideScope`). The build's session attaches the catalog with a
  * credential that reaches all of it; a view's body is not held to the
@@ -262,6 +271,16 @@ async function refuseOutOfScopeReads(
             `'${alias}': its build ${why}, and a build on a managed catalog ` +
             `reads only the base tables the connection itself reads.`,
       );
+   // First what the serve connection holds author and caller SQL to: every
+   // reference placed in a schema the connection reads, no other catalog
+   // (DuckLake's metadata catalog, DuckDB's own), no replacement scan, table
+   // function or catalog function (managed_catalog_scope.ts).
+   const refused = await managedCatalogRefusal(
+      selectSQL,
+      alias,
+      params.readable,
+   );
+   if (refused) throw refuse(`names ${refused}`);
    const names = await namesReadIn(selectSQL, alias);
    if (!names) throw refuse("reads SQL it cannot parse");
    if (names.length === 0) return;

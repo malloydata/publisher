@@ -114,6 +114,51 @@ describe.skipIf(process.platform === "win32")(
          ).rejects.toThrow(/reads a view/);
       }, 60_000);
 
+      it.each([
+         [
+            "DuckLake's metadata catalog",
+            "SELECT * FROM __ducklake_metadata_lake.ducklake_table",
+            "'__ducklake_metadata_lake.ducklake_table'",
+         ],
+         [
+            "DuckDB's own catalog",
+            "SELECT * FROM system.main.duckdb_tables",
+            "'system.main.duckdb_tables'",
+         ],
+         [
+            "a file through a replacement scan",
+            "SELECT * FROM 'orders.parquet'",
+            "'orders.parquet'",
+         ],
+         [
+            "a file through a table function",
+            "SELECT * FROM read_parquet('orders.parquet')",
+            "the table function 'read_parquet'",
+         ],
+         [
+            "the catalog through a function",
+            "SELECT current_schemas(true) AS s",
+            "the function 'current_schemas'",
+         ],
+      ])(
+         "refuses a build that reads %s, as the serve connection would",
+         async (_what, sql, named) => {
+            await expect(build(sql, "orders_out")).rejects.toThrow(
+               `its build names ${named}`,
+            );
+         },
+         60_000,
+      );
+
+      it("writes a table named <catalog>.t into the catalog's main, as DuckDB resolves it", async () => {
+         const entry = await build("SELECT id FROM orders", "lake.orders_ids");
+         expect(entry.physicalTableName).toBe("lake.orders_ids");
+         const rows = await lake.query(
+            "SELECT count(*) AS n FROM lake.main.orders_ids",
+         );
+         expect(Number(rows[0].n)).toBe(3);
+      }, 60_000);
+
       /** A managed connection's serve connection, attached read-only. */
       const readOnlyServe = () =>
          ({
