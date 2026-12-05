@@ -1139,12 +1139,83 @@ export async function scanExtracts(
    );
    // In a stable order, whichever file a load finished reading first: by
    // file, then line, in the order each file's findings were found.
-   const findings = [...notebooks, ...scan.findings].sort(
+   const files = [...parsed.values()].filter((s): s is FileStatements => !!s);
+   const findings = [
+      ...notebooks,
+      ...scan.findings,
+      ...files.flatMap(strayNoteFindings),
+   ].sort(
       (x, y) =>
          compareCodepoints(x.modelPath, y.modelPath) ||
          (x.line ?? -1) - (y.line ?? -1),
    );
    return { ...scan, findings };
+}
+
+/**
+ * An `extract-invalid` finding for each extract note in `statements`'s file
+ * that no definition carries (one on a `run:`, on a field, on the model):
+ * nothing can bind it, and its target's readers would otherwise read the
+ * managed connection's own table.
+ */
+function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
+   const { file, definitions } = statements;
+   const carried = new Set(
+      definitions.flatMap((d) =>
+         [...d.blockNotes, ...d.notes].map((n) => n.line),
+      ),
+   );
+   const findings: ExtractFinding[] = [];
+   let depth = 0;
+   for (let i = 0; i < file.tokens.length; i++) {
+      const token = file.tokens[i];
+      const symbol = file.symbol(token);
+      if ((token.channel ?? 0) === 0 && !NOTE_TOKENS.has(symbol)) {
+         if (symbol === "OCURLY" || symbol === "OPEN_CODE") depth++;
+         else if (symbol === "CCURLY") depth = Math.max(0, depth - 1);
+      }
+      if (!NOTE_OPENERS.has(symbol)) continue;
+      const text = token.text ?? "";
+      const line = token.line - 1;
+      if (carried.has(line) || !isExtractNote(text)) continue;
+      const next = file.tokens
+         .slice(i + 1)
+         .find(
+            (t) =>
+               (t.channel ?? 0) === 0 &&
+               !NOTE_TOKENS.has(file.symbol(t)) &&
+               file.symbol(t) !== "EOF",
+         );
+      const where = text.startsWith("##")
+         ? "on the model"
+         : depth > 0
+           ? "on a field"
+           : /^run\s*:?$/i.test(next?.text ?? "")
+             ? "on a run: statement"
+             : "where no definition carries it";
+      findings.push({
+         code: "extract-invalid",
+         modelPath: file.modelPath,
+         line,
+         message: `#(extract) ${where} is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`,
+      });
+   }
+   return findings;
+}
+
+/** Whether note text `text` is routed to `extract`, as Malloy routes it. */
+function isExtractNote(text: string): boolean {
+   const at = {
+      url: "internal://note",
+      range: {
+         start: { line: 0, character: 0 },
+         end: { line: 0, character: 0 },
+      },
+   };
+   return (
+      new Annotations({ notes: [{ text, at }] }).forRoute(EXTRACT_ROUTE)
+         .length > 0
+   );
 }
 
 /**
