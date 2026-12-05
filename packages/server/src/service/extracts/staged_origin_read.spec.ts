@@ -135,8 +135,9 @@ describe("an extract's staged origin read", () => {
             yield { n: -(2n ** 64n), x: Number.POSITIVE_INFINITY };
             yield { n: 1n, x: Number.NEGATIVE_INFINITY, ignored: "y" };
             yield { n: null, x: 0.1 };
+            yield { n: 0n, x: -0 };
          }
-         expect(await stageRows(rows(), columns, file)).toBe(4);
+         expect(await stageRows(rows(), columns, file)).toBe(5);
          const read = await dest.runSQL(
             `SELECT n::VARCHAR AS n, x::VARCHAR AS x FROM (${stagedSelect(file, columns)})`,
             { rowLimit: 10 },
@@ -146,6 +147,7 @@ describe("an extract's staged origin read", () => {
             { n: "-18446744073709551616", x: "inf" },
             { n: "1", x: "-inf" },
             { n: null, x: "0.1" },
+            { n: "0", x: "-0.0" },
          ]);
       } finally {
          await staging.remove();

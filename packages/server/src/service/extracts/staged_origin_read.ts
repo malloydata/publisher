@@ -14,8 +14,8 @@
  * 2^53 as its text, a timestamp as its text, a double as a JS number (whose
  * JSON is the shortest text that reads back the same double). A JS
  * `bigint` is written as its text, and a non-finite number as `"NaN"`,
- * `"Infinity"` or `"-Infinity"`, which JSON cannot hold and DuckDB reads as
- * the same double. Each origin that registers a staged read is
+ * `"Infinity"` or `"-Infinity"` and a negative zero as `"-0.0"`, which JSON
+ * cannot hold and DuckDB reads as the same double. Each origin that registers a staged read is
  * characterized against its driver.
  *
  * Rows are written as they arrive, with the file's backpressure, so a large
@@ -46,6 +46,8 @@ export interface StagedColumn {
 /** A value as its JSON form: exact text where JSON's own would lose it. */
 function jsonValue(_key: string, value: unknown): unknown {
    if (typeof value === "bigint") return value.toString();
+   // JSON writes -0 as 0; DuckDB reads "-0.0" as the negative zero.
+   if (Object.is(value, -0)) return "-0.0";
    if (typeof value === "number" && !Number.isFinite(value)) {
       return Number.isNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
    }
