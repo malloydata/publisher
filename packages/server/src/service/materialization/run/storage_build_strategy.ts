@@ -200,6 +200,42 @@ export function storageSourceConnection(
    });
 }
 
+/**
+ * Refuse a `storage=` build whose source reads a connection its package
+ * declares extracts into. The passthrough reads its source's connection as
+ * the environment configures it, not through the package's binding, so it
+ * would read the database's own tables by the names the binding moves (a
+ * declared target's `main.<target>` among them, under any spelling) with
+ * none of the binding's per-statement checks. Such a source answers from
+ * the package's model, through the binding. Thrown as a refusal, which the
+ * run records against this source and goes on; declarations that cannot be
+ * read refuse it too.
+ */
+export async function refuseStorageOverExtractBinding(
+   environment: Pick<BuildEnvironment, "extractTargetsOf">,
+   persistSource: Pick<PersistSource, "connectionName" | "name">,
+): Promise<void> {
+   const targets = await environment.extractTargetsOf?.(
+      persistSource.connectionName,
+   );
+   if (!targets || (targets !== "every" && targets.size === 0)) return;
+   const connection = persistSource.connectionName;
+   const named =
+      targets === "every"
+         ? "its package's #(extract) declarations cannot be read, so any connection may be one it extracts into"
+         : `it is one its package extracts into (${[...targets]
+              .sort()
+              .map((t) => `${connection}.${t}`)
+              .join(", ")})`;
+   recordEligibilityRefused("storage_source_unsupported");
+   throw new MaterializationEligibilityError({
+      reason: "storage_source_unsupported",
+      message:
+         `'${persistSource.name}' cannot be built into a storage destination from '${connection}': ${named}, ` +
+         `and a storage= build reads it through the environment's connection, not the package's binding. It answers from the package's model.`,
+   });
+}
+
 /** What a `storage=` build of one source starts from. */
 export interface StorageBuildRequest {
    /**
@@ -1031,6 +1067,7 @@ export class StorageBuildStrategy
       // and write a tenant's own warehouse.
       const destinationConnection =
          environment.getStorageDestination(destinationName);
+      await refuseStorageOverExtractBinding(environment, persistSource);
       const sourceConnection = storageSourceConnection(
          environment,
          persistSource,

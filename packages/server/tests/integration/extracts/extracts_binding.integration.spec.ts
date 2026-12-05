@@ -1636,11 +1636,23 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                "MANIFEST_FILE_READY",
                undefined,
             ]);
-            const table = generationTable("mixed", "credible.mx_orders", 1);
+            // The run built the query-shaped source target's first generation.
+            const runExtracts = Object.values(built.entries ?? {}).filter(
+               (e) => (e as { extract?: unknown }).extract !== undefined,
+            ) as { extract: { target: string; generation: number } }[];
+            expect(
+               runExtracts.map((e) => [e.extract.target, e.extract.generation]),
+            ).toEqual([["credible.mx_orders", 1]]);
+            // The host builds a second by hand and binds it with the run's
+            // stored tables: a manifest names one generation per target.
+            const table = generationTable("mixed", "credible.mx_orders", 2);
             await asBuild(table, ORDERS_SQL(table));
-            // The host binds the run's entries and the extract's together.
-            manifests.mixed = { ...(built.entries ?? {}) };
-            await bindGeneration("mixed", "credible.mx_orders", 1);
+            manifests.mixed = Object.fromEntries(
+               Object.entries(built.entries ?? {}).filter(
+                  ([, e]) => (e as { extract?: unknown }).extract === undefined,
+               ),
+            );
+            await bindGeneration("mixed", "credible.mx_orders", 2);
             // A row only the origin holds, after every build.
             const origin = new PostgresConnection({
                name: "seed-mixed",

@@ -29,7 +29,9 @@ reached (a bad query parameter or the concurrency cap included), a refusal insid
 a request the client abandoned (`cancelled`) each produce one. Four paths write none:
 
 - a request body that does not parse, which Express refuses before any route runs;
-- `compile` and `sqlSource`, which return a schema or compiled SQL and no rows;
+- `compile` and `sqlSource`, which return a schema or compiled SQL and no rows (`sqlSource` still
+  runs the caller's SQL against the connection to read its schema, so it is one of the raw-SQL
+  routes a gateway must restrict; see [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway));
 - an `execute_query` or `get_context` call the MCP SDK rejects for failing the tool's argument schema
   before the handler runs (an argument the handler itself refuses is recorded);
 - `get_context` calls that look up no value.
