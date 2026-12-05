@@ -22,10 +22,12 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { describeExtractColumns } from "../../extracts/describe_extract";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
    stagingDirectory,
-   type StagedColumn,
+   type OriginRowStream,
+   type StagedOrigin,
 } from "../../extracts/staged_origin_read";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -63,20 +65,29 @@ const CHECK_TYPE = "VARCHAR";
 export async function buildStagedGeneration(
    order: ExtractBuildOrder,
    site: Site,
-   origin: Connection,
+   origin: StagedOrigin,
    type: string,
    nonce: string,
-   options: { signal?: AbortSignal; originReads?: ExtractOriginReads } = {},
+   options: {
+      signal?: AbortSignal;
+      originReads?: ExtractOriginReads;
+      /** Test seam: the registered row streamers. */
+      originStreams?: ReadonlyMap<string, OriginRowStream>;
+   } = {},
 ): Promise<GenerationWritten> {
    const { planned } = order;
-   const read = originReadFor(type, planned, options.originReads);
+   const described = await describedColumns(order, origin.connection);
+   const read = originReadFor(type, planned, options.originReads, described);
    const columns = [
-      ...(await describedColumns(order, origin)),
+      ...described.map((c) => ({ name: c.name, type: c.duckdbType! })),
       ...read.checks.map((name) => ({ name, type: CHECK_TYPE })),
    ];
    const staging = await stagingDirectory();
    const stage = (sql: string) =>
-      stageOriginRead(origin, sql, columns, staging.dir, options.signal);
+      stageOriginRead(origin, sql, columns, staging.dir, {
+         ...(options.signal ? { signal: options.signal } : {}),
+         ...(options.originStreams ? { streams: options.originStreams } : {}),
+      });
    const onSession = <T>(fn: Parameters<typeof withDestinationSession<T>>[2]) =>
       withDestinationSession<T>(
          site,
@@ -170,13 +181,13 @@ async function writeFull(
 }
 
 /**
- * Each output column of `order`'s query as `origin` describes it now, with
- * the DuckDB type that holds it; a column with none fails the build.
+ * Each output column of `order`'s query as `origin` describes it now, each
+ * with the DuckDB type that holds it; a column with none fails the build.
  */
 async function describedColumns(
    order: ExtractBuildOrder,
    origin: Connection,
-): Promise<StagedColumn[]> {
+): Promise<ExtractDescribedColumn[]> {
    const { planned } = order;
    const described = await describeExtractColumns(
       origin,
@@ -187,7 +198,7 @@ async function describedColumns(
          exactCompare: planned.columns.map((c) => c.name),
       },
    );
-   const out: StagedColumn[] = [];
+   const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
       if (c.duckdbType === undefined) {
          const finding = described.findings.find(
@@ -200,7 +211,7 @@ async function describedColumns(
             `its origin ${planned.originConnection} no longer describes ${c.name} as a type an extract holds${finding ? ` (${finding.code})` : ""}`,
          );
       }
-      out.push({ name: c.name, type: c.duckdbType });
+      out.push(c);
    }
    if (out.length === 0) {
       const [finding] = described.findings;

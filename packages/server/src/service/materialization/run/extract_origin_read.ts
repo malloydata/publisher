@@ -11,6 +11,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { POSTGRES } from "../../dialects/postgres";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -51,10 +52,18 @@ export interface ExtractOriginRead {
    findings(row: Record<string, unknown>): ExtractFinding[];
 }
 
-/** Each origin type's exact read of an extract's SQL, where it has one. */
+/**
+ * Each origin type's exact read of an extract's SQL, where it has one:
+ * given the plan's extract and, for a staged read, its columns as the
+ * origin describes them at build (each with its `originType`), which a
+ * check over a nested type reads.
+ */
 export type ExtractOriginReads = ReadonlyMap<
    string,
-   (planned: PlannedExtract) => ExtractOriginRead
+   (
+      planned: PlannedExtract,
+      described?: readonly ExtractDescribedColumn[],
+   ) => ExtractOriginRead
 >;
 
 /** The read of an origin with no exact read of its own: the extract's SQL as it is. */
@@ -137,14 +146,16 @@ const ORIGIN_READS: ExtractOriginReads = new Map([
 
 /**
  * `planned`'s read from an origin of connection type `type`: its exact read
- * (`reads`, production's by default), or its SQL as it is.
+ * (`reads`, production's by default), given its `described` columns when a
+ * staged read described them, or its SQL as it is.
  */
 export function originReadFor(
    type: string,
    planned: PlannedExtract,
    reads: ExtractOriginReads = ORIGIN_READS,
+   described?: readonly ExtractDescribedColumn[],
 ): ExtractOriginRead {
-   return reads.get(type)?.(planned) ?? plainRead(planned.sql);
+   return reads.get(type)?.(planned, described) ?? plainRead(planned.sql);
 }
 
 /**

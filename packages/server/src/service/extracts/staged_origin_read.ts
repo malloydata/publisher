@@ -19,16 +19,23 @@
  * characterized against its driver.
  *
  * Rows are written as they arrive, with the file's backpressure, so a large
- * extract is never held in memory.
+ * extract is never held in memory. They come from the streamer the origin's
+ * connection type registers ({@link ORIGIN_STREAMS}), else from its
+ * connection's own `runSQLStream`; an origin with neither is refused, never
+ * read through `runSQL`.
  */
 
 import type { Connection, StreamingConnection } from "@malloydata/malloy";
+import type { components } from "../../api";
 import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { connectionTypeOf } from "../connection_type";
 import { quoteIdentifier, sqlStringLiteral } from "../quoting";
+
+type ApiConnection = components["schemas"]["Connection"];
 
 /** One column a staged read loads, and the DuckDB type it is stored as. */
 export interface StagedColumn {
@@ -95,9 +102,57 @@ export function stagedSelect(
    return `SELECT ${columns.map((c) => q(c.name)).join(", ")} FROM read_json(${sqlStringLiteral(file)}, format = 'newline_delimited', columns = {${types}})`;
 }
 
-function isStreaming(c: Connection): c is StreamingConnection {
+/**
+ * Rows of `sql` on the origin, streamed as they arrive: given its Malloy
+ * connection and its configuration (absent for a connection the
+ * environment does not configure, such as a package's DuckDB sandbox), so a
+ * streamer may open a session of its own with what it pins.
+ */
+export type OriginRowStream = (
+   connection: Connection,
+   config: ApiConnection | undefined,
+   sql: string,
+   signal?: AbortSignal,
+) => AsyncIterable<Record<string, unknown>>;
+
+/** The origin a staged read runs on. */
+export interface StagedOrigin {
+   readonly connection: Connection;
+   /** Its configuration, when the environment configures it. */
+   readonly config?: ApiConnection;
+}
+
+/**
+ * A row streamer per origin connection type, for an origin whose Malloy
+ * connection does not stream (`runSQLStream`) or whose rows it does not
+ * give exactly. Each registers here with one entry.
+ */
+export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map();
+
+/** `origin`'s own `runSQLStream`, when its connection has one. */
+function ownStream(origin: Connection): OriginRowStream | undefined {
+   const c = origin as Partial<StreamingConnection>;
+   if (typeof c.runSQLStream !== "function") return undefined;
+   return (_connection, _config, sql, signal) =>
+      (origin as StreamingConnection).runSQLStream(sql, {
+         rowLimit: Number.MAX_SAFE_INTEGER,
+         ...(signal ? { abortSignal: signal } : {}),
+      });
+}
+
+/**
+ * How `origin`'s rows are streamed: the streamer its type registers, else
+ * its connection's own `runSQLStream`; undefined when neither exists. Never
+ * a `runSQL`, which holds every row in memory and may hand a decimal over
+ * as a double.
+ */
+export function originRowStream(
+   origin: Connection,
+   streams: ReadonlyMap<string, OriginRowStream> = ORIGIN_STREAMS,
+): OriginRowStream | undefined {
+   const type = connectionTypeOf(origin);
    return (
-      typeof (c as Partial<StreamingConnection>).runSQLStream === "function"
+      (type !== undefined ? streams.get(type) : undefined) ?? ownStream(origin)
    );
 }
 
@@ -123,23 +178,26 @@ export async function stagingDirectory(): Promise<StagingDirectory> {
  * the SELECT that reads them back in the destination, and the row count.
  */
 export async function stageOriginRead(
-   origin: Connection,
+   origin: StagedOrigin,
    sql: string,
    columns: readonly StagedColumn[],
    dir: string,
-   signal?: AbortSignal,
+   options: {
+      signal?: AbortSignal;
+      /** Test seam: the registered streamers ({@link ORIGIN_STREAMS}). */
+      streams?: ReadonlyMap<string, OriginRowStream>;
+   } = {},
 ): Promise<{ select: string; rows: number }> {
-   if (!isStreaming(origin)) {
+   const { signal } = options;
+   const stream = originRowStream(origin.connection, options.streams);
+   if (stream === undefined) {
       throw new Error(
-         `${origin.name} cannot stream a query's rows, which an extract's staged read needs`,
+         `${origin.connection.name} cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer`,
       );
    }
    const file = path.join(dir, `${randomUUID()}.ndjson`);
    const rows = await stageRows(
-      origin.runSQLStream(sql, {
-         rowLimit: Number.MAX_SAFE_INTEGER,
-         ...(signal ? { abortSignal: signal } : {}),
-      }),
+      stream(origin.connection, origin.config, sql, signal),
       columns,
       file,
       signal,
