@@ -139,6 +139,52 @@ export function removeInstanceSecretDirectory(dir: string): void {
    }
 }
 
+/**
+ * Delete the one secret directory every unrestricted instance shared before
+ * each had its own: a persistent secret a connection's setupSQL wrote may
+ * still be in it. Called once at startup, best effort: only that exact path,
+ * only a real directory this process's user owns, one log line when the
+ * directory exists, never a throw.
+ */
+export function removeRetiredSharedSecretDirectory(): void {
+   const dir = path.join(lockdownTempRoot(), "no-persistent-secrets");
+   try {
+      let stat: fs.Stats;
+      try {
+         stat = fs.lstatSync(dir);
+      } catch {
+         return; // Absent: nothing to do.
+      }
+      const uid = process.getuid?.();
+      if (uid === undefined) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: cannot check ownership on Windows; delete it by hand",
+            { path: dir },
+         );
+         return;
+      }
+      if (!stat.isDirectory() || stat.uid !== uid) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: it is not a directory this server's user owns",
+            { path: dir },
+         );
+         return;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+      logger.info("Removed the retired shared DuckDB secret directory", {
+         path: dir,
+      });
+   } catch (error) {
+      logger.warn(
+         "Could not remove the retired shared DuckDB secret directory",
+         {
+            path: dir,
+            error: error instanceof Error ? error.message : String(error),
+         },
+      );
+   }
+}
+
 /** The prefix of a networked instance's private temp directory. */
 const LOCKED_TEMP_PREFIX = "locked-";
 

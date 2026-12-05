@@ -19,7 +19,8 @@ rewritten source is refused on its own.
 Whether a source converts is the compiler's answer: one whose root, through aliases, `extend`,
 `include` and imports, is a query or a `.sql()` read is copied as a query over the name it starts
 from (`source: b is a extend { … }` reads as `b is a -> { select: * } extend { … }`). When that
-name is itself a rewritten source, the extract reads its copy, as a chained extract.
+name is itself a rewritten source, the extract reads its copy, as a chained extract. A copy holds
+only `a`'s columns, so when `a` defines anything else, `b` fails to load (below).
 
 **What to do before upgrading.**
 
@@ -37,6 +38,13 @@ name is itself a rewritten source, the extract reads its copy, as a chained extr
     sources): `[extract-not-query] <q>'s storage="<dest>" is retired, and <q> is not a query: write
     it as a query, e.g. source: <name> is <connection>.table('x') -> { select: * } extend { … }, or
     drop storage=`;
+  - a source built on another (`b is a extend { … }`, `a include { … }`, or a bare `b is a`) whose
+    head `a` defines anything a copy of its rows cannot carry: a measure, a view, a join, a
+    dimension read through a join, a `primary_key`, or an internal or private field. These sources
+    fail to load until rewritten, even when `b` reads none of it:
+    `[extract-not-query] <q>'s storage="<dest>" is retired, and <q> builds on <head>, whose
+    measures (…) a copy of its rows cannot carry: write <q> as a query that selects the columns it
+    needs, then extend it, or drop storage=`;
   - a copied query that reads a given or a gated source;
   - an access gate that reads a column inferred to compare exactly;
   - a column no stored type holds;

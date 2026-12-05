@@ -684,6 +684,150 @@ source: alias is over
       }
    });
 
+   describe("a source built on a head whose definition a copy of its rows cannot carry", () => {
+      /** The retired-declaration line for `name` over `head`, losing `what`. */
+      const lost = (line: number, name: string, head: string, what: string) =>
+         `m.malloy:${line}: [extract-not-query] ${name}'s storage="lake" is retired, and ${name} builds on ${head}, whose ${what} a copy of its rows cannot carry: write ${name} as a query that selects the columns it needs, then extend it, or drop storage=`;
+
+      it("fails the load for a head with a measure its body reads, through an extend, an include or a bare alias", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `##! experimental.access_modifiers
+source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  measure: window_count is count()
+}
+
+#(materialize) storage="lake"
+source: activity_report is activity extend { measure: share is window_count / 10 }
+
+#(materialize) storage="lake"
+source: activity_narrow is activity include { except: amount }
+
+#(materialize) storage="lake"
+source: activity_alias is activity
+`,
+            }).scan(),
+         );
+         for (const [line, name] of [
+            [7, "activity_report"],
+            [10, "activity_narrow"],
+            [13, "activity_alias"],
+         ] as const) {
+            expect(message).toContain(
+               lost(line, name, "activity", "measures (window_count)"),
+            );
+         }
+      });
+
+      it("fails the load for a head with a join a view of its body reads", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `source: accounts is pg.table('main.src_orders_r') -> { select: id, name }
+
+source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  join_one: account is accounts on id = account.id
+}
+
+#(materialize) storage="lake"
+source: by_account is activity extend {
+  view: report_window is { group_by: account.name; aggregate: c is count() }
+}
+`,
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(8, "by_account", "activity", "joins (account)"),
+         );
+      });
+
+      it("names up to three of what it loses, then how many more, a primary_key among them", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  primary_key: id
+  measure: m1 is count()
+  measure: m2 is amount.sum()
+  measure: m3 is amount.max()
+  view: v1 is { group_by: name }
+}
+
+#(materialize) storage="lake"
+source: report is activity extend { dimension: twice is id * 2 }
+`,
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(10, "report", "activity", "measures (m1, m2, m3) and 2 more"),
+         );
+      });
+
+      it("fails the load for a head with an internal field", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `##! experimental.access_modifiers
+source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } include { internal: name; public: * }
+
+#(materialize) storage="lake"
+source: report is activity extend { dimension: twice is id * 2 }
+`,
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(5, "report", "activity", "internal fields (name)"),
+         );
+      });
+
+      it("refuses every link of a three-deep chain over the root's measure, and converts the root", async () => {
+         const message = await loadError(
+            binderFor({
+               "m.malloy": `#(materialize) storage="lake"
+source: chain_root is pg.table('main.src_orders_r') -> { select: id, amount } extend {
+  measure: total is amount.sum()
+}
+
+#(materialize) storage="lake"
+source: chain_mid is chain_root extend { dimension: twice is id * 2 }
+
+#(materialize) storage="lake"
+source: chain_top is chain_mid extend { dimension: thrice is id * 3 }
+`,
+            }).scan(),
+         );
+         expect(message).toContain(
+            lost(7, "chain_mid", "chain_root", "measures (total)"),
+         );
+         expect(message).toContain(
+            lost(10, "chain_top", "chain_mid", "measures (total)"),
+         );
+         expect(message).not.toContain("chain_root's storage");
+      });
+
+      it("converts a source whose head holds only columns, and one whose include leaves out what its head defines", async () => {
+         const binder = binderFor({
+            "m.malloy": `##! experimental.access_modifiers
+source: rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+
+source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
+  measure: window_count is count()
+}
+
+#(materialize) storage="lake"
+source: rows_report is rows extend { measure: n is count() }
+
+#(materialize) storage="lake"
+source: activity_columns is activity include { except: window_count }
+`,
+         });
+         const scan = await binder.scan();
+         expect(scan.findings).toEqual([]);
+         const lines = scan.texts?.get("m.malloy")?.split("\n") ?? [];
+         expect([lines[8], lines[11]]).toEqual([
+            "source: rows_report is rows -> { select: * } extend { measure: n is count() }",
+            "source: activity_columns is activity -> { select: * } include { except: window_count }",
+         ]);
+      });
+   });
+
    it("fails the load when no managed DuckLake connection is over its destination's catalog", async () => {
       expect(
          await loadError(

@@ -1044,8 +1044,37 @@ query: down_open is open -> { select: id }
          "source: open is credible.table('open')",
       );
       expect(downOpen.compileText).not.toContain("public.t");
-      // As a .table() chain lists it: the connection of the copy it reads.
-      expect(downOpen.readsConnections).toEqual(["credible", "pg"]);
+      // As a .table() chain lists it: the connection of the copy it reads,
+      // and not the upstream's origin, which it no longer reads.
+      expect(downOpen.readsConnections).toEqual(["credible"]);
+      expect(downOpen.ancestors.map((x) => x.name)).toEqual(["open"]);
+   });
+
+   it("refuses an extract that nests or joins a view target, and chains one that calls it at its head", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: s is pg.table('public.t') extend {
+  #(extract) into="credible.va"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.dv"
+query: dv is s -> v -> { select: name }
+#(extract) into="credible.z"
+query: z is s -> { nest: v }
+#(extract) into="credible.x"
+source: x is pg.table('public.t') -> { select: id, name } extend {
+  join_one: j is s -> v on name = j.name
+}
+`,
+         }),
+      });
+      const refined = scan.findings
+         .filter((f) => f.code === "extract-refined")
+         .map((f) => f.message.split(",")[0]);
+      expect(refined).toEqual(["z refines or nests v", "x refines or nests v"]);
+      // The head call is chained through its compile text, never refused.
+      const dv = scan.declarations.find((d) => d.target === "dv")!;
+      expect(dv.compileText).toContain("credible.table('va')");
    });
 
    it("refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {

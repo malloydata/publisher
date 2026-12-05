@@ -14,6 +14,7 @@ import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -29,6 +30,7 @@ import {
    ExtractBuildFindingError,
    ExtractBuildRefusedError,
 } from "./extract_build_errors";
+import { sqlserverOriginRead } from "./sqlserver_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -37,11 +39,32 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
    PASSTHROUGH_SOURCE_TYPES,
 );
 
+/** The prefix of every column a build's read adds beside the query's own. */
+const RESERVED_PREFIX = "__publisher_";
+
+/**
+ * Throws, not retryable, when an output column of the extract is named
+ * like a column a build's read adds (its checks and witnesses, a staged
+ * read's total: all `__publisher_…`), which it would meet.
+ */
+export function refuseReservedOutputs(names: Iterable<string>): void {
+   for (const name of names) {
+      if (name.toLowerCase().startsWith(RESERVED_PREFIX)) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${name}, a name the build's read reserves for the columns it adds (${RESERVED_PREFIX}…): give the output another name`,
+         );
+      }
+   }
+}
+
 /**
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
  */
-export const STAGED_ORIGINS: ReadonlySet<string> = new Set([DUCKDB.type]);
+export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
+   DUCKDB.type,
+   SQLSERVER.type,
+]);
 
 /**
  * How one origin's rows are read exactly: the SQL the origin runs around a
@@ -174,6 +197,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
    [DUCKDB.type, duckdbOriginRead],
+   [SQLSERVER.type, sqlserverOriginRead],
 ]);
 
 /**

@@ -153,7 +153,8 @@ export interface Capabilities {
    /**
     * An incremental extract's naive `timestamp` watermark bound reads exactly
     * at an origin of this dialect: the naive literal is compared with a naive
-    * column as written (Postgres, DuckDB), BigQuery's TIMESTAMP is UTC by
+    * column as written (Postgres, DuckDB, and SQL Server, which has no
+    * session time zone), BigQuery's TIMESTAMP is UTC by
     * definition, or the passthrough session's zone is pinned to UTC
     * (Snowflake). Elsewhere such an extract is refused at load
     * (`extract-watermark-unsupported`).
@@ -456,6 +457,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      naiveWatermarkExact: true,
       leafBudget: 115,
    }),
 };
