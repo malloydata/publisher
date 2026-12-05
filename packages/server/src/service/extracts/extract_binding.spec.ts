@@ -2657,7 +2657,7 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
             true,
             "refused extract-origin-unreachable",
          ],
-         ["no finding, nothing bound", "reachable", [], false, "not_built"],
+         ["no finding, nothing bound", "reachable", [], false, "awaiting_build"],
          [
             "no finding, a generation bound",
             "reachable",
