@@ -15,7 +15,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { recordConnectionType } from "../connection_type";
+import { removeStaleBuildDirs } from "../materialization";
 import {
+   assertStagingSpace,
+   SPACE_CHECK_BYTES,
    stagedSelect,
    stageOriginRead,
    stageRows,
@@ -376,6 +379,46 @@ describe("an extract's staged origin read", () => {
             "plain cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer",
          );
          expect(ranSQL).toBe(false);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("stages beside the build sessions' working directories, where the startup sweep removes a dead process's", async () => {
+      const staging = await stagingDirectory();
+      expect(path.basename(staging.dir)).toMatch(
+         new RegExp(`^malloy-build-${process.pid}-`),
+      );
+      // As a restarted process sees a directory its pid left before it began.
+      expect(
+         removeStaleBuildDirs(path.dirname(staging.dir), Date.now() + 60_000),
+      ).toBeGreaterThan(0);
+      expect(fs.existsSync(staging.dir)).toBe(false);
+   });
+
+   it("stops a stage that would leave its disk under the free-space floor", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const disk = (free: number) => async () =>
+            ({ bavail: free, bsize: 1, blocks: 10 * 1024 ** 3 }) as never;
+         await assertStagingSpace(staging.dir, disk(4 * 1024 ** 3));
+         await expect(
+            assertStagingSpace(staging.dir, disk(100 * 1024 ** 2)),
+         ).rejects.toThrow("would leave its disk under 1024 MiB free");
+         async function* rows() {
+            for (let i = 0; i < 2; i++) {
+               yield { pad: "x".repeat(SPACE_CHECK_BYTES) };
+            }
+         }
+         await expect(
+            stageRows(
+               rows(),
+               [{ name: "pad", type: "VARCHAR" }],
+               path.join(staging.dir, "big.ndjson"),
+               undefined,
+               disk(100 * 1024 ** 2),
+            ),
+         ).rejects.toThrow("would leave its disk under");
       } finally {
          await staging.remove();
       }

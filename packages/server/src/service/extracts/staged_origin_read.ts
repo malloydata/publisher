@@ -67,11 +67,13 @@ export async function stageRows(
    columns: readonly StagedColumn[],
    file: string,
    signal?: AbortSignal,
+   statfs: (dir: string) => Promise<fs.StatsFs> = fsp.statfs,
 ): Promise<number> {
    const out = fs.createWriteStream(file, { encoding: "utf8", flags: "wx" });
    const failed = new Promise<never>((_, reject) => out.once("error", reject));
    failed.catch(() => undefined);
    let n = 0;
+   let unchecked = 0;
    try {
       for await (const row of rows) {
          if (signal?.aborted) throw new Error("the build was cancelled");
@@ -84,7 +86,13 @@ export async function stageRows(
             }
             picked[c.name] = row[c.name] ?? null;
          }
-         if (!out.write(`${JSON.stringify(picked, jsonValue)}\n`)) {
+         const line = `${JSON.stringify(picked, jsonValue)}\n`;
+         unchecked += line.length;
+         if (unchecked >= SPACE_CHECK_BYTES) {
+            unchecked = 0;
+            await assertStagingSpace(path.dirname(file), statfs);
+         }
+         if (!out.write(line)) {
             await Promise.race([
                new Promise<void>((r) => out.once("drain", () => r())),
                failed,
@@ -171,6 +179,35 @@ export function originRowStream(
    );
 }
 
+/** How many staged bytes are written between checks of the disk's free space. */
+export const SPACE_CHECK_BYTES = 64 * 1024 ** 2;
+
+/** The free space a stage leaves on its disk: 1 GiB, or 5% of the disk if more. */
+const SPACE_FLOOR_BYTES = 1024 ** 3;
+const SPACE_FLOOR_SHARE = 0.05;
+
+/**
+ * Throws when `dir`'s disk has less free space than the floor: a stage
+ * that would fill the disk fails its build, rather than the server's other
+ * writes.
+ */
+export async function assertStagingSpace(
+   dir: string,
+   statfs: (dir: string) => Promise<fs.StatsFs> = fsp.statfs,
+): Promise<void> {
+   const s = await statfs(dir);
+   const free = Number(s.bavail) * Number(s.bsize);
+   const floor = Math.max(
+      SPACE_FLOOR_BYTES,
+      Number(s.blocks) * Number(s.bsize) * SPACE_FLOOR_SHARE,
+   );
+   if (free < floor) {
+      throw new Error(
+         `staging the origin's rows would leave its disk under ${Math.round(floor / 1024 ** 2)} MiB free: the read stops here`,
+      );
+   }
+}
+
 /** A directory a build stages its reads in, and how it is removed. */
 export interface StagingDirectory {
    readonly dir: string;
@@ -179,8 +216,12 @@ export interface StagingDirectory {
 
 /** A new staging directory, readable by this process alone. */
 export async function stagingDirectory(): Promise<StagingDirectory> {
+   // Named as a build session's working directory (`malloy-build-<pid>-`),
+   // beside them, so the startup sweep of an earlier process's directories
+   // (materialization_build_session.ts `removeStaleBuildDirs`) removes a
+   // stage a killed build left behind.
    const dir = await fsp.mkdtemp(
-      path.join(os.tmpdir(), "publisher-extract-stage-"),
+      path.join(os.tmpdir(), `malloy-build-${process.pid}-stage-`),
    );
    return {
       dir,
