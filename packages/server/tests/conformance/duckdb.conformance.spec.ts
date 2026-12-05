@@ -24,7 +24,6 @@ import {
 import {
    applyDeltaScript,
    deltaStatements,
-   pairDeltaStatements,
    probeTargetColumns,
    renderSqlBound,
 } from "../../src/service/materialization/run/incremental_apply";
@@ -190,52 +189,6 @@ describe("DuckDB conformance", () => {
          { k: 2, v: "c" },
       ]);
       expect(CAN.merge).toBe(true);
-   });
-
-   it("pairDelta: a parent's rows are replaced by key in one transaction", async () => {
-      await duck.runSQL(`CREATE TABLE p (k INT, c TEXT, parent BOOLEAN)`);
-      await duck.runSQL(
-         `INSERT INTO p VALUES (1, 'x', true), (1, 'y', false), (2, 'z', true)`,
-      );
-      const delta = (deltaSQL: string) =>
-         pairDeltaStatements({
-            dialect: "duckdb",
-            quotedTablePath: `"p"`,
-            deltaSQL,
-            columns: ["k", "c", "parent"],
-            pair: {
-               parentKey: "k",
-               parentRow: "parent",
-               stagingTable: "p_stage",
-            },
-         });
-      // A delta that leaves parent 1 with no parent row fails its check, and
-      // the delete rolls back with it.
-      const refused = await applyDeltaScript(
-         runner,
-         "duckdb",
-         delta(`SELECT 1 AS k, 'w' AS c, false AS parent`),
-      ).then(
-         () => false,
-         () => true,
-      );
-      const afterRefusal = await rows(`SELECT k, c FROM p ORDER BY k, c`);
-      await applyDeltaScript(
-         runner,
-         "duckdb",
-         delta(`SELECT 1 AS k, 'w' AS c, true AS parent`),
-      );
-      expect(refused).toBe(true);
-      expect(afterRefusal).toEqual([
-         { k: 1, c: "x" },
-         { k: 1, c: "y" },
-         { k: 2, c: "z" },
-      ]);
-      expect(await rows(`SELECT k, c FROM p ORDER BY k, c`)).toEqual([
-         { k: 1, c: "w" },
-         { k: 2, c: "z" },
-      ]);
-      expect(CAN.pairDelta).toBe(true);
    });
 
    it("relationProbe: a table's comment reads back through the relation probe", async () => {

@@ -11,7 +11,6 @@ import {
 } from "../../../test_helpers/metrics_harness";
 import {
    MERGE_KEY_GUARD_MESSAGE,
-   PAIR_GUARD_MESSAGE,
    warehouseDeltaTarget,
    type DeltaTarget,
    type SqlRunner,
@@ -282,34 +281,6 @@ describe("incremental refresh fallback reasons", () => {
       });
       expect(applied).toMatchObject({ applied: true, refresh: "none" });
       expect(await counted("skip", "frontier_unreadable")).toBe(1);
-   });
-
-   it("rebuilds with pair_parent_row when a pair delta's parent-row check fails", async () => {
-      const pair = {
-         ...LINEAGE,
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      } as unknown as typeof LINEAGE;
-      const failing: DeltaTarget = {
-         ...target(pair),
-         runner: async () => {
-            throw new Error(`Invalid Input Error: ${PAIR_GUARD_MESSAGE}`);
-         },
-      };
-      const applied = await applyIncrementalStep({
-         context: context(),
-         lineage: pair,
-         step: {
-            mode: "delta",
-            start: { malloyType: "date", value: "2024-06-01" },
-            end: { malloyType: "date", value: "2024-07-01" },
-            coveredThrough: { malloyType: "date", value: "2024-07-01" },
-            statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
-         } as never,
-         target: failing,
-         sourceName: "orders_all",
-      });
-      expect(applied).toEqual({ applied: false });
-      expect(await counted("seed", "pair_parent_row")).toBe(1);
    });
 
    it("rebuilds with merge_key_not_unique when a merge's delta repeats a key, and tells the package", async () => {

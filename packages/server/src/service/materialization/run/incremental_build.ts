@@ -54,7 +54,6 @@ import {
    applyDeltaScript,
    countLateRows,
    isMergeKeyGuardFailure,
-   isPairGuardFailure,
    mergeGuardedInStatement,
    isRenderableWatermarkType,
    planIncrementalStep,
@@ -351,9 +350,6 @@ export function incrementalLineage(params: {
    // Backstop behind the publish-time refusal: a merge whose scope could not be
    // resolved must never be ISSUED. No lineage means a seed: slower, but correct.
    if (mergeKeys.length > 0 && d.scopeIncomplete) return undefined;
-   // A pair table seeds: its plan rebuilds it in full with a package warning
-   // (`materialize-pair-full-refresh`), so this is only a backstop.
-   if (d.pair) return undefined;
    return {
       physicalTableName: params.physicalTableName,
       connectionName: params.connectionName,
@@ -364,7 +360,6 @@ export function incrementalLineage(params: {
       scopeColumns: d.scopeColumns,
       strategy: d.strategy as IncrementalStrategy,
       ...(d.rollingWindow?.length ? { rollingWindow: d.rollingWindow } : {}),
-      ...(d.pair ? { pair: d.pair } : {}),
       ...(d.lookback?.seconds ? { lookbackSeconds: d.lookback.seconds } : {}),
    };
 }
@@ -867,7 +862,7 @@ async function seededKeyIsUnique(params: {
    storedColumn?: (field: string) => string;
 }): Promise<boolean> {
    const { context, lineage } = params;
-   if (lineage.strategy !== "merge" || lineage.pair) return true;
+   if (lineage.strategy !== "merge") return true;
    const found = await probeRepeatedKey(
       params.runner,
       params.dialect,
@@ -880,8 +875,7 @@ async function seededKeyIsUnique(params: {
 /**
  * Whether a committed merge left each identity it touched on one row, for a
  * dialect whose merge statement carries no key guard (Snowflake; see
- * mergeGuardedInStatement). Always true elsewhere, and for a range replace or
- * a pair table. A repeat, or a probe that fails, is false and noted on the
+ * mergeGuardedInStatement). Always true elsewhere, and for a range replace. A repeat, or a probe that fails, is false and noted on the
  * package, as after a full rebuild ({@link seededKeyIsUnique}).
  */
 async function mergedKeyIsUnique(params: {
@@ -894,7 +888,6 @@ async function mergedKeyIsUnique(params: {
    const { context, lineage, step, target } = params;
    if (
       lineage.strategy !== "merge" ||
-      lineage.pair ||
       mergeGuardedInStatement(target.dialect)
    ) {
       return true;
@@ -1072,7 +1065,7 @@ export async function applyIncrementalStep(params: {
       };
    }
    // A committed delta passed every check its plan ran.
-   if (lineage.strategy === "merge" && !lineage.pair) {
+   if (lineage.strategy === "merge") {
       context.noteIncrementalCheck?.(lineage.sourceEntityId, {
          check: "merge_key",
          outcome: "passed",
@@ -1120,8 +1113,6 @@ export async function applyIncrementalStep(params: {
  * calls for, or undefined when `err` is not such a guard's (and the run
  * fails as for any error):
  *
- *  - a pair delta whose parent-row check failed: the rebuild writes the flag
- *    over the whole table (fail safe);
  *  - a merge whose delta repeats an identity (mergeKeyGuard): `merge_key=`
  *    is not unique in the source, so only a rebuild, which copies live's
  *    rows as they are, leaves the table equal to live.
@@ -1130,15 +1121,6 @@ function guardedSeed(
    err: unknown,
    lineage: IncrementalLineage,
 ): Extract<IncrementalStep, { mode: "seed" }> | undefined {
-   if (lineage.pair && isPairGuardFailure(err)) {
-      return {
-         mode: "seed",
-         reasonCode: "pair_parent_row",
-         reason:
-            "the delta would leave a parent without exactly one " +
-            "parent-row flag, so it was rolled back",
-      };
-   }
    if (lineage.strategy === "merge" && isMergeKeyGuardFailure(err)) {
       return {
          mode: "seed",

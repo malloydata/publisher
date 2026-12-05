@@ -307,16 +307,6 @@ source: orders is orders_raw extend {
          /`__pair_lane` column/,
       ],
       [
-         "a join_many whose watermark column clashes with a dimension",
-         `#(materialize) inline=["lines"]
-source: orders is orders_raw extend {
-  primary_key: id
-  join_many: lines on lines.order_id = id
-  dimension: __pair_watermark is order_date
-}`,
-         /`__pair_watermark` column/,
-      ],
-      [
          "a watermark list on a source with no join_many",
          `#(materialize) refresh="incremental" watermark=["order_date", "id"]
 source: orders is orders_raw extend {
@@ -367,78 +357,40 @@ ${declaration}
       );
    }
 
-   for (const [name, keys, why] of [
+   for (const [name, source] of [
       [
-         "names no field of the middle level, where a new line with no pick would not move it",
-         'watermark=["order_date", "lp.picks.picked_on"]',
-         /names no field of `lp`, so a row added there/,
+         "one join_many",
+         () => pairSource('watermark=["order_date", "lines.loaded_on"]'),
       ],
       [
-         "names no field of the leaf",
-         'watermark=["order_date", "lp.loaded_on"]',
-         /names no field of `lp.picks`/,
+         "a path of join_manys",
+         () =>
+            pathSource(
+               'watermark=["order_date", "lp.loaded_on", "lp.picks.picked_on"]',
+            ),
       ],
       [
-         "names only the source's own field",
-         'watermark="order_date"',
-         /names only the source's own fields/,
-      ],
-   ] as const) {
-      it(
-         `rebuilds a path's pair table in full, with a coded warning, when its watermark ${name}`,
-         async () => {
-            const c = await compiled(pathSource(keys));
-            const [plan] = generatedPlans(c);
-            expect(plan.pair?.watermark).toBeUndefined();
-            expect(plan.pairFullRefresh).toMatch(why);
-            for (const key of ["refresh", "watermark", "merge_key"]) {
-               expect(plan.persist[key]).toBeUndefined();
-            }
-         },
-         { timeout: 30000 },
-      );
-   }
-
-   for (const [name, keys, extra, why] of [
-      [
-         "names only the parent's field, so a child-only change is not seen",
-         'watermark="order_date"',
-         "",
-         /names only the source's own fields, so a child added/,
-      ],
-      [
-         "names only a child's field, so a new childless parent is not seen",
-         'watermark=["lines.loaded_on"]',
-         "",
-         /names only fields of `lines`/,
-      ],
-      [
-         "names a field that is not stored",
-         'watermark=["order_date", "lines.nope"]',
-         "",
-         /`lines.nope`, which is not a stored dimension/,
-      ],
-      [
-         "names fields of two types",
-         'watermark=["order_date", "lines.qty"]',
-         "",
-         /must all be of one type.*date, number/,
-      ],
-      [
-         "merges on a key other than the parent's",
-         'watermark=["order_date", "lines.loaded_on"] merge_key="region"',
-         "",
-         /merge_key= names `region`/,
+         "two join_manys",
+         () => `${PAIRED}
+#(materialize) inline=["lines", "l2"] refresh="incremental" watermark="order_date"
+source: orders is orders_raw extend {
+  primary_key: id
+  join_many: lines on lines.order_id = id
+  join_many: l2 is lines on l2.order_id = id
+}
+`,
       ],
    ] as const) {
       it(
-         `rebuilds a pair table in full, with a coded warning, when its watermark ${name}`,
+         `rebuilds an incremental pair table of ${name} in full, with a coded warning`,
          async () => {
-            const c = await compiled(pairSource(keys, extra));
+            const c = await compiled(source());
             const [plan] = generatedPlans(c);
             // Built and served; only the refresh is not incremental.
-            expect(plan.pair?.watermark).toBeUndefined();
-            expect(plan.pairFullRefresh).toMatch(why);
+            expect(plan.pair).toBeDefined();
+            expect(plan.pairFullRefresh).toMatch(
+               /a pair table has no incremental delta/,
+            );
             for (const key of ["refresh", "watermark", "merge_key"]) {
                expect(plan.persist[key]).toBeUndefined();
             }
@@ -447,43 +399,6 @@ ${declaration}
             );
             expect(findings.map((f) => [f.code, f.tier, f.subject])).toEqual([
                ["materialize-pair-full-refresh", "unservable", "orders"],
-            ]);
-            expect(findings[0].message).toMatch(why);
-         },
-         { timeout: 30000 },
-      );
-   }
-
-   for (const [name, declaration, why] of [
-      [
-         "two join_manys",
-         `#(materialize) inline=["lines", "l2"] refresh="incremental" watermark="order_date"
-source: orders is orders_raw extend {
-  primary_key: id
-  join_many: lines on lines.order_id = id
-  join_many: l2 is lines on l2.order_id = id
-}`,
-         /names only the source's own fields/,
-      ],
-   ] as const) {
-      it(
-         `rebuilds in full, with a coded warning, an incremental pair table of ${name}`,
-         async () => {
-            const c = await compiled(`${PAIRED}
-${declaration}
-`);
-            const [plan] = generatedPlans(c);
-            expect(plan.pair).toBeDefined();
-            expect(plan.pair?.watermark).toBeUndefined();
-            expect(plan.pairFullRefresh).toMatch(why);
-            for (const key of ["refresh", "watermark", "merge_key"]) {
-               expect(plan.persist[key]).toBeUndefined();
-            }
-            const findings = (c.annotationFindings ?? []).filter((f) =>
-               f.code.startsWith("materialize-"),
-            );
-            expect(findings.map((f) => [f.code, f.subject])).toEqual([
-               ["materialize-pair-full-refresh", "orders"],
             ]);
          },
          { timeout: 30000 },

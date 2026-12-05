@@ -22,9 +22,7 @@ import {
    CARRIED_KEYS,
    MATERIALIZE_ROUTE,
    PAIR_PARENT_ROW,
-   PAIR_WATERMARK,
    PAIR_LANE_COLUMN,
-   PAIR_BLOCK_WATERMARK,
    buildSourceName,
    pairKeyChecks,
    givenReadTerms,
@@ -1428,7 +1426,6 @@ function pairRefusal(
    const taken = new Set([...columns, ...joined].map((c) => c.column));
    const flags = [
       PAIR_PARENT_ROW,
-      PAIR_WATERMARK,
       ...path.slice(1).map((_, k) => pairLevelRowColumn(k + 1)),
    ];
    const clash = flags.find((c) => taken.has(c));
@@ -1519,7 +1516,6 @@ function pairBlocksOf(
    const taken = new Set(columns.map((c) => c.column));
    const clash = [
       PAIR_LANE_COLUMN,
-      PAIR_BLOCK_WATERMARK,
       ...Array.from({ length: levels - 1 }, (_, k) =>
          pairLevelRowColumn(k + 1),
       ),
@@ -1552,171 +1548,6 @@ function joinedColumnType(join: SourceJoin, dimension: string): string {
       }
    }
    return "";
-}
-
-/** The Malloy types a pair table's watermark can be built over. */
-const PAIR_WATERMARK_TYPES: ReadonlySet<string> = new Set([
-   "date",
-   "timestamp",
-   "number",
-   "string",
-]);
-
-/**
- * How an incremental pair table refreshes, or why it is rebuilt in full.
- *
- * The unit a refresh replaces is a whole parent: every pair row of each
- * parent whose watermark moved is deleted by the parent key and written
- * again, so `__parent_row` stays exactly one row per parent. The watermark
- * is {@link PAIR_WATERMARK}, per parent the greatest of the named fields
- * over the parent's row and all its child rows: the same value on every row
- * of one parent, so a watermark range selects whole parents, and the flag
- * the build's window writes over them is the full build's. A child-only
- * change (a child added to a stored parent, a late-arriving child, a child
- * restated in place) is seen only through a child field that moves with it,
- * so the declaration must name one: `watermark=["updated_at",
- * "segments.loaded_at"]`. Without one, or without a field of the source's own
- * (a new childless parent would not move it), the table is rebuilt in full,
- * with a warning. So too for a `merge_key=` other than the source's primary
- * key (the unit is the parent), and a rolling window over a child field
- * (its delete would remove part of a parent).
- *
- * A path or a table of several blocks needs a field at every level of every
- * path: a row added at a level with nothing below it moves its parent only
- * through its own level's field. Each level's row flag partitions on the keys
- * from the parent down, so replacing whole parents keeps it exact too.
- *
- * Returns nothing to do when no watermark is named: the incremental gate
- * refuses that as it refuses it on any source.
- */
-function pairIncremental(args: {
-   /** The table's paths: one, or one per block of a table of several. */
-   pairs: readonly MaterializePair[];
-   persist: Readonly<Record<string, string>>;
-   /**
-    * The watermark fields as declared: a source field, or a path to a field
-    * of a level of the inlined path (`items.loaded_at`,
-    * `items.options.loaded_at`).
-    */
-   names: readonly string[];
-   columns: readonly MaterializeColumn[];
-   columnTypeOf: (c: MaterializeColumn) => string;
-   /** The stored columns the source's rolling windows read. */
-   windowFields: readonly string[];
-}):
-   | { watermark: { column: string; parts: string[] } }
-   | { fullRefresh: string }
-   | { none: true } {
-   const { pairs, names, columns } = args;
-   const [pair] = pairs;
-   if (names.length === 0 || !pair) return { none: true };
-   const paths = pairs.map((p) => [
-      p.join,
-      ...(p.hops ?? []).map((h) => h.join),
-   ]);
-   const join = quotedName(pairs.map((p) => p.join).join("`, `"));
-   const pathName = paths.map((p) => quotedName(p.join("."))).join(", ");
-   // The level a stored column sits at: 0 for the source's own, k for a
-   // path's k-th join's joined source.
-   const levelOf = (c: MaterializeColumn): number => {
-      if (c.join === undefined) return 0;
-      const at = c.path ?? [c.join];
-      return paths.some((path) => at.every((n, i) => path[i] === n))
-         ? at.length
-         : -1;
-   };
-   const parts: MaterializeColumn[] = [];
-   for (const name of names) {
-      const segments = name.split(".");
-      const field = segments[segments.length - 1];
-      const at = segments.slice(0, -1);
-      const column = columns.find(
-         (c) =>
-            c.dimension === field &&
-            (at.length === 0
-               ? c.join === undefined
-               : levelOf(c) === at.length &&
-                 (c.path ?? [c.join]).join(".") === at.join(".")),
-      );
-      if (!column) {
-         return {
-            fullRefresh:
-               `watermark= names \`${name}\`, which is not a stored dimension ` +
-               `of the source or of a level of the inlined path ${pathName}`,
-         };
-      }
-      parts.push(column);
-   }
-   if (!parts.some((c) => c.join !== undefined)) {
-      return {
-         fullRefresh:
-            `watermark= names only the source's own fields, so a child added ` +
-            `to a stored parent through ${join} would not move it and would ` +
-            `never be stored; name a field of ${join} that moves with each ` +
-            `child as well, such as watermark=["${names[0]}", ` +
-            `"${pair.join}.loaded_at"]`,
-      };
-   }
-   if (!parts.some((c) => c.join === undefined)) {
-      return {
-         fullRefresh:
-            `watermark= names only fields of ${join}, so a new parent with ` +
-            `no children would not move it; name one of the source's own ` +
-            `fields as well`,
-      };
-   }
-   // A row added at a level moves its parent only through a field of that
-   // level: a new middle row with no rows below it carries nulls in every
-   // deeper column. Each block's path, each of its levels.
-   for (const path of paths) {
-      for (let level = 1; level <= path.length; level++) {
-         const at = path.slice(0, level).join(".");
-         if (parts.some((c) => (c.path ?? [c.join]).join(".") === at)) continue;
-         return {
-            fullRefresh:
-               `watermark= names no field of \`${at}\`, so a row added there ` +
-               `under a stored parent would not move the parent's watermark and ` +
-               `would never be stored; name one of its fields as well, such as ` +
-               `"${at}.loaded_at"`,
-         };
-      }
-   }
-   const types = new Set(parts.map((c) => args.columnTypeOf(c)));
-   const [type] = [...types];
-   if (types.size !== 1 || !PAIR_WATERMARK_TYPES.has(type)) {
-      return {
-         fullRefresh:
-            `the watermark= fields must all be of one type, a date, ` +
-            `timestamp, number or string (they are ${[...types]
-               .map((t) => t || "unknown")
-               .join(", ")})`,
-      };
-   }
-   const mergeKey = args.persist.merge_key;
-   if (mergeKey !== undefined && mergeKey.trim() !== pair.parentKey) {
-      return {
-         fullRefresh:
-            `merge_key= names \`${mergeKey}\`; a pair table replaces whole ` +
-            `parents, by the source's primary key \`${pair.parentKey}\`, so ` +
-            `name that or leave merge_key= out`,
-      };
-   }
-   const childWindow = args.windowFields.find((f) =>
-      columns.some((c) => c.column === f && c.join !== undefined),
-   );
-   if (childWindow !== undefined) {
-      return {
-         fullRefresh:
-            `its rolling window reads \`${childWindow}\` of ${join}, and ` +
-            `deleting below it would remove part of a parent`,
-      };
-   }
-   return {
-      watermark: {
-         column: PAIR_WATERMARK,
-         parts: [...new Set(parts.map((c) => c.column))],
-      },
-   };
 }
 
 /**
@@ -2491,41 +2322,15 @@ function pairLayoutOf(
          malformed: MATERIALIZE_INVALID_CODE,
       });
    }
+   // A pair table has no delta: a refresh would replace whole parents by
+   // key, which no database build applies. It is rebuilt in full every
+   // refresh, which the package says.
    let pairFullRefresh: string | undefined;
    if (pair && persist.refresh === "incremental") {
-      const incremental = pairIncremental({
-         pairs: pairBlocks?.blocks ?? [pair],
-         persist,
-         names:
-            args.watermarks ??
-            (persist.watermark !== undefined ? [persist.watermark] : []),
-         columns,
-         // A column of a path's k-th join is typed on that join's joined
-         // source.
-         columnTypeOf: (c) => {
-            if (c.join === undefined) return columnType(def, c.dimension);
-            const at = c.path ?? [c.join];
-            const path = paths.find((p) =>
-               at.every((n, i) => p[i]?.name === n),
-            );
-            const hop = path?.[at.length - 1];
-            return hop ? joinedColumnType(hop, c.dimension) : "";
-         },
-         windowFields: args.windowFields,
-      });
-      // A pair table has no delta: a refresh would replace whole parents by
-      // key, which no database build applies. It is rebuilt in full every
-      // refresh, which the package says, with why its declaration cannot be
-      // honoured where that is its own fault.
-      if ("watermark" in incremental || "fullRefresh" in incremental) {
-         pairFullRefresh =
-            "fullRefresh" in incremental
-               ? incremental.fullRefresh
-               : `a pair table has no incremental delta (a refresh would ` +
-                 `replace whole parents by their key), so each refresh ` +
-                 `rebuilds it`;
-         for (const key of INCREMENTAL_KEYS) delete persist[key];
-      }
+      pairFullRefresh =
+         `a pair table has no incremental delta (a refresh would replace ` +
+         `whole parents by their key), so each refresh rebuilds it`;
+      for (const key of INCREMENTAL_KEYS) delete persist[key];
    }
    return {
       ...(pair ? { pair } : {}),

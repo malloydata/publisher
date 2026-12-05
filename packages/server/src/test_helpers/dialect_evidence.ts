@@ -39,7 +39,6 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
    relationProbe: false,
    tableOwnership: false,
@@ -107,9 +106,6 @@ export const EVIDENCE: Readonly<
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),
       merge: duck("merge: MERGE INTO updates and inserts"),
-      pairDelta: duck(
-         "pairDelta: a parent's rows are replaced by key in one transaction",
-      ),
       transactionalSwap: duck(
          "transactionalSwap: the swap's drop and rename roll back together",
       ),

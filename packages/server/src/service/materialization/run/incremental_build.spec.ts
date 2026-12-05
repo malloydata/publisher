@@ -118,20 +118,6 @@ describe("incrementalLineage", () => {
       expect(lineage({ dialect: "trino" })).toBeUndefined();
    });
 
-   it("declines a pair table outside DuckDB, the one engine that applies its delta", () => {
-      const pair = declaration({
-         declaredMergeKey: true,
-         mergeKeys: [{ name: "id", ...DIMENSION, malloyType: "number" }],
-         strategy: "merge",
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      });
-      expect(lineage({ declaration: pair })).toBeUndefined();
-      expect(
-         lineage({ declaration: { ...pair, mergeKeys: [] } }),
-      ).toBeUndefined();
-      expect(lineage()).not.toHaveProperty("pair");
-   });
-
    it("declines a target engine whose transactional apply is unproven", () => {
       expect(lineage({ dialect: "mysql" })).toBeUndefined();
    });

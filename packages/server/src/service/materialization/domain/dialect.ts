@@ -66,11 +66,6 @@ export interface Capabilities {
     */
    mergeGatedByServerVersion: boolean;
    /**
-    * A pair table's delta, which replaces whole parents by their key, can be
-    * applied in it: DuckDB.
-    */
-   pairDelta: boolean;
-   /**
     * DDL is transactional and a swap reaches one session, so a build's swap
     * is one transaction. Not
     * Snowflake, MySQL, Databricks or Trino, which commit DDL as it runs, nor
@@ -272,7 +267,6 @@ const NONE: Capabilities = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
    relationProbe: false,
    tableOwnership: false,
@@ -306,7 +300,6 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
-      pairDelta: true,
       transactionalSwap: true,
       relationProbe: true,
       tableOwnership: true,

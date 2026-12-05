@@ -394,19 +394,7 @@ describe("the late-row check, on DuckDB", () => {
       expect(found).toEqual({});
    });
 
-   it("is skipped for a pair table, and on a target that cannot read the window", async () => {
-      const pair = {
-         ...lineage(["id"]),
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      };
-      expect(
-         await countLateRows({
-            target: target(pair),
-            lineage: pair,
-            start: ts("2026-11-18 10:00:00"),
-            end: ts("2026-11-18T12:00:00"),
-         }),
-      ).toEqual({});
+   it("is skipped on a target that cannot read the window", async () => {
       const { windowRows: _none, ...blind } = target(lineage(["id"]));
       expect(
          await countLateRows({

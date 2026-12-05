@@ -328,12 +328,6 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       mergeKeys: [ID_KEY],
       strategy: "merge",
    } as Partial<IncrementalDeclaration>);
-   const pair = declaration({
-      declaredMergeKey: true,
-      mergeKeys: [ID_KEY],
-      strategy: "merge",
-      pair: { parentKey: "id", parentRow: "__parent_row" },
-   } as Partial<IncrementalDeclaration>);
    return {
       sourceRangeSet: await per((d) =>
          (dialectsWith("incrementalSourceRange") as ReadonlySet<string>).has(d),
@@ -345,7 +339,6 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
          (dialectsWith("merge") as ReadonlySet<string>).has(d),
       ),
       lineage: await per((d) => lineageFor(d)),
-      pairLineage: await per((d) => lineageFor(d, pair)),
       policyRange: await per((d) => policy(d, declaration())),
       policyMerge: await per((d) => policy(d, merge)),
       probesServerVersion: await per(probesServerVersion),
@@ -410,20 +403,6 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       postgres: true,
       standardsql: true,
       snowflake: true,
-      databricks: false,
-      trino: false,
-      presto: false,
-      mysql: false,
-      sqlserver: false,
-      unknown_dialect: false,
-   },
-   // A pair delta runs only in DuckDB, which has no bounded source range, so
-   // a database pair table always seeds.
-   pairLineage: {
-      duckdb: false,
-      postgres: false,
-      standardsql: false,
-      snowflake: false,
       databricks: false,
       trino: false,
       presto: false,

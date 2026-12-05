@@ -274,15 +274,6 @@ export const PAIR_PARENT_ROW = "__parent_row";
  */
 export const PAIR_LANE_COLUMN = "__pair_lane";
 
-/**
- * An incremental pair table's watermark column: per parent, the greatest of
- * the declared watermark fields over the parent's row and every child row, so
- * a child added to (or restated under) a stored parent moves its parent's
- * watermark, and every row of one parent carries the same value (see
- * {@link pairIncremental}).
- */
-export const PAIR_WATERMARK = "__pair_watermark";
-
 /** The given-reading terms among a plan's read-time terms. */
 export function givenReadTerms(
    plan: Pick<MaterializePlan, "readTimeTerms">,
@@ -423,7 +414,7 @@ function pairBody(pair: MaterializePair, columns: string): string {
    return `  group_by:
 ${columns}
   calculate:
-${flags}${pair.watermark ? `\n    ${pairWatermarkCalculation(pair.watermark, parent)}` : ""}
+${flags}
   order_by: ${parent}`;
 }
 
@@ -458,19 +449,11 @@ function pairBlocksSource(
       const listed = items.join(",\n");
       // malloy-text: pairFlags writes every name through identifier
       const flags = pairFlags(pair, blocks.levels);
-      // An incremental table's block writes its own parents' greatest
-      // watermark; the query over the union takes the greatest across blocks.
-      const watermark = blocks.watermark
-         ? `\n    ${pairWatermarkCalculation(
-              { ...blocks.watermark, column: PAIR_BLOCK_WATERMARK },
-              parent,
-           )}`
-         : "";
       return `%{ ${identifier(importAlias(plan))} -> {
   group_by:
 ${listed}
   calculate:
-${flags}${watermark}
+${flags}
   order_by: ${parent}
 } }`;
    };
@@ -480,56 +463,7 @@ ${flags}${watermark}
             `SELECT * FROM (${block(pair, lane)}) AS ${PAIR_LANE_COLUMN}_${lane}`,
       )
       .join("\nUNION ALL\n");
-   const sql = `${identifier(blocks.connection)}.sql("""\n${union}\n""")`;
-   if (!blocks.watermark) return sql;
-   // Every column the blocks write: distinct rows already (each block's are,
-   // and the block column tells blocks apart). The block watermark is kept:
-   // Malloy's window reads an output field.
-   const stored = [
-      ...plan.columns.map((c) => c.column),
-      blocks.laneColumn,
-      plan.pair?.parentRowColumn ?? PAIR_PARENT_ROW,
-      ...Array.from({ length: blocks.levels - 1 }, (_, k) =>
-         pairLevelRowColumn(k + 1),
-      ),
-      PAIR_BLOCK_WATERMARK,
-   ];
-   const parent = identifier(blocks.blocks[0].parentKey);
-   return `${sql} -> {
-  group_by:
-${stored.map((c) => `    ${identifier(c)}`).join(",\n")}
-  calculate:
-    ${identifier(blocks.watermark.column)} is max_window(${identifier(PAIR_BLOCK_WATERMARK)}) { partition_by: ${parent} }
-  order_by: ${parent}
-}`;
-}
-
-/**
- * An incremental table of several blocks: each block's own greatest watermark
- * per parent, which the build takes the greatest of across blocks into
- * {@link PAIR_WATERMARK}. Stored beside it, and read by nothing.
- */
-export const PAIR_BLOCK_WATERMARK = "__pair_watermark_block";
-
-/**
- * An incremental pair table's watermark (see {@link pairIncremental}): the
- * greatest non-null value of its parts across the parent's rows. Malloy's
- * `greatest` is null when any argument is, on every dialect, so each argument
- * is one part with the others as its fallbacks: null only when every part is.
- */
-function pairWatermarkCalculation(
-   watermark: NonNullable<MaterializePair["watermark"]>,
-   parent: string,
-): string {
-   const parts = watermark.parts.map(identifier);
-   const each = parts.map((p) =>
-      parts.length === 1
-         ? p
-         : `coalesce(${[p, ...parts.filter((q) => q !== p)].join(", ")})`,
-   );
-   const value = each.length === 1 ? each[0] : `greatest(${each.join(", ")})`;
-   // malloy-text: every name through identifier
-   return `${identifier(watermark.column)} is max_window(${value}) { partition_by: ${parent} }`;
+   return `${identifier(blocks.connection)}.sql("""\n${union}\n""")`;
 }
 
 /**

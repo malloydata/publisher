@@ -835,46 +835,6 @@
       "MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
     ]
   },
-  "pairDeltaStatements": {
-    "duckdb": [
-      "CREATE OR REPLACE TEMP TABLE \"tgt__stage\" AS SELECT * FROM src",
-      "BEGIN",
-      "DELETE FROM tgt AS __t WHERE EXISTS (SELECT 1 FROM \"tgt__stage\" AS __s WHERE (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)))",
-      "INSERT INTO tgt (\"id\", \"child_id\", \"__parent_row\") SELECT \"id\", \"child_id\", \"__parent_row\" FROM \"tgt__stage\"",
-      "SELECT error('pair table parent-row check: a parent does not have exactly one parent-row flag') FROM (SELECT \"id\" FROM tgt WHERE \"__lane\" = 0 GROUP BY \"id\" HAVING count(*) FILTER (WHERE \"__parent_row\") <> 1) AS __g LIMIT 1",
-      "SELECT error('pair table parent-row check: a parent does not have exactly one parent-row flag') FROM (SELECT \"id\", \"child_id\" FROM tgt WHERE \"__lane\" = 1 GROUP BY \"id\", \"child_id\" HAVING count(*) FILTER (WHERE \"__level_1_row\") <> 1) AS __g LIMIT 1",
-      "SELECT error('pair table parent-row check: a parent does not have exactly one parent-row flag') FROM (SELECT \"id\" FROM tgt GROUP BY \"id\" HAVING count(DISTINCT \"__lane\") <> 2) AS __g LIMIT 1",
-      "COMMIT",
-      "DROP TABLE IF EXISTS \"tgt__stage\""
-    ],
-    "postgres": {
-      "refused": "a pair table's delta is applied in DuckDB only, not postgres"
-    },
-    "standardsql": {
-      "refused": "a pair table's delta is applied in DuckDB only, not standardsql"
-    },
-    "snowflake": {
-      "refused": "a pair table's delta is applied in DuckDB only, not snowflake"
-    },
-    "databricks": {
-      "refused": "a pair table's delta is applied in DuckDB only, not databricks"
-    },
-    "trino": {
-      "refused": "a pair table's delta is applied in DuckDB only, not trino"
-    },
-    "presto": {
-      "refused": "a pair table's delta is applied in DuckDB only, not presto"
-    },
-    "mysql": {
-      "refused": "a pair table's delta is applied in DuckDB only, not mysql"
-    },
-    "sqlserver": {
-      "refused": "a pair table's delta is applied in DuckDB only, not sqlserver"
-    },
-    "unknown_dialect": {
-      "refused": "a pair table's delta is applied in DuckDB only, not unknown_dialect"
-    }
-  },
   "snowflakeScriptingBlock": "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  DELETE FROM t;\n  INSERT INTO t SELECT 1;\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$",
   "deltaScript": "BEGIN;\nDELETE FROM t;\nCOMMIT;",
   "swapIntoPlace": {

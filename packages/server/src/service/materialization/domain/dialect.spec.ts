@@ -24,7 +24,6 @@ const DECIDED: Record<Flag, DialectName[]> = {
    merge: ["duckdb", "postgres", "snowflake", "standardsql"],
    mergeGatedByServerVersion: ["postgres"],
    decodedTablePath: ["duckdb", "postgres", "snowflake", "standardsql"],
-   pairDelta: ["duckdb"],
    passthroughNumericAsDouble: ["postgres"],
    // A kept table a probe cannot see may be hidden by a grant, not gone.
    catalogHidesTables: ["mysql", "snowflake"],

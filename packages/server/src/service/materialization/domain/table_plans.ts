@@ -182,12 +182,6 @@ export interface MaterializePair {
     */
    hops?: MaterializePairHop[];
    /**
-    * For an incremental pair table: its watermark column
-    * ({@link PAIR_WATERMARK}) and the stored columns it is the greatest of,
-    * at least one of the source's own and one of the joined source's.
-    */
-   watermark?: { column: string; parts: string[] };
-   /**
     * For a path of more than one hop: the levels between the source and the
     * leaf (1 for the path's first join) each of whose rows has exactly one
     * row of every level above it, so its row flag marks one row per row of
@@ -221,12 +215,6 @@ export interface MaterializePairBlocks {
    columnTypes: Record<string, string>;
    /** The number of level flags every block writes: the deepest path's depth. */
    levels: number;
-   /**
-    * For an incremental table: its watermark ({@link PAIR_WATERMARK}), per
-    * parent the greatest of `parts` over the parent's rows in every block,
-    * so a range selects a parent's rows in all of them or none.
-    */
-   watermark?: { column: string; parts: string[] };
 }
 
 /** One stored column of a materialized source. */

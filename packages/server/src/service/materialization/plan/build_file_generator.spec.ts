@@ -1215,12 +1215,10 @@ source: orders is orders_raw extend {
 }
 `);
          const [plan] = generatedPlans(c);
-         expect(plan.pair?.watermark).toBeUndefined();
          expect(plan.persist.refresh).toBeUndefined();
          const declaration = collectIncrementalDeclarations(c.tables)[
             plan.sourceID
          ];
-         expect(declaration.pair).toBeUndefined();
          expect(declaration.calculateFields).toEqual(["__parent_row"]);
       },
       { timeout: 30000 },

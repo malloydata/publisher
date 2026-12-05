@@ -383,7 +383,7 @@ describe.skipIf(!POSTGRES_URL)(
          const plan = fixture.materializePlans.flights;
          expect(plan).toBeDefined();
          expect(plan.pairFullRefresh).toMatch(
-            /in its source's warehouse \(dialect postgres\)/,
+            /a pair table has no incremental delta/,
          );
          expect(plan.persist.refresh).toBeUndefined();
       });
