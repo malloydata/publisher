@@ -88,6 +88,7 @@ import {
 } from "../../../src/service/materialization/plan/build_plan";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import {
+   addressSQL,
    compilerBuildId,
    presentAs,
 } from "../../../src/service/materialization/plan/addressing";
@@ -242,6 +243,13 @@ export interface R4Fixture {
    bindings: Binding[];
    /** Each built source's table id (its content address in the plan), by name. */
    tableIds: Record<string, string>;
+   /**
+    * The SQL each built source's address is hashed from, with the
+    * connection's digest (`computeSourceEntityId`), by name: two scenarios
+    * each have a DuckDB of their own, so their addresses differ by
+    * connection, and a test that an edit keeps the address compares these.
+    */
+   addressSQLs: Record<string, string>;
    /**
     * For a `#(materialize)` scenario: the author sources each generated build
     * reads the tables of (Malloy's build order), by the author's source name.
@@ -1096,6 +1104,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       packagePath: dir,
       tableIds: Object.fromEntries(
          Object.values(plan).map((p) => [p.name, p.sourceEntityId]),
+      ),
+      addressSQLs: Object.fromEntries(
+         sources.map((source) => [source.name, addressSQL(source)]),
       ),
       buildReads,
       physicalTables: Object.fromEntries(physicalNames),

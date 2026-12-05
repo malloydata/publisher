@@ -9,6 +9,7 @@
  * with no rebuild, served equal to live, or answered live where it is refused.
  */
 
+import { makeDigest } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    buildScenario,
@@ -240,7 +241,17 @@ describe("R4: upper-bound windows in adversarial shapes answer equal to live", (
       }
    }
 
-   it("reads an upper bound's edited offset from its own table", async () => {
+   it("keeps the address when only an upper bound's offset is edited, and reads the new offset", async () => {
+      // The upper bound is left out of the build, so an edit to its offset
+      // leaves the SQL the address is hashed from as it was. Each scenario
+      // has a DuckDB of its own, so the edited source is addressed here
+      // under the first scenario's connection: the same table.
+      for (const source of ["older", "between", "renamed", "multi_line"]) {
+         expect(edited.addressSQLs[source]).toBe(fixture.addressSQLs[source]);
+         expect(
+            makeDigest(fixture.duckdb.getDigest(), edited.addressSQLs[source]),
+         ).toBe(fixture.tableIds[source]);
+      }
       for (const at of READS.slice(0, 3)) {
          edited.setClock(at);
          fixture.setClock(at);
