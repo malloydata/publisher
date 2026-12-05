@@ -25,7 +25,7 @@ import { resolveEnvironmentId } from "../../resolve_environment";
 import {
    newestIncrementalEntries,
    ServingReader,
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    storedServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
@@ -337,7 +337,7 @@ export class ManifestCommitter {
          packageName,
          versionId,
          database: manifestEntries,
-         storage: builtEntries,
+         extracts: builtEntries,
          commit: async (outcome) => {
             if (outcome.loaded) {
                logger.info("Auto-run: loaded manifest into package models", {
@@ -399,7 +399,7 @@ export class ManifestCommitter {
 
    /**
     * The entries a rebind binds, read as a package load reads them
-    * (`storageBindingResolverFor`).
+    * (`runStoreBindingResolverFor`).
     */
    private boundEntries(
       environmentId: string,
@@ -408,7 +408,7 @@ export class ManifestCommitter {
    ): Promise<Record<string, ManifestEntry>> {
       // Read fresh each time, under the slot's lock the caller holds: what a
       // rebind binds is the store as of the bind, not as of the run's start.
-      return storageBindingResolverFor(this.repository, environmentId)(
+      return runStoreBindingResolverFor(this.repository, environmentId)(
          packageName,
          reader,
       );
@@ -501,7 +501,7 @@ export class ManifestCommitter {
       // Storage entries carry their full shape; database ones are rebuilt from
       // the tableName manifest.
       const bound: Record<string, ManifestEntry> = {
-         ...fetched.storageEntries,
+         ...fetched.extractEntries,
       };
       for (const [eid, e] of Object.entries(fetched.tableNameManifest)) {
          if (!bound[eid]) {
@@ -645,17 +645,17 @@ export class ManifestCommitter {
             // Read and bound under the package's lock, which an unversioned
             // run is created under too: a run created before the read is
             // active, so the read binds no key check of a table it may be
-            // rewriting (storageBindingResolverFor); one created after the bind
+            // rewriting (runStoreBindingResolverFor); one created after the bind
             // forgets what was bound before it writes.
             await environment.rebindPackageFromStore(packageName, async () => {
-               const { tableNameManifest, storageEntries } =
+               const { tableNameManifest, extractEntries } =
                   splitManifestEntries(
                      await this.boundEntries(environmentId, packageName),
                      `rebind (package ${packageName})`,
                   );
                return {
                   database: tableNameManifest,
-                  storage: storageEntries,
+                  extracts: extractEntries,
                };
             });
          } catch (err) {

@@ -859,7 +859,7 @@ describe("service/model", () => {
       const binding = (sourceName: string, freshnessFallback?: string) =>
          ({
             sourceName,
-            destinationName: "lake",
+            connectionName: "lake",
             virtualHandle: `eid-${sourceName}`,
             tablePath: `lake.t_${sourceName}`,
             schema: [{ name: "region", type: "string" }],

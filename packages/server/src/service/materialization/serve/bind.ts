@@ -321,7 +321,7 @@ export function deriveDatabaseServeBindings(args: {
          tier: "database",
          sourceName: source.name,
          sourceIDs: [sourceID],
-         destinationName: source.connectionName,
+         connectionName: source.connectionName,
          virtualHandle: source.sourceEntityId,
          // Canonical for the connection's dialect, as Malloy's manifest
          // substitution pastes it (a reserved or case-preserved name quoted).

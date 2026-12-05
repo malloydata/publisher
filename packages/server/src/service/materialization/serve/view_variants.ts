@@ -141,7 +141,7 @@ export interface ViewAnswer {
    databaseTableRead?: {
       tier: "database";
       tablePath?: string;
-      destinationName?: string;
+      connectionName?: string;
       /** Its content address, which its column contract is kept under. */
       virtualHandle?: string;
       /** Stored as of its build: see `Binding.asOfBuild`. */
@@ -423,7 +423,7 @@ export class PersistedViewServe {
             binding: held,
             quotedPath: held.tablePath,
             virtualMap: new Map([
-               [held.destinationName, new Map([[tableId, held.tablePath]])],
+               [held.connectionName, new Map([[tableId, held.tablePath]])],
             ]),
             ...leftOut,
             ...asOfBuild,
@@ -458,7 +458,7 @@ export class PersistedViewServe {
          plan.buildSourceID,
          localName,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : "database",
       ].join("\u0000");
       return this.compiled.get(
@@ -761,7 +761,7 @@ export async function readStoredVariant(args: {
               databaseTableRead: {
                  tier: "database" as const,
                  tablePath: binding.tablePath,
-                 destinationName: binding.destinationName,
+                 connectionName: binding.connectionName,
                  virtualHandle: binding.virtualHandle,
                  ...stamp,
               },

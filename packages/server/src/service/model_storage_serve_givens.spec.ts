@@ -69,7 +69,7 @@ const BINDING: Binding = {
    kind: "persist",
    tier: "database",
    sourceName: "scoped",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h_scoped",
    tablePath: "mz_scoped",
    schema: [

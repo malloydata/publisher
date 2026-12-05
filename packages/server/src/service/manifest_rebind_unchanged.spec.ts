@@ -152,7 +152,7 @@ describe("a host's rebind of the manifest a version serves", () => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
       });
-      env.setStorageBindingResolver(async () => ({}));
+      env.setRunStoreBindingResolver(async () => ({}));
    });
 
    afterEach(async () => {

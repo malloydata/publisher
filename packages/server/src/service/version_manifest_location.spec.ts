@@ -99,7 +99,7 @@ async function bootEnvironment(): Promise<Environment> {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
    });
-   env.setStorageBindingResolver(async () => localStore);
+   env.setRunStoreBindingResolver(async () => localStore);
    return env;
 }
 
@@ -382,9 +382,9 @@ describe("a version's manifestLocation is its registry row's", () => {
       await versions().setManifest(PKG, "1.0.0", host);
       const resolver = spyOn(
          env as unknown as {
-            storageBindingResolver: () => Promise<unknown>;
+            runStoreBindingResolver: () => Promise<unknown>;
          },
-         "storageBindingResolver",
+         "runStoreBindingResolver",
       );
 
       // A load bound to the host manifest.
@@ -482,9 +482,9 @@ describe("a version's manifestLocation is its registry row's", () => {
 
       const resolver = spyOn(
          env as unknown as {
-            storageBindingResolver: () => Promise<unknown>;
+            runStoreBindingResolver: () => Promise<unknown>;
          },
-         "storageBindingResolver",
+         "runStoreBindingResolver",
       );
       // A rebind from the store leaves it live.
       await env.rebindVersionFromStore(PKG, "1.0.0", async () => localStore);
@@ -898,7 +898,7 @@ describe("a local run of a host-bound package or version", () => {
          packageName: PKG,
          versionId: "1.0.0",
          database: {},
-         storage: {},
+         extracts: {},
          commit: async () => undefined,
       });
       expect(outcome).toMatchObject({ loaded: false, step: "bind" });
@@ -981,9 +981,9 @@ describe("a local run of a host-bound package or version", () => {
       localStore = { [soloId]: entryFor(soloId, "summary_local") };
       const resolver = spyOn(
          env as unknown as {
-            storageBindingResolver: () => Promise<unknown>;
+            runStoreBindingResolver: () => Promise<unknown>;
          },
-         "storageBindingResolver",
+         "runStoreBindingResolver",
       );
       // Not unread: its host table is another definition's: no source here reads it.
       await storeTables(solo, false);

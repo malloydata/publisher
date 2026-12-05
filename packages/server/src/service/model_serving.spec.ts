@@ -45,7 +45,7 @@ const binding = (sourceName: string, extra: Partial<Binding> = {}): Binding =>
       kind: "persist",
       tier: "database",
       sourceName,
-      destinationName: "pg",
+      connectionName: "pg",
       virtualHandle: `eid-${sourceName}`,
       tablePath: `pg.t_${sourceName}`,
       schema: [],

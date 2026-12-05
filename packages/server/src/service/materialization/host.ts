@@ -288,7 +288,7 @@ export interface MaterializationEnvironment {
       packageName: string;
       versionId?: string;
       database: FreshnessManifest;
-      storage: Record<string, ManifestEntry>;
+      extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
    /** Bind a freshly built database manifest into a slot's models. */
@@ -306,7 +306,7 @@ export interface MaterializationEnvironment {
       packageName: string,
       read: () => Promise<{
          database: FreshnessManifest;
-         storage?: Record<string, ManifestEntry>;
+         extracts?: Record<string, ManifestEntry>;
       }>,
    ): Promise<void>;
    rebindVersionFromStore(

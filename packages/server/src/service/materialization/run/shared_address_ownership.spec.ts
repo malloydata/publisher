@@ -20,7 +20,7 @@ import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { unrecordedAudit } from "../../access_record";
 import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { InstructedBuild } from "./instructed_build";
 import { type BuildEnvironment } from "./build_upstreams";
@@ -339,7 +339,7 @@ describe('a "scope: package" version: a refused name= refuses its own source, an
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
       });
-      env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+      env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
       const location = path.join(root, "sources", "1.0.0");
       writePackageFiles(
          location,

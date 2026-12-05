@@ -34,7 +34,7 @@ import { Environment } from "../../src/service/environment";
 import { parsePackageName, VersionRef } from "../../src/service/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/model_query_request";
-import { storageBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
 import type {
    Materialization,
    ResourceRepository,
@@ -171,7 +171,7 @@ async function fixture(
          manifestPath: "",
       });
    }
-   env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+   env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
    if (versioned) {
       await env.getVersionService()!.publish(
          PKG,

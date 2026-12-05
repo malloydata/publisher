@@ -40,7 +40,7 @@ export type BindingKind = Exclude<TableKind, "pair">;
 /**
  * One stored table as serving reads it, under one source name: a
  * `#(materialize)` or v1 `#@ persist` table in the source's own warehouse,
- * named in the served copy's text on the connection {@link destinationName}
+ * named in the served copy's text on the connection {@link connectionName}
  * names.
  */
 export interface Binding {
@@ -80,7 +80,7 @@ export interface Binding {
     */
    retypedColumns?: { name: string; type: string }[];
    /** The source's own connection. */
-   destinationName: string;
+   connectionName: string;
    /** The `virtual()` handle: the table's content address. */
    virtualHandle: string;
    /** The table's path, canonical for its connection's dialect. */
@@ -141,7 +141,7 @@ export function heldReadBinding(
       kind,
       tier: "database",
       sourceName: sourceEntityId,
-      destinationName: held.connectionName,
+      connectionName: held.connectionName,
       virtualHandle: sourceEntityId,
       tablePath: entry.tableName,
       schema: held.columns.map(({ name, type }) => ({ name, type })),

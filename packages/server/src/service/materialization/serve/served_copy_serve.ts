@@ -1358,7 +1358,7 @@ export class ServedCopyServe {
          range,
          sourceName,
          ...(pair ? { pair } : {}),
-         connectionAlias: binding.destinationName,
+         connectionAlias: binding.connectionName,
          virtualHandle: binding.virtualHandle,
          typeName: `${sourceName}__served`,
          ...(typeof (node.def as { queryTimezone?: unknown }).queryTimezone ===

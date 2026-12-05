@@ -307,7 +307,7 @@ export class PersistedQueryServe {
       const key = [
          plan.buildSourceID,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : "database",
       ].join("\u0000");
       return this.compiled.get(

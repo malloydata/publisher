@@ -17,7 +17,7 @@ import { Environment } from "../../environment";
 import { parsePackageName, VersionRef } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
@@ -273,7 +273,9 @@ for (const tier of TIERS)
                await fs.promises.cp(location, stagingPath, { recursive: true });
             },
          });
-         env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+         env.setRunStoreBindingResolver(
+            runStoreBindingResolverFor(repo, ENV_ID),
+         );
          service = serviceOverEnvironment(
             () => repo,
             () => env,

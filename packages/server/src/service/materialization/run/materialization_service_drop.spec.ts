@@ -63,13 +63,13 @@ describe("deleteMaterialization", () => {
                packageName: string,
                read: () => Promise<{
                   database: unknown;
-                  storage?: unknown;
+                  extracts?: unknown;
                }>,
             ) => {
-               const { database, storage } = await read();
+               const { database, extracts } = await read();
                await databaseSpy(packageName, database);
-               if (storage !== undefined)
-                  await storageSpy(packageName, storage);
+               if (extracts !== undefined)
+                  await storageSpy(packageName, extracts);
             },
          });
          ctx.repository.getMaterializationById.resolves(

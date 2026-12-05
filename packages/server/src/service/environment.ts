@@ -511,13 +511,18 @@ export function manifestBindKey(
    manifestLocation: string,
    versionId: string | undefined,
    tableNameManifest: Readonly<Record<string, unknown>>,
-   storageEntries: Readonly<Record<string, unknown>>,
+   extractEntries: Readonly<Record<string, unknown>>,
    destinations: Readonly<Record<string, unknown>> = {},
 ): string {
+   // The hashed keys keep their spelling, so a bind key is stable.
    const entries = crypto
       .createHash("sha256")
       .update(
-         canonicalJson({ tableNameManifest, storageEntries, destinations }),
+         canonicalJson({
+            tableNameManifest,
+            storageEntries: extractEntries,
+            destinations,
+         }),
       )
       .digest("hex");
    return canonicalJson({
@@ -665,7 +670,7 @@ export class Environment {
    //
    // `reader` says who reads the runs: a published version (only its own runs
    // under `scope: version`) or the unversioned slot (see ServingReader).
-   private storageBindingResolver?: (
+   private runStoreBindingResolver?: (
       packageName: string,
       reader: ServingReader,
    ) => Promise<Record<string, ManifestEntry>>;
@@ -2343,14 +2348,14 @@ export class Environment {
       this.keptTablesResolver = resolver;
    }
 
-   /** See {@link storageBindingResolver}. */
-   public setStorageBindingResolver(
+   /** See {@link runStoreBindingResolver}. */
+   public setRunStoreBindingResolver(
       resolver: (
          packageName: string,
          reader: ServingReader,
       ) => Promise<Record<string, ManifestEntry>>,
    ): void {
-      this.storageBindingResolver = resolver;
+      this.runStoreBindingResolver = resolver;
    }
 
    /**
@@ -2571,7 +2576,7 @@ export class Environment {
          if (await this.simulates(pkg)) await this.bindSimulation(pkg);
          return;
       }
-      if (!this.storageBindingResolver) return;
+      if (!this.runStoreBindingResolver) return;
       if (
          pkg.getVersionId() === undefined &&
          !this.restoreUnversionedFromLocalStore
@@ -2581,11 +2586,11 @@ export class Environment {
       if (this.isHostOwned(pkg)) return;
       const packageName = pkg.getPackageName();
       try {
-         const rawEntries = await this.storageBindingResolver(
+         const rawEntries = await this.runStoreBindingResolver(
             packageName,
             servingReaderOf(pkg),
          );
-         const { tableNameManifest, storageEntries, signature } =
+         const { tableNameManifest, extractEntries, signature } =
             this.splitStoreEntries(pkg, rawEntries);
          if (pkg.getVersionId() !== undefined) {
             this.storeBindingReads.set(pkg, signature);
@@ -2599,9 +2604,9 @@ export class Environment {
                   .readDatabaseColumns(tableNameManifest),
             });
          }
-         if (Object.keys(storageEntries).length > 0) {
+         if (Object.keys(extractEntries).length > 0) {
             await pkg.materialization().bindCompiled({
-               storage: storageEntries,
+               extracts: extractEntries,
             });
          }
       } catch (err) {
@@ -2711,7 +2716,7 @@ export class Environment {
             });
          }
          mz.applySimulation(build);
-         const { tableNameManifest, storageEntries } = splitManifestEntries(
+         const { tableNameManifest, extractEntries } = splitManifestEntries(
             build.entries,
             `simulated build (package ${packageName})`,
             { quiet: true },
@@ -2723,7 +2728,7 @@ export class Environment {
             await pkg.reloadAllModels(tableNameManifest);
          }
          await mz.bindCompiled({
-            storage: storageEntries,
+            extracts: extractEntries,
          });
          logger.info(
             "Simulated materialization bound a package's predicted tables",
@@ -2731,7 +2736,7 @@ export class Environment {
                environmentName: this.environmentName,
                packageName,
                databaseTableCount: Object.keys(tableNameManifest).length,
-               storageTableCount: Object.keys(storageEntries).length,
+               storageTableCount: Object.keys(extractEntries).length,
             },
          );
       } catch (err) {
@@ -3492,7 +3497,7 @@ export class Environment {
                      ? {
                           entriesAtLoad: manifest.then(
                              (fetched) =>
-                                extractEntriesOf(fetched.storageEntries),
+                                extractEntriesOf(fetched.extractEntries),
                              () => [],
                           ),
                        }
@@ -3549,7 +3554,7 @@ export class Environment {
       if (simulationActive()) return;
       if (this.settledVersions.has(loaded)) return;
       this.settledVersions.add(loaded);
-      const resolver = this.storageBindingResolver;
+      const resolver = this.runStoreBindingResolver;
       if (!resolver) return;
       await this.rebindVersionFromStore(
          packageName,
@@ -3753,7 +3758,7 @@ export class Environment {
    ): FetchedManifest & { signature: string } {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
-      const { tableNameManifest, storageEntries } = splitManifestEntries(
+      const { tableNameManifest, extractEntries } = splitManifestEntries(
          entries,
          versionId !== undefined
             ? `local store (package ${packageName} version ${versionId})`
@@ -3762,8 +3767,8 @@ export class Environment {
       );
       return {
          tableNameManifest,
-         storageEntries,
-         signature: storeBindingSignature(tableNameManifest, storageEntries),
+         extractEntries,
+         signature: storeBindingSignature(tableNameManifest, extractEntries),
       };
    }
 
@@ -3778,7 +3783,7 @@ export class Environment {
       pkg: Package,
       {
          tableNameManifest,
-         storageEntries,
+         extractEntries,
          signature,
       }: ReturnType<Environment["splitStoreEntries"]>,
    ): Promise<boolean> {
@@ -3792,7 +3797,7 @@ export class Environment {
          reloaded = true;
       }
       await pkg.materialization().bindCompiled({
-         storage: storageEntries,
+         extracts: extractEntries,
       });
       if (pkg.getVersionId() !== undefined) {
          this.storeBindingReads.set(pkg, signature);
@@ -3824,9 +3829,9 @@ export class Environment {
          ((pkg.getVersionId() !== undefined && !this.isHostOwned(pkg)) ||
             (pkg.getVersionId() === undefined &&
                this.restoreUnversionedFromLocalStore));
-      if (this.storageBindingResolver && restores) {
+      if (this.runStoreBindingResolver && restores) {
          try {
-            entries = await this.storageBindingResolver(
+            entries = await this.runStoreBindingResolver(
                pkg.getPackageName(),
                servingReaderOf(pkg),
             );
@@ -3853,7 +3858,7 @@ export class Environment {
       if (!wasBound) return false;
       // Drop both tiers so nothing still routes to a materialized table.
       await pkg.reloadAllModels({});
-      await pkg.materialization().bindCompiled({ storage: {} });
+      await pkg.materialization().bindCompiled({ extracts: {} });
       return true;
    }
 
@@ -3927,7 +3932,7 @@ export class Environment {
                      { packageName, versionId, error: errMessage(error) },
                   );
                }
-               await mz.bindCompiled({ storage: {} });
+               await mz.bindCompiled({ extracts: {} });
             }
             mz.markServingLive();
          }),
@@ -5093,8 +5098,8 @@ export class Environment {
       versionId?: string;
       /** The database entries, compiled in as the build manifest. */
       database: FreshnessManifest;
-      /** The full entries, of which the `storage=` ones are bound. */
-      storage: Record<string, ManifestEntry>;
+      /** The full entries, of which the extracts are bound. */
+      extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad> {
       const { packageName, versionId } = params;
@@ -5162,7 +5167,7 @@ export class Environment {
          }
          try {
             await pkg.materialization().bindCompiled({
-               storage: params.storage,
+               extracts: params.extracts,
             });
          } catch (err) {
             return { loaded: false, step: "bind", error: errMessage(err) };
@@ -5178,11 +5183,11 @@ export class Environment {
                storeBindingSignature(
                   params.database,
                   splitManifestEntries(
-                     params.storage,
+                     params.extracts,
                      `run (package ${packageName} version ${versionId})`,
                      // Compared, not bound: the load bound these above.
                      { quiet: true },
-                  ).storageEntries,
+                  ).extractEntries,
                ),
             );
          }
@@ -5256,8 +5261,8 @@ export class Environment {
     * reload, an unversioned run's start) lands between the read and the
     * bind. The database entries recompile the models when there is
     * something to substitute or clear (a build's auto-load baked the
-    * substitution in); the `storage=` entries, when `read` returns them,
-    * replace the storage bindings, empty reverting to live. Used after a
+    * substitution in); the extract entries, when `read` returns them,
+    * replace the extract bindings, empty reverting to live. Used after a
     * run and after a delete, so a reclaimed table is not left routed.
     * Skipped under a `manifestLocation` (the host is authoritative), and a
     * logged no-op when the package is not loaded.
@@ -5266,7 +5271,7 @@ export class Environment {
       packageName: string,
       read: () => Promise<{
          database: FreshnessManifest;
-         storage?: Record<string, ManifestEntry>;
+         extracts?: Record<string, ManifestEntry>;
       }>,
    ): Promise<void> {
       assertSafePackageName(packageName);
@@ -5296,7 +5301,7 @@ export class Environment {
                );
                return;
             }
-            const { database, storage } = await read();
+            const { database, extracts } = await read();
             await this.replanIfContainersAppeared(pkg, { bind: true });
             if (
                Object.keys(database).length > 0 ||
@@ -5304,9 +5309,9 @@ export class Environment {
             ) {
                await pkg.reloadAllModels(database);
             }
-            if (storage) {
+            if (extracts) {
                await pkg.materialization().bindCompiled({
-                  storage: storage,
+                  extracts,
                });
             }
          }),
@@ -5380,7 +5385,7 @@ export class Environment {
          // Timed out to live, since binding runs before the package serves.
          fetchedManifest = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
-         const { tableNameManifest, storageEntries, digest } = fetchedManifest;
+         const { tableNameManifest, extractEntries, digest } = fetchedManifest;
          applying = true;
          // A table the host built once a container this plan refused for
          // was created: the plan must plan it before the bind can admit it.
@@ -5393,8 +5398,8 @@ export class Environment {
             manifestLocation,
             pkg.getVersionId(),
             tableNameManifest,
-            storageEntries,
-            this.storageDestinationsOf(storageEntries),
+            extractEntries,
+            this.storageDestinationsOf(extractEntries),
          );
          attemptKey = bindKey;
          rebindingBound =
@@ -5409,7 +5414,7 @@ export class Environment {
             pkg.materialization().markManifestBound(manifestLocation, digest);
             this.boundManifests.set(pkg, {
                uri: manifestLocation,
-               manifest: { tableNameManifest, storageEntries, digest },
+               manifest: { tableNameManifest, extractEntries, digest },
             });
             recordManifestBind("unchanged");
             logger.info("Build manifest unchanged; rebind skipped", {
@@ -5417,7 +5422,7 @@ export class Environment {
                packageName,
                manifestLocation,
                tableNameEntryCount: Object.keys(tableNameManifest).length,
-               storageEntryCount: Object.keys(storageEntries).length,
+               storageEntryCount: Object.keys(extractEntries).length,
             });
             return;
          }
@@ -5426,7 +5431,7 @@ export class Environment {
          // or were any, so vanished entries drop their old bindings. Take both
          // `had*` reads before either tier applies, since each bind overwrites
          // what its guard reads.
-         const hasStorage = Object.keys(storageEntries).length > 0;
+         const hasStorage = Object.keys(extractEntries).length > 0;
          const hadStorage = pkg.materialization().hasBoundExtractEntries();
 
          // Database substitution is resolved at compile time, so it needs a
@@ -5462,7 +5467,7 @@ export class Environment {
 
          if (hasStorage || hadStorage) {
             await pkg.materialization().bindCompiled({
-               storage: storageEntries,
+               extracts: extractEntries,
             });
          }
 
@@ -5484,14 +5489,14 @@ export class Environment {
          // refused manifest never stands in for the one before it.
          this.boundManifests.set(pkg, {
             uri: manifestLocation,
-            manifest: { tableNameManifest, storageEntries, digest },
+            manifest: { tableNameManifest, extractEntries, digest },
          });
          logger.info("Bound build manifest to package", {
             environmentName: this.environmentName,
             packageName,
             manifestLocation,
             tableNameEntryCount: Object.keys(tableNameManifest).length,
-            storageEntryCount: Object.keys(storageEntries).length,
+            storageEntryCount: Object.keys(extractEntries).length,
             recompiled,
          });
       } catch (err) {
@@ -5821,7 +5826,7 @@ export class Environment {
       try {
          return extractEntriesOf(
             (await this.fetchManifestEntriesWithTimeout(location))
-               .storageEntries,
+               .extractEntries,
          );
       } catch {
          return [];
@@ -5837,10 +5842,10 @@ export class Environment {
       packageName: string,
       reader: ServingReader,
    ): Promise<readonly ManifestEntry[]> {
-      if (!this.storageBindingResolver || simulationActive()) return [];
+      if (!this.runStoreBindingResolver || simulationActive()) return [];
       try {
          return extractEntriesOf(
-            await this.storageBindingResolver(packageName, reader),
+            await this.runStoreBindingResolver(packageName, reader),
          );
       } catch {
          return [];

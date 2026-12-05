@@ -134,7 +134,7 @@ export function liveVerdictKey(
  * or `#@ persist` table the served copy reads on the source's own
  * connection.
  */
-export interface StorageTable {
+export interface ServedCopyTable {
    /** The source it materializes, or a rollup's synthesized name. */
    sourceName: string;
    sourceIDs?: readonly string[];
@@ -176,7 +176,7 @@ interface TableState {
    /** For a database table: the name the SQL substitutes. */
    tableName?: string;
    /** For a table the served copy reads through a binding: the binding. */
-   binding?: StorageTable;
+   binding?: ServedCopyTable;
    /** For a rollup: its synthesized source name. */
    rollupName?: string;
    /** A `#(rollup)` rollup: the rollup leg decides it. */
@@ -208,7 +208,10 @@ export interface QueryPathInput {
     */
    withdrawnUnread?: ReadonlySet<string>;
    /** This model's served copy bindings, and the fresh subset of them. */
-   storage: { all: readonly StorageTable[]; fresh: readonly StorageTable[] };
+   storage: {
+      all: readonly ServedCopyTable[];
+      fresh: readonly ServedCopyTable[];
+   };
    rollups: readonly ModelRollup[];
    /**
     * The bases of the rollups the query could read through one of its
@@ -218,7 +221,7 @@ export interface QueryPathInput {
    /** The router's decision; empty when no candidate existed. */
    considered: readonly ConsideredVariant[];
    /** For a served copy answer: the bindings whose tables the routed query read. */
-   storageTablesRead?: readonly StorageTable[];
+   storageTablesRead?: readonly ServedCopyTable[];
    /**
     * The `sourceID`s the queried source's own `%{}` embeds read, when it is
     * a `.sql()` source (`ownSqlEmbedReach`): the tables of a union it reads
@@ -1005,7 +1008,7 @@ function tablesFor(
    // The served copy's table when it was tried, else the source's own
    // database table, which Malloy substitutes.
    const addSource = (
-      binding: StorageTable | undefined,
+      binding: ServedCopyTable | undefined,
       plan: PlannedTable | undefined,
       kind: TableState["kind"],
       rollupName?: string,
@@ -1094,7 +1097,7 @@ function planForRollup(
 /** A served copy binding's state, named through the plan where it knows it. */
 function stateOfBinding(
    input: QueryPathInput,
-   binding: StorageTable,
+   binding: ServedCopyTable,
    fresh: ReadonlySet<string>,
 ): TableState {
    const rollup = binding.origin === "rollup";
@@ -1115,7 +1118,7 @@ function stateOfBinding(
 }
 
 function storageState(
-   binding: StorageTable,
+   binding: ServedCopyTable,
    plan: PlannedTable | undefined,
    kind: TableState["kind"],
    fresh: ReadonlySet<string>,

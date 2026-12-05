@@ -19,7 +19,7 @@ import {
    type PlannedTable,
    type QueryPathInput,
    queryShapeOf,
-   type StorageTable,
+   type ServedCopyTable,
 } from "./query_path";
 import { sourceChain } from "../text/source_map";
 
@@ -75,7 +75,7 @@ function catalog(
    };
 }
 
-const storageOf = (name: string): StorageTable => ({
+const storageOf = (name: string): ServedCopyTable => ({
    sourceName: name,
    sourceIDs: [`${name}@file:///m.malloy`],
    origin: "persist",

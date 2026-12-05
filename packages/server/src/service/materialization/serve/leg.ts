@@ -131,7 +131,7 @@ export interface LegAnswer {
     */
    readonly resultTableRead?: TableRead & {
       readonly tablePath?: string;
-      readonly destinationName?: string;
+      readonly connectionName?: string;
    };
 }
 

@@ -238,7 +238,7 @@ describe("a query pin's left-out tables", () => {
       tier: "storage",
       sourceName: "orders",
       sourceIDs: ["orders@m"],
-      destinationName: "lake",
+      connectionName: "lake",
       virtualHandle: "eid-orders",
       tablePath: "lake.t_orders",
       schema: [],

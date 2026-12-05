@@ -260,9 +260,9 @@ export interface BindUpdate {
    observed?: ReadonlyMap<string, ObservedColumns>;
    /**
     * The entries in a storage destination: an extract's generations are
-    * bound; any other is never served.
+    * bound; any other is declined and never served.
     */
-   storage?: Record<string, ManifestEntry>;
+   extracts?: Record<string, ManifestEntry>;
    /** Models a reload just installed: publish to them even when the bindings did not move. */
    models?: "installed";
 }
@@ -1170,8 +1170,8 @@ export class BindingLifecycle implements BoundTables {
          this.observedColumns = update.observed;
          this.cancelUnreadRetry();
       }
-      if (update.storage) {
-         this.extractEntries = this.declineStorageTables(update.storage);
+      if (update.extracts) {
+         this.extractEntries = this.declineStorageTables(update.extracts);
       }
    }
 

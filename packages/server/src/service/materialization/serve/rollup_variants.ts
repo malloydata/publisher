@@ -1585,7 +1585,7 @@ export class RollupVariantServe {
             sourceEntityId: planned.sourceEntityId,
             virtualMap: new Map([
                [
-                  held.destinationName,
+                  held.connectionName,
                   new Map([[held.virtualHandle, held.tablePath]]),
                ],
             ]),
@@ -1634,7 +1634,7 @@ export class RollupVariantServe {
             ? `join:${use.branch.join.name}${use.gated ? "\u0000gated" : ""}`
             : "base",
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : `database${(table.leftOut ?? []).map((c) => `\u0001${c}`).join("")}`,
          // The views and derived measures vary by query; an extension's
          // dimensions follow from its name and the plan.

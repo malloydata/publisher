@@ -26,7 +26,7 @@ function binding(sourceName: string, over: Partial<Binding> = {}): Binding {
       tier: "database",
       sourceName,
       sourceIDs: [`${sourceName}@m`],
-      destinationName: "warehouse",
+      connectionName: "warehouse",
       virtualHandle: `h_${sourceName}`,
       tablePath: `main.${sourceName}`,
       schema: [{ name: "x", type: "INTEGER" }],

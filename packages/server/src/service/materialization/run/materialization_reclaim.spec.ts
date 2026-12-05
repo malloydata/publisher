@@ -26,7 +26,7 @@ import {
    type RunCollaborators,
 } from "./materialization_service";
 import {
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    writeTargetsIn,
 } from "../../versions/materialization_scope";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
@@ -209,8 +209,8 @@ describe("reclaiming an archived version's tables", () => {
          },
       });
       // As EnvironmentStore.bindVersionRegistry sets it.
-      created.setStorageBindingResolver(
-         storageBindingResolverFor(repo, ENV_ID),
+      created.setRunStoreBindingResolver(
+         runStoreBindingResolverFor(repo, ENV_ID),
       );
       return created;
    }

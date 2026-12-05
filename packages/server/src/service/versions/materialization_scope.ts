@@ -276,7 +276,7 @@ export function tableIdentity(physicalTableName: string): string {
  * until a bind after the run ends (the run's own load binds what it found).
  * A check that found its key repeated stays bound: it only ever declines.
  */
-export function storageBindingResolverFor(
+export function runStoreBindingResolverFor(
    repository: Pick<ResourceRepository, "listMaterializations">,
    environmentId: string,
 ): (

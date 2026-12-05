@@ -299,7 +299,7 @@ describe("RollupVariantServe (a table altered outside its build)", () => {
       const answer = await attempt();
       expect(answer.binding).toMatchObject({
          tier: "database",
-         destinationName: "duckdb",
+         connectionName: "duckdb",
          tablePath: "main.rollup_t",
       });
       const { sql } = await answer.runnable.getPreparedResult({
