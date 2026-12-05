@@ -12,6 +12,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
+import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -36,7 +37,7 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
  */
-export const STAGED_ORIGINS: ReadonlySet<string> = new Set(["duckdb"]);
+export const STAGED_ORIGINS: ReadonlySet<string> = new Set([DUCKDB.type]);
 
 /**
  * How one origin's rows are read exactly: the SQL the origin runs around a

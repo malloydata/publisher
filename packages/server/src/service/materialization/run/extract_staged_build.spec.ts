@@ -14,6 +14,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { recordConnectionType } from "../../connection_type";
+import { describeExtractColumns } from "../../extracts/describe_extract";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
@@ -48,6 +49,8 @@ function context(columns: readonly string[]): ExtractBuildContext {
       },
       managedSchemas: async () => new Set(["main"]),
       originConnection: async () => duck,
+      describeOrigin: (connection, sql, options) =>
+         describeExtractColumns(connection, { sql, columns: [] }, options),
       originReads: new Map([
          [
             "duckdb",

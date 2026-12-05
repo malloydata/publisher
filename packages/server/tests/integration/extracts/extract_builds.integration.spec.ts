@@ -49,6 +49,7 @@ import {
 } from "../../../src/service/materialization/run/extract_build";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
 import { recordConnectionType } from "../../../src/service/connection_type";
+import { describeExtractColumns } from "../../../src/service/extracts/describe_extract";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -1273,6 +1274,12 @@ describe.skipIf(!url)("extract builds", () => {
                if (name !== "duck") throw new Error(`no connection ${name}`);
                return duck;
             },
+            describeOrigin: (connection, sql, options) =>
+               describeExtractColumns(
+                  connection,
+                  { sql, columns: [] },
+                  options,
+               ),
          };
          try {
             const g1 = await build(p, 1);
