@@ -262,6 +262,13 @@ export function castText(code: string, cast: OriginCast): string {
 }
 
 /** The fix a numeric with no fixed scale takes when nothing fixes one. */
+/** The cast a 128-bit integer column takes: the DECIMAL that holds it. */
+const HUGEINT_FIX: OriginCast = {
+   cast: '::"numeric(38,0)"',
+   changesValues: true,
+   note: "the extract holds the value as a DECIMAL(38,0), since DuckLake holds no 128-bit integer exactly; a value past 38 digits cannot be held",
+};
+
 const UNCONSTRAINED_NUMERIC_FIX: OriginCast = {
    cast: '::"numeric(38,9)"',
    changesValues: true,
@@ -335,7 +342,16 @@ export function judgeExtractColumns(
       let refused = false;
       const strings: ExtractStringPath[] = [];
       for (const leaf of leavesOf(column.type, column.name)) {
-         const t = leaf.type;
+         // No describer may store a 128-bit integer: DuckLake writes one as a
+         // double. Refused, with a cast to the DECIMAL that holds it.
+         const t: OriginType =
+            leaf.type.kind === "scalar" && /^U?HUGEINT$/i.test(leaf.type.duckdb)
+               ? {
+                    kind: "unmapped",
+                    origin: leaf.type.origin,
+                    fix: HUGEINT_FIX,
+                 }
+               : leaf.type;
          const top = leaf.path === column.name;
          if (t.kind === "unmapped") {
             refused = true;

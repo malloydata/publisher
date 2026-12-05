@@ -25,6 +25,7 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
    StagedReadShortError,
+   StagedValueNotUnicodeError,
    stagingDirectory,
    type OriginRowStream,
    type StagedOrigin,
@@ -98,7 +99,8 @@ export async function buildStagedGeneration(
          ...(options.originStreams ? { streams: options.originStreams } : {}),
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
-         throw error instanceof StagedReadShortError
+         throw error instanceof StagedReadShortError ||
+            error instanceof StagedValueNotUnicodeError
             ? new ExtractBuildRefusedError(error.message)
             : error;
       });
