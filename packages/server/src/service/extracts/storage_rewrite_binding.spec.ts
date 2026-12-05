@@ -1660,3 +1660,72 @@ source: activity_columns is activity include { except: window_count }
       );
    });
 });
+
+describe("a hand-written #(extract) source not written as a query, bound", () => {
+   it("plans a .sql() root and a source built on a query-rooted name as extracts copied as queries", async () => {
+      const binder = binderFor({
+         "m.malloy": `#(extract) into="credible.raw_rows"
+source: raw_rows is pg.sql("SELECT id, name FROM main.src_orders_r") extend {
+  measure: n is count()
+}
+
+source: q is pg.table('main.src_orders_r') -> { select: id, name }
+
+#(extract) into="credible.named_rows"
+source: named_rows is q extend { dimension: upper_name is upper(name) }
+`,
+      });
+      await binder.adopt(await binder.scan());
+      const planned = (await binder.planExtracts()).sort((a, b) =>
+         a.queryName < b.queryName ? -1 : 1,
+      );
+      expect(
+         planned.map((p) => [p.queryName, p.generatedFrom, p.refusal?.code]),
+      ).toEqual([
+         ["named_rows", undefined, undefined],
+         ["raw_rows", undefined, undefined],
+      ]);
+      expect(planned.map((p) => p.columns.map((c) => c.name))).toEqual([
+         ["id", "name"],
+         ["id", "name"],
+      ]);
+   });
+
+   it("fails the load for a source built on a table-rooted name (extract-not-query)", async () => {
+      expect(
+         await loadError(
+            binderFor({
+               "m.malloy": `source: t is pg.table('main.src_orders_r')
+
+#(extract) into="credible.b"
+source: b is t extend { dimension: x is 1 }
+`,
+            }).scan(),
+         ),
+      ).toContain("m.malloy:4: [extract-not-query] #(extract) on source b");
+   });
+
+   it("never fails the load when its origin cannot be reached: copied from its text and refused alone", async () => {
+      const binder = binderFor(
+         {
+            "m.malloy": `source: q is pg.table('main.src_orders_r') -> { select: id }
+
+#(extract) into="credible.b"
+source: b is q
+`,
+         },
+         { originDown: true },
+      );
+      const scan = await binder.scan();
+      expect(scan.declarations.map((d) => d.shapeUndecided?.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
+      const bound = (await binder.lookup(
+         "credible",
+         scan,
+      )) as ExtractBoundConnection;
+      expect((await bound.boundTargets()).map((t) => t.refusal?.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
+   });
+});

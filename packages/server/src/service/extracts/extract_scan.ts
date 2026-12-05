@@ -62,6 +62,8 @@ import {
    MAY_DECLARE_STORAGE,
    rewriteStorage,
    storageSources,
+   extractSources,
+   queryRootedExtracts,
    type GeneratedFrom,
    type SourceRoots,
    type StorageDefinition,
@@ -160,6 +162,13 @@ export interface ExtractDeclaration {
     * served only while the digest still matches.
     */
    decisionDigest?: string;
+   /**
+    * A hand-written source target built on a name whose compiled root its
+    * origin's state kept the load from reading: copied from its text, and
+    * refused until its origin answers, or held on a generation bound at its
+    * address.
+    */
+   shapeUndecided?: { code: string; message: string };
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -1292,7 +1301,10 @@ export async function scanExtracts(
 
    // The retired storage= declarations, rewritten into generated extracts
    // in the text the scan reads and the compile reads, never on disk.
+   // A hand-written #(extract) source not written as a query is copied as
+   // one when the compiler roots it on a query or a .sql() read.
    let storage: ReturnType<typeof rewriteStorage> | undefined;
+   let queryRooted: ReturnType<typeof queryRootedExtracts> | undefined;
    if (input.storage) {
       const files = [...parsed.values()]
          .filter((s): s is FileStatements => !!s)
@@ -1301,7 +1313,10 @@ export async function scanExtracts(
          .map((f) => ({
             url: f.url,
             modelPath: f.storage.modelPath,
-            sources: storageSources(f.storage),
+            sources: [
+               ...storageSources(f.storage),
+               ...extractSources(f.storage),
+            ],
          }))
          .filter((f) => f.sources.length > 0);
       // Each source's root is the compiler's answer, from the files as they
@@ -1324,9 +1339,17 @@ export async function scanExtracts(
          input.storage,
          roots,
       );
+      queryRooted = queryRootedExtracts(
+         files.map((f) => f.storage),
+         roots,
+      );
+   }
+   const allEdits = new Map(storage?.edits ?? []);
+   for (const [modelPath, edits] of queryRooted?.edits ?? []) {
+      allEdits.set(modelPath, [...(allEdits.get(modelPath) ?? []), ...edits]);
    }
    const originals = new Map<string, string>();
-   for (const [modelPath, edits] of storage?.edits ?? []) {
+   for (const [modelPath, edits] of allEdits) {
       const abs = path.resolve(root, modelPath);
       const before = parsed.get(abs);
       if (!before) continue;
@@ -1351,6 +1374,16 @@ export async function scanExtracts(
       await packageWindowOf(root),
       generated,
    );
+   for (const u of queryRooted?.undecided ?? []) {
+      const d = scan.declarations.find(
+         (x) =>
+            !x.generatedFrom &&
+            x.modelPath === u.modelPath &&
+            x.targetKind === "source" &&
+            x.sourceName === u.name,
+      );
+      if (d) d.shapeUndecided = { code: u.code, message: u.message };
+   }
    // A notebook cell's gate over a reader of a generated extract's target
    // is not read here: fail closed. This alone keeps every generated
    // extract in the package from holding a bound generation.
@@ -1365,7 +1398,14 @@ export async function scanExtracts(
    const findings = [
       ...notebooks,
       ...(storage?.findings ?? []),
-      ...scan.findings,
+      ...(queryRooted?.findings ?? []),
+      // One finding per source: its query-shape pass already said why.
+      ...scan.findings.filter(
+         (f) =>
+            !queryRooted?.findings.some(
+               (q) => q.modelPath === f.modelPath && q.line === f.line,
+            ),
+      ),
       ...files.flatMap(strayNoteFindings),
    ].sort(
       (x, y) =>

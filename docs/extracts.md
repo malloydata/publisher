@@ -144,6 +144,18 @@ the managed connection's own table.
 | View `v` on source `s` | the rows of `s -> v` | `run: s -> v` and `s -> v -> { … }` answer from the copy. Other queries on `s` run as `s` runs: live, if `s` is live |
 | Query-shaped source `s` (`x -> { … }`) | `s`'s query | every query on `s`, and every extension of it, reads the copy |
 
+A source is query-shaped when the compiler roots it on a query or a `.sql()` read, as it is for a
+rewritten `storage=` declaration ([Which sources convert](#rewritten-storage-declarations)): one
+not written as a query is copied as a query over the name it starts from, or its own `.sql()`
+read, so `source: s is pg.sql("…") extend { … }` and `source: b is q extend { … }` over a
+query-shaped `q` are copied as `pg.sql("…") -> { select: * }` and `q -> { select: * }`. A head
+whose compiled definition holds what a copy of its rows cannot carry, and a source rooted on a
+table, fail the load (`extract-not-query`). An origin that cannot be read at load never fails it:
+a source built on a name is then copied from its text and refused alone
+(`extract-origin-unreachable` or `extract-origin-incompatible`; its readers answer 409
+`EXTRACT_REFUSED`) until its origin answers, while a generation bound at its address keeps
+serving.
+
 Running the target answers from its stored copy, never live; readers may still write
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
 { … }`) reads the copy too. The rule is about the target's name: a query that writes a view's body

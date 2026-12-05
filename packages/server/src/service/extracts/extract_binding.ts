@@ -4316,8 +4316,10 @@ export class ExtractBinder {
             refusals.push(unreachable);
          }
          // A generated extract's describe found something of the origin's
-         // state: its bound generation outlasts it, or the load failed.
-         if (refusals.length === 0 && d.rewrite?.originFinding) {
+         // state, or a hand-written source's shape could not be read: its
+         // bound generation outlasts it, or it is refused.
+         const originFinding = d.rewrite?.originFinding ?? d.shapeUndecided;
+         if (refusals.length === 0 && originFinding) {
             const address = extractPhysicalName({
                environmentName: this.env.environmentName,
                packageName: this.pkg.packageName,
@@ -4330,7 +4332,7 @@ export class ExtractBinder {
                declared: `${name}.${d.target}`,
                address,
                qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
-               originState: d.rewrite.originFinding,
+               originState: originFinding,
             });
             continue;
          }
