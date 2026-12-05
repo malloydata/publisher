@@ -26,6 +26,7 @@ import { DUCKDB } from "../../dialects/duckdb";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
@@ -2426,7 +2427,9 @@ export function watermarkLiteralSql(
    switch (type) {
       case "date":
          if (!MARK_DATE.test(text)) throw new Error(`not a date mark: ${text}`);
-         return `DATE '${text}'`;
+         return dialect === SQLSERVER.type
+            ? `CAST('${text}' AS date)`
+            : `DATE '${text}'`;
       case "timestamp":
       case "timestamptz":
          if (!MARK_TIMESTAMP.test(text)) {
@@ -2525,7 +2528,7 @@ export function bytewiseWatermarkSql(
 }
 
 /**
- * The rows of `selectSQL` (in its dialect) an extract's delta reads: those
+ * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
  * at or past `literal` on `column`, and every one whose watermark no mark
  * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
  * (every stored watermark NULL), every row. Nested by the dialect's
@@ -2568,8 +2571,11 @@ function timestampLiteral(
       case "trino":
       case "presto":
       case "mysql":
-      case "sqlserver":
          return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+      case "sqlserver":
+         return zoned
+            ? `CAST('${text}+00:00' AS datetimeoffset(7))`
+            : `CAST('${text}' AS datetime2(7))`;
       default:
          unregistered(knownDialect);
          return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;

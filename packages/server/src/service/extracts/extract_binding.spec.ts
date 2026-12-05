@@ -1775,6 +1775,15 @@ query: q_extract is src.table('${path}') -> { select: * }
       );
    });
 
+   it("reads a SQL Server path by its bracketed parts, and refuses a four-part name, which reads through a linked server", async () => {
+      expect(await errorFor("sqlserver", "[sales.db].orders")).toContain(
+         "without naming its database and schema",
+      );
+      expect(await errorFor("sqlserver", "linked.sales.dbo.orders")).toContain(
+         "extract-table-unqualified: q_extract reads linked.sales.dbo.orders on src through the linked server linked: an extract's table name hashes the dataset src reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('sales.dbo.orders')",
+      );
+   });
+
    it("names a package file by its path and content: an edit to the file moves the address", async () => {
       const addressFor = async (rows: string) => {
          const dir = writePackage(`files_${rows.length}`, {
