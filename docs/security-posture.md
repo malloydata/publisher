@@ -42,7 +42,13 @@ stands in front of Publisher and does all of the following:
 3. Is the only network path to Publisher's ports. REST (`:4000`) and MCP (`:4040`) are not exposed to
    untrusted callers.
 4. Blocks the routes a gated package's callers must not use:
-   - raw SQL against a connection;
+   - raw SQL against a connection: `sqlQuery`, `sqlSource` and `sqlTemporaryTable`
+     (`…/connections/{connectionName}/sqlQuery` and its siblings, environment- and package-scoped,
+     on every prefix). Each runs the caller's SQL with the connection's own credentials, and no
+     model gate applies. On a connection whose driver accepts more than one statement, or anything
+     but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
+     DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
+     these routes to callers you would give the connection's credentials;
    - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
      on every prefix, from the release that adds it). It returns no row value, but it describes
      the size of any table the connection can read, the model's gates aside. On DuckDB and
