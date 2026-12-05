@@ -55,6 +55,15 @@ describe("expiring snapshots", () => {
       );
       expect(() => expireSnapshotsSql("xsnaplake", [1.5])).toThrow();
    });
+
+   it("names them at any count, past the arguments a call may take", () => {
+      const all = Array.from({ length: 1_000_000 }, (_, i) => i);
+      const expire = expirableSnapshots(all, new Set([7]));
+      expect(expire).toHaveLength(all.length - 2);
+      expect(expire[0]).toBe(0);
+      expect(expire.at(-1)).toBe(all.length - 2);
+      expect(expire.includes(7)).toBe(false);
+   });
 });
 
 describe("generations as snapshots of a DuckLake catalog", () => {

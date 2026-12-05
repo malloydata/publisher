@@ -104,7 +104,10 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import { extractBinderOf } from "../service/extracts/extract_binding";
-import { withGeneratedNamesMapped } from "../service/extracts/extract_scan";
+import {
+   boundExtractFiles,
+   withGeneratedNamesMapped,
+} from "../service/extracts/extract_scan";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -342,6 +345,8 @@ export interface LoadPackageJob {
    rewrites?: { modelPath: string; source: string }[];
    /** See {@link LoadPackageRequest.extractReaderStored}. */
    extractReaderStored?: LoadPackageRequest["extractReaderStored"];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -382,6 +387,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -702,6 +709,9 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.extractBound
+               ? { extractBound: qj.request.extractBound }
+               : {}),
             ...(qj.request.virtualMap
                ? {
                     virtualMap: [...qj.request.virtualMap].map(
@@ -759,6 +769,9 @@ export class PackageLoadPool {
          ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
          ...(qj.request.extractReaderStored
             ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
+         ...(qj.request.extractBound
+            ? { extractBound: qj.request.extractBound }
             : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
@@ -1849,6 +1862,7 @@ async function compileConnections(request: LoadPackageJob): Promise<{
       request: {
          ...request,
          ...(rewrites.length > 0 ? { rewrites } : {}),
+         extractBound: boundExtractFiles(scan),
          ...(readerStored.length > 0
             ? { extractReaderStored: readerStored }
             : {}),

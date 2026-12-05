@@ -326,6 +326,36 @@ export function parseNotebookText(
    }
 }
 
+/**
+ * Whether a report tile's `query` is one query expression and nothing else.
+ * A tile runs as `run: <query>`, so text past the expression (an import, a
+ * second statement, a definition) would compile as part of the tile, outside
+ * what the report's model declares. Text that does not parse is left to the
+ * tile's compile, which refuses it.
+ */
+export function isOneTileQuery(query: string): boolean {
+   // malloy-text: a report tile's query, the author's Malloy, parsed as it runs
+   const { problems, parse } = translateToParse(`run: ${query}`);
+   if (problems.some((p) => p.code === "syntax-error")) return true;
+   const root = parse?.root as ParseNode | undefined;
+   if (!root || typeof root.getChild !== "function") return false;
+   const vocabulary = (parse?.tokenStream as TokenStreamShape | undefined)
+      ?.tokenSource?.vocabulary;
+   let statements = 0;
+   for (let i = 0; i < (root.childCount ?? 0); i++) {
+      const child = root.getChild(i);
+      if (isRuleNode(child)) {
+         statements++;
+         if (callAccessor(child, "runStatement") === undefined) return false;
+         continue;
+      }
+      const name =
+         child?.symbol && vocabulary?.getSymbolicName(child.symbol.type);
+      if (name !== "EOF" && name !== "SEMI") return false;
+   }
+   return statements === 1;
+}
+
 /** The parse step's tree and tokens, kept even when the text has syntax errors, so a lint can still read a broken file. */
 export function translateToParse(text: string): {
    problems: LogMessage[];
