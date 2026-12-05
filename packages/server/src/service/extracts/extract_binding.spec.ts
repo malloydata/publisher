@@ -1035,6 +1035,55 @@ query: db is s -> v -> { select: name }
       expect(of("credible.db").sql).toContain("src_orders");
    });
 
+   it("re-roots a file whose extract calls a view target of the same file into text that compiles", async () => {
+      const text = `source: s is pg.table('main.src_orders') extend {
+  #(extract) into="credible.va"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.dv"
+query: dv is s -> v -> { select: name }
+`;
+      const dir = writePackage("viewsame", { "a.malloy": text });
+      const binder = binderFor("viewsame", dir);
+      const scan = await binder.scan();
+      const [file] = await binder.rerootedFiles(scan);
+      // The extract's own query read from its copy, untouched by the view
+      // call's head rewrite, which would splice into the same text.
+      expect(file.source).toContain("query: dv is credible.table('dv') -> {");
+      expect(file.source).not.toMatch(/->\s*->/);
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => file.source },
+         connections: binder.connectionsFor(scan),
+      });
+      await runtime.getModel(pathToFileURL(path.join(dir, "a.malloy")));
+      const planned = await binder.planExtracts();
+      expect(
+         planned.find((p) => p.target === "credible.dv")?.upstreams,
+      ).toEqual(["credible.va"]);
+   });
+
+   it("keeps a selective import's rename and what it names when a by-name chain reads through it", async () => {
+      const binder = binderFor(
+         "renamed",
+         writePackage("renamed", {
+            "base.malloy": `source: base is pg.table('main.src_orders')\n`,
+            "c.malloy": `import { b2 is base } from "base.malloy"
+source: shaped is b2 extend { dimension: k is id + 1 }
+#(extract) into="credible.up"
+source: up is shaped -> { select: id, name, k }
+#(extract) into="credible.down"
+query: down is up -> { select: id, k }
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      expect(of("credible.up").refusal).toBeUndefined();
+      expect(of("credible.down").refusal).toBeUndefined();
+      expect(of("credible.down").upstreams).toEqual(["credible.up"]);
+      expect(of("credible.down").sql).toContain(of("credible.up").address);
+   });
+
    it("chains each file's view call to its own view target when two files declare one of the same name", async () => {
       const file = (
          target: string,

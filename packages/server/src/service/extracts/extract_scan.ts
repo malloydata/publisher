@@ -2267,28 +2267,46 @@ function declarationsOf(
       // origin, read only by the part now read from its copy, is no longer
       // read, so its schema, identity and reachability are not this
       // extract's.
+      const idAt = new Map(
+         [...compiled.entryOf].map(([id, e]) => [e.index, id] as const),
+      );
+      // The other lines are a selective import's renames (`source: b2 is
+      // base`): each kept when its new name is read, and then what it names.
+      const renameAt = new Map<number, string>();
+      lines.forEach((line, i) => {
+         if (idAt.has(i)) return;
+         const renamed = /^\w+: (\S+) is /.exec(line)?.[1];
+         if (renamed) renameAt.set(i, renamed.replace(/^`|`$/g, ""));
+      });
       const kept = new Set<string>();
+      const keptRenames = new Set<number>();
       const keptText = [query, ...generated];
+      const read = (name: string) => {
+         const named = nameTokenPattern(name);
+         return keptText.some((t) => named.test(t));
+      };
       for (let grew = true; grew; ) {
          grew = false;
          for (const [id, entry] of compiled.entryOf) {
-            if (kept.has(id)) continue;
-            const named = nameTokenPattern(entry.def.name);
-            if (!keptText.some((t) => named.test(t))) continue;
+            if (kept.has(id) || !read(entry.def.name)) continue;
             kept.add(id);
             keptText.push(lines[entry.index]);
             grew = true;
          }
+         for (const [i, renamed] of renameAt) {
+            if (keptRenames.has(i) || !read(renamed)) continue;
+            keptRenames.add(i);
+            keptText.push(lines[i]);
+            grew = true;
+         }
       }
-      const idAt = new Map(
-         [...compiled.entryOf].map(([id, e]) => [e.index, id] as const),
-      );
       d.compileText = [
          ...compiled.flags,
          ...generated,
          ...lines.filter((_, i) => {
             const id = idAt.get(i);
-            return id === undefined || kept.has(id);
+            if (id !== undefined) return kept.has(id);
+            return !renameAt.has(i) || keptRenames.has(i);
          }),
          query,
       ].join("\n");
@@ -2434,6 +2452,21 @@ function declarationsOf(
          for (const def of file.definitions) {
             // The source's own text holds its views, each read on its own.
             if (def === sourceDef) continue;
+            // An extract's own query (a named query, a query-shaped source's
+            // query part) is re-rooted on its copy; its build reads the view
+            // through its compile text, so a head rewrite would edit text
+            // the re-root replaces.
+            if (
+               declarations.some(
+                  (x) =>
+                     x.reroot &&
+                     x.targetKind !== "view" &&
+                     x.modelPath === file.file.modelPath &&
+                     x.queryName === def.name,
+               )
+            ) {
+               continue;
+            }
             if (
                def.kind === "view" &&
                def.parent === d.sourceName &&
