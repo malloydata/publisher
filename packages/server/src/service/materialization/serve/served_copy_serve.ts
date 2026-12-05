@@ -4447,7 +4447,6 @@ function bigIntegerOptionsOf(
 ): BigIntegerReadOptions {
    return {
       dialect: (def as { dialect?: unknown }).dialect,
-      database: true,
       nativeTypeOf: nativeTypeLookup(binding.nativeSchema),
    };
 }

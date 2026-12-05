@@ -127,7 +127,7 @@ export function persistTableTarget(
          destination,
       };
    }
-   const folded = tableNamesFoldCase(written.dialect, false)
+   const folded = tableNamesFoldCase(written.dialect)
       ? name.toLowerCase()
       : name;
    // Keyed by the table segment: `main.t` and `t` may be one table, which

@@ -8,7 +8,6 @@ import {
    bigIntegerReads,
    ducklakeStoresAsDouble,
    isZonedTimestamp,
-   storedColumnReadPlan,
    castToDeclaredTypes,
    liveKeepsBigIntegers,
    nativeTypeLookup,
@@ -306,28 +305,8 @@ describe("bigIntegerReads (known limitation 12)", () => {
       { name: "label", type: "VARCHAR" },
    ];
 
-   it("reads a bigint field stored as a 64-bit or narrower DuckDB integer, or a DECIMAL with no scale, as HUGEINT", () => {
-      for (const t of [
-         "BIGINT",
-         "UBIGINT",
-         "INTEGER",
-         "DECIMAL(38,0)",
-         "NUMERIC(20, 0)",
-      ]) {
-         expect(
-            bigIntegerReads(schema(t), fields, { dialect: "duckdb" }),
-         ).toEqual([{ column: "id", castTo: "HUGEINT" }]);
-      }
-   });
-
-   // P4-01: DuckLake writes a 128-bit integer to Parquet as a DOUBLE while
-   // its catalog still says HUGEINT, so a storage= (DuckLake) table's
-   // HUGEINT, INT128 or UHUGEINT column holds rounded digits: no exact read.
-   it("P4-01: leaves out a bigint field a storage= table stores as a 128-bit integer", () => {
+   it("knows the 128-bit integers DuckLake stores as a DOUBLE", () => {
       for (const t of ["HUGEINT", "INT128", "UHUGEINT", "hugeint"]) {
-         expect(
-            bigIntegerReads(schema(t), fields, { dialect: "duckdb" }),
-         ).toEqual([{ column: "id" }]);
          expect(ducklakeStoresAsDouble(t)).toBe(true);
       }
       for (const t of ["BIGINT", "DECIMAL(38,0)", "UBIGINT", "DOUBLE"]) {
@@ -335,67 +314,10 @@ describe("bigIntegerReads (known limitation 12)", () => {
       }
    });
 
-   it("P4-01: a DuckLake table's 128-bit column is left out whatever its field's type or its dialect", () => {
-      for (const dialect of ["duckdb", "postgres"]) {
-         const plan = storedColumnReadPlan(
-            [
-               { name: "h", type: "HUGEINT" },
-               { name: "i", type: "HUGEINT" },
-               { name: "b", type: "BIGINT" },
-            ],
-            [
-               { name: "h", type: "number", field: big },
-               {
-                  name: "i",
-                  type: "number",
-                  field: { name: "i", type: "number", numberType: "integer" },
-               },
-               { name: "b", type: "number", field: big },
-            ],
-            { dialect, ducklake: true },
-         );
-         expect(plan.leftOut.map((m) => m.column)).toEqual(["h", "i"]);
-         expect(plan.refusals).toEqual([]);
-         expect(plan.casts.map((c) => c.column)).toEqual(["b"]);
-      }
-   });
-
-   it("P4-01: the read plan refuses a storage= 128-bit integer and still reads BIGINT and DECIMAL(38,0) exactly", () => {
-      const plan = storedColumnReadPlan(
-         [
-            { name: "h", type: "HUGEINT" },
-            { name: "u", type: "UHUGEINT" },
-            { name: "b", type: "BIGINT" },
-            { name: "d", type: "DECIMAL(38,0)" },
-         ],
-         ["h", "u", "b", "d"].map((name) => ({
-            name,
-            type: "number",
-            field: big,
-         })),
-         { dialect: "duckdb" },
-      );
-      expect(plan.refusals).toEqual([
-         { column: "h", storedType: "HUGEINT" },
-         { column: "u", storedType: "UHUGEINT" },
-      ]);
-      expect(plan.casts).toEqual([
-         { column: "b", castTo: "HUGEINT", native: true },
-         { column: "d", castTo: "HUGEINT", native: true },
-      ]);
-   });
-
-   it("leaves out a bigint field stored as a float, whose digits are gone", () => {
-      for (const t of ["DOUBLE", "FLOAT", "DECIMAL(18,2)", "VARCHAR"]) {
-         expect(
-            bigIntegerReads(schema(t), fields, { dialect: "duckdb" }),
-         ).toEqual([{ column: "id" }]);
-      }
-   });
-
    it("never touches a field live reads through a number: count(), a 32-bit sum, a DECIMAL", () => {
       const reads = bigIntegerReads(schema("BIGINT"), fields, {
          dialect: "duckdb",
+         nativeTypeOf: () => "BIGINT",
       });
       expect(reads.map((r) => r.column)).toEqual(["id"]);
    });
@@ -404,38 +326,14 @@ describe("bigIntegerReads (known limitation 12)", () => {
       expect(
          bigIntegerReads([{ name: "ID", type: "BIGINT" }], [big], {
             dialect: "duckdb",
+            nativeTypeOf: () => "BIGINT",
          }),
-      ).toEqual([{ column: "ID", castTo: "HUGEINT" }]);
-   });
-
-   it("reads a storage= table of a source whose live answer rounds as HUGEINT too, for live's bigint subtype (the answer is rounded after it runs)", () => {
-      expect(liveKeepsBigIntegers("postgres")).toBe(false);
-      expect(
-         bigIntegerReads(schema("BIGINT"), fields, { dialect: "postgres" }),
-      ).toEqual([{ column: "id", castTo: "HUGEINT" }]);
-   });
-
-   it("leaves a float-stored big integer out wherever it is: its digits are lost", () => {
-      for (const dialect of ["postgres", "duckdb"]) {
-         expect(bigIntegerReads(schema("DOUBLE"), fields, { dialect })).toEqual(
-            [{ column: "id" }],
-         );
-      }
-   });
-
-   it("keeps a storage= table of a source whose rounding is unmeasured as it is", () => {
-      for (const dialect of ["trino", "presto", "databricks", "sqlserver"]) {
-         expect(liveKeepsBigIntegers(dialect)).toBe(false);
-         expect(bigIntegerReads(schema("BIGINT"), fields, { dialect })).toEqual(
-            [],
-         );
-      }
+      ).toEqual([{ column: "ID", castTo: "BIGINT" }]);
    });
 
    const database = (dialect: string, nativeType: string | undefined) =>
       bigIntegerReads(schema("DOUBLE"), fields, {
          dialect,
-         database: true,
          nativeTypeOf: nativeTypeLookup(
             nativeType === undefined ? [] : [{ name: "id", type: nativeType }],
          ),

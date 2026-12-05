@@ -415,7 +415,6 @@ function selfTableName(
            ? { prefix: rollupPrefix }
            : {}),
       dialect: persistSource.dialectName,
-      inDestination: false,
    });
 }
 
@@ -1541,7 +1540,7 @@ function carries(a: {
       samePath(
          a.prior.physicalTableName,
          a.logicalName,
-         tableNamesFoldCase(a.persistSource.dialectName, false),
+         tableNamesFoldCase(a.persistSource.dialectName),
       )
    );
 }

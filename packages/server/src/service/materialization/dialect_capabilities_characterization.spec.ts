@@ -293,7 +293,7 @@ function databaseCast(dialect: string, nativeType: string): string | null {
    const read = bigIntegerReadOf(
       { name: "n", type: "number", numberType: "bigint" },
       { name: "n", type: "BIGINT" },
-      { dialect, database: true, nativeTypeOf: () => nativeType },
+      { dialect, nativeTypeOf: () => nativeType },
    );
    return read?.castTo ?? null;
 }
@@ -352,7 +352,7 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       liveKeepsBigIntegers: await per((d) => liveKeepsBigIntegers(d)),
       databaseCastBigint: await per((d) => databaseCast(d, "bigint")),
       databaseCastDecimal: await per((d) => databaseCast(d, "decimal(38,0)")),
-      tableNamesFoldCase: await per((d) => tableNamesFoldCase(d, false)),
+      tableNamesFoldCase: await per((d) => tableNamesFoldCase(d)),
    };
 }
 

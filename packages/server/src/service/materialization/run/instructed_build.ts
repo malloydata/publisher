@@ -903,7 +903,7 @@ export class InstructedBuild {
       // refused by assertNoTableCollisions.
       const target = tableKey(
          instructedTable(instruction, graphConnectionName),
-         tableNamesFoldCase(persistSource.dialectName, false),
+         tableNamesFoldCase(persistSource.dialectName),
       );
       const written = run.writtenTargets.get(target);
       if (written && written.sourceEntityId === sourceEntityId) {

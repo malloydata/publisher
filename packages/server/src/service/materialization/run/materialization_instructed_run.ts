@@ -475,7 +475,7 @@ export function assertNoTableCollisions(
          if (!instruction) continue;
          // Compared as the plan compares them: folded where the dialect
          // folds table names to one case.
-         const table = tableNamesFoldCase(persistSource.dialectName, false)
+         const table = tableNamesFoldCase(persistSource.dialectName)
             ? instruction.physicalTableName.toLowerCase()
             : instruction.physicalTableName;
          const target = JSON.stringify([

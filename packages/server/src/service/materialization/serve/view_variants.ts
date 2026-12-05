@@ -1018,7 +1018,6 @@ export function storedColumnCasts(
    const plan = storedColumnReadPlan(schema, declared, {
       queryTimezone: shape.queryTimezone,
       dialect: shape.dialect,
-      database: true,
       nativeTypeOf,
    });
    const [unservable] = plan.leftOut;

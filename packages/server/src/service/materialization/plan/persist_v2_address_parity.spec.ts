@@ -421,7 +421,6 @@ function v1TableName(sharing: RecordedSource[]): string | undefined {
       },
       label: namer.label,
       dialect: namer.s.facts!.dialect,
-      inDestination: false,
    });
 }
 

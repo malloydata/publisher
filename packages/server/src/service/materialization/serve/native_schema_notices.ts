@@ -65,7 +65,6 @@ export function nativeSchemaNotices(
       const captured = nativeTypeLookup(binding.nativeSchema);
       const uncaptured = bigIntegerReads(binding.schema, def.fields, {
          dialect: def.dialect,
-         database: true,
          nativeTypeOf: captured,
          // A v1 table stores its query's output names; a `#(materialize)`
          // table, each field's own name after its renames.
