@@ -2757,8 +2757,20 @@ export class ExtractBinder {
     * ({@link boundExtractFiles}).
     */
    async boundFiles(): Promise<{ modelPath: string; sha256: string }[]> {
-      return boundExtractFiles(await this.current());
+      const scan = await this.current();
+      let files = this.boundFilesOf.get(scan);
+      if (!files) {
+         files = boundExtractFiles(scan);
+         this.boundFilesOf.set(scan, files);
+      }
+      return files;
    }
+
+   /** Each scan's {@link boundFiles}, hashed once per scan. */
+   private readonly boundFilesOf = new WeakMap<
+      ExtractScan,
+      { modelPath: string; sha256: string }[]
+   >();
 
    /** The adopted scan, read from disk once when no compile has adopted one. */
    private async current(): Promise<ExtractScan> {

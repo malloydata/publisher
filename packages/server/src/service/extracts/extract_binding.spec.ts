@@ -2111,6 +2111,21 @@ describe("a declaration in a file a model imports by another name", () => {
    });
 });
 
+describe("the files a binder's served scan bound", () => {
+   it("are hashed once per scan", async () => {
+      const dir = writePackage("bound_once", { "s.malloy": SALES });
+      const binder = binderFor("bound_once", dir);
+      const first = await binder.boundFiles();
+      expect(first.map((f) => f.modelPath)).toEqual(["s.malloy"]);
+      expect(await binder.boundFiles()).toBe(first);
+      // A new scan served: its own files.
+      await binder.adopt(await binder.scan());
+      const next = await binder.boundFiles();
+      expect(next).not.toBe(first);
+      expect(next).toEqual(first);
+   });
+});
+
 describe("text a compile on this thread reads that only looks like an extract", () => {
    const MODEL = "source: p is pg.table('main.t')\n";
    const LOOKALIKES = [
