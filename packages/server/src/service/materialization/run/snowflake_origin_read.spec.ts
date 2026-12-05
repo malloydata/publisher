@@ -82,7 +82,7 @@ describe("the Snowflake read's SQL", () => {
          `SELECT q."id", q."n10", ` +
             `DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), q."created_at"::TIMESTAMP_NTZ)::NUMBER(18,0) AS "created_at", ` +
             `(DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), q."seen_at"::TIMESTAMP_NTZ) - ` +
-            `IFF(LEFT(TO_VARCHAR(q."seen_at", 'TZH'), 1) = '-', -1, 1) * (ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZH'))) * 60 + TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZM'))) * 60000000)::NUMBER(18,0) AS "seen_at", `,
+            `IFF(LEFT(TO_VARCHAR(q."seen_at", 'TZH'), 1) = '-', -1, 1) * (ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZH'))) * 60 + ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZM')))) * 60000000)::NUMBER(18,0) AS "seen_at", `,
       );
       expect(sql).toContain(`FROM (\n${planned().sql}\n) AS q`);
       expect(sql).not.toContain("EPOCH_MICROSECOND");
@@ -157,6 +157,67 @@ describe("the Snowflake read's SQL", () => {
                big_type: "BIGINT",
             },
          ]);
+      } finally {
+         await session.close();
+      }
+   });
+
+   it("refuses a column that arrives as a type its stored type does not take exactly: text for a DECIMAL, a BLOB for text", async () => {
+      const typed = snowflakeOriginRead(planned(), [
+         column("amount", "NUMBER(12,2)", "DECIMAL(12,2)"),
+         column("label", "VARCHAR(10)", "VARCHAR"),
+      ]);
+      const session = new DuckDBConnection("sf_arrivals", ":memory:");
+      try {
+         const run = (amount: string, label: string) =>
+            session.runSQL(
+               `SELECT * FROM (${typed.select!(`SELECT ${amount} AS "amount", ${label} AS "label"`)})`,
+            );
+         // Exact arrivals are taken.
+         expect(
+            (await run("1.50::DECIMAL(12,2)", "'a'::VARCHAR")).rows,
+         ).toHaveLength(1);
+         expect((await run("1.5::DECIMAL(38,3)", "'a'")).rows).toHaveLength(1);
+         await expect(run("'1.505'::VARCHAR", "'a'")).rejects.toThrow(
+            "events_extract.amount arrived through the Snowflake passthrough as VARCHAR, which does not match the schema of its read: DECIMAL(12,2) does not hold its value",
+         );
+         await expect(run("1.5::DOUBLE", "'a'")).rejects.toThrow(
+            "arrived through the Snowflake passthrough as DOUBLE",
+         );
+         await expect(run("1.50::DECIMAL(12,2)", "'a'::BLOB")).rejects.toThrow(
+            "events_extract.label arrived through the Snowflake passthrough as BLOB, which does not match the schema of its read: VARCHAR does not hold its value",
+         );
+      } finally {
+         await session.close();
+      }
+   });
+
+   it("reads a TZ offset signed from TZH whatever the sign TZM carries, so -03:30 is -210 minutes", async () => {
+      const minutes =
+         /\) - (IFF\(.*\)\)) \* 60000000\)::NUMBER\(18,0\) AS "seen_at"/.exec(
+            sql,
+         )?.[1];
+      expect(minutes).toContain(
+         `ABS(TO_NUMBER(TO_VARCHAR(q."seen_at", 'TZM')))`,
+      );
+      // The same arithmetic in DuckDB, for the texts Snowflake may give
+      // TZH and TZM at -03:30, +05:45 and -00:30.
+      const session = new DuckDBConnection("sf_offsets", ":memory:");
+      try {
+         const at = async (tzh: string, tzm: string) => {
+            const expr = minutes!
+               .replaceAll(`TO_VARCHAR(q."seen_at", 'TZH')`, `'${tzh}'`)
+               .replaceAll(`TO_VARCHAR(q."seen_at", 'TZM')`, `'${tzm}'`)
+               .replaceAll("TO_NUMBER(", "TRY_CAST_INT(")
+               .replace(/TRY_CAST_INT\(('[^']*')\)/g, "CAST($1 AS INTEGER)")
+               .replaceAll("IFF(", "if(");
+            const [row] = (await session.runSQL(`SELECT ${expr} AS m`)).rows;
+            return Number(row.m);
+         };
+         expect(await at("-03", "30")).toBe(-210);
+         expect(await at("-03", "-30")).toBe(-210);
+         expect(await at("+05", "45")).toBe(345);
+         expect(await at("-00", "30")).toBe(-30);
       } finally {
          await session.close();
       }

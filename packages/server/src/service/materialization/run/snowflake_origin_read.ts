@@ -114,8 +114,35 @@ const EXACT_NUMBERS: ReadonlySet<string> = new Set([
    "INTEGER",
    "BIGINT",
    "HUGEINT",
+   "UTINYINT",
+   "USMALLINT",
+   "UINTEGER",
+   "UBIGINT",
    "DECIMAL",
 ]);
+
+/** The types a column may arrive as, by the base of the type it is stored as. */
+const ARRIVALS: Readonly<Record<string, readonly string[]>> = {
+   DOUBLE: ["DOUBLE", "FLOAT"],
+   VARCHAR: ["VARCHAR"],
+   BOOLEAN: ["BOOLEAN"],
+   DATE: ["DATE"],
+};
+
+/**
+ * The DuckDB predicate that `column` (quoted) arrived as a type its stored
+ * type `type` takes exactly: an exact number for an exact number (never a
+ * float, nor text a cast would round), text for text (never a BLOB a cast
+ * would escape), and otherwise the same type.
+ */
+function arrivedAs(column: string, type: string): string {
+   const base = baseOf(type);
+   const arrived = `regexp_replace(typeof(${column}), '\\(.*$', '')`;
+   const allowed = EXACT_NUMBERS.has(base)
+      ? [...EXACT_NUMBERS]
+      : (ARRIVALS[base] ?? [base]);
+   return `${arrived} IN (${allowed.map((t) => `'${t}'`).join(", ")})`;
+}
 
 /** A DuckDB type's name before its arguments, upper case. */
 const baseOf = (type: string) =>
@@ -143,7 +170,7 @@ export function snowflakeOriginRead(
       const wall = `DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), ${q(name)}::TIMESTAMP_NTZ)`;
       if (kind !== "TIMESTAMP_TZ") return wall;
       const tzh = `TO_VARCHAR(${q(name)}, 'TZH')`;
-      const minutes = `IFF(LEFT(${tzh}, 1) = '-', -1, 1) * (ABS(TO_NUMBER(${tzh})) * 60 + TO_NUMBER(TO_VARCHAR(${q(name)}, 'TZM')))`;
+      const minutes = `IFF(LEFT(${tzh}, 1) = '-', -1, 1) * (ABS(TO_NUMBER(${tzh})) * 60 + ABS(TO_NUMBER(TO_VARCHAR(${q(name)}, 'TZM'))))`;
       return `(${wall} - ${minutes} * 60000000)`;
    };
    const checks: Check[] = [];
@@ -260,13 +287,11 @@ function stored(
             : ts;
       return `CASE WHEN ${exact} THEN ${value} ELSE ${refused("its microseconds since the epoch, in an integer of 18 digits")} END`;
    }
-   const arrivedExact = EXACT_NUMBERS.has(baseOf(type))
-      ? `typeof(${c}) NOT IN ('FLOAT', 'DOUBLE') AND `
-      : "";
+   const arrived = `${arrivedAs(c, type)} AND `;
    const outOfRange = ranged
       ? ` WHEN ${c} < ${BIGINT_MIN} OR ${c} > ${BIGINT_MAX} THEN NULL`
       : "";
-   return `CASE WHEN ${c} IS NULL THEN NULL${outOfRange} WHEN ${arrivedExact}TRY_CAST(${c} AS ${type}) = ${c} THEN CAST(${c} AS ${type}) ELSE ${refused(`${type} does not hold its value`)} END`;
+   return `CASE WHEN ${c} IS NULL THEN NULL${outOfRange} WHEN ${arrived}TRY_CAST(${c} AS ${type}) = ${c} THEN CAST(${c} AS ${type}) ELSE ${refused(`${type} does not hold its value`)} END`;
 }
 
 /**
