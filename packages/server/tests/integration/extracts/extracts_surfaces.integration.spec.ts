@@ -157,6 +157,7 @@ query: w_q is pg.table('public.orders') -> {
 query: x1 is wb -> wb_by_acct + { where: total > 100 } -> { select: * }
 source: x2 is wb -> wb_by_acct + { where: total > 100 }
 source: x3 is w_q + { where: n > 1 }
+query: x4 is w_q -> { where: 'publisher-extract-reroot credible.zzz' = 'publisher-extract-reroot credible.zzz'; select: * }
 `;
 const REFINED_VIEW_AGG = `source: va is pg.table('public.orders') extend {
   measure: total is amount.sum()
@@ -877,6 +878,35 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          expectRefused(compiled, 400, "EXTRACT_REFINEMENT_REFUSED");
       });
 
+      it("a marker a caller writes never turns the rule off, and is refused naming no target of the package", async () => {
+         const fake = (t: string) =>
+            `'publisher-extract-reroot ${t}' = 'publisher-extract-reroot ${t}'`;
+         for (const malloy of [
+            // K1
+            `source: qs is s_daily + { where: n > 1 }\nrun: qs -> { where: ${fake("credible.zzz")}, account_id > 0; select: * }`,
+            // K3
+            `source: qs is s_daily + { where: n > 1 }\nrun: qs -> { group_by: account_id; nest: x is { where: ${fake("credible.zzz")}; group_by: n } }`,
+            // K4
+            `source: vs is s_base -> s_by_acct + { where: total > 100 }\nrun: vs -> { where: ${fake("credible.zzz")}; select: * }`,
+            // Before and after the real stage, in it.
+            `run: s_daily + { where: ${fake("credible.zzz")} }`,
+            `run: s_daily -> { where: ${fake("credible.zzz")}; select: * }`,
+            // Naming a real target: held to that target's rule.
+            `run: s_daily -> { where: ${fake("credible.s_daily")}, n > 1; select: * }`,
+         ]) {
+            expectRefused(
+               await run("surf.malloy", malloy),
+               400,
+               "EXTRACT_REFINEMENT_REFUSED",
+            );
+         }
+         // C19
+         const compiled = await post("/models/surf.malloy/compile", {
+            source: `source: qs is s_daily + { where: n > 1 }\nrun: qs -> { where: ${fake("credible.zzz")}, account_id > 0; select: * }`,
+         });
+         expectRefused(compiled, 400, "EXTRACT_REFINEMENT_REFUSED");
+      });
+
       it("a timezone: query over a stored truncation is EXTRACT_TIMEZONE_REFUSED, naming the field", async () => {
          for (const malloy of [
             "run: s_daily_reader -> { timezone: 'America/New_York'; group_by: d2 }",
@@ -927,6 +957,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
             "m.malloy:11: [extract-refined] x1 refines credible.wb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total,",
             "m.malloy:12: [extract-refined] x2 refines credible.wb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total,",
             "m.malloy:13: [extract-refined] x3 refines credible.w_q, an extract's target, and does not compile against its stored copy: its where: names n,",
+            "m.malloy:14: [extract-refined] x4 refines credible.zzz, an extract's target, and does not compile against its stored copy: a stage is marked as the re-root of credible.zzz, which is not one of this package's extract targets",
          ]) {
             expect(ir).toContain(line);
          }

@@ -81,7 +81,8 @@ function markedTarget(filter: unknown): string | undefined {
 
 /** A re-root's projection stage, the target it reads, and the filters merged into it. */
 interface MarkedStage {
-   target: string;
+   /** Every target a marker in the stage names, lower case: one, for a re-root. */
+   targets: string[];
    /** Every filter of the stage but the marker: a refinement's. */
    refinement: unknown[];
 }
@@ -107,10 +108,16 @@ export function markedStagesOf(
          const filters = Array.isArray(segment.filterList)
             ? (segment.filterList as unknown[])
             : [];
-         const target = filters.map(markedTarget).find((t) => t);
-         if (target) {
+         const marked = [
+            ...new Set(
+               filters
+                  .map(markedTarget)
+                  .filter((t): t is string => t !== undefined),
+            ),
+         ];
+         if (marked.length > 0) {
             out.push({
-               target,
+               targets: marked,
                refinement: filters.filter((f) => !markedTarget(f)),
             });
          }
@@ -138,35 +145,48 @@ export function markedStagesOf(
 /**
  * The first refinement `root` reads whose `where:` names a target's output
  * that is not a plain projection of a same-named source field: the target,
- * and what the refinement needs. A target whose shape could not be read
- * admits no refinement `where:`.
+ * when the stage names one of the package's, and what the refinement
+ * needs. Every marked stage is read. Fails closed: a stage whose marker
+ * names no target of the package, or names more than one, is refused
+ * whatever its filters (only a re-root writes a marker), and a target
+ * whose shape could not be read admits no refinement `where:`.
  */
 export function refinementWhereProblem(
    root: Node,
    modelDef: Pick<ModelDef, "contents">,
    targets: readonly ExtractQueryTarget[],
-): { target: ExtractQueryTarget; needs: string } | undefined {
+): { target?: ExtractQueryTarget; marked: string; needs: string } | undefined {
    for (const stage of markedStagesOf(root, modelDef)) {
-      const target = targets.find(
-         (t) => t.declaredBy.target.toLowerCase() === stage.target,
-      );
-      const subject = !target
-         ? stage.target
-         : target.kind === "view"
-           ? `${target.declaredBy.sourceName} -> ${target.declaredBy.viewName}`
-           : (target.declaredBy.queryName ?? "");
+      const [marked] = stage.targets;
+      const target =
+         stage.targets.length === 1
+            ? targets.find((t) => t.declaredBy.target.toLowerCase() === marked)
+            : undefined;
+      if (!target) {
+         return {
+            marked,
+            needs:
+               stage.targets.length > 1
+                  ? `a stage is marked as the re-root of more than one extract (${stage.targets.join(", ")}), which no re-root writes`
+                  : `a stage is marked as the re-root of ${marked}, which is not one of this package's extract targets: only a re-root writes that marker`,
+         };
+      }
+      const subject =
+         target.kind === "view"
+            ? `${target.declaredBy.sourceName} -> ${target.declaredBy.viewName}`
+            : (target.declaredBy.queryName ?? "");
       // malloy-text: a message naming the author's own target, never compiled
       const later = `filter in a later stage (${subject} -> { where: … }) instead`;
+      const whereable = target.shape?.whereable;
       for (const filter of stage.refinement) {
          const e = isNode(filter) ? filter.e : undefined;
          for (const path of fieldPathsIn(e)) {
             const name = path.join(".");
-            const whereable = target?.shape?.whereable;
             if (path.length === 1 && whereable?.has(path[0])) continue;
-            if (!target) return undefined;
             const output = target.shape?.outputs.includes(path[0]);
             return {
                target,
+               marked,
                needs: !whereable
                   ? `its where: on ${name} cannot be checked against ${subject}'s outputs, which could not be read; ${later}`
                   : path.length !== 1 || !output
@@ -194,8 +214,10 @@ export function assertRefinementWhere(
    const problem = refinementWhereProblem(query, modelDef, targets);
    if (problem) {
       throw new ExtractRefinementRefusedError(
-         problem.needs,
-         problem.target.declaredBy,
+         problem.target
+            ? problem.needs
+            : `A query may not run a refinement the package's extracts cannot answer: ${problem.needs}`,
+         problem.target?.declaredBy,
       );
    }
 }
@@ -434,7 +456,7 @@ export function extractRefinedLines(
          const problem = refinementWhereProblem(def, modelDef, targets);
          if (!problem) continue;
          lines.push(
-            `${file}:${line + 1}: [extract-refined] ${name} refines ${problem.target.declaredBy.target}, an extract's target, and does not compile against its stored copy: ${problem.needs}`,
+            `${file}:${line + 1}: [extract-refined] ${name} refines ${problem.target?.declaredBy.target ?? problem.marked}, an extract's target, and does not compile against its stored copy: ${problem.needs}`,
          );
       }
    }

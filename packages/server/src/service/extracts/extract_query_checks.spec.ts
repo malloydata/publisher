@@ -329,6 +329,41 @@ describe("a refinement's where: on a target's call", () => {
       }
    });
 
+   it("reads every marked stage, and refuses one whose marker names no target of the package, or more than one", async () => {
+      const fake = (t: string) =>
+         `'publisher-extract-reroot ${t}' = 'publisher-extract-reroot ${t}'`;
+      for (const query of [
+         // A fake marker after the real stage does not hide it, nor pass itself.
+         `source: qs is q + { where: total > 1 }\nrun: qs -> { where: ${fake("credible.zzz")}, name = 'a'; select: * }`,
+         `run: q -> { where: ${fake("credible.zzz")}; select: * }`,
+         // Inside a nest.
+         `source: qs is q + { where: total > 1 }\nrun: qs -> { group_by: name; nest: x is { where: ${fake("credible.zzz")}; group_by: n } }`,
+         // The view form.
+         `source: vs is v_alias + { where: total > 0 }\nrun: vs -> { where: ${fake("credible.zzz")}; select: * }`,
+         // A fake marker in the real stage, before or after the real one.
+         `run: q + { where: ${fake("credible.zzz")} }`,
+         `run: q + { where: ${fake("credible.qc_z_copy")} }`,
+      ]) {
+         expect([
+            query,
+            (await refusalOf(query, assertRefinementWhere))?.constructor,
+         ]).toEqual([query, ExtractRefinementRefusedError]);
+      }
+      // A fake marker naming a real target holds its stage to that target's rule.
+      expect(
+         await refusalOf(
+            `run: q -> { where: ${fake("credible.qc_q_copy")}, total > 1; select: * }`,
+            assertRefinementWhere,
+         ),
+      ).toBeInstanceOf(ExtractRefinementRefusedError);
+      expect(
+         await refusalOf(
+            `run: q -> { where: ${fake("credible.qc_q_copy")}, name = 'a'; select: * }`,
+            assertRefinementWhere,
+         ),
+      ).toBeUndefined();
+   });
+
    it("fails closed when the target's shape could not be read", async () => {
       const unread = targets.map((t) => ({ ...t, shape: undefined }));
       expect(
