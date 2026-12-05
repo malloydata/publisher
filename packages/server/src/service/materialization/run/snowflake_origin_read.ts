@@ -86,7 +86,18 @@ interface Check {
 }
 
 /** The DuckDB types that hold numbers exactly, which a float never fills. */
-const EXACT_NUMBER = /^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|DECIMAL\b)/i;
+const EXACT_NUMBERS: ReadonlySet<string> = new Set([
+   "TINYINT",
+   "SMALLINT",
+   "INTEGER",
+   "BIGINT",
+   "HUGEINT",
+   "DECIMAL",
+]);
+
+/** A DuckDB type's name before its arguments, upper case. */
+const baseOf = (type: string) =>
+   type.replace(/\(.*$/s, "").trim().toUpperCase();
 
 /**
  * `planned`'s read from a Snowflake origin, from its columns as Snowflake
@@ -195,12 +206,14 @@ function stored(
          `typeof(${c}) IN ('BIGINT', 'HUGEINT') OR ` +
          `regexp_full_match(typeof(${c}), 'DECIMAL\\((1[89]|[23][0-9]),0\\)')`;
       const ts = `make_timestamp(CAST(${c} AS BIGINT))`;
-      const value = /WITH TIME ZONE|TIMESTAMPTZ/i.test(type)
-         ? `timezone('UTC', ${ts})`
-         : ts;
+      const zoned = baseOf(type);
+      const value =
+         zoned === "TIMESTAMP WITH TIME ZONE" || zoned === "TIMESTAMPTZ"
+            ? `timezone('UTC', ${ts})`
+            : ts;
       return `CASE WHEN ${exact} THEN ${value} ELSE ${refused("its microseconds since the epoch, in an integer of 18 digits")} END`;
    }
-   const arrivedExact = EXACT_NUMBER.test(type)
+   const arrivedExact = EXACT_NUMBERS.has(baseOf(type))
       ? `typeof(${c}) NOT IN ('FLOAT', 'DOUBLE') AND `
       : "";
    return `CASE WHEN ${c} IS NULL THEN NULL WHEN ${arrivedExact}TRY_CAST(${c} AS ${type}) = ${c} THEN CAST(${c} AS ${type}) ELSE ${refused(`${type} does not hold its value`)} END`;
