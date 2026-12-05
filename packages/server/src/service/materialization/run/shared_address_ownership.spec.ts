@@ -9,6 +9,7 @@ import type {
    Materialization,
    ResourceRepository,
 } from "../../../storage/DatabaseInterface";
+import { ConnectionNotFoundError } from "../../../errors";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import {
    compiledWith,
@@ -459,8 +460,10 @@ describe("the build loop: one ownership decision per shared table", () => {
          },
       });
       const environment = {
-         getApiConnection: () => {
-            throw new Error("unused");
+         // As Environment answers a connection it does not configure (the
+         // package's own DuckDB): the build marks its tables on it.
+         getApiConnection: (name: string) => {
+            throw new ConnectionNotFoundError(`Connection ${name} not found`);
          },
          getEnvironmentName: () => ENV,
          getEnvironmentPath: () => "/tmp/env",
