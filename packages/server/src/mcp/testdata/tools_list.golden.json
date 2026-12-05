@@ -415,7 +415,7 @@
           "packageName": {
             "type": "string",
             "maxLength": 256,
-            "description": "Required only for the per-package \"duckdb\" sandbox connection, which exists once per package."
+            "description": "Required for the per-package \"duckdb\" sandbox connection, which exists once per package. On a managed database a package extracts into, it scopes the read to that package: its declared extract targets are left out, and reading one is refused."
           },
           "schemaName": {
             "type": "string",

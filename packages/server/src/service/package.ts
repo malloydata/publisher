@@ -20,6 +20,7 @@ import {
    extractBinderOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
+import { extractRefinedLines } from "./extracts/extract_query_checks";
 import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type {
    BoundStorageColumns,
@@ -2224,6 +2225,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.forgetKeyUniqueness(sourceEntityIds);
    }
 
+   /**
+    * The extract targets this package declares into `connectionName`, lower
+    * case, or "every" when its declarations cannot be read: what a run's
+    * `storage=` build is refused over (run/storage_build_strategy.ts).
+    */
+   public async extractTargetsOf(
+      connectionName: string,
+   ): Promise<ReadonlySet<string> | "every"> {
+      return (
+         (await extractBinderOf(this.malloyConfig)?.targetsOf(
+            connectionName,
+         )) ?? new Set()
+      );
+   }
+
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();
@@ -3195,6 +3211,32 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * check of Publisher's can follow what that join reads. Every model is
     * read, listed or not, since a published source can import a hidden one.
     */
+   /**
+    * Each model-level query or source that reads a refinement of an
+    * extract target whose `where:` its copy cannot answer, one
+    * `extract-refined` line each (extracts/extract_query_checks.ts), read
+    * from the compiled models.
+    */
+   public formatExtractRefined(): string[] {
+      const targets = extractBinderOf(this.malloyConfig)?.queryTargets() ?? [];
+      const root = path.resolve(this.packagePath);
+      return extractRefinedLines(
+         [...this.models.values()].map((m) => m.getModelDef()),
+         targets,
+         (url) => {
+            let file: string;
+            try {
+               file = path.resolve(fileURLToPath(url));
+            } catch {
+               return undefined;
+            }
+            return file.startsWith(root + path.sep)
+               ? path.relative(root, file).replace(/\\/g, "/")
+               : undefined;
+         },
+      );
+   }
+
    public formatArrayQueryJoins(): string {
       const messages: string[] = [];
       for (const [modelPath, model] of this.models) {

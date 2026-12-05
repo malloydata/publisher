@@ -3595,14 +3595,20 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
-        "reason": "EXTRACT_REFINEMENT_REFUSED"
+        "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.by_name (view orders.by_name in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_REFINEMENT_REFUSED",
+        "extract": {
+          "target": "credible.by_name",
+          "sourceName": "orders",
+          "viewName": "by_name",
+          "modelPath": "sales.malloy"
+        }
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+      "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.by_name (view orders.by_name in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined). Its readers are answered only from its own table, never from its origin or from another table of credible.",
       "suggestions": [
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
@@ -3610,11 +3616,124 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+      "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.by_name (view orders.by_name in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined). Its readers are answered only from its own table, never from its origin or from another table of credible.",
       "suggestions": [
         "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
       ],
       "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractRefinementRefusedError where": {
+    "class": "ExtractRefinementRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.orders_q (query orders_q in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_REFINEMENT_REFUSED",
+        "extract": {
+          "target": "credible.orders_q",
+          "queryName": "orders_q",
+          "modelPath": "sales.malloy"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.orders_q (query orders_q in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
+      ],
+      "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "EXTRACT_REFINEMENT_REFUSED: the extract into credible.orders_q (query orders_q in sales.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
+      ],
+      "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractRefinementRefusedError no target": {
+    "class": "ExtractRefinementRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "A query may not name __publisher_x…: those names are the extracts compile's own",
+        "reason": "EXTRACT_REFINEMENT_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A query may not name __publisher_x…: those names are the extracts compile's own",
+      "suggestions": [
+        "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
+      ],
+      "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "A query may not name __publisher_x…: those names are the extracts compile's own",
+      "suggestions": [
+        "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
+      ],
+      "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractTimezoneRefusedError": {
+    "class": "ExtractTimezoneRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "EXTRACT_TIMEZONE_REFUSED: the extract into credible.daily (source daily in sales.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (day). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_TIMEZONE_REFUSED",
+        "extract": {
+          "target": "credible.daily",
+          "sourceName": "daily",
+          "modelPath": "sales.malloy",
+          "field": "day"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "EXTRACT_TIMEZONE_REFUSED: the extract into credible.daily (source daily in sales.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (day). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
+      ],
+      "reason": "EXTRACT_TIMEZONE_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "EXTRACT_TIMEZONE_REFUSED: the extract into credible.daily (source daily in sales.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (day). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "This is not transient. The query sets timezone: and reads a time truncation an extract's copy stored in its build's zone, which no time zone can be applied to afterwards; the message names the field. Run it without timezone:, or read the field another way."
+      ],
+      "reason": "EXTRACT_TIMEZONE_REFUSED",
       "logs": [
         [
           "warn",
@@ -3638,7 +3757,7 @@
     "mcp": {
       "message": "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
       "suggestions": [
-        "This is not transient. The query runs SQL on a connection the package extracts into that reads past what its extracts may read; the message names what it read. Query the package's sources instead, and read an extract through its target's .table()."
+        "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is."
       ],
       "reason": "EXTRACT_SQL_REFUSED",
       "logs": []
@@ -3646,9 +3765,77 @@
     "mcpSetup": {
       "message": "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
       "suggestions": [
-        "This is not transient. The query runs SQL on a connection the package extracts into that reads past what its extracts may read; the message names what it read. Query the package's sources instead, and read an extract through its target's .table()."
+        "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is."
       ],
       "reason": "EXTRACT_SQL_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractSqlRefusedError package route": {
+    "class": "ExtractSqlRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
+        "reason": "EXTRACT_SQL_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
+      "suggestions": [
+        "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is."
+      ],
+      "reason": "EXTRACT_SQL_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
+      "suggestions": [
+        "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is."
+      ],
+      "reason": "EXTRACT_SQL_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractTargetRefusedError": {
+    "class": "ExtractTargetRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
+        "reason": "EXTRACT_TARGET_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
+      "suggestions": [
+        "This is not transient. This table is the database's own, not the package's extract, which the package reads only through its models: query a source over the target's .table() instead, or read the table on the environment's connection, which reads the database as it is."
+      ],
+      "reason": "EXTRACT_TARGET_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
+      "suggestions": [
+        "This is not transient. This table is the database's own, not the package's extract, which the package reads only through its models: query a source over the target's .table() instead, or read the table on the environment's connection, which reads the database as it is."
+      ],
+      "reason": "EXTRACT_TARGET_REFUSED",
       "logs": [
         [
           "warn",

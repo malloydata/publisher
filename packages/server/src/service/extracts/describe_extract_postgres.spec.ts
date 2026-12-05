@@ -758,9 +758,9 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
          const duck = new DuckDBConnection("duck", ":memory:");
          try {
             await duck.runSQL(
-               `CREATE TABLE t (${typed.map((c) => `"${c.name}" ${c.duckdbType}`).join(", ")})`,
+               `CREATE OR REPLACE TABLE describe_pg_t (${typed.map((c) => `"${c.name}" ${c.duckdbType}`).join(", ")})`,
             );
-            const described = await duck.runSQL("DESCRIBE t", {
+            const described = await duck.runSQL("DESCRIBE describe_pg_t", {
                rowLimit: 1000,
             });
             expect(

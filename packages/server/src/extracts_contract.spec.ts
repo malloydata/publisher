@@ -1097,6 +1097,10 @@ describe("the extracts contract", () => {
          "With no generation bound it refuses the extract, and every other finding refuses the extract whatever is bound.",
          "A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
+         "A `storage=` build of a source on a connection the package extracts into is refused (`storage_source_unsupported`), whatever table it reads there, a declared target or any other",
+         // The conservative reading: no stored truncation is carried to read time.
+         "None is carried to read time, so every such read is refused, even where the timestamp itself is stored beside it; a stored timestamp read as itself is not.",
+         "a truncation or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted)",
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
          "its statement-scope check accepting an incremental generation's read",
          "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",

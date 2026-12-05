@@ -60,6 +60,7 @@ describe("a package's extracts in its build plan", () => {
          sourceID: "orders_extract@a.malloy",
          connectionName: "pg",
          dialect: "postgres",
+         neverLive: true,
          origin: "query",
          sourceEntityId: "orders__x0123456789abcdef",
          sql: "SELECT id FROM orders",
@@ -76,11 +77,62 @@ describe("a package's extracts in its build plan", () => {
             exactCompare: ["name"],
          },
       });
-      // neverLive is held off until phases 3 and 4 both land.
-      expect("neverLive" in plan.sources["orders_extract@a.malloy"]).toBe(
-         false,
-      );
+      // Phases 3 and 4 have both landed: an extract's entry is never live.
+      expect(plan.sources["orders_extract@a.malloy"].neverLive).toBe(true);
       expect(EMPTY.sources).toEqual({});
+   });
+
+   it("names a view target and a query-shaped source target in their own forms, with their own mechanisms", () => {
+      const plan = withExtractPlan(EMPTY, [
+         planned("by_acct", {
+            sourceID: "base.by_acct@a.malloy",
+            queryName: "base.by_acct",
+            targetKind: "view",
+            sourceName: "base",
+            viewName: "by_acct",
+         }),
+         planned("sales", {
+            sourceID: "sales@a.malloy",
+            queryName: "sales",
+            targetKind: "source",
+            sourceName: "sales",
+         }),
+         planned("bad", {
+            sourceID: "base.bad@a.malloy",
+            queryName: "base.bad",
+            targetKind: "view",
+            sourceName: "base",
+            viewName: "bad",
+            refusal: { code: "extract-type-unmapped", message: "m" },
+         }),
+      ]);
+      const view = plan.sources["base.by_acct@a.malloy"];
+      expect(view.origin).toBe("view");
+      expect(view.extract).toEqual({
+         target: "credible.by_acct",
+         address: "by_acct__x0123456789abcdef",
+         sourceName: "base",
+         viewName: "by_acct",
+         modelPath: "a.malloy",
+         exactCompare: ["name"],
+      });
+      const source = plan.sources["sales@a.malloy"];
+      expect(source.origin).toBe("persist");
+      expect(source.extract).toEqual({
+         target: "credible.sales",
+         address: "sales__x0123456789abcdef",
+         sourceName: "sales",
+         modelPath: "a.malloy",
+         exactCompare: ["name"],
+      });
+      const refused = plan.refusedSources?.["base.bad@a.malloy"];
+      expect(refused?.origin).toBe("view");
+      expect(refused?.extractFinding?.location).toEqual({
+         file: "a.malloy",
+         line: 0,
+         sourceName: "base",
+         viewName: "bad",
+      });
    });
 
    it("lists an extract refused at load in refusedSources, with its finding", () => {
@@ -96,6 +148,8 @@ describe("a package's extracts in its build plan", () => {
       ]);
       expect(plan.sources).toEqual({});
       expect(plan.refusedSources?.["tagged_extract@a.malloy"]).toMatchObject({
+         // Refused, it is still never live: its readers fail EXTRACT_REFUSED.
+         neverLive: true,
          reason: "extract_finding",
          tier: "storage",
          origin: "query",
