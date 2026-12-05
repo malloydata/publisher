@@ -24,6 +24,7 @@ import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
+import { duckdbOriginRead } from "./duckdb_origin_read";
 import {
    ExtractBuildFindingError,
    ExtractBuildRefusedError,
@@ -170,6 +171,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 /** The exact reads production builds use, by origin connection type. */
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
+   [DUCKDB.type, duckdbOriginRead],
 ]);
 
 /**
