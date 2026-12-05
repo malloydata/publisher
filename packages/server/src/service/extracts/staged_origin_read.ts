@@ -229,9 +229,26 @@ export async function stagingDirectory(): Promise<StagingDirectory> {
    };
 }
 
+/** The column the staged read adds: the read's own row count, on every row. */
+export const TOTAL_COLUMN = "__publisher_total";
+
+/** `FROM (<select>) AS <alias>`, as an origin's SQL nests a query. */
+export type Subselect = (sql: string, alias: string) => string;
+
+/** A subselect most SQL dialects read: the select on lines of its own. */
+const plainSubselect: Subselect = (sql, alias) =>
+   `FROM (\n${sql.replace(/[\s;]+$/, "")}\n) AS ${alias}`;
+
 /**
  * Run `sql` on `origin` and stage its `columns` in a new file in `dir`:
  * the SELECT that reads them back in the destination, and the row count.
+ *
+ * The read carries its own row count, `COUNT(*) OVER ()` around `sql`
+ * (nested by the origin's `subselect`), in the same statement: a stream
+ * that ends early ends as if it were whole, so its rows are checked
+ * against the total on its first row ({@link StagedReadShortError}). One
+ * statement, so no write between two reads and no second run of the
+ * query. A registered streamer passes the column through.
  */
 export async function stageOriginRead(
    origin: StagedOrigin,
@@ -240,6 +257,8 @@ export async function stageOriginRead(
    dir: string,
    options: {
       signal?: AbortSignal;
+      /** How the origin nests a query; a plain subselect by default. */
+      subselect?: Subselect;
       /** Test seam: the registered streamers ({@link ORIGIN_STREAMS}). */
       streams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
@@ -251,36 +270,41 @@ export async function stageOriginRead(
          `${origin.connection.name} cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer`,
       );
    }
+   const counted = `SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${(options.subselect ?? plainSubselect)(sql, "__publisher_read")}`;
+   let total: unknown;
+   async function* withTotal(
+      rows: AsyncIterable<Record<string, unknown>>,
+   ): AsyncIterable<Record<string, unknown>> {
+      for await (const row of rows) {
+         if (total === undefined) {
+            total = Object.hasOwn(row, TOTAL_COLUMN) ? row[TOTAL_COLUMN] : null;
+         }
+         yield row;
+      }
+   }
    const file = path.join(dir, `${randomUUID()}.ndjson`);
    const rows = await stageRows(
-      stream(origin.connection, origin.config, sql, signal),
+      withTotal(stream(origin.connection, origin.config, counted, signal)),
       columns,
       file,
       signal,
    );
-   // A stream that ends early ends as if it were whole: the origin counts
-   // the same read again, and a different count fails the build. On DuckDB
-   // the count is a second statement on the same connection, not one
-   // snapshot with the stream, so a write between them fails it too, and a
-   // retry reads again.
-   const counted = await origin.connection.runSQL(
-      `SELECT count(*) AS n FROM (${sql}) AS __publisher_count`,
-   );
-   const n = Number((counted.rows[0] as { n?: unknown } | undefined)?.n);
-   if (n !== rows) {
-      throw new OriginChangedDuringReadError(origin.connection.name, rows, n);
+   // An empty read has no row to carry its total, and nothing to miss.
+   if (rows > 0 && Number(total) !== rows) {
+      throw new StagedReadShortError(origin.connection.name, rows, total);
    }
    return { select: stagedSelect(file, columns), rows };
 }
 
 /**
- * A staged read whose row count the origin does not count again: the read
- * ended early, or the origin changed during it. Retryable.
+ * A staged read whose stream ended before its rows did: it carried fewer
+ * rows than the total its own statement counted. Never retryable on its
+ * own: the stream, not the data, is at fault.
  */
-export class OriginChangedDuringReadError extends Error {
-   constructor(connection: string, streamed: number, counted: number) {
+export class StagedReadShortError extends Error {
+   constructor(connection: string, streamed: number, total: unknown) {
       super(
-         `${connection} streamed ${streamed} rows of the read but counts ${Number.isFinite(counted) ? counted : "none"}: the origin changed during the read, or the read ended early, so nothing is written. Build again`,
+         `${connection} streamed ${streamed} rows of a read whose own total is ${total === null || total === undefined ? "missing" : String(total)}: the stream ended early, so nothing is written`,
       );
    }
 }

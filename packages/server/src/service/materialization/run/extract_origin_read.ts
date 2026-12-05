@@ -40,6 +40,23 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * How a staged origin nests a query in `FROM (…) AS <alias>`, where the
+ * plain subselect does not do (a dialect that refuses a WITH inside a
+ * derived table hoists it). Each registers with one entry.
+ */
+export const ORIGIN_SUBSELECTS: ReadonlyMap<
+   string,
+   (sql: string, alias: string) => string
+> = new Map();
+
+/** `type`'s subselect: its registered one, else {@link fromSubselect}. */
+export function originSubselect(
+   type: string,
+): (sql: string, alias: string) => string {
+   return ORIGIN_SUBSELECTS.get(type) ?? fromSubselect;
+}
+
+/**
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
  */
