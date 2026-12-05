@@ -53,6 +53,7 @@ const FIXTURES = path.resolve(__dirname, "../../fixtures");
  */
 const FIXTURE_SOURCES: Record<string, string[]> = {
    "persist-advisory-test": ["daily_orders"],
+   "persist-chained-hidden": ["customers_hidden", "west_spend"],
    "persist-incremental-test": ["daily_orders"],
    "persist-multi-level": ["orders_base", "orders_rollup"],
    "persist-schedule-test": ["order_summary"],

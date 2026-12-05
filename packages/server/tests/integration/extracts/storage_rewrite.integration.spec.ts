@@ -70,6 +70,35 @@ source: step_two is step_one extend { dimension: twice is id * 2 }
 source: step_three is step_two extend { measure: n is count() }
 `;
 
+/**
+ * The three `#@ preaggregate` spellings whose preaggregate_synonym_parity
+ * goldens moved when the storage tier was removed, as a package loads them:
+ * a rollup over a persisted base with storage= (the base becomes an extract,
+ * the rollup is refused over its reader), and two whose own storage= is
+ * dropped (beside namespace=, and two destinations at one grain).
+ */
+const ROLLED = `#@ persist storage="lake"
+source: base is pg.table('public.orders') -> { select: id, code, amount } extend {
+  measure:
+    #@ preaggregate grain="code" namespace="ns_a"
+    revenue is amount.sum()
+}
+
+source: named is pg.table('public.orders') extend {
+  measure:
+    #@ preaggregate grain="code" namespace="ns_a" storage="lake"
+    revenue is amount.sum()
+}
+
+source: split is pg.table('public.orders') extend {
+  measure:
+    #@ preaggregate grain="code" storage="lake"
+    revenue is amount.sum()
+    #@ preaggregate grain="code" storage="other"
+    n is count()
+}
+`;
+
 /** A storage= destination with no managed connection over its catalog. */
 const ORPHANED = `#(materialize) storage="elsewhere"
 source: orders is pg.table('public.orders') -> { select: id }
@@ -212,6 +241,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["retired", RETIRED],
          ["chained", CHAINED],
          ["orphaned", ORPHANED],
+         ["rolled", ROLLED],
       ] as const) {
          const dir = tempDir(`storage-rewrite-${name}-`);
          cleanups.push(dir.cleanup);
@@ -551,6 +581,96 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(JSON.stringify(failed)).toContain(
          "orphaned.malloy:2: [extract-destination-unconfigured] elsewhere has no managed DuckLake connection over its catalog: add one",
       );
+   });
+
+   it("refuses a rollup over a rewritten base alone, and builds the rollups whose storage= it drops in the warehouse", async () => {
+      expect(
+         ((await status()).loadErrors ?? []).filter(
+            (e) => e.package === "rolled",
+         ),
+      ).toEqual([]);
+      const plan = (await (
+         await fetch(`${api("rolled")}/build-plan`)
+      ).json()) as {
+         sources?: Record<string, { name: string }>;
+         refusedSources?: Record<
+            string,
+            { name: string; reason: string; message: string }
+         >;
+      };
+      const into = `credible.${table("rolled", "base")}`;
+      // base is its extract, never a table of its own: its rollup reads the
+      // extract's reader, which an extract's refresh would not rebuild.
+      const sources = Object.values(plan.sources ?? {}) as {
+         name: string;
+         origin?: string;
+         connectionName: string;
+         preaggregate?: { baseSourceName: string; measures: string[] };
+         extract?: { target: string };
+      }[];
+      expect(
+         sources
+            .map((p) => [
+               p.name.replace(/__[0-9a-f]{8}$/, ""),
+               p.origin,
+               p.connectionName,
+               p.extract?.target ?? null,
+               p.preaggregate?.measures ?? null,
+            ])
+            .sort(),
+      ).toEqual([
+         ["base", "persist", "pg", into, null],
+         // Both of split's rollups, their storage= dropped: one table at the
+         // grain, built in its warehouse.
+         ["split__rollup__code", "rollup", "pg", null, ["n", "revenue"]],
+      ]);
+      const refused = Object.values(plan.refusedSources ?? {}).map((r) => [
+         r.name.replace(/__[0-9a-f]{8}$/, ""),
+         r.reason,
+         r.message,
+      ]);
+      expect(refused.sort()).toEqual([
+         [
+            "base__rollup__code",
+            "extract_reader_stored",
+            `base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
+         ],
+         // named's storage= is dropped and its namespace= kept: it is placed
+         // in the warehouse's schema ns_a, which this one does not hold.
+         [
+            "named__rollup__code",
+            "container_not_found",
+            expect.stringContaining(
+               'places its table in schema "ns_a", which connection "pg" does not hold',
+            ),
+         ],
+      ]);
+      const pkg = (await (await fetch(api("rolled"))).json()) as {
+         warnings?: { code?: string; message: string }[];
+      };
+      const dropped = (subject: string, line: number) =>
+         `rolled.malloy:${line}: [storage-rewritten] a rollup on ${subject} declares storage=, which is retired: it is built in ${subject}'s own warehouse instead`;
+      expect(
+         (pkg.warnings ?? [])
+            .filter(
+               (w) =>
+                  w.code === "storage-rewritten" ||
+                  w.code === "extract-reader-stored",
+            )
+            .map((w) => [w.code, w.message.split(", never live.")[0]]),
+      ).toEqual([
+         [
+            "storage-rewritten",
+            `rolled.malloy:2: [storage-rewritten] base's storage="lake" is retired: it is read only from its extract into ${into}`,
+         ],
+         ["storage-rewritten", dropped("named", 10)],
+         ["storage-rewritten", dropped("split", 16)],
+         ["storage-rewritten", dropped("split", 18)],
+         [
+            "extract-reader-stored",
+            `rolled.malloy:2: [extract-reader-stored] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
+         ],
+      ]);
    });
 
    it("shows the rewrite on a publish dry run", async () => {

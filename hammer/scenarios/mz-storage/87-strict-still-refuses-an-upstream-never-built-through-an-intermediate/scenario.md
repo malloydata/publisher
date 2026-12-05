@@ -11,13 +11,12 @@ SPDX-License-Identifier: MIT
 # strictUpstreams: an upstream never built is still refused when it is reached through an intermediate
 
 `strict-upstreams-refused` pins the direct case: `rollup` names `daily`, `daily`
-was never built nor referenced, strict refuses. This is the same rule with a
-non-persisted source between them. Carrying intermediates into the build widened
-what a strict build can express; it must not have widened what strict permits.
-A persisted upstream the build cannot see is a dispatch miss whichever path
-reaches it, and recomputing it would rebuild a table the orchestrator meant to
-pin — exactly what the recompute `an-intermediate-reaching-the-warehouse-…`
-allows must not extend to.
+was never built nor referenced, and the build is refused. This is the same rule
+with a non-persisted source between them. Carrying intermediates into the build
+widened what a build can express; it must not have widened what it permits. A
+persisted upstream the build cannot read is missing whichever path reaches it,
+and no build recomputes a persisted upstream from its definition, which would
+rebuild a table the orchestrator meant to pin.
 
 So: same model as `chained-through-an-intermediate`, `rollup` built alone under
 strict with `daily` neither built nor referenced, and the run refuses, naming
@@ -58,10 +57,11 @@ source: rollup is daily_wide -> {
 ## Build refused (orchestrated, pkg=snb)
 
 `daily` is a persisted upstream of `rollup`, reached through `daily_wide`, and
-nothing in this build provides it. Strict refuses rather than recomputing it,
-and the refusal names the upstream and says what would have supplied it. The
-cite is the refusal's own wording, not the compiler's manifest miss, so this
-pins that the refusal is decided from what the source reaches.
+nothing in this build provides it. The build refuses rather than recomputing
+it, and the refusal names the upstream and its file and says it has no table
+this build can read (not built yet, or supplied where this build cannot read
+it). The cite is the refusal's own wording, not the compiler's manifest miss, so
+this pins that the refusal is decided from what the source reaches.
 
 - rollup -> snb_rollup__g1
 
