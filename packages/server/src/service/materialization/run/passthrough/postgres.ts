@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` build's Postgres source, read through DuckDB's `postgres`
+ * An extract build's Postgres source, read through DuckDB's `postgres`
  * extension: a `numeric` kept exact, and the warehouse types the build keeps
- * (passthrough_build.ts reads it). The delta's precision guard, which
- * incremental storage applies, is here too.
+ * (passthrough_build.ts reads it).
  *
  * DuckDB's Postgres passthrough reads a `numeric` with no typmod (an
  * unconstrained column, and every numeric expression: `a + b`, `sum(x)`, a
@@ -76,9 +75,7 @@ type NumericStorage =
  * The DuckDB type that holds every value `stats` describes exactly:
  * DECIMAL(38, s) with `s` the widest scale seen (38 keeps the most room for
  * the integer part, and DuckDB sums any DECIMAL as DECIMAL(38, s) anyway). A
- * column with no value is DECIMAL(38, 0): it has nothing to round, and an
- * incremental delta that brings a wider scale re-seeds
- * ({@link isDecimalDeltaGuardFailure}).
+ * column with no value is DECIMAL(38, 0): it has nothing to round.
  */
 export function numericStorageFor(stats: NumericTextStats): NumericStorage {
    if (stats.nonFinite > 0) {
@@ -183,7 +180,7 @@ export async function postgresNumericColumns(
       return { columns, numeric, described };
    } catch (err) {
       logger.warn(
-         "Could not read a Postgres storage build's column types; the build fails rather than store a numeric column as DOUBLE",
+         "Could not read a Postgres extract build's column types; the build fails rather than store a numeric column as DOUBLE",
          {
             code: STORED_COLUMN_TYPE_MISMATCH_CODE,
             // `code` is the warning's: the failure's code is secondary.
@@ -193,7 +190,7 @@ export async function postgresNumericColumns(
       // The cause keeps the driver's own error, which says whether a retry
       // could succeed (`build_failure_class.ts`).
       throw new Error(
-         `Could not read the Postgres column types this storage build needs to store a numeric column exactly: ${errMessage(err)}`,
+         `Could not read the Postgres column types this extract build needs to store a numeric column exactly: ${errMessage(err)}`,
          { cause: err },
       );
    }
@@ -279,54 +276,6 @@ export async function stageNumericColumns(
       await drop();
       throw err;
    }
-}
-
-/** The text a delta's precision guard fails with; {@link isDecimalDeltaGuardFailure} reads it. */
-const DECIMAL_GUARD_MARKER = "storage-decimal-delta-does-not-fit";
-
-/** Whether `err` is a delta's precision guard refusing a value its column cannot hold. */
-export function isDecimalDeltaGuardFailure(err: unknown): boolean {
-   const message = err instanceof Error ? err.message : String(err);
-   return message.includes(DECIMAL_GUARD_MARKER);
-}
-
-/** `DECIMAL(p,s)` as DuckDB's DESCRIBE writes it, or undefined. */
-export function decimalTypeOf(
-   storedType: string,
-): { precision: number; scale: number } | undefined {
-   const m = /^DECIMAL\((\d+),\s*(\d+)\)$/i.exec(storedType.trim());
-   return m ? { precision: Number(m[1]), scale: Number(m[2]) } : undefined;
-}
-
-/**
- * Wrap a delta's DuckDB SELECT (the passthrough reading each of `columns` as
- * Postgres's text) so each text value is cast to the stored DECIMAL when it fits
- * exactly, and the delta fails with {@link DECIMAL_GUARD_MARKER} when one does
- * not (a wider scale or integer part than the seed saw), which re-seeds the
- * table rather than rounding the value into it. A column stored as text keeps
- * the text.
- */
-export function guardDeltaDecimals(
-   selectSQL: string,
-   columns: readonly { column: string; storedType: string }[],
-): string {
-   const casts = columns.flatMap(({ column, storedType }) => {
-      const decimal = decimalTypeOf(storedType);
-      if (!decimal) return [];
-      const c = quoteIdentifier(column, STORAGE_DIALECT);
-      const integerDigits = decimal.precision - decimal.scale;
-      const fits =
-         `regexp_full_match(${c}, '^-?0*[0-9]{0,${integerDigits}}` +
-         // Trailing zeros are not digits the column must hold.
-         `(\\.[0-9]{0,${decimal.scale}}0*)?$')`;
-      return [
-         `CASE WHEN ${c} IS NULL THEN NULL WHEN ${fits} ` +
-            `THEN CAST(${c} AS DECIMAL(${decimal.precision},${decimal.scale})) ` +
-            `ELSE error('${DECIMAL_GUARD_MARKER}: ${escapeSQL(column)}') END AS ${c}`,
-      ];
-   });
-   if (casts.length === 0) return selectSQL;
-   return `SELECT * REPLACE (${casts.join(", ")}) ${fromSubselect(selectSQL, "__delta_decimals")}`;
 }
 
 function nullableNumber(value: unknown): number | null {

@@ -28,7 +28,6 @@ import type { RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
-   exploreOf,
    modelDefIfAny,
    modelDefOf,
    persistSourceOf,
@@ -76,9 +75,7 @@ import {
 } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
-import { MaterializationEligibilityError } from "../../../errors";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
-import { errMessage } from "../../../utils";
 import {
    createGateClassificationDeps,
    collectEntryPointGates,
@@ -190,7 +187,6 @@ import {
    type DynamicTerm,
 } from "./persist_dynamic_terms";
 import { deriveAnnotationFields, deriveColumns } from "./persist_source_fields";
-import { quoteIdentifier } from "../../quoting";
 import {
    addressSQL,
    buildSQLOf,
@@ -356,114 +352,6 @@ function planDynamicFields(source: PersistSource): {
       out.strippedTerms = classified.terms.map(wireTerm);
    }
    return out;
-}
-
-/**
- * The stored column a source's field is read from, by the field's name: the
- * column's own name, which a renamed field's definition keeps (`name`) beside
- * the one the source gives it (`as`), and which the build SQL emits. A field
- * the definition does not name maps to itself.
- */
-export function storedColumnOf(
-   persistSource: PersistSource,
-): (field: string) => string {
-   const columnOf = new Map<string, string>();
-   const def = sourceDefOf(persistSource) as { fields?: unknown[] } | null;
-   for (const f of def?.fields ?? []) {
-      const { name, as } = f as { name?: unknown; as?: unknown };
-      if (typeof name !== "string") continue;
-      columnOf.set(typeof as === "string" ? as : name, name);
-   }
-   return (field) => columnOf.get(field) ?? field;
-}
-
-/**
- * The columns a source's stored table holds, by the names its build SQL emits
- * them under, or a throw: every column the source declares, public or hidden
- * (`private:`, `internal:`), so a hidden measure or dimension over one is
- * served from the table. A renamed column is stored under the name its query
- * gives it, which the served copy renames again. A column the source drops
- * with `except:` is not one of its fields, so it is not stored. The strict
- * counterpart to {@link deriveColumns}: this list decides what gets WRITTEN,
- * so "unknown" must not read as "nothing to narrow". Empty throws too.
- *
- * An array column (a BigQuery `ARRAY`, a DuckDB or Postgres list, a
- * persisted query's `nest:`) is stored too, as the destination's list of
- * the element type, and so is a record column (a BigQuery `STRUCT`, a
- * DuckDB `STRUCT`), as the destination's struct of the mapped field types:
- * Malloy types either as a source of its own (an `ExploreField`), not an
- * atomic field, and leaving it out of the table sent every query on a
- * `#(materialize)` source over it live.
- */
-export function storedColumnNames(persistSource: PersistSource): string[] {
-   let names: string[];
-   try {
-      const columnOf = storedColumnOf(persistSource);
-      names = exploreOf(persistSource)
-         .intrinsicFields.filter((f) => f.isAtomicField() || isNestedColumn(f))
-         .map((f) => columnOf(f.name))
-         .filter((n): n is string => typeof n === "string" && n.length > 0);
-   } catch (err) {
-      throw new Error(
-         `the compiled source's field list could not be read (${errMessage(err)})`,
-      );
-   }
-   if (names.length === 0) {
-      throw new Error("the compiled source declares no atomic columns");
-   }
-   return names;
-}
-
-/**
- * Whether an intrinsic field is an array or record column the table reads
- * (a list of scalars or of records, or a struct): intrinsic excludes joins
- * and computed fields, so an intrinsic source-typed field is a column.
- */
-function isNestedColumn(field: unknown): boolean {
-   const f = field as { isExploreField?: () => boolean };
-   return f.isExploreField?.() === true;
-}
-
-/**
- * Wrap a source's build SQL to project the columns its stored table holds
- * ({@link storedColumnNames}). The build SQL emits every underlying column,
- * one the source drops with `except:` included, which is left out.
- *
- * A hidden column's values are AT REST in the destination, readable by anyone
- * with direct access to it; reads THROUGH Publisher go through the served
- * copy, which hides the column again exactly as the source does. Applies to
- * both storage build paths.
- *
- * Fails CLOSED: an undeterminable column surface refuses the build before any
- * SQL runs, leaving the previous generation serving. Records nothing: a run
- * counts the refusal (`run/run_plan.ts`); a simulated build does not.
- *
- * @throws {MaterializationEligibilityError} (HTTP 422) naming the source.
- */
-export function projectToStoredColumns(
-   persistSource: PersistSource,
-   buildSQL: string,
-): string {
-   let cols: string[];
-   try {
-      cols = storedColumnNames(persistSource);
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         reason: "public_surface_unknown",
-         message:
-            `Source '${persistSource.name}' cannot be materialized into a ` +
-            `storage destination: its column surface could not be ` +
-            `determined — ${errMessage(err)}. The publisher writes a stored ` +
-            `table's columns as the source declares them, so it refuses the ` +
-            `build rather than materialize columns the source drops. This ` +
-            `usually means the compiled-source shape changed; drop 'storage=' ` +
-            `to serve this source live in the meantime.`,
-      });
-   }
-   const projection = cols
-      .map((n) => quoteIdentifier(n, persistSource.dialectName))
-      .join(", ");
-   return `SELECT ${projection} FROM (${buildSQL}) AS __public`;
 }
 
 /**

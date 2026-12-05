@@ -564,7 +564,6 @@ async function simulateTable(
       sourceDialect: dialect,
       columns,
       collations,
-      upstreamTypes,
       ...(collationsUnread
          ? {
               collationsUnread: new Set(

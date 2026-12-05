@@ -117,7 +117,6 @@ export async function captureDatabaseContract(args: {
 }): Promise<ColumnContract> {
    if (fakeReads) {
       return deriveContract({
-         tier: "database",
          stored: { dialect: args.connection.dialectName, columns: [] },
       });
    }
@@ -127,7 +126,6 @@ export async function captureDatabaseContract(args: {
       throw new ContractCaptureFailedError(args.physicalTableName, read.failed);
    }
    return deriveContract({
-      tier: "database",
       stored: read.stored,
       producer: SERVER_VERSION,
       ...(args.declared ? { declared: args.declared } : {}),
@@ -148,7 +146,7 @@ export async function captureTableContract(args: {
    if (!("stored" in read)) {
       throw new ContractCaptureFailedError(args.tableName, read.failed);
    }
-   return deriveContract({ tier: "database", stored: read.stored });
+   return deriveContract({ stored: read.stored });
 }
 
 /**

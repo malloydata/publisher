@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Each passthrough source type's part in a `storage=` build, keyed by the
+ * Each passthrough source type's part in an extract build, keyed by the
  * source connection's configured type ({@link FederatedSourceType}), never by
  * Malloy's dialect: how a read is prepared and, where it can be, labelled;
  * what a session needs before the read and after the build; what a read

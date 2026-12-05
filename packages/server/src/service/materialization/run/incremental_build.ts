@@ -72,7 +72,6 @@ import {
    type SqlRunner,
    type WatermarkBound,
 } from "./incremental_apply";
-import { isDecimalDeltaGuardFailure } from "./passthrough/postgres";
 import { capturedNativeSchema } from "./database_native_types";
 import {
    coordinateWithParent,
@@ -352,8 +351,8 @@ export function incrementalLineage(params: {
    // Backstop behind the publish-time refusal: a merge whose scope could not be
    // resolved must never be ISSUED. No lineage means a seed: slower, but correct.
    if (mergeKeys.length > 0 && d.scopeIncomplete) return undefined;
-   // A pair table's delta replaces whole parents by its key, in DuckDB, the
-   // target of a database table in a DuckDB warehouse (pairDeltaStatements). Anything else seeds: a database pair
+   // A pair table's delta replaces whole parents by its key, in a DuckDB
+   // warehouse (pairDeltaStatements). Anything else seeds: a database pair
    // table in another warehouse, which its plan already rebuilds in full with
    // a package warning (`materialize-pair-full-refresh`), so this is only a
    // backstop, or a pair whose merge key is not its parent key, which was
@@ -458,7 +457,7 @@ export async function planSourceRefresh(params: {
       !context.callerLedger &&
       !heldForDelta(context, lineage);
    // Keyed on the TARGET dialect, because the version floor is about where the
-   // MERGE runs (a `storage=` source reads Postgres but writes DuckDB). Probed
+   // MERGE runs. Probed
    // only when it can matter: the version gates MERGE alone, and with no
    // recorded boundary the source seeds regardless.
    const postgresVersionNum =
@@ -981,8 +980,7 @@ export async function advanceLedgerAfterSeed(params: {
 }
 
 /**
- * Apply the step a plan decided on and report what happened, for both database
- * and `storage=` tables.
+ * Apply the step a plan decided on and report what happened.
  *
  * Shared because the ORDER is load-bearing: the DML commits, and only then is the
  * boundary advanced. A boundary written first would claim coverage a failed DML
@@ -1135,8 +1133,6 @@ export async function applyIncrementalStep(params: {
  *
  *  - a pair delta whose parent-row check failed: the rebuild writes the flag
  *    over the whole table (fail safe);
- *  - a delta value its DECIMAL column cannot hold exactly, refused rather
- *    than rounded: the rebuild widens the column to hold it;
  *  - a merge whose delta repeats an identity (mergeKeyGuard): `merge_key=`
  *    is not unique in the source, so only a rebuild, which copies live's
  *    rows as they are, leaves the table equal to live.
@@ -1145,18 +1141,6 @@ function guardedSeed(
    err: unknown,
    lineage: IncrementalLineage,
 ): Extract<IncrementalStep, { mode: "seed" }> | undefined {
-   if (isDecimalDeltaGuardFailure(err)) {
-      return {
-         mode: "seed",
-         // The stored column's shape cannot hold the delta: no metric
-         // label of its own, the reason names the decimal cause.
-         reasonCode: "shape_mismatch",
-         reason:
-            "a delta value needs more digits than its stored DECIMAL " +
-            "column holds, so it was rolled back rather than rounded " +
-            "and the table rebuilds at the wider scale",
-      };
-   }
    if (lineage.pair && isPairGuardFailure(err)) {
       return {
          mode: "seed",

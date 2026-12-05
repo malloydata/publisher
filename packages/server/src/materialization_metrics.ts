@@ -169,7 +169,7 @@ type BuildOutcome = (typeof BUILD_OUTCOMES)[number];
 /**
  * Why a build failed, for whoever decides on a retry: `deterministic`,
  * `transient` and `unclassified` are `BuildRetryable` false, true and
- * undefined (build_failure_class.ts); `billed_read_lost` is a `storage=` build
+ * undefined (build_failure_class.ts); `billed_read_lost` is an extract build
  * whose warehouse read ran and was charged and whose rows were not captured,
  * so a retry pays for it again. `none` is every outcome but `failed`.
  */
@@ -324,8 +324,7 @@ export type DropOccasion = (typeof DROP_OCCASIONS)[number];
  * repeats; `rollup`, a rollup's join_one key over its base's rows; `parent`, a
  * query source's primary key beside a rollup; `grain_join`, the key of a
  * join_one a rollup's grain reads, over the joined source's rows;
- * `pair_leaf`, a pair table's leaf key; `stored`, a stored table's primary
- * key in its destination.
+ * `pair_leaf`, a pair table's leaf key.
  */
 export const KEY_CHECK_KINDS = [
    "inline_join",
@@ -333,7 +332,6 @@ export const KEY_CHECK_KINDS = [
    "parent",
    "grain_join",
    "pair_leaf",
-   "stored",
 ] as const;
 export type KeyCheckKind = (typeof KEY_CHECK_KINDS)[number];
 
@@ -579,7 +577,7 @@ const queryWalkCounter = lazyCounter(
 );
 const attributionSkippedCounter = lazyCounter(
    "publisher_storage_build_attribution_skipped_total",
-   "storage= builds whose warehouse read went out UNATTRIBUTED while tagging was " +
+   "Extract builds whose warehouse read went out UNATTRIBUTED while tagging was " +
       "on. Label: reason ('job_listing_unavailable'|'tag_failed'|" +
       "'read_row_not_found'|'read_row_ambiguous'|'cost_query_failed'). " +
       "The read still ran and the " +
@@ -596,19 +594,11 @@ const eligibilityRefusedCounter = lazyCounter(
       "(api-doc.yaml lists the values and which are retained and no " +
       "longer produced).",
 );
-const buildColumnsLeftOutCounter = lazyCounter(
-   "publisher_storage_build_columns_left_out_total",
-   "Columns a storage= build stored that no Malloy type declares faithfully, " +
-      "so they are left out of the stored source's declaration and a query " +
-      "reading one answers live. Counted once per column per build, when the " +
-      "build lands its table or builds over a parent's. " +
-      "Label: kind ('array'|'unrecognized').",
-);
 const storedColumnTypeMismatchCounter = lazyCounter(
    "publisher_storage_column_type_mismatch_total",
    "Stored columns whose DuckDB type does not serve as the type Malloy " +
       "declares for them. Labels: stage ('build' = " +
-      "found after a storage build; 'serve' = found when a model's bindings " +
+      "found after an extract build; 'serve' = found when a model's bindings " +
       "are set, then cast on read or left out of the served copy so queries " +
       "reading it are answered live), declared (the Malloy type: 'string'|" +
       "'number'|'boolean'|'date'|'timestamp'|'timestamptz', 'cast_failed' " +
@@ -618,7 +608,7 @@ const uncheckedUpstreamReadCounter = lazyCounter(
    "publisher_materialization_upstream_read_unchecked_total",
    "Stored upstream tables a build read unchecked, one per upstream per " +
       "build: a host's " +
-      "reference carried no nativeSchema (a storage= one, no contract), so the " +
+      "reference carried no nativeSchema, so the " +
       "table's columns could not be checked against its build. Label: build " +
       "('chained' for a build over the upstream, 'rollup' for a database " +
       "rollup over its stored base).",
@@ -956,18 +946,6 @@ export function recordEligibilityRefused(
    reason: EligibilityRefusalReason,
 ): void {
    eligibilityRefusedCounter().add(1, { reason });
-}
-
-/**
- * Record a column a `storage=` build stored that no Malloy type declares
- * faithfully, left out of its source's declaration (a type-fidelity loss
- * specific to the storage tier). `array` = a collection/array type;
- * `unrecognized` = an unknown/nested/struct/enum/blob type.
- */
-export function recordBuildColumnsLeftOut(
-   kind: "array" | "unrecognized",
-): void {
-   buildColumnsLeftOutCounter().add(1, { kind });
 }
 
 /**

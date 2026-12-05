@@ -14,11 +14,14 @@
  * The placement rule, for every route alike: a table builds in the
  * database tier, in the source's own warehouse; `name=` names it, written
  * beside the route's key (`#@ persist name="t"`) or inside it
- * (`#@ persist { name="t" }`), the form inside winning. A `storage=` that
- * names nothing (empty, only whitespace, or not text) refuses that source
- * alone. A `storage=` that names a destination never reaches here: the
- * extract rewrite consumes it at load (docs/extracts.md, "Rewritten
- * `storage=` declarations").
+ * (`#@ persist { name="t" }`), the form inside winning. A `storage=`
+ * refuses that source alone, never placing it: one that names a destination
+ * is rewritten into an extract at load (docs/extracts.md, "Rewritten
+ * `storage=` declarations") and so never reaches here, and one that names
+ * nothing (empty, only whitespace, or not text), or one a load did not
+ * rewrite, places nothing. A rollup reads only an empty one
+ * ({@link emptyStorageOf}): its named `storage=` is the rewrite's to drop or
+ * refuse.
  *
  * Pure: reads only the annotations it is handed.
  */
@@ -40,7 +43,7 @@ type RouteParse = ReturnType<typeof parseRouteTag>;
 /** Where a declaration asks its table to live: its own warehouse, under `name=` when given. */
 type Placement = { tier: "database"; name?: string };
 
-/** Why a declaration's placement is refused: its `storage=` names nothing. */
+/** Why a declaration's placement is refused: it writes `storage=`. */
 const EMPTY_STORAGE_REFUSAL = "empty_storage";
 
 /**
@@ -48,8 +51,10 @@ const EMPTY_STORAGE_REFUSAL = "empty_storage";
  * route: the refusal and the package warning carry it.
  */
 export const EMPTY_STORAGE_REASON =
-   "its `storage=` names no destination: name the storage destination to " +
-   "build it into, or remove the key to build it in its own warehouse";
+   "its `storage=` places no table: a `storage=` naming a destination is " +
+   "read as an extract when the package loads, and one naming nothing " +
+   "names none. Remove the key to build it in its own warehouse, or " +
+   "declare `#(extract)` to copy it into a lake";
 
 /** {@link placementOf}'s answer: a place, or the refusal of that source. */
 type PlacementRead =
@@ -251,12 +256,19 @@ export function placementOf(tag: RouteTag, key?: string): PlacementRead {
       ...(name !== undefined ? { name } : {}),
    };
    if (!nested && !tag.has("storage")) return { placement };
-   // The nested form wins whenever it is written, even when it is unusable:
-   // a nested list or block never falls through to the flat value.
-   const storage = nested ? inside("storage") : tag.text("storage");
-   if ((storage?.trim() ?? "") === "")
-      return { refused: EMPTY_STORAGE_REFUSAL };
-   return { placement };
+   return { refused: EMPTY_STORAGE_REFUSAL };
+}
+
+/**
+ * Whether `tag` writes a `storage=` that names nothing (empty, only
+ * whitespace, or not text: a list or a block). The nested form wins whenever
+ * it is written, even when it is unusable.
+ */
+export function emptyStorageOf(tag: RouteTag, key?: string): boolean {
+   const nested = key !== undefined && tag.has(key, "storage");
+   if (!nested && !tag.has("storage")) return false;
+   const storage = nested ? tag.text(key, "storage") : tag.text("storage");
+   return (storage?.trim() ?? "") === "";
 }
 
 /**

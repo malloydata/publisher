@@ -63,12 +63,11 @@ export interface MaterializationSummaryInput {
 
 /**
  * The `live` verdicts no build changes, judged on an item with no table: a
- * destination or connection that cannot hold it, the served copy switched
- * off, an upstream that cannot be read. A run skips such an item,
- * so it is `not_buildable`, never `awaiting_build`.
+ * connection that cannot hold it, the served copy switched off, an upstream
+ * that cannot be read. A run skips such an item, so it is `not_buildable`,
+ * never `awaiting_build`.
  */
 const UNBUILDABLE_REASONS: ReadonlySet<string> = new Set([
-   "destination_missing",
    "connection_cannot_hold_table",
    "materialization_off",
    "upstream_unread",

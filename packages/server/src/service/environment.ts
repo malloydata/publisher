@@ -160,8 +160,6 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import { StatusSnapshot } from "./status_snapshot";
-import { type MeteredSource, usageCatalog } from "./statement_usage";
-import { registerDestinationGeneration } from "./served_copy_metering";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
@@ -1184,23 +1182,6 @@ export class Environment {
             destinationRoot,
             false,
             { origin: "storage-destination" },
-         );
-         // Where a read through this generation is metered, fixed with the
-         // configs its attaches are built from: a statement compiled over it
-         // runs on it (draining, once retired), so its record names this
-         // catalog even after a cutover or a removal (query_execution.ts).
-         const sources = new Map<string, MeteredSource>();
-         for (const d of named) {
-            if (d.name) {
-               sources.set(d.name, {
-                  connection: d.name,
-                  catalog: usageCatalog(d),
-               });
-            }
-         }
-         registerDestinationGeneration(
-            this.destinationMalloyConfig.malloyConfig,
-            sources,
          );
       } catch (error) {
          logger.error(

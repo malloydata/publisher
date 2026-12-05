@@ -55,8 +55,7 @@ export interface Capabilities {
    incrementalSourceRange: boolean;
    /**
     * Its transactional delta apply is proven, the target side, where the DML
-    * lands. DuckDB only as a `storage=` destination; a DuckDB source is never
-    * materialized.
+    * lands.
     */
    incrementalTargetDml: boolean;
    /** It has a `MERGE INTO` statement, which `merge_key=` needs. */
@@ -68,7 +67,7 @@ export interface Capabilities {
    mergeGatedByServerVersion: boolean;
    /**
     * A pair table's delta, which replaces whole parents by their key, can be
-    * applied in it: DuckDB, the target of every `storage=` table.
+    * applied in it: DuckDB.
     */
    pairDelta: boolean;
    /**
@@ -105,14 +104,14 @@ export interface Capabilities {
    /**
     * Its live answer rounds a 64-bit integer past 2^53 through JSON in the
     * way measured (to the nearest double, a BigInt below 1e21 and a number
-    * from it), so a `storage=` answer is read exactly and rounded the same
+    * from it), so an extract's answer is read exactly and rounded the same
     * way after it runs (`live_big_integers.ts`). Postgres alone: the other
     * dialects whose live answer rounds are unmeasured.
     */
    liveRoundsBigIntegersMeasured: boolean;
    /**
     * Its live answer writes a float4 as the shortest text that reads back as
-    * it (Postgres's `float4out`, through its JSON stage), so a `storage=`
+    * it (Postgres's `float4out`, through its JSON stage), so an extract's
     * answer's float4 values, which a DuckDB read widens to a double, are
     * written the same way after it runs (`live_float4.ts`).
     */
@@ -140,7 +139,7 @@ export interface Capabilities {
     * segment folded as the engine folds it, a quoted one kept), so it probes
     * the target's columns (`run/incremental_apply.ts`,
     * decodeTablePathSegments): Postgres, Snowflake, BigQuery, and DuckDB (a
-    * `storage=` destination's `<destination>.[<schema>.]<name>`). Elsewhere a
+    * storage destination's `<destination>.[<schema>.]<name>`). Elsewhere a
     * refresh seeds.
     */
    decodedTablePath: boolean;
@@ -180,7 +179,7 @@ export interface Capabilities {
     */
    leafBudget: number;
    /**
-    * A `storage=` build's DuckDB passthrough reads some of its exact decimals
+    * An extract build's DuckDB passthrough reads some of its exact decimals
     * as DOUBLE (Postgres: an unconstrained `numeric`, a `numeric(p,s)` with
     * p > 38, and every numeric expression), so the build reads those columns
     * as the warehouse's text and stores the DECIMAL that holds them
@@ -195,8 +194,8 @@ export interface Capabilities {
     */
    catalogHidesTables: boolean;
    /**
-    * How a string column's comparison is read, for a gate or a `where:` a
-    * `storage=` copy re-applies byte-exact (`serve/admission_lookup.ts`):
+    * How a string column's comparison is read, for a gate or a `where:` an
+    * extract's copy re-applies byte-exact (`serve/admission_lookup.ts`):
     * `binary` (always byte-exact), `instance` (byte-exact unless the DuckDB
     * instance sets a `default_collation` or a `COLLATE` is written), `column`
     * (the column's own collation, read with Postgres's `pg_collation_for`),
@@ -240,8 +239,8 @@ export interface Capabilities {
    /**
     * Its native type names (as its catalog spells them, compared whole,
     * trimmed and case-blind) that are an IEEE 754 binary64 whose comparisons are
-    * DuckDB's: NaN equal to itself and above every other value. A
-    * `storage=` copy holds such a column as a DuckDB DOUBLE bit for bit, so a
+    * DuckDB's: NaN equal to itself and above every other value. An
+    * extract's copy holds such a column as a DuckDB DOUBLE bit for bit, so a
     * gate or a scope compares the copy as live compares the column
     * (`domain/gate_policy.ts`). Not BigQuery's FLOAT64, whose comparisons
     * with NaN are false, nor a 4-byte float (Postgres's and DuckDB's

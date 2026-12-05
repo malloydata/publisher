@@ -141,7 +141,7 @@ export function wrapPassthrough(
 }
 
 /**
- * Issue the source-warehouse read for a `storage=` build and return what the
+ * Issue the source-warehouse read for an extract build and return what the
  * CTAS should select from. Two shapes, chosen by whether there is a BigQuery
  * label to apply:
  *
@@ -193,7 +193,7 @@ export function passthroughSourceType(
    if (isCatalogDestination(sourceConnection)) {
       // Reached only when isSameCatalog said no: say why, not just "unsupported".
       throw new BadRequestError(
-         `Cannot materialize a '${type}' source into a storage destination ` +
+         `Cannot extract a '${type}' source into a storage destination ` +
             `that is a different catalog. A DuckLake source builds only into its ` +
             `own catalog, matched by the catalog database's host, port and ` +
             `databaseName (a connectionString is never matched), its ` +
@@ -201,7 +201,7 @@ export function passthroughSourceType(
       );
    }
    throw new BadRequestError(
-      `Cannot materialize a '${type}' source into a storage destination: the ` +
+      `Cannot extract a '${type}' source into a storage destination: the ` +
          `native query-passthrough build supports source connections of type ` +
          `${PASSTHROUGH_SOURCE_TYPES.join(", ")} only.`,
    );
@@ -654,7 +654,7 @@ export async function withIsolatedSession<T>(
 
 /**
  * Run `fn` on an isolated session named `<purpose>_<destination>`, with a
- * `storage=` destination attached read-write (as `attachAs`, its own name by
+ * storage destination attached read-write (as `attachAs`, its own name by
  * default): the serve attach is read-only, and isolation keeps the attach
  * from colliding with another tenant's ({@link createIsolatedBuildSession}).
  *
@@ -1011,7 +1011,7 @@ async function refreshInPlace(
 }
 
 /**
- * Build one persist source into a `storage=` destination via native
+ * Build one extract into a storage destination via native
  * query-passthrough CTAS, on a build-scoped DuckDB session created and disposed
  * here — so the read-write destination attach and the source credentials exist
  * only for the build and NEVER on the serve connection (least privilege).
@@ -1145,7 +1145,7 @@ export async function buildSourceIntoStorage(params: {
       if (federatedClose) {
          await federatedClose().catch((e) =>
             logger.warn(
-               "Failed to close the SSH proxy a storage build federated through",
+               "Failed to close the SSH proxy an extract build federated through",
                { code: errorCodeOf(e) },
             ),
          );
@@ -1407,7 +1407,7 @@ export function assertSupportedDestination(
    if (!(STORAGE_DESTINATION_TYPES as readonly string[]).includes(type)) {
       throw new BadRequestError(
          `Storage destination '${destinationName}' is type '${type}', but ` +
-            `'storage=' destinations must be one of ` +
+            `storage destinations must be one of ` +
             `${STORAGE_DESTINATION_TYPES.join(", ")}.`,
       );
    }
@@ -1570,7 +1570,7 @@ async function computedWideIntegers(
       return wideIntegerColumns(await describeTable(session, `(${selectSQL})`));
    } catch (err) {
       logger.warn(
-         "Could not describe a storage build's computed columns; storing its integers as computed",
+         "Could not describe an extract build's computed columns; storing its integers as computed",
          { errorCode: errorCodeOf(err) },
       );
       return [];
@@ -1609,7 +1609,7 @@ async function columnsToCast(
          alreadyDescribed ?? (await describeTable(session, `(${selectSQL})`));
    } catch (err) {
       logger.warn(
-         "Could not describe a storage build's source columns; casting every declared column",
+         "Could not describe an extract build's source columns; casting every declared column",
          { errorCode: errorCodeOf(err) },
       );
       return declared;
@@ -1729,7 +1729,7 @@ export async function inTransaction<T>(
    session: IsolatedSessionConnection,
    quotedTablePath: string,
    body: () => Promise<T>,
-   rollbackFailure = "Failed to roll back a storage build; the served generation may have been replaced",
+   rollbackFailure = "Failed to roll back an extract build; the served generation may have been replaced",
    snapshotOf?: (result: T) => number | undefined,
 ): Promise<T> {
    await session.runSQL("BEGIN TRANSACTION");

@@ -74,7 +74,6 @@ type PlannedTables = { tables: Readonly<Record<string, TablePlan>> };
 export {
    recordAttributionSkipped,
    recordAutoLoadOutcome,
-   recordBuildColumnsLeftOut,
    recordContractCapture,
    recordEligibilityRefused,
    recordIncrementalStep,

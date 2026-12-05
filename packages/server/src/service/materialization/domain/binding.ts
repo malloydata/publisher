@@ -472,23 +472,6 @@ export function readsByAddress(
 }
 
 /**
- * Whether a model may serve `binding`: false only when the model's own source
- * of that name carries a sourceID the binding does not name, an unrelated
- * source that happens to share the name. A binding with no `sourceIDs`, a
- * rollup (its name is generated and names nothing in the author's model), and
- * a name the model does not define are left to the checks downstream.
- */
-export function bindingServesModelSource(
-   binding: Binding,
-   contents: Record<string, { sourceID?: unknown } | undefined> | undefined,
-): boolean {
-   if (binding.kind === "rollup" || !binding.sourceIDs) return true;
-   const sourceID = contents?.[binding.sourceName]?.sourceID;
-   if (typeof sourceID !== "string" || sourceID.length === 0) return true;
-   return binding.sourceIDs.includes(sourceID);
-}
-
-/**
  * A stored entry's `keyUniqueness`, each part kept only when it is well formed
  * and not empty: the rollup's own check (`keyColumn` with `unique`), the
  * primary key checks by sourceID (`parentKeys`), the column each read

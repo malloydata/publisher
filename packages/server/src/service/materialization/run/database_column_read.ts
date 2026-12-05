@@ -36,10 +36,7 @@ import type { FreshnessManifest, ObservedColumns } from "../domain/types";
 import { dialectReadsCollations, spelledType } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
-import {
-   ducklakeTableCollations,
-   type TableCollations,
-} from "../domain/collation";
+import { type TableCollations } from "../domain/collation";
 import {
    type CatalogBatch,
    type CatalogTable,
@@ -611,53 +608,6 @@ async function readBatch(
       }
    }
 }
-
-/**
- * The collations of `storage=` tables in a DuckLake catalog, by key, for
- * each of `columns` that read: what {@link readTableCollations} reads from
- * their definitions, without reading them. DuckLake refuses a collation in
- * a table it stores ({@link ducklakeTableCollations}), so every column
- * compares under the reading session's `default_collation`, the one
- * statement this sends. `duckdb_tables()` is not read: over a DuckLake
- * catalog it fetches the statistics of every table in the catalog, two
- * catalog queries a table, and again at every snapshot a commit elsewhere
- * moved: once per bound table, that was thousands of catalog queries a
- * bind. A read that fails, times out or is out of time leaves every
- * table's collations unknown, as a failed definition read does.
- */
-export async function readDuckLakeCollations(args: {
-   connection: ReadConnection;
-   columns: ReadonlyMap<string, ObservedColumns>;
-   timeoutMs?: number;
-   deadline?: number;
-}): Promise<Map<string, TableCollations>> {
-   const out = new Map<string, TableCollations>();
-   const read = [...args.columns]
-      .filter(([, o]) => !("unread" in o))
-      .map(([key]) => key);
-   const timeoutMs = timeLeft(
-      args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
-      args.deadline,
-   );
-   if (read.length === 0 || timeoutMs === undefined) return out;
-   try {
-      const result = await withTimeout(
-         runAsInternalStatement(DEFAULT_COLLATION_SQL, () =>
-            args.connection.runSQL(DEFAULT_COLLATION_SQL),
-         ),
-         timeoutMs,
-      );
-      const row = (result.rows as Record<string, unknown>[])[0];
-      const collations = ducklakeTableCollations(row?.dc);
-      for (const key of read) out.set(key, collations);
-   } catch {
-      // Unread: the collations stay unknown.
-   }
-   return out;
-}
-
-const DEFAULT_COLLATION_SQL =
-   "SELECT current_setting('default_collation') AS dc";
 
 /** Why a table a read never sent a statement for is unread. */
 const OUT_OF_TIME = "the bind's read of its tables ran out of time";

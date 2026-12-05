@@ -20,8 +20,6 @@ import {
    TableOwnershipError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
-   UpstreamContractInsufficientError,
-   UpstreamContractUnreadError,
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import { logger } from "../../../logger";
@@ -638,14 +636,8 @@ export function recordInstructedBuildFailure(
       ...(buildErr instanceof TableOwnershipError ||
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
-      buildErr instanceof UpstreamContractInsufficientError ||
-      buildErr instanceof UpstreamContractUnreadError ||
       buildErr instanceof UpstreamConnectionUnprovenError
          ? { code: buildErr.code }
-         : {}),
-      ...(buildErr instanceof UpstreamContractInsufficientError ||
-      buildErr instanceof UpstreamContractUnreadError
-         ? { staleUpstreams: [...buildErr.staleUpstreams] }
          : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure

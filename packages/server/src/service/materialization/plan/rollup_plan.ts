@@ -125,7 +125,7 @@ import {
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
-import { placementOf, readNotes, readRouteIfAny } from "./declaration";
+import { emptyStorageOf, readNotes, readRouteIfAny } from "./declaration";
 import { Annotations } from "@malloydata/malloy";
 import type { DeclaredFreshness } from "../domain/freshness";
 import {
@@ -525,8 +525,7 @@ function readDeclaration(
          "has a grain=[…] that names nothing, or holds something other than quoted dimension names",
       );
    }
-   const placed = placementOf(tag);
-   if ("refused" in placed) {
+   if (emptyStorageOf(tag)) {
       return refuse(
          ROLLUP_INVALID_CODE,
          "has a storage= that is not a destination name",

@@ -22,7 +22,6 @@ import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
 import { deriveAnnotationFields } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import { tableOwnerOf } from "./declaration";
 import { targetUpstreams } from "./table_reads";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
@@ -31,10 +30,6 @@ import {
    upstreamSchemaFold,
    upstreamSchemasOf,
 } from "../domain/upstream_schemas";
-import {
-   plannedModelDefOf,
-   sourceDefOf,
-} from "../../governance/ir/compiled_model";
 
 /** Project Malloy's targets for one connection into a {@link SourceBuild}. */
 function sourceBuildOf(
@@ -521,37 +516,6 @@ export function addressText(
    if (tableFold) text += `\n-- table: ${tableFold}`;
    if (upstream) text += `\n-- upstream schemas: ${upstream}`;
    return text;
-}
-
-/**
- * Whether `source` writes its own `#@` declaration rather than only
- * inheriting its base's (an extension), by the one ownership rule
- * (`tableOwnerOf`): own on either shape. A source whose notes cannot be read
- * or attributed does not declare.
- */
-export function declaresOwnPersist(source: PersistSource): boolean {
-   try {
-      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
-      if (!def || typeof def !== "object") return false;
-      const modelDef = plannedModelDefOf(
-         source as { _model?: { _modelDef?: unknown } },
-      ) as { contents?: unknown } | undefined;
-      const contents =
-         modelDef?.contents && typeof modelDef.contents === "object"
-            ? (modelDef.contents as Record<string, unknown>)
-            : {};
-      const owner = tableOwnerOf(
-         def as Parameters<typeof tableOwnerOf>[0],
-         contents,
-      );
-      return (
-         owner === "persist" ||
-         owner === "not_materializable" ||
-         owner === "both"
-      );
-   } catch {
-      return false;
-   }
 }
 
 /**

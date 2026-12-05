@@ -405,7 +405,7 @@ export function incrementalCheckWarnings(
 
 /**
  * The code on the warning for a table a run replaced that Publisher keeps:
- * after a rename, a `storage=` or tier move, or in a destination no longer
+ * after a rename or a move, or in a destination no longer
  * configured. Its `reason` is the kept table's.
  */
 export const TABLE_KEPT_CODE = "table-kept";

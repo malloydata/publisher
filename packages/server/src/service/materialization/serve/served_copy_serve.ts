@@ -219,7 +219,7 @@ export function leftOutJoinDetail(joins: readonly LeftOutDefinition[]): string {
          : `the join${named.length === 1 ? "" : "s"} ${named.join(", ")}`;
    return (
       `The query uses ${subject}, whose joined source is on another connection ` +
-      "than the storage destination its table is read from, so it is answered live."
+      "than the one its table is read from, so it is answered live."
    );
 }
 

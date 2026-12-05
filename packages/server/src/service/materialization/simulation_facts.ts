@@ -668,11 +668,6 @@ const HOST_FACTS: readonly Fact[] = [
       basis: "not_knowable_locally",
    },
    {
-      fact: "sameCatalog",
-      value: "compares connection configs only the host holds",
-      basis: "not_knowable_locally",
-   },
-   {
       fact: "managed",
       value: "compares connection configs only the host holds",
       basis: "not_knowable_locally",

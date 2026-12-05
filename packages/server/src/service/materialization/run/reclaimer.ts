@@ -1353,8 +1353,7 @@ export class Reclaimer {
     * committed run of a loaded (not archived or deleted) version, other
     * than `materializationId`'s, names it, while `materializationId`'s run
     * is the one the package or a version serves, or while a loaded copy
-    * here is bound to it (a `storage=` binding, or an extract generation
-    * on it); 400 for a build's staging or backup copy; and
+    * here is bound to it (an extract generation on it); 400 for a build's staging or backup copy; and
     * `TableNotFoundError` when no run record of the package records it in
     * this destination.
     */
@@ -1767,7 +1766,7 @@ export class Reclaimer {
             continue;
          }
 
-         // A storage= table lives in its destination, not the source
+         // A table in a storage destination lives there, not in the source
          // warehouse. A failure is logged and the sweep continues.
          if (entry.storageDestinationName) {
             const dropped = await dropStorageTable(
@@ -1805,8 +1804,8 @@ export class Reclaimer {
     * The one rename rule: once an auto-run has committed and every loaded
     * copy of the package is bound to it, drop each table it, or an earlier
     * run of the same serving line, replaced (RENAMED_TABLES_KEY: a table
-    * renamed, moved to another container or another `storage=`
-    * destination, or named before readable names) that Publisher can prove
+    * renamed, moved to another container or destination, or named before
+    * readable names) that Publisher can prove
     * is its own, and list the ones it keeps at an author's `name=` or
     * under a name the package serves elsewhere (KEPT_TABLES_KEY). A table is dropped only when every guard holds,
     * and is otherwise left and logged; a table Publisher cannot prove is
@@ -1833,7 +1832,7 @@ export class Reclaimer {
     *    alone, whatever the place: a table's name does not say where it
     *    is, and two places (two names for one DuckLake, a connection that
     *    reaches a destination) can reach one table. So a table left by a
-    *    `storage=` or tier move that kept its name is never dropped: kept,
+    *    move that kept its name is never dropped: kept,
     *    listed, and logged as `may_be_served`, since it may be the very
     *    table the package serves now.
     *

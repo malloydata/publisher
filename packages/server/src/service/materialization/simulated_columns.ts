@@ -234,7 +234,6 @@ export function simulatedContract(args: {
    sourceDialect: string;
    columns: readonly PredictedColumn[];
    collations: TableCollations;
-   upstreamTypes?: ReadonlyMap<string, { dialect: string; nativeType: string }>;
    keys?: ColumnContract["keys"];
    producer: string;
    /**
@@ -270,9 +269,7 @@ export function simulatedContract(args: {
 function derivedContract(
    args: Parameters<typeof simulatedContract>[0],
 ): ColumnContract {
-   const upstreamTypes = args.upstreamTypes;
    return deriveContract({
-      tier: "database",
       stored: {
          dialect: args.sourceDialect,
          columns: args.columns.map((c) => ({
@@ -289,7 +286,6 @@ function derivedContract(
          name: c.name,
          type: c.declaredType,
       })),
-      ...(upstreamTypes ? { upstreamTypes } : {}),
       ...(args.keys && Object.keys(args.keys).length > 0
          ? { keys: args.keys }
          : {}),

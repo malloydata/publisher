@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` build's BigQuery source, read through DuckDB's `bigquery`
+ * An extract build's BigQuery source, read through DuckDB's `bigquery`
  * extension: each read marked with a comment naming the build session, so a
  * cancelled build can find its jobs and cancel them in BigQuery (DuckDB's
  * interrupt stops only its own wait, and BigQuery runs and bills the job to
@@ -223,7 +223,7 @@ export class BigQueryBuildJobs {
       } catch (error) {
          failed = true;
          logger.warn(
-            "Could not cancel a cancelled storage= build's BigQuery jobs",
+            "Could not cancel a cancelled extract build's BigQuery jobs",
             { code: errorCodeOf(error) },
          );
       } finally {
@@ -231,11 +231,11 @@ export class BigQueryBuildJobs {
       }
       if (timedOut) {
          logger.warn(
-            "Gave up cancelling a cancelled storage= build's BigQuery jobs",
+            "Gave up cancelling a cancelled extract build's BigQuery jobs",
             { timeoutMs, cancelled: [...cancelled] },
          );
       } else if (!failed) {
-         logger.info("Cancelled a cancelled storage= build's BigQuery jobs", {
+         logger.info("Cancelled a cancelled extract build's BigQuery jobs", {
             jobs: [...cancelled],
             durationMs: Date.now() - started,
          });

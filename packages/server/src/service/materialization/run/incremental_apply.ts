@@ -1018,9 +1018,9 @@ export function nullSafeKeyMatch(
  * left in the table has exactly one flagged row. A failed check rolls back
  * and the source is rebuilt in full (see applyIncrementalStep).
  *
- * DuckDB only: the target of every `storage=` table, and a database pair
- * table's own warehouse when that is DuckDB (a database one elsewhere has no
- * pair lineage, see incrementalLineage, and is rebuilt in full). Its `error()`
+ * DuckDB only: a pair table's own warehouse when that is DuckDB (one
+ * elsewhere has no pair lineage, see incrementalLineage, and is rebuilt in
+ * full). Its `error()`
  * raises the check; the staging table is a session temporary created before
  * the transaction, so the transaction writes one database. Another target
  * dialect has no lineage (see incrementalLineage), so it is never reached.
@@ -1165,8 +1165,8 @@ export interface IncrementalLineage {
    connectionName: string;
    /**
     * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Compared, because adding or removing
-    * `storage=` changes neither the physical name nor the content address.
+    * `connectionName`'s own warehouse. Compared, because a table in a
+    * destination is another table at the same name and content address.
     */
    storageDestinationName?: string;
    /**
@@ -1298,7 +1298,7 @@ export function ledgerLineageMismatch(
       };
    }
    // A different STORE is a different table, so this is also `table_renamed`.
-   // Gaining or losing `storage=` keeps both name and content address, so
+   // A table in a destination keeps both name and content address, so
    // nothing else here can tell.
    if (
       (entry.storageDestinationName ?? undefined) !==
@@ -1474,7 +1474,7 @@ async function ownDeltaStart(
                "every refresh. Check that the connection's setupSQL does not " +
                "set a session time zone other than UTC (for a timestamp with " +
                "time zone), and that the stored watermark holds no " +
-               "-infinity, which a storage= destination reads as text",
+               "-infinity, which DuckDB reads as text",
             {
                physicalTableName: lineage.physicalTableName,
                watermark: lineage.watermarkName,
@@ -1539,8 +1539,7 @@ function cappedEnd(
 
 /**
  * Where a delta's DML lands, and how its rows are produced: the only facts that
- * differ between a database table and a `storage=` one (rows computed by the
- * SOURCE warehouse, DML issued in the DESTINATION engine).
+ * differ per target.
  *
  * The decision order and reason codes stay in {@link planIncrementalStep} alone,
  * so there is one place for them and they cannot drift per target.
@@ -1583,15 +1582,6 @@ export interface DeltaTarget {
       columns: string[],
    ): Promise<string>;
    /**
-    * The types a full build stores a column of `deltaType` as, where the
-    * build's own casts change it: a `storage=` build stores a 128-bit integer
-    * as `DECIMAL(38,0)`, or, when that cast fails, as computed (see
-    * storedTypesAsBuilt). Absent: a build stores the delta's type as it is.
-    * Read by the widening check, so a column a rebuild would write the same
-    * way is not a widening.
-    */
-   storedAsBuilt?(deltaType: string): readonly string[];
-   /**
     * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
     * its type as the TARGET's catalog would spell it, read without reading a
     * row. Absent where it cannot be read: the delta's types are then not
@@ -1614,7 +1604,7 @@ export interface DeltaTarget {
    /**
     * The column the table and the source's SQL hold a field under, where it
     * is not the field's name (a renamed field's column keeps its own name in
-    * a `storage=` table). The DML names the watermark, merge keys, scope and
+    * its table). The DML names the watermark, merge keys, scope and
     * rolling-window columns through it. Absent: every field is its column.
     */
    storedColumn?(field: string): string;
@@ -1981,11 +1971,7 @@ async function storedColumnsNarrower(
       };
    }
    if (!delta.types) return undefined;
-   const widened = widenedColumns(
-      storedTypes,
-      delta.types,
-      target.storedAsBuilt,
-   );
+   const widened = widenedColumns(storedTypes, delta.types);
    if (widened.length === 0) return undefined;
    return {
       reason:
@@ -2195,10 +2181,7 @@ function wireBoundValue(bound: WatermarkBound): string {
  * The check is best-effort, so a slow read never holds up the end of a run.
  * Its statement is stopped too: on Postgres by a statement timeout of the
  * same length or the session's own if stricter (withStatementTimeout),
- * elsewhere by the abort signal (a `storage=` session's statement is
- * interrupted, sessionRunner in incremental_storage.ts). A `storage=` source
- * on BigQuery is not checked at all: its window would be read by a billed
- * BigQuery job that an interrupt does not cancel (incremental_storage.ts).
+ * elsewhere by the abort signal.
  */
 const LATE_ROWS_CHECK_TIMEOUT_MS = 60_000;
 
