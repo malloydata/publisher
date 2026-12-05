@@ -736,6 +736,41 @@ source: t is pg.table('main.src_orders_r') extend { measure: n is count() }
       );
    });
 
+   it("refuses alone, as unreachable, a schema read whose driver said nothing", async () => {
+      // node-pg's AggregateError on localhost: an empty message, its codes
+      // dropped by the time the compile reports it.
+      const silent = new Proxy(origin, {
+         get(target, prop) {
+            if (prop === "fetchSchemaForTables") {
+               return async (tables: Record<string, string>) => ({
+                  schemas: {},
+                  errors: Object.fromEntries(
+                     Object.entries(tables).map(([key, path]) => [
+                        key,
+                        `Error fetching schema for ${path}: `,
+                     ]),
+                  ),
+               });
+            }
+            const value = Reflect.get(target, prop, target) as unknown;
+            return typeof value === "function" ? value.bind(target) : value;
+         },
+      });
+      const scan = await binderFor(
+         {
+            "m.malloy": `source: activity is pg.table('main.src_orders_r') -> { select: id }
+
+#(materialize) storage="lake"
+source: report is activity extend { }
+`,
+         },
+         { pg: silent },
+      ).scan();
+      expect(scan.declarations[0].rewrite?.originFinding?.code).toBe(
+         "extract-origin-unreachable",
+      );
+   });
+
    it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a refused login fail the load", async () => {
       expect(
          await loadError(
@@ -1000,6 +1035,25 @@ source: report is activity extend { }
             );
       };
       expect(await stateOf(text())).toBe("served");
+      // A notebook that imports the model, with a gate over the target: its
+      // cells are part of the digest, and a hold is never kept beside one.
+      fs.writeFileSync(
+         path.join(dir, "n.malloynb"),
+         `>>>malloy
+import "m.malloy"
+#(access_filter) tenant != 'blocked'
+source: nb is report extend { }
+`,
+      );
+      const withNotebook = binderFor(dir, {
+         pg: fresh(),
+         entriesAtLoad: entries,
+      });
+      expect(
+         (await withNotebook.scan()).declarations[0].decisionDigest,
+      ).not.toBe(decided.declarations[0].decisionDigest);
+      expect(await stateOf(text())).toBe("EXTRACT_REFUSED");
+      fs.rmSync(path.join(dir, "n.malloynb"));
       for (const [label, written] of [
          [
             "a #(classification) added upstream",
