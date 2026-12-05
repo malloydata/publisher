@@ -1744,7 +1744,7 @@ export class Environment {
             !load &&
             resident === undefined &&
             !this.loadsInFlight.has(packageName) &&
-            this.lifecycle.failures().has(packageName)
+            this.lifecycle.hasFailure(packageName)
          ) {
             return undefined;
          }
