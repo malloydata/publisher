@@ -27,7 +27,6 @@
  */
 
 import type { components } from "../../api";
-import type { ExtractOriginRead } from "../materialization/run/extract_origin_read";
 import { quoteIdentifier } from "../quoting";
 import {
    parseDatabricksType,
@@ -133,7 +132,11 @@ export function databricksExactSelect(
 export function databricksOriginRead(
    _planned: unknown,
    described?: readonly DatabricksReadColumn[],
-): ExtractOriginRead {
+): {
+   wrap(sql: string): string;
+   readonly checks: readonly string[];
+   findings(): [];
+} {
    if (described === undefined) {
       throw new Error(
          "a Databricks origin is read only by a staged read, which describes its columns first",
