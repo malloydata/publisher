@@ -18,8 +18,7 @@
  * the build plan's sources (keyed by sourceID).
  *
  * Both sides of the comparison come from this server's compile: the plan's
- * sourceIDs here, and each model's `contents[name].sourceID` in
- * {@link bindingServesModelSource}. A sourceID embeds an absolute model URL, so
+ * sourceIDs here, and each model's `contents[name].sourceID`. A sourceID embeds an absolute model URL, so
  * one from another process would not compare; matching the manifest entry to
  * the plan by name and content address is what lets a binding the host supplied
  * carry this server's identity.

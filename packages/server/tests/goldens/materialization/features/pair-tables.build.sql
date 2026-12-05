@@ -221,7 +221,7 @@ import { orders_pair__mat__base is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_key__source is orders_pair } from 'm.malloy'
 import { orders_pair__mat__pair_leaf_key__lines__source is lines } from 'm.malloy'
 
-#@ persist name="customers_blocks" storage="lake"
+#@ persist name="customers_blocks"
 source: customers_blocks__mat is duckdb.sql("""
 SELECT * FROM (%{ customers_blocks__mat__base -> {
   group_by:
@@ -332,7 +332,7 @@ query: customers_blocks__mat__pair_leaf_key__big_orders is customers_blocks__mat
   limit: 1
 }
 
-#@ persist name="customers_path" storage="lake"
+#@ persist name="customers_path"
 source: customers_path__mat is customers_path__mat__base -> {
   group_by:
     id,
@@ -386,7 +386,7 @@ query: customers_path__mat__pair_leaf_key__orders__lines is customers_path__mat_
   limit: 1
 }
 
-#@ persist name="orders_pair" storage="lake"
+#@ persist name="orders_pair"
 source: orders_pair__mat is orders_pair__mat__base -> {
   group_by:
     id,

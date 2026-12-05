@@ -9,7 +9,7 @@
           "name": "orders_day_filtered",
           "reason": "inline_unsupported",
           "sourceID": "orders_day_filtered@<pkg>/m.malloy",
-          "tier": "storage"
+          "tier": "database"
         },
         "route": "materialize",
         "subject": "orders_day_filtered",
@@ -109,8 +109,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "orders_day",
-          "storage": "lake"
+          "name": "orders_day"
         },
         "sourceID": "orders_day@<pkg>/m.malloy",
         "sourceName": "orders_day",
@@ -235,14 +234,13 @@
         "origin": "materialize",
         "reason": "inline_unsupported",
         "sourceID": "orders_day_filtered@<pkg>/m.malloy",
-        "tier": "storage"
+        "tier": "database"
       }
     },
     "sources": {
       "orders_day@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_day",
-          "storage": "lake"
+          "name": "orders_day"
         },
         "columns": [
           {

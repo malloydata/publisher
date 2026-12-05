@@ -3,7 +3,6 @@
 
 /// <reference types="bun-types" />
 
-import { DuckDBInstance } from "@duckdb/node-api";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import {
    afterAll,
@@ -23,16 +22,13 @@ import {
 import { pollFor } from "./polling";
 
 /**
- * Simulated materialization of a `storage=` source whose connection is a
+ * Simulated materialization of a persisted source whose connection is a
  * `publisher` proxy, the way an author whose connections all proxy to a host reaches it.
  * Two real servers: a host serving a Postgres connection, and an authoring
  * server under simulation whose only connection is a proxy to it. The source
  * is planned as the host plans it (as a Postgres source), simulated with the
  * host's stats, and served from its simulated table, so every check after
  * the connection's runs on it.
- *
- * A second source names a destination the authoring server does not declare
- * (the host's own): it is still simulated, and says why it cannot serve here.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
  * and drop databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
@@ -44,11 +40,8 @@ setDefaultTimeout(300_000);
 const MODEL = `##! experimental.persistence
 source: orders is warehouse.table('public.orders')
 
-#@ persist storage="lake"
+#@ persist
 source: by_region is orders -> { group_by: region; aggregate: total is amount.sum() }
-
-#@ persist storage="host_lake"
-source: by_id is orders -> { group_by: id; aggregate: total is amount.sum() }
 `;
 
 interface Fact {
@@ -68,7 +61,6 @@ interface Item {
 describe.skipIf(!url)("simulation through a publisher proxy", () => {
    const token = Math.random().toString(36).slice(2, 8);
    const warehouse = `simproxy_wh_${token}`;
-   const catalog = `simproxy_lake_${token}`;
    let admin: PostgresConnection;
    let host: SpawnedServer;
    let local: SpawnedServer;
@@ -86,7 +78,6 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
    beforeAll(async () => {
       admin = new PostgresConnection({ name: "admin", connectionString: url! });
       await admin.runSQL(`CREATE DATABASE ${warehouse}`);
-      await admin.runSQL(`CREATE DATABASE ${catalog}`);
       const parsed = new URL(url!);
       const pg = {
          host: parsed.hostname,
@@ -108,23 +99,6 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
       } finally {
          await wh.close();
       }
-
-      // The destination's catalog must exist: simulation attaches it
-      // read-only and never creates one.
-      const lake = tempDir("simproxy-lake-");
-      dirs.push(lake);
-      const duck = await (await DuckDBInstance.create(":memory:")).connect();
-      for (const sql of [
-         "INSTALL ducklake",
-         "INSTALL postgres",
-         "LOAD ducklake",
-         "LOAD postgres",
-         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalog} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${lake.dir}/')`,
-         "DETACH lake",
-      ]) {
-         await duck.run(sql);
-      }
-      duck.closeSync();
 
       // The host serves the warehouse. An environment loads only with a
       // package, so it gets a trivial one.
@@ -181,21 +155,6 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
                         },
                      },
                   ],
-                  storageDestinations: [
-                     {
-                        name: "lake",
-                        type: "ducklake",
-                        ducklakeConnection: {
-                           catalog: {
-                              postgresConnection: {
-                                 ...pg,
-                                 databaseName: catalog,
-                              },
-                           },
-                           storage: { bucketUrl: lake.dir },
-                        },
-                     },
-                  ],
                },
             ],
          },
@@ -208,7 +167,7 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
       await local.waitUntilServing();
       await pollFor(
          items,
-         (all) => all.length === 2 && all.every((i) => i.mode === "simulated"),
+         (all) => all.length === 1 && all.every((i) => i.mode === "simulated"),
          "the package was not simulated",
          60_000,
       );
@@ -217,11 +176,9 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
    afterAll(async () => {
       await local?.stop();
       await host?.stop();
-      for (const db of [warehouse, catalog]) {
-         await admin
-            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
-            .catch(() => undefined);
-      }
+      await admin
+         ?.runSQL(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
+         .catch(() => undefined);
       await admin?.close().catch(() => undefined);
       for (const dir of dirs) dir.cleanup();
    });
@@ -229,7 +186,7 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
    it("plans the proxy source as the host's Postgres source, and simulates it with the host's stats", async () => {
       const item = (await items()).find((i) => i.name === "by_region")!;
       expect(item.state).toBe("built");
-      expect(item.reason).not.toBe("storage_source_unsupported");
+      expect(item.reason).not.toBe("managed_author_sql");
       const rowCount = item.facts?.find((f) => f.fact === "rowCount");
       expect(rowCount).toMatchObject({ value: "3", method: "host" });
    });
@@ -248,20 +205,9 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
       };
       expect(body.path?.servedBy).toMatchObject({
          kind: "materialized",
-         tier: "storage",
+         tier: "database",
          mode: "simulated",
          measuredOn: "live",
       });
-   });
-
-   it("simulates a source on a destination this server does not declare, and says it cannot serve here", async () => {
-      const item = (await items()).find((i) => i.name === "by_id")!;
-      expect(item.state).toBe("built");
-      const destination = item.facts?.find((f) => f.fact === "destination");
-      expect(destination?.basis).toBe("not_knowable_locally");
-      expect(destination?.value).toContain(
-         'storage destination "host_lake" is not declared on this server',
-      );
-      expect(destination?.value).toContain("it is the host's");
    });
 });

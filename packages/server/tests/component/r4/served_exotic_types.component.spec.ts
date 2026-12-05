@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for a `storage=` table holding a column Malloy's basic types do not
+ * R4 for a stored table holding a column Malloy's basic types do not
  * cover: a list, a struct, a MAP, BLOB, INTERVAL, ENUM, UNION, JSON, or a list
  * of structs holding a list. The build-time gate used to declare every such
  * column as `json`, which Malloy refuses in a `type:`, so the table was
@@ -143,7 +143,7 @@ const TYPES: ExoticType[] = [
       declared: false,
    },
    {
-      // A scalar live types as `sql native` that the destination stores as
+      // A scalar live types as `sql native` that the table stores as
       // a type the `type:` could only declare `string`: left out, decided
       // from live's field type.
       label: "UUID",
@@ -195,12 +195,12 @@ function seed(t: ExoticType): string[] {
 const MODEL = `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored" storage="lake"
+#@ persist name="ex_stored"
 source: s is base -> { select: * }
 `;
 
 for (const t of TYPES) {
-   describe(`R4: a storage= table with a ${t.label} column builds and serves equal to live`, () => {
+   describe(`R4: a stored table with a ${t.label} column builds and serves equal to live`, () => {
       let fixture: R4Fixture;
       beforeAll(async () => {
          fixture = await buildScenario({
@@ -274,12 +274,12 @@ for (const t of TYPES) {
 }
 
 /**
- * A warehouse column Malloy types as `sql native` that the destination stores
+ * A warehouse column Malloy types as `sql native` that a table stores
  * as a list or struct (a Postgres composite type, read by DuckDB as a STRUCT):
  * declaring it as Malloy's record type would serve it in another shape than
  * live's, so it is left out, and a query reading it is answered live. Here
  * the column is a BLOB live, and the captured schema says what such a
- * destination would report.
+ * table would report.
  */
 describe("R4: a stored list or struct whose field live types as sql native is left out per query", () => {
    let fixture: R4Fixture;
@@ -323,7 +323,7 @@ describe("R4: a stored list or struct whose field live types as sql native is le
 
 /**
  * The same guard one level down: a struct whose field live types as `sql
- * native` (here a BLOB, captured as what a destination storing it as text
+ * native` (here a BLOB, captured as what a table storing it as text
  * would report) is left out, though the struct itself is a record live.
  */
 describe("R4: a stored struct holding a field live types as sql native is left out per query", () => {
@@ -370,17 +370,17 @@ describe("R4: a stored struct holding a field live types as sql native is left o
 });
 
 /**
- * The same rules for a `#(materialize) storage=` table, whose served copy
+ * The same rules for a `#(materialize)` table, whose served copy
  * declares the plan's columns: a UUID live types as `sql native` is left out
  * per query, and a zoned timestamp is declared `timestamptz`, as live types
  * it.
  */
-describe("R4: a #(materialize) storage= table with a UUID and a zoned timestamp", () => {
+describe("R4: a #(materialize) table with a UUID and a zoned timestamp", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
-            "m.malloy": `#(materialize) storage="lake"
+            "m.malloy": `#(materialize)
 source: s is duckdb.table('ex') extend { primary_key: id }
 `,
          },
@@ -439,7 +439,7 @@ describe.each([
       label: "an inlined join_one",
       model: `source: par is duckdb.table('par') extend { primary_key: pid }
 
-#(materialize) storage="lake" inline=["par"]
+#(materialize) inline=["par"]
 source: s is duckdb.table('ex') extend {
   primary_key: id
   join_one: par with pid
@@ -450,7 +450,7 @@ source: s is duckdb.table('ex') extend {
       label: "a pair table",
       model: `source: par is duckdb.table('par') extend { primary_key: pid }
 
-#(materialize) storage="lake" inline=["par"]
+#(materialize) inline=["par"]
 source: s is duckdb.table('ex') extend {
   primary_key: id
   join_many: par on par.pid = pid
@@ -458,7 +458,7 @@ source: s is duckdb.table('ex') extend {
 `,
    },
 ])(
-   "R4: a UUID reached through $label of a #(materialize) storage= table",
+   "R4: a UUID reached through $label of a #(materialize) table",
    ({ model }) => {
       let fixture: R4Fixture;
       beforeAll(async () => {
@@ -497,7 +497,7 @@ source: s is duckdb.table('ex') extend {
    },
 );
 
-describe("R4: a storage= table whose every column is left out builds, and its source answers live", () => {
+describe("R4: a stored table whose every column is left out builds, and its source answers live", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({
@@ -505,7 +505,7 @@ describe("R4: a storage= table whose every column is left out builds, and its so
             "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored" storage="lake"
+#@ persist name="ex_stored"
 source: s is base -> { select: x }
 `,
          },
@@ -518,15 +518,10 @@ source: s is base -> { select: x }
       await disposeScenarios();
    });
 
-   it("is bound, and the served copy declines the source for its column types", async () => {
-      const [binding] = fixture.bindings;
-      expect(binding.schema.map((c) => c.name)).toEqual(["x"]);
-      expect(
-         (await fixture.servedCopyProblems()).map((p) => [
-            p.sourceName,
-            p.reason,
-         ]),
-      ).toEqual([["s", "column_types"]]);
+   it("is built, and bound to nothing: no column of it can be declared", async () => {
+      expect(fixture.physicalTables.s).toBeDefined();
+      expect(fixture.bindings).toEqual([]);
+      expect(await fixture.servedCopyProblems()).toEqual([]);
    });
 
    it("answers a query over it live, and equal", async () => {

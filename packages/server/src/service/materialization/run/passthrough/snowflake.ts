@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` build's Snowflake source, read through DuckDB's `snowflake`
+ * An extract build's Snowflake source, read through DuckDB's `snowflake`
  * extension, which reuses ONE session across `snowflake_query()` calls: the
  * session aligned with Malloy's live session settings and tagged with the
  * build's query metadata before the read, the tag's cost read back from the
@@ -94,7 +94,7 @@ export function snowflakeSetQueryTagSQL(
  * The session parameters Malloy's live Snowflake connection sets on every
  * session (`@malloydata/db-snowflake`, `SnowflakeExecutor._setSessionParams`):
  * case-sensitive quoted identifiers, UTC, and weeks starting on Sunday. A
- * `storage=` passthrough build reads Snowflake on a session of its own, which
+ * extract passthrough build reads Snowflake on a session of its own, which
  * otherwise runs in the account's settings: with
  * `QUOTED_IDENTIFIERS_IGNORE_CASE = TRUE` Malloy's quoted lower-case aliases
  * come back upper-case, and the account's `TIMEZONE` and `WEEK_START` move a

@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/puw/puw.malloy": {
         "annotationFields": {
-          "name": "puw_daily",
-          "storage": "lake"
+          "name": "puw_daily"
         },
         "columns": [
           {

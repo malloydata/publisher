@@ -16,8 +16,8 @@
  *    stored column;
  *  - a run of the rollup alone builds its base first and reads that table,
  *    as does a run whose base table is too old for the rollup's window; a
- *    host's reference to the base at another tier refuses the rollup, never
- *    builds it from the warehouse;
+ *    host's reference to the base that names a storage destination is
+ *    refused at create, never built from the warehouse;
  *  - over a gated base, under G3, it stores the warehouse build's rows and
  *    answers each caller as live;
  *  - over an extension table (P10), it reads the extension's own table;
@@ -62,17 +62,6 @@ setDefaultTimeout(120_000);
 
 const ENV = "e1";
 const ENV_ID = "env-1";
-/** The destination a wrong-tier reference names: configured, never written. */
-const LAKE_DESTINATION = {
-   name: "lake",
-   type: "ducklake",
-   ducklakeConnection: {
-      catalog: {
-         postgresConnection: { host: "h", databaseName: "d", userName: "u" },
-      },
-      storage: { bucketUrl: "/nonexistent-lake" },
-   },
-} as never;
 const PKG = "pkg";
 
 /** The raw rows, read only through `raw`, so a build that reads them names RAW_MARK. */
@@ -158,7 +147,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       );
       // A storage destination the host's references may name (the
       // wrong-tier test); nothing here builds into it.
-      env = await Environment.create(ENV, envPath, [], [LAKE_DESTINATION]);
+      env = await Environment.create(ENV, envPath, []);
       await env.addPackage(PKG);
       service = serviceOverEnvironment(
          () => repo,
@@ -589,7 +578,7 @@ source: clipped is raw extend {
       });
    });
 
-   it("refuses a rollup on a host's run whose reference to the base is at another tier", async () => {
+   it("reads a host's reference to the base, and refuses one that names a storage destination at create", async () => {
       await setUp();
       const first = await build();
       const base = entryOf(first, "orders");
@@ -622,13 +611,11 @@ source: clipped is raw extend {
       expect(createdBy(read.physicalTableName)).toContain(
          `"${base.physicalTableName}"`,
       );
-      // At another tier, it is not, and the rollup is refused as the
-      // host's: never built from the warehouse.
+      // One naming a storage destination names no table a run reads: the
+      // run is refused at create, never built from the warehouse.
       statements.length = 0;
-      const moved = await host({ storageDestinationName: "lake" });
-      expect(moved.status).toBe("FAILED");
-      expect(JSON.stringify(moved.manifest ?? moved.error)).toContain(
-         "supplied at the wrong tier",
+      await expect(host({ storageDestinationName: "lake" })).rejects.toThrow(
+         "names storageDestinationName 'lake', which is retired",
       );
       expect(statements.some((s) => s.includes(RAW_MARK))).toBe(false);
    });

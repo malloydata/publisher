@@ -271,18 +271,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
       omitted: out.omitted,
    });
 
-   it("a query-shaped source with an unbound parameter, storage=: refused free_parameter", async () => {
-      expect(
-         outcome(await plan(QUERY_PARAM('name="s_t" storage="lake"'))),
-      ).toEqual({
-         findings: [],
-         gate: "",
-         planned: [],
-         refused: ["s: free_parameter"],
-         omitted: [],
-      });
-   });
-
    it("a query-shaped source with an unbound parameter it does not read, database tier: refused free_parameter (Malloy keys it, but a source with an unbound parameter is never stored)", async () => {
       expect(outcome(await plan(QUERY_PARAM('name="s_t"')))).toEqual({
          findings: [],
@@ -310,22 +298,6 @@ describe("persist-not-materializable: parameterized sources are never malformed"
    });
 
    const TABLE_PARAM = `source: s(x::number) is duckdb.table('t.csv')`;
-
-   it("#(materialize) storage= on an unbound parameterized table source: refused free_parameter", async () => {
-      expect(
-         outcome(
-            await plan(
-               `${FLAGS}#(materialize) storage="lake"\n${TABLE_PARAM}\n`,
-            ),
-         ),
-      ).toEqual({
-         findings: [],
-         gate: "",
-         planned: [],
-         refused: ["s: free_parameter"],
-         omitted: [],
-      });
-   });
 
    it("#(materialize) on a query-shaped source with an unbound parameter it does not read: refused free_parameter", async () => {
       expect(
@@ -370,40 +342,20 @@ describe("persist-not-materializable: parameterized sources are never malformed"
    });
 
    it("an invalid incremental declaration on a parameterized source fails the load, under #(materialize) and #@ persist", async () => {
-      const cases: [label: string, text: (source: string) => string][] = [
-         [
-            "#(materialize)",
-            (source) =>
-               `${FLAGS}#(materialize) name="s_t" refresh=incremental\n${source}\n`,
-         ],
-         [
-            "#(materialize) storage=",
-            (source) =>
-               `${FLAGS}#(materialize) name="s_t" storage="lake" refresh=incremental\n${source}\n`,
-         ],
-      ];
-      for (const [label, text] of cases) {
-         // The control: the same declaration on a source with no parameter.
-         const control = await plan(text(`source: s is duckdb.table('t.csv')`));
-         const parameterized = await plan(text(TABLE_PARAM));
-         for (const out of [control, parameterized]) {
-            expect({ label, gate: out.gate }).toEqual({
-               label,
-               gate: expect.stringContaining("[materialize-invalid]"),
-            });
-            expect(out.gate).toContain("no watermark=");
-         }
-      }
-      for (const placement of ['name="s_t"', 'name="s_t" storage="lake"']) {
-         const out = await plan(
-            `${FLAGS}${T}#@ persist ${placement} refresh=incremental\nsource: s(x::number) is t -> { group_by: a, b }\n`,
-         );
-         expect({ placement, gate: out.gate }).toEqual({
-            placement,
-            gate: expect.stringContaining("[persist-invalid]"),
-         });
+      const text = (source: string) =>
+         `${FLAGS}#(materialize) name="s_t" refresh=incremental\n${source}\n`;
+      // The control: the same declaration on a source with no parameter.
+      const control = await plan(text(`source: s is duckdb.table('t.csv')`));
+      const parameterized = await plan(text(TABLE_PARAM));
+      for (const out of [control, parameterized]) {
+         expect(out.gate).toContain("[materialize-invalid]");
          expect(out.gate).toContain("no watermark=");
       }
+      const persisted = await plan(
+         `${FLAGS}${T}#@ persist name="s_t" refresh=incremental\nsource: s(x::number) is t -> { group_by: a, b }\n`,
+      );
+      expect(persisted.gate).toContain("[persist-invalid]");
+      expect(persisted.gate).toContain("no watermark=");
    });
 
    it("an extension of a #(materialize) parent refused free_parameter is refused too, never built from raw", async () => {

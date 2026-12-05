@@ -31,7 +31,7 @@ presenting it under the author's name moves no key.
 ```malloy
 source: orders_raw is orders_pg.table('public.mzn_orders')
 
-#(materialize) name="mzn_orders_t" storage="lake"
+#(materialize) name="mzn_orders_t"
 source: mzn_orders is orders_raw extend {
   dimension: order_month is order_date.month
   measure: total is amount.sum()
@@ -54,7 +54,7 @@ Expect:
 
 A run scoped by the author's name builds the generated source.
 
-expect binding: mzn_orders -> lake
+expect binding: mzn_orders -> orders_pg
 
 ## Query by month
 
@@ -62,7 +62,7 @@ expect binding: mzn_orders -> lake
 run: mzn_orders -> { group_by: order_month; aggregate: total; order_by: order_month }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

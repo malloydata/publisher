@@ -333,6 +333,116 @@ source: other is pg.table('public.other') extend {
       ]);
    });
 
+   // The three preaggregate_synonym_parity spellings whose goldens moved when
+   // the storage tier was removed. That spec plans each model's text as
+   // written, which no load hands the planner any more: at load the rewrite
+   // runs first, and these are what it makes of them.
+   const ORDERS_RAW = `source: orders_raw is pg.table('public.orders')\n`;
+
+   it("drops storage= from a rollup that also names namespace=, keeping namespace= (namespace-with-storage)", async () => {
+      const s = await scan({
+         "m.malloy":
+            ORDERS_RAW +
+            `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a" storage="lake"
+    total is amount.sum()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toEqual([]);
+      expect(s.readerStored ?? []).toEqual([]);
+      expect(s.storageWarnings).toEqual([
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+         },
+      ]);
+      expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+         `    #@ preaggregate grain="category" namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
+      );
+   });
+
+   it("drops storage= from each of two rollups at one grain that name different destinations (conflicting-destinations-at-one-grain)", async () => {
+      const s = await scan({
+         "m.malloy":
+            ORDERS_RAW +
+            `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" storage="lake"
+    total is amount.sum()
+    #@ preaggregate grain="category" storage="other"
+    n is count()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toEqual([]);
+      expect(s.readerStored ?? []).toEqual([]);
+      // Each dropped, a destination or not: both are built in the warehouse,
+      // as one rollup at the grain.
+      expect(s.storageWarnings).toEqual([
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+         },
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message: `m.malloy:6: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+         },
+      ]);
+      const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
+      expect([lines[3].trimEnd(), lines[5].trimEnd()]).toEqual([
+         `    #@ preaggregate grain="category"`,
+         `    #@ preaggregate grain="category"`,
+      ]);
+   });
+
+   it("rewrites a persisted base with storage= into an extract, and refuses the rollup over it alone (a-base-persisted-with-storage)", async () => {
+      const s = await scan({
+         "m.malloy":
+            ORDERS_RAW +
+            `#@ persist storage="lake"
+source: orders is orders_raw -> { select: * } extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a"
+    total is amount.sum()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations.map((d) => [d.queryName, d.generatedFrom])).toEqual(
+         [
+            [
+               "orders",
+               {
+                  modelPath: "m.malloy",
+                  annotation: "persist",
+                  sourceName: "orders",
+               },
+            ],
+         ],
+      );
+      expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}"`,
+      );
+      expect(s.readerStored).toEqual([
+         {
+            modelPath: "m.malloy",
+            sourceName: "orders",
+            line: 2,
+            message: `orders stores a table over orders, which reads the extract into credible.m__orders__${hex("m.malloy")}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from orders`,
+         },
+      ]);
+   });
+
    it("leaves a rollup's storage= that names no destination (a list) for the rollup planner to refuse", async () => {
       const text = `source: other is pg.table('public.other') extend {
   #(rollup) grain=[id] storage=["lake"]

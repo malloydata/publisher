@@ -44,7 +44,6 @@ import {
    querySourceIDs,
    storedUpstreamResolver,
 } from "./stored_upstream";
-import type { ColumnContract } from "../domain/column_contract";
 
 /** The names a gate's text reads: each identifier it names, fields or not. */
 export function gateIdentifiers(exprs: readonly string[]): string[] {
@@ -1919,66 +1918,6 @@ export function entryPointGateExprs(
             route === undefined || canonicalAuthorizeRoute(e.route) === route,
       )
       .flatMap((e) => [...e.exprs]);
-}
-
-type Schema = readonly { name: string; type: string }[];
-
-/** The stored types of `schema`'s columns that hold one of the gates' columns. */
-function typesIn(reads: GateReads, schema: Schema): string[] {
-   const held = new Set(reads.columns.flat());
-   return schema.filter((c) => held.has(c.name)).map((c) => c.type);
-}
-
-/**
- * The stored types of each table's gate columns, for the gate policy's
- * exactness rule (`gateColumnTypes` in `domain/gate_policy.ts`), by the
- * tables' order. Fail closed: when the gates cannot be read, or a column they
- * read is held by none of the tables (under any name it goes by), every
- * entry is undefined, which the policy reads as not exact on a `storage=`
- * table. A gate that reads no column lists none.
- */
-export function gateColumnTypesOf(
-   reads: GateReads | undefined,
-   schemas: readonly (Schema | undefined)[],
-): (string[] | undefined)[] {
-   const none = schemas.map(() => undefined);
-   if (reads === undefined || reads.unresolved) return none;
-   if (schemas.some((s) => s === undefined)) return none;
-   const held = new Set(schemas.flatMap((s) => (s ?? []).map((c) => c.name)));
-   if (!reads.columns.every((alts) => alts.some((n) => held.has(n)))) {
-      return none;
-   }
-   return schemas.map((s) => typesIn(reads, s ?? []));
-}
-
-/**
- * For each table, by the tables' order: whether its column contract records
- * every gate column it holds exact (`gateExact`, from the build), or
- * undefined where {@link gateColumnTypesOf} lists nothing for it over the
- * contracts' columns (fail closed: the policy reads a `storage=` table with
- * nothing listed as not exact).
- */
-export function gateColumnsExactOf(
-   reads: GateReads | undefined,
-   contracts: readonly (ColumnContract | undefined)[],
-): { types: (string[] | undefined)[]; exact: (boolean | undefined)[] } {
-   const types = gateColumnTypesOf(
-      reads,
-      contracts.map((c) =>
-         c?.columns.map((col) => ({ name: col.name, type: col.nativeType })),
-      ),
-   );
-   const held = new Set((reads?.columns ?? []).flat());
-   return {
-      types,
-      exact: contracts.map((c, i) =>
-         types[i] === undefined
-            ? undefined
-            : (c?.columns ?? [])
-                 .filter((col) => held.has(col.name))
-                 .every((col) => col.gateExact),
-      ),
-   };
 }
 
 /**

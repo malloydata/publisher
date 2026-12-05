@@ -6,7 +6,7 @@
  * base is planned and built (not refused by the database tier's `authorize`
  * check) only when a query can read it past the gate, which is
  * `rollupGateEnforcedAtRead`: under G3 when every gate is the base's own
- * (as here), on either tier. Drives `Package.create` on the worker path, as the
+ * (as here). Drives `Package.create` on the worker path, as the
  * package warnings specs do.
  */
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -31,8 +31,6 @@ given: REGION :: string
 source: gated is ${ROWS} extend {
   #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
-  #(rollup) grain=["category", "region"] storage="lake"
-  measure: stored_total is amount.sum()
 }
 
 #(access_filter) tenant = $REGION
@@ -88,15 +86,12 @@ describe("#(rollup) over a gated base, gated sources off (G3) (rows 1, 21)", () 
          .filter((r) => r.reason === "access_filter")
          .map((r) => r.name);
 
-   it("plans the database rollup, and refuses the storage= one for its gate on neither tier", () => {
-      // The storage= one is refused for its DuckDB connection, which a
-      // storage build cannot read through, never for its gate.
+   it("plans the rollup, never refusing it for its gate", () => {
       const rollups = planned().filter((n) => n.startsWith("gated__rollup__"));
       expect(rollups.length).toBe(1);
-      const reasons = Object.values(pkg.getBuildPlan()?.refusedSources ?? {})
-         .filter((r) => r.name.startsWith("gated__rollup__"))
-         .map((r) => r.reason);
-      expect(reasons).toEqual(["storage_source_unsupported"]);
+      expect(refused().some((n) => n.startsWith("gated__rollup__"))).toBe(
+         false,
+      );
       expect(warned()).toEqual([]);
    });
 
@@ -108,9 +103,7 @@ describe("#(rollup) over a gated base, gated sources off (G3) (rows 1, 21)", () 
       )
          .serveVerdicts()
          .filter((v) => v.sourceName.startsWith("gated__rollup__"));
-      // The database rollup's, and the storage= one refused for its
-      // connection.
-      expect(verdicts.length).toBe(2);
+      expect(verdicts.length).toBe(1);
       for (const v of verdicts) {
          expect(v.reason).not.toBe("row_level_gate");
       }

@@ -18,7 +18,6 @@ import {
 import { makeSnapshot, pin, type Binding } from "./domain/binding";
 import {
    recordDropTables,
-   recordStorageTableRetained,
    reportPlanDiagnostics,
    reportReclaimKept,
    withReclaimReport,
@@ -44,7 +43,7 @@ afterEach(async () => {
 });
 
 describe("materialization.reclaim.finished", () => {
-   it("logs what one pass dropped, failed to drop, kept and retained, once", async () => {
+   it("logs what one pass dropped, failed to drop and kept, once", async () => {
       const info = spyOn(logger, "info").mockImplementation(() => logger);
       const warn = spyOn(logger, "warn").mockImplementation(() => logger);
       try {
@@ -56,8 +55,8 @@ describe("materialization.reclaim.finished", () => {
                recordDropTables("success", "database", "reclaim");
                reportReclaimKept();
                // A pass run inside another counts in the outer one.
-               await withReclaimReport("failed_run", {}, async () => {
-                  recordStorageTableRetained();
+               await withReclaimReport("retired_runs", {}, async () => {
+                  reportReclaimKept();
                });
             },
          );
@@ -76,8 +75,7 @@ describe("materialization.reclaim.finished", () => {
                   runId: "run-1",
                   dropped: 2,
                   failed: 0,
-                  kept: 1,
-                  retained: 1,
+                  kept: 2,
                   durationMs: expect.any(Number),
                },
             ],

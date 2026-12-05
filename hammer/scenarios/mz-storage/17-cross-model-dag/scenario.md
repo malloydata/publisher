@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
 The source dependency spans two model files in the same package. The entry model
 (`agg.malloy`) imports a base model (`base.malloy`) and declares the persist
 source on top of the imported `orders`. The build must resolve the import,
-materialize `daily` into the lake, and serve it routed — proving the storage
+materialize `daily` in the warehouse, and serve it routed — proving the stored-table
 tier follows the source DAG across an `import` boundary, not just within one file.
 
 ## Publisher
@@ -27,7 +27,7 @@ The entry model. It imports the base model and persists an aggregate over it.
 
 import "base.malloy"
 
-#@ persist name="xm_daily" storage=lake
+#@ persist name="xm_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -55,7 +55,7 @@ source: orders is orders_pg.table('public.xm_orders')
 
 The build resolves the import and materializes `daily` from `orders`.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query daily
 
@@ -91,7 +91,7 @@ Expect:
 
 ## Query daily (again)
 
-Stale ⇒ served from the DuckLake snapshot, across the import boundary.
+Stale ⇒ served from the stored snapshot, across the import boundary.
 
 Expect:
 

@@ -1006,13 +1006,8 @@ describe("the domain model's ratchets", () => {
       );
    });
 
-   it("a tier is decided only by domain/placement.ts", () => {
-      const files = [
-         ...mzFiles(),
-         ...SHELLS.map((f) => path.join(SRC_DIR, f)),
-      ].filter(
-         (f) => srcRel(f) !== "service/materialization/domain/placement.ts",
-      );
+   it("no code chooses between tiers", () => {
+      const files = [...mzFiles(), ...SHELLS.map((f) => path.join(SRC_DIR, f))];
       expectCounts(
          "tier decisions",
          countTextMatches(files, TIER_DECISION),
@@ -1241,7 +1236,7 @@ describe("the domain model's ratchets", () => {
       expect(
          vocabularyRestatements(
             sf(
-               `type T = "database" | "storage";\nconst K = ["view", "query"] as const;`,
+               `type T = "persist" | "materialize";\nconst K = ["view", "query"] as const;`,
             ),
          ),
       ).toBe(2);

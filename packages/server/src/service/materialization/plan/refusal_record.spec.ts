@@ -88,18 +88,15 @@ describe("measureRefusalKey", () => {
       ).toBe(`orders.total@${win("D:\\pkg\\m.malloy.preaggregate.malloy")}`);
    });
 
-   it("keys two declarations on one measure apart, by grain and destination", () => {
-      const key = (grain: string[], storage?: string) =>
+   it("keys two declarations on one measure apart, by grain", () => {
+      const key = (grain: string[]) =>
          measureRefusalKey(`orders@${URL}`, "orders", "total", "time_zone", {
             grain,
-            ...(storage !== undefined ? { storage } : {}),
          }).sourceID;
       expect(key(["region", "day"])).toBe(
          `orders.total[day,region]@${COMPANION}`,
       );
-      expect(key(["day"], "lake")).toBe(
-         `orders.total[day in lake]@${COMPANION}`,
-      );
+      expect(key(["day"])).toBe(`orders.total[day]@${COMPANION}`);
    });
 
    it("keys a refusal of every rollup on a base by the base alone", () => {
@@ -219,7 +216,7 @@ describe("persistRefusalWarnings", () => {
                ...record(view),
                ...record(materialized),
                ...record(unsupported, {
-                  reason: "storage_source_unsupported",
+                  reason: "managed_author_sql",
                }),
             },
          },

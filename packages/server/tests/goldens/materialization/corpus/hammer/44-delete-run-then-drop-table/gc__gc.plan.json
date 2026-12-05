@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/gc/gc.malloy": {
         "annotationFields": {
-          "name": "gc_daily",
-          "storage": "lake"
+          "name": "gc_daily"
         },
         "columns": [
           {

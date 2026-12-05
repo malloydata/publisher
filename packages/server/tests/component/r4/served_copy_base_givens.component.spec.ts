@@ -59,8 +59,8 @@ given:
   MIN_AMT :: number is 0
 
 source: ev is duckdb.table('ev')
-// Stored in the same destination, so a join to it stays a join at read.
-#(materialize) storage="lake"
+// Stored in the same warehouse, so a join to it stays a join at read.
+#(materialize)
 source: tiers is duckdb.table('tiers')
 
 source: base is ev extend {
@@ -71,7 +71,7 @@ source: base is ev extend {
   measure: base_total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   measure: total is amt.sum()
   view: by_label is { group_by: label; aggregate: total }
@@ -81,7 +81,7 @@ source: mid is base extend {
   dimension: big is amt > 6
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: deep is mid extend {
   measure: total is amt.sum()
 }
@@ -92,7 +92,7 @@ source: through_dim is ev extend {
   where: org_key = $ORG
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: by_dimension is through_dim extend {
   measure: total is amt.sum()
 }
@@ -102,12 +102,12 @@ source: joined_base is ev extend {
   dimension: tier_label is t.label
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: by_join is joined_base extend {
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: both is base extend {
   where: amt >= $MIN_AMT
   measure: total is amt.sum()
@@ -117,7 +117,7 @@ source: renaming_base is ev extend {
   where: org = $ORG
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: renames is renaming_base extend {
   rename: company is org
   dimension: org is 'x'
@@ -126,7 +126,7 @@ source: renames is renaming_base extend {
 
 // The fix the refusals name: the term and the dimension on the materialized
 // source itself, and an extension of it that declares no #(materialize).
-#(materialize) storage="lake"
+#(materialize)
 source: own_scoped is ev extend {
   where: org = $ORG
   dimension: mine is org = $ORG
@@ -165,7 +165,7 @@ async function asEachCaller(
       });
       expect(rowDifference(run.live, run.served)).toBeUndefined();
       expect(run.servedVia).toBe(served ? "served_copy" : undefined);
-      if (served) expect(run.servedFrom).toBe("storage");
+      if (served) expect(run.servedFrom).toBe("database");
       if (options.orgsOf) {
          for (const row of run.served) {
             expect(options.orgsOf(row)).toBe(givens.ORG);
@@ -269,12 +269,11 @@ describe("R4: a base's given-reading where: and dimensions, re-applied at read t
          );
       });
 
-      it("answers a dimension that reads its given through a join condition live, per caller", async () => {
+      it("serves a dimension that reads its given through a join condition, the join kept, per caller", async () => {
          await asEachCaller(
             fixture,
             "by_join",
             "run: by_join -> { group_by: tier_label; aggregate: total; order_by: tier_label }",
-            { served: false },
          );
       });
 
@@ -416,7 +415,7 @@ source: base is duckdb.table('ev') extend {
 }
 
 #(access_filter) tier in $TIERS
-#(materialize) storage="lake"
+#(materialize)
 source: gated is base extend {
   dimension: mine is org = $ORG
   measure: total is amt.sum()
@@ -424,7 +423,7 @@ source: gated is base extend {
 
 // The same gate over the term written on the materialized source itself.
 #(access_filter) tier in $TIERS
-#(materialize) storage="lake"
+#(materialize)
 source: gated_own is duckdb.table('ev') extend {
   where: org = $ORG
   dimension: mine is org = $ORG
@@ -432,7 +431,7 @@ source: gated_own is duckdb.table('ev') extend {
 }
 `;
 
-describe("R4: a gated source with an inherited given term: not built, live", () => {
+describe("R4: a gated source with an inherited given term: not built, live; one with its own term: served", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
@@ -486,9 +485,7 @@ describe("R4: a gated source with an inherited given term: not built, live", () 
       expect(runs[3].served).toEqual(runs[1].served);
    });
 
-   it("answers the one that writes its own term live too, each caller its own rows inside its gate", async () => {
-      // Built, but a gated storage= table is read past its gate only when
-      // the bind marks it, which this harness does not run.
+   it("serves the one that writes its own term from its table, the gate kept, each caller its own rows inside its gate", async () => {
       const callers = [
          { ORG: "acme", TIERS: ["gold"] },
          { ORG: "globex", TIERS: ["gold", "tin"] },
@@ -503,7 +500,7 @@ describe("R4: a gated source with an inherited given term: not built, live", () 
                "run: gated_own -> { group_by: org, tier, mine; aggregate: total; order_by: tier }",
             givens,
          });
-         expect(run.servedVia).toBeUndefined();
+         expect(run.servedVia).toBe("served_copy");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          for (const row of run.served) {
             expect(row.org).toBe(givens.ORG);

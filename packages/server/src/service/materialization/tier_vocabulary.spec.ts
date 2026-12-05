@@ -12,7 +12,6 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { BUILD_TIERS } from "../../materialization_metrics";
-import { tierOf } from "./plan/refusal_key";
 import {
    DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
    ROLLUP_NAMESPACE_DEPRECATED_CODE,
@@ -41,15 +40,13 @@ function enumOf(schema: string, property: string): string[] {
 
 describe("the tier vocabulary", () => {
    it("produces database, never colocated", () => {
-      expect(tierOf(undefined)).toBe("database");
-      expect(tierOf("lake")).toBe("storage");
-      expect([...BUILD_TIERS]).toEqual(["database", "storage"]);
+      expect([...BUILD_TIERS]).toEqual(["database"]);
    });
 
    it("keeps colocated an accepted value of RefusedSource.tier", () => {
       expect(enumOf("RefusedSource", "tier")).toEqual([
-         "storage",
          "database",
+         "extract",
          "preaggregate",
          "colocated",
       ]);
@@ -84,11 +81,7 @@ describe("the rollup vocabulary", () => {
    });
 
    it("keeps preaggregate an accepted origin where releases wrote it, and produces none on new fields", () => {
-      for (const schema of [
-         "PersistSourcePlan",
-         "ManifestEntry",
-         "StorageServeBinding",
-      ]) {
+      for (const schema of ["PersistSourcePlan", "ManifestEntry"]) {
          expect(enumOf(schema, "origin")).toEqual([
             "persist",
             "materialize",

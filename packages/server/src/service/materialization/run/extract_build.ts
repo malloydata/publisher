@@ -11,7 +11,7 @@
  * - **Full** (`<address>__g<N>`): the extract query's rows, written once
  *   (`CREATE TABLE`, never replaced) in one transaction that claims the
  *   generation (extract_catalog.ts). An origin that is a passthrough
- *   warehouse is read through the `storage=` engine's passthrough
+ *   warehouse is read through the build session's passthrough
  *   (`buildSourceIntoStorage`), with its exact read (extract_origin_read.ts).
  *   A chained extract (its origin is DuckLake: it reads the package's own
  *   extracts) is computed in the destination's session, from the upstream

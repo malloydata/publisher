@@ -43,7 +43,7 @@ describe("persistNameProblems", () => {
    it("ignores non-persist annotations and persist lines with no name field", () => {
       expect(
          problemText(
-            `# number=2\n#@ persist storage="lake"\nsource: x is y -> { select: * }`,
+            `# number=2\n#@ persist refresh="full"\nsource: x is y -> { select: * }`,
          ),
       ).toBe("");
    });

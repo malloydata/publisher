@@ -68,11 +68,7 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
             throw new UnconfiguredConnectionError(name ?? "");
          },
       ).register(packageConfig);
-      copyConfig = servedCopyConfig(
-         packageConfig,
-         new MalloyConfig({ connections: {} }),
-         new Set(),
-      );
+      copyConfig = servedCopyConfig(packageConfig);
 
       // A worker ready and idle: a served copy is taken by no other.
       pool = new PackageLoadPool(1);

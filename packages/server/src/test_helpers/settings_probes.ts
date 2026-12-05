@@ -25,7 +25,6 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPersistAddressIncludesDestination,
    getPostgresPoolMax,
    getSnowflakeApplicationName,
    getPublisherConfig,
@@ -171,8 +170,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.addressIncludesDestination": () =>
-      getPersistAddressIncludesDestination(),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,

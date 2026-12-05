@@ -42,7 +42,7 @@ The entry model, declared first so queries run against it.
 ##! experimental.persistence
 import "base.malloy"
 
-#@ persist name="cim_rollup" storage=lake
+#@ persist name="cim_rollup"
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -55,7 +55,7 @@ source: rollup is daily_public -> {
 
 source: orders is orders_pg.table('public.cim_orders')
 
-#@ persist name="cim_daily" storage=lake
+#@ persist name="cim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -71,8 +71,8 @@ source: daily_public is daily -> { select: * } include {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -95,7 +95,7 @@ Expect:
 
 ## Build (orchestrated, pkg=cim)
 
-- rollup -> cim_rollup__g2 @ lake (reused)
+- rollup -> cim_rollup__g2 (reused)
   reference: daily
 
 ## Bind cim

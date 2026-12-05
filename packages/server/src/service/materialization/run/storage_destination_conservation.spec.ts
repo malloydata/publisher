@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
-import type { PersistSource } from "@malloydata/malloy";
 import {
    afterAll,
    afterEach,
@@ -27,13 +26,11 @@ import {
    requireDuckLakeConfig,
 } from "./materialization_build_session";
 import { cleanupStorageFiles, listStorageTables } from "./storage_admin";
-import { storageSourceConnection } from "./storage_build_strategy";
 import { loadStorageTable } from "./storage_table_load";
 
 /**
  * A storage destination's handling by its connection type: whether it is
- * one, which source a destination builds from, and how each destination
- * class (DuckLake, DuckDB, and a warehouse type standing for every type that
+ * one, and how each destination class (DuckLake, DuckDB, and a warehouse type standing for every type that
  * is not a destination) is attached for a listing, a file cleanup, a load,
  * a copy and a build, with the settings a build session runs with. DuckLake's
  * attach is stood in for by an in-memory database, and the statements a
@@ -58,9 +55,6 @@ const TYPES = [
    "constructor",
    "nope",
 ];
-
-/** The source types a `storage=` build passes through. */
-const PASSTHROUGH = new Set(["postgres", "bigquery", "snowflake"]);
 
 /**
  * A local data path, fixed so the statements naming it are comparable. Spelled
@@ -267,14 +261,13 @@ async function build(dest: ApiConnection): Promise<Record<string, unknown>> {
       statements: afterLockdown(sent),
    };
 }
-/** A build whose source is the destination's own connection. */
-const sameCatalogBuild = (dest: ApiConnection) =>
+/** A build whose source is the destination's own connection: never passed through. */
+const selfBuild = (dest: ApiConnection) =>
    traced(async () => {
       const built = await buildSourceIntoStorage({
          destinationName: "lake",
          destinationConnection: dest,
          sourceConnection: dest,
-         sourceCarriesAuthorSql: false,
          buildSQL: "SELECT 1 AS x",
          physicalTableName: "t",
          environmentPath: dir,
@@ -301,7 +294,7 @@ describe("a storage destination is handled by its type", () => {
             type === "ducklake" || type === "duckdb"
                ? { value: "undefined" }
                : {
-                    error: `Storage destination 'lake' is type '${type}', but 'storage=' destinations must be one of ducklake, duckdb.`,
+                    error: `Storage destination 'lake' is type '${type}', but storage destinations must be one of ducklake, duckdb.`,
                     name: "BadRequestError",
                  };
          expect([
@@ -327,67 +320,6 @@ describe("a storage destination is handled by its type", () => {
          error: "Storage destination 'lake' is type 'ducklake' but has no ducklakeConnection config.",
          name: "BadRequestError",
       });
-   });
-
-   it("builds a source of each type from the connection its type allows", async () => {
-      const other = {
-         ...connectionOf("ducklake"),
-         ducklakeConnection: {
-            ...DUCKLAKE_CONFIG,
-            catalog: {
-               postgresConnection: {
-                  host: "other",
-                  port: 5432,
-                  databaseName: "cat",
-               },
-            },
-         },
-      } as ApiConnection;
-      const sourceOf = (type: string, destination: ApiConnection) =>
-         outcome(
-            () =>
-               storageSourceConnection(
-                  { getApiConnection: () => connectionOf(type) },
-                  {
-                     connectionName: "lake",
-                     name: "src",
-                  } as unknown as PersistSource,
-                  destination,
-               ).type,
-         );
-      for (const type of TYPES) {
-         const same = await sourceOf(type, connectionOf("ducklake"));
-         const apart = await sourceOf(type, other);
-         if (PASSTHROUGH.has(type)) {
-            expect([type, same, apart]).toEqual([
-               type,
-               { value: type },
-               { value: type },
-            ]);
-         } else if (type === "ducklake") {
-            expect(same).toEqual({ value: "ducklake" });
-            expect(apart).toMatchObject({
-               error: expect.stringContaining(
-                  "its connection 'lake' is a DuckLake catalog other than the destination's",
-               ),
-               name: "MaterializationEligibilityError",
-            });
-         } else {
-            const words =
-               type === "publisher"
-                  ? "cannot be materialized into a storage destination on this server: its connection 'lake' is a 'publisher' connection"
-                  : `its connection 'lake' is a '${type}' connection, which cannot be passed through`;
-            for (const refused of [same, apart]) {
-               expect([type, refused]).toMatchObject([
-                  type,
-                  {
-                     error: expect.stringContaining(words),
-                     name: "MaterializationEligibilityError",
-                  },
-               ]);
-            }
-         }
-      }
    });
 
    it("lists, cleans, loads, copies into and builds into a DuckLake catalog", async () => {
@@ -430,14 +362,12 @@ describe("a storage destination is handled by its type", () => {
          ],
          statements: BUILT,
       });
-      expect(await sameCatalogBuild(lake)).toEqual({
-         value: ["x INTEGER"],
-         attaches: ["read-write lake"],
-         statements: [
-            `SET search_path = '"lake".main'`,
-            "DESCRIBE (SELECT 1 AS x)",
-            ...BUILT,
-         ],
+      expect(await selfBuild(lake)).toMatchObject({
+         error: expect.stringContaining(
+            "Cannot extract a 'ducklake' source into a storage destination",
+         ),
+         name: "BadRequestError",
+         ...NONE,
       });
    });
 
@@ -450,9 +380,9 @@ describe("a storage destination is handled by its type", () => {
       };
       expect(await list(lake)).toEqual(noConfig);
       expect(await cleanup(lake)).toEqual(noConfig);
-      expect(await sameCatalogBuild(lake)).toMatchObject({
+      expect(await selfBuild(lake)).toMatchObject({
          error: expect.stringContaining(
-            "Cannot materialize a 'ducklake' source into a storage destination that is a different catalog.",
+            "Cannot extract a 'ducklake' source into a storage destination",
          ),
          ...NONE,
       });
@@ -476,9 +406,9 @@ describe("a storage destination is handled by its type", () => {
          name: "BadRequestError",
          ...NONE,
       });
-      expect(await sameCatalogBuild(duck)).toMatchObject({
+      expect(await selfBuild(duck)).toMatchObject({
          error: expect.stringContaining(
-            "Cannot materialize a 'duckdb' source into a storage destination: the native query-passthrough build supports",
+            "Cannot extract a 'duckdb' source into a storage destination: the native query-passthrough build supports",
          ),
          ...NONE,
       });
@@ -488,13 +418,13 @@ describe("a storage destination is handled by its type", () => {
       for (const type of ["postgres", "constructor"]) {
          const dest = connectionOf(type);
          const unsupported = {
-            error: `Storage destination 'lake' is type '${type}', but 'storage=' destinations must be one of ducklake, duckdb.`,
+            error: `Storage destination 'lake' is type '${type}', but storage destinations must be one of ducklake, duckdb.`,
             name: "BadRequestError",
             ...NONE,
          };
          expect(await list(dest)).toEqual(unsupported);
          expect(await build(dest)).toEqual({ ...unsupported, opening: [] });
-         expect(await sameCatalogBuild(dest)).toEqual(unsupported);
+         expect(await selfBuild(dest)).toEqual(unsupported);
          expect(await cleanup(dest)).toEqual({
             error: `Storage destination 'lake' is type '${type}'; file cleanup applies only to 'ducklake' destinations.`,
             name: "BadRequestError",

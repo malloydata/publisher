@@ -6,10 +6,10 @@
  * copy reads from a stored table, read or not: each author source the copy
  * re-rooted, and each extension it left as written that reads its base's
  * table by name. It is handed exactly those, from the copy's compile, not
- * every `sourceID` a bound table lists: an extension with a binding of its
- * own the copy did not re-root (`c`, which reads `p`'s table) is left out
- * as `p`'s table, and a source the copy re-rooted under a binding listing
- * another is not widened to that other.
+ * every `sourceID` a bound table lists: an extension with no table of its
+ * own (`c`, which reads `p`'s table through `p`'s re-root) is not handed as
+ * a source of its own, and a source the copy re-rooted under a binding
+ * listing another is not widened to that other.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -22,15 +22,15 @@ const seedSql = [
 ];
 
 const model = `##! experimental { persistence }
-#@ persist name="j_t" storage="lake"
+#@ persist name="j_t"
 source: j is duckdb.table('ev') -> { where: region != 'x'; select: * }
 
-#@ persist name="p_t" storage="lake"
+#@ persist name="p_t"
 source: p is duckdb.table('ev') -> { where: region != 'y'; select: * }
 
 source: c is p extend { measure: n is count() }
 
-#@ persist name="k_t" storage="lake"
+#@ persist name="k_t"
 source: k is duckdb.table('ev') -> { select: id, amt } extend {
   join_one: j on id = j.id
   join_one: c on id = c.id
@@ -57,17 +57,17 @@ describe("the served copy hands the row-scope check the sources it reads from a 
          "k",
          "p",
       ]);
-      expect(names(answer.rerootedSourceIDs)).toEqual(["c", "j", "k", "p"]);
+      expect(names(answer.rerootedSourceIDs)).toEqual(["j", "k", "p"]);
    });
 
    for (const malloy of [
       "run: k -> { aggregate: x is count() }",
       "run: k -> { group_by: r is c.region; aggregate: x is count(); order_by: r }",
    ]) {
-      it(`${malloy}: answers from storage, equal to live`, async () => {
+      it(`${malloy}: answers from its table, equal to live`, async () => {
          const r = await fixture.run({ name: malloy, malloy });
          expect(r.served).toEqual(r.live);
-         expect(r.servedFrom).toBe("storage");
+         expect(r.servedFrom).toBe("database");
       });
    }
 });

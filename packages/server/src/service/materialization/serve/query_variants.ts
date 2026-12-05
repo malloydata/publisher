@@ -34,7 +34,6 @@
 
 import { VariantCompileCache } from "./variant_compile_cache";
 import type {
-   MalloyConfig,
    ModelDef,
    ModelMaterializer,
    QueryMaterializer,
@@ -47,7 +46,7 @@ import { queryTimezoneOf } from "../../governance/ir/compiled_model";
 import { identifier } from "../../malloy_text";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { extractRunQueryCall, type RunQueryCall } from "../../query_text";
-import type { Binding, Pinned } from "../domain/binding";
+import type { Pinned } from "../domain/binding";
 import { LegDecline } from "../domain/leg_decline";
 import type {
    PersistedQueryPlan,
@@ -78,7 +77,6 @@ interface QueryVariantHost {
    modelPath(): string;
    modelDef(): ModelDef | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
-   serveDestinationConfig(): (() => MalloyConfig) | undefined;
    /**
     * Every persisted view and named query a compiled model can see, as the
     * planner reads them: passed in by the model, since serving never imports
@@ -131,22 +129,6 @@ export class PersistedQueryServe {
 
    hasQueries(): boolean {
       return this.plans().length > 0;
-   }
-
-   /**
-    * The `storage=` tables of a pinned snapshot that store a query this
-    * model can see: every one bound, or only those read at the pin.
-    */
-   queryBindings(pinned: Pinned, which: "bound" | "fresh"): Binding[] {
-      const ids = new Set(this.plans().map((p) => p.buildSourceID));
-      return (
-         which === "bound" ? pinned.snapshot.bindings : pinned.fresh
-      ).filter(
-         (b) =>
-            b.kind === "query" &&
-            b.tier === "storage" &&
-            (b.sourceIDs ?? []).some((id) => ids.has(id)),
-      );
    }
 
    /**
@@ -287,8 +269,6 @@ export class PersistedQueryServe {
       }
       const table = this.views.tableOf(plan, args.pinned, args.buildManifest);
       if (!table.built) throw new LegDecline("query_not_built");
-      if (table.storageNotServed)
-         throw new LegDecline("query_destination_missing");
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("query_stale");
       }
@@ -379,7 +359,6 @@ export class PersistedQueryServe {
          packageConfig,
          modelDef,
          modelPath: this.host.modelPath(),
-         destinations: this.host.serveDestinationConfig(),
          companionPlans: () => ({
             views: this.host.planModelPersistedViews(modelDef).plans,
             queries: this.plans(),
@@ -405,7 +384,7 @@ export class PersistedQueryServe {
             // malloy-text: the run target's own `timezone:` statement, its zone through stringLiteral
             const zone = read.sourceTimezone;
             // The run target's own time zone: on the stored source beside the
-            // timeframes a `storage=` read truncates again, on the
+            // timeframes a typed read truncates again, on the
             // redeclaration for a database table, read as built.
             let storedSource: string;
             let redeclaredZone = "";

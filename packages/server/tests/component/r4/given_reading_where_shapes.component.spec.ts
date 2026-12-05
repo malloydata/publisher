@@ -53,7 +53,7 @@ given: ORG :: string
 ${base("mi_one")}
 ${base("vi_one")}
 `,
-   "mat_storage.malloy": `${HEAD}
+   "mat.malloy": `${HEAD}
 given: ORG :: string
 ${root("ms_own")}
 ${base("ms_one")}
@@ -66,33 +66,33 @@ ${base("ms_joined")}
 ${root("ms_dim")}
 source: dim_base is ev_ms_dim extend { dimension: mine is org = $ORG }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_own is ev_ms_own extend {
   where: org = $ORG
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_one is base_ms_one extend { measure: total is amt.sum() }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_two is mid_ms_two extend { measure: total is amt.sum() }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_query is base_ms_query -> { group_by: id, org, amt }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_own_query is ev_ms_own_query -> { group_by: id, org, amt } extend {
   where: org = $ORG
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_join is ev_ms_join extend {
   join_one: b is base_ms_joined on b.id = id
   measure: total is amt.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_dim is dim_base extend { measure: total is amt.sum() }
 
 source: ev_ms_zone is duckdb.sql("""
@@ -102,14 +102,14 @@ source: ev_ms_zone is duckdb.sql("""
 """)
 source: zone_base is ev_ms_zone extend { dimension: ts_day is ts.day }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_zone is zone_base extend { measure: total is amt.sum() }
 
 ${root("ms_parent")}
-#(materialize) storage="lake"
+#(materialize)
 source: ms_parent is ev_ms_parent extend { where: org = $ORG }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_child is ms_parent extend {
   dimension: amt2 is amt * 2
   measure: total is amt.sum()
@@ -118,30 +118,16 @@ source: ms_child is ms_parent extend {
 ${base("ms_alias")}
 source: alias_ms_alias is base_ms_alias
 
-#(materialize) storage="lake"
+#(materialize)
 source: ms_alias is alias_ms_alias extend { measure: total is amt.sum() }
-`,
-   "mat_database.malloy": `${HEAD}
-given: ORG :: string
-${root("mc_own")}
-${base("mc_one")}
-
-#(materialize) name="mc_own"
-source: mc_own is ev_mc_own extend {
-  where: org = $ORG
-  measure: total is amt.sum()
-}
-
-#(materialize) name="mc_one"
-source: mc_one is base_mc_one extend { measure: total is amt.sum() }
 `,
    "mat_import.malloy": `${HEAD}
 import "base.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: mi_one is base_mi_one extend { measure: total is amt.sum() }
 `,
-   "v1_storage.malloy": `${HEAD}
+   "v1.malloy": `${HEAD}
 given: ORG :: string
 ${root("vs_own")}
 ${base("vs_one")}
@@ -150,25 +136,25 @@ ${root("vs_own_query")}
 ${root("vs_join")}
 ${base("vs_joined")}
 
-#@ persist name="vs_own" storage="lake"
+#@ persist name="vs_own"
 source: vs_own is ev_vs_own extend {
   where: org = $ORG
   measure: total is amt.sum()
 }
 
-#@ persist name="vs_one" storage="lake"
+#@ persist name="vs_one"
 source: vs_one is base_vs_one extend { measure: total is amt.sum() }
 
-#@ persist name="vs_query" storage="lake"
+#@ persist name="vs_query"
 source: vs_query is base_vs_query -> { group_by: id, org, amt }
 
-#@ persist name="vs_own_query" storage="lake"
+#@ persist name="vs_own_query"
 source: vs_own_query is ev_vs_own_query -> { group_by: id, org, amt } extend {
   where: org = $ORG
 }
 
 ${root("vs_parent")}
-#@ persist name="vs_parent" storage="lake"
+#@ persist name="vs_parent"
 source: vs_parent is ev_vs_parent extend {
   where: org = $ORG
   measure: total is amt.sum()
@@ -177,39 +163,19 @@ source: vs_parent is ev_vs_parent extend {
 // Declares no #@ persist: inherits vs_parent's, and its table.
 source: vs_inherits is vs_parent extend { dimension: amt2 is amt * 2 }
 
-#@ persist name="vs_child" storage="lake"
+#@ persist name="vs_child"
 source: vs_child is vs_parent extend { dimension: amt3 is amt * 3 }
 
-#@ persist name="vs_join" storage="lake"
+#@ persist name="vs_join"
 source: vs_join is ev_vs_join extend {
   join_one: b is base_vs_joined on b.id = id
   measure: total is amt.sum()
 }
 `,
-   "v1_database.malloy": `${HEAD}
-given: ORG :: string
-${root("vc_own")}
-${base("vc_one")}
-${root("vc_own_query")}
-
-#@ persist name="vc_own"
-source: vc_own is ev_vc_own extend {
-  where: org = $ORG
-  measure: total is amt.sum()
-}
-
-#@ persist name="vc_one"
-source: vc_one is base_vc_one extend { measure: total is amt.sum() }
-
-#@ persist name="vc_own_query"
-source: vc_own_query is ev_vc_own_query -> { group_by: id, org, amt } extend {
-  where: org = $ORG
-}
-`,
    "v1_import.malloy": `${HEAD}
 import "base.malloy"
 
-#@ persist name="vi_one" storage="lake"
+#@ persist name="vi_one"
 source: vi_one is base_vi_one extend { measure: total is amt.sum() }
 `,
 };
@@ -241,26 +207,20 @@ const AGG = "{ group_by: org; aggregate: n is count(), s is amt.sum() }";
 
 const CASES: ShapeCase[] = [
    {
-      name: "#(materialize) storage=, the term on the source itself",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the term on the source itself",
+      model: "mat.malloy",
       source: "ms_own",
       path: { kind: "simple" },
    },
    {
-      name: "#(materialize) storage=, query-shaped, the term in its own trailing extend",
-      model: "mat_storage.malloy",
+      name: "#(materialize), query-shaped, the term in its own trailing extend",
+      model: "mat.malloy",
       source: "ms_own_query",
       path: { kind: "simple" },
    },
    {
-      name: "#(materialize) database, the term on the source itself",
-      model: "mat_database.malloy",
-      source: "mc_own",
-      path: { kind: "simple" },
-   },
-   {
-      name: "#(materialize) storage=, the term on a base in the same file, one extend",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the term on a base in the same file, one extend",
+      model: "mat.malloy",
       source: "ms_one",
       path: {
          kind: "refused_warning",
@@ -269,8 +229,8 @@ const CASES: ShapeCase[] = [
       },
    },
    {
-      name: "#(materialize) storage=, the term on a base two extend levels up",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the term on a base two extend levels up",
+      model: "mat.malloy",
       source: "ms_two",
       path: {
          kind: "refused_warning",
@@ -279,8 +239,8 @@ const CASES: ShapeCase[] = [
       },
    },
    {
-      name: "#(materialize) storage=, the term on a base reached through a bare rename",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the term on a base reached through a bare rename",
+      model: "mat.malloy",
       source: "ms_alias",
       path: {
          kind: "refused_warning",
@@ -289,8 +249,8 @@ const CASES: ShapeCase[] = [
       },
    },
    {
-      name: "#(materialize) storage=, the term on a materialized parent (an extension table)",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the term on a materialized parent (an extension table)",
+      model: "mat.malloy",
       source: "ms_child",
       path: {
          kind: "refused_warning",
@@ -301,23 +261,13 @@ const CASES: ShapeCase[] = [
       fromTable: true,
    },
    {
-      name: "#(materialize) storage=, the parent of that extension table (its own term)",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the parent of that extension table (its own term)",
+      model: "mat.malloy",
       source: "ms_parent",
       path: { kind: "simple" },
    },
    {
-      name: "#(materialize) database, the term on a base in the same file",
-      model: "mat_database.malloy",
-      source: "mc_one",
-      path: {
-         kind: "refused_warning",
-         code: "materialize-not-built",
-         says: MOVE_WHERE,
-      },
-   },
-   {
-      name: "#(materialize) storage=, the term on a base imported from another file",
+      name: "#(materialize), the term on a base imported from another file",
       model: "mat_import.malloy",
       source: "mi_one",
       path: {
@@ -327,24 +277,24 @@ const CASES: ShapeCase[] = [
       },
    },
    {
-      name: "#(materialize) storage=, query-shaped over a scoped base",
-      model: "mat_storage.malloy",
+      name: "#(materialize), query-shaped over a scoped base",
+      model: "mat.malloy",
       source: "ms_query",
       path: { kind: "refused_source", reason: "reads_given" },
    },
    {
-      name: "#(materialize) storage=, the term on a joined source",
-      model: "mat_storage.malloy",
+      name: "#(materialize), the term on a joined source",
+      model: "mat.malloy",
       source: "ms_join",
-      // Built (it has no term of its own); the join is not stored, so a
-      // query through it is answered live, the joined source's term with it.
+      // Built (it has no term of its own); a query through the join reads
+      // its table, the joined source's term applied at read.
       path: { kind: "simple" },
       query: "run: ms_join -> { group_by: b.org; aggregate: n is count(), s is b.amt.sum() }",
       ownRowsOnly: false,
    },
    {
-      name: "#(materialize) storage=, a given-reading dimension (no where:) on a base in the same file",
-      model: "mat_storage.malloy",
+      name: "#(materialize), a given-reading dimension (no where:) on a base in the same file",
+      model: "mat.malloy",
       source: "ms_dim",
       path: {
          kind: "refused_warning",
@@ -355,78 +305,61 @@ const CASES: ShapeCase[] = [
       ownRowsOnly: false,
    },
    {
-      name: "v1 #@ persist storage=, the term on the source itself",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, the term on the source itself",
+      model: "v1.malloy",
       source: "vs_own",
       path: { kind: "simple" },
    },
    {
-      name: "v1 #@ persist storage=, query-shaped, the term in its own trailing extend",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, query-shaped, the term in its own trailing extend",
+      model: "v1.malloy",
       source: "vs_own_query",
       path: { kind: "simple" },
    },
    {
-      name: "v1 #@ persist database, the term on the source itself",
-      model: "v1_database.malloy",
-      source: "vc_own",
-      path: { kind: "simple" },
-   },
-   {
-      name: "v1 #@ persist database, query-shaped, the term in its own trailing extend",
-      model: "v1_database.malloy",
-      source: "vc_own_query",
-      path: { kind: "simple" },
-   },
-   {
-      name: "v1 #@ persist storage=, the term on a base in the same file",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, the term on a base in the same file",
+      model: "v1.malloy",
       source: "vs_one",
       path: { kind: "refused_source", reason: "inherited_where_with_given" },
    },
    {
-      name: "v1 #@ persist database, the term on a base in the same file",
-      model: "v1_database.malloy",
-      source: "vc_one",
-      path: { kind: "refused_source", reason: "inherited_where_with_given" },
-   },
-   {
-      name: "v1 #@ persist storage=, the term on a base imported from another file",
+      name: "v1 #@ persist, the term on a base imported from another file",
       model: "v1_import.malloy",
       source: "vi_one",
       path: { kind: "refused_source", reason: "inherited_where_with_given" },
    },
    {
-      name: "v1 #@ persist storage=, a parent that writes its own term",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, a parent that writes its own term",
+      model: "v1.malloy",
       source: "vs_parent",
       path: { kind: "simple" },
    },
    {
-      name: "v1 #@ persist storage=, an extension that inherits its parent's #@ persist (and table)",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, an extension that inherits its parent's #@ persist (and table)",
+      model: "v1.malloy",
       source: "vs_inherits",
       path: { kind: "inherits_annotation" },
       fromTable: true,
    },
    {
-      name: "v1 #@ persist storage=, an extension with its own #@ persist over a parent that writes the term",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, an extension with its own #@ persist over a parent that writes the term",
+      model: "v1.malloy",
       source: "vs_child",
       path: { kind: "refused_source", reason: "inherited_where_with_given" },
       fromTable: true,
    },
    {
-      name: "v1 #@ persist storage=, query-shaped over a scoped base",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, query-shaped over a scoped base",
+      model: "v1.malloy",
       source: "vs_query",
       path: { kind: "refused_source", reason: "reads_given" },
    },
    {
-      name: "v1 #@ persist storage=, the term on a joined source",
-      model: "v1_storage.malloy",
+      name: "v1 #@ persist, the term on a joined source",
+      model: "v1.malloy",
       source: "vs_join",
-      path: { kind: "refused_source", reason: "reads_given" },
+      // Built (it has no term of its own), as its #(materialize) form is.
+      path: { kind: "simple" },
       query: "run: vs_join -> { group_by: b.org; aggregate: n is count(), s is b.amt.sum() }",
       ownRowsOnly: false,
    },
@@ -467,9 +400,7 @@ describe("given-reading where: by where it is written, through a real package", 
          "run: ms_zone -> { group_by: ts_day; aggregate: n is count() }",
          "run: ms_zone -> { timezone: 'America/New_York'; group_by: ts_day; aggregate: n is count() }",
       ]) {
-         zoneLive[query] = answered(
-            await loaded.run("mat_storage.malloy", query),
-         ).rows;
+         zoneLive[query] = answered(await loaded.run("mat.malloy", query)).rows;
       }
       fixture = await loaded.bind();
    }, 300_000);
@@ -528,9 +459,7 @@ describe("given-reading where: by where it is written, through a real package", 
             const before = answered(live[`${c.source}/${ORG}`]);
             const now = answered(await fixture.run(c.model, query, { ORG }));
             expect(rowDifference(before.rows, now.rows)).toBeUndefined();
-            const fromTable =
-               c.fromTable ??
-               (c.path.kind === "simple" && c.source !== "ms_join");
+            const fromTable = c.fromTable ?? c.path.kind === "simple";
             expect(now.servedBy).toBe(fromTable ? "materialized" : "live");
             if (fromTable) expect(now.via).toBe("served_copy");
             if (c.ownRowsOnly ?? true) {
@@ -545,7 +474,7 @@ describe("given-reading where: by where it is written, through a real package", 
       }, 120_000);
    }
 
-   it("#(materialize) storage=, a zone-dependent dimension on a base: stored as built, a timezone: query answered live", async () => {
+   it("#(materialize), a zone-dependent dimension on a base: stored as built, a timezone: query answered live", async () => {
       const plans = (
          fixture.pkg.materialization() as unknown as {
             plan: { materializePlans: MaterializePlans };
@@ -565,7 +494,7 @@ describe("given-reading where: by where it is written, through a real package", 
          [inDefaultZone, true],
          [inNewYork, false],
       ] as const) {
-         const now = answered(await fixture.run("mat_storage.malloy", query));
+         const now = answered(await fixture.run("mat.malloy", query));
          expect(rowDifference(zoneLive[query], now.rows)).toBeUndefined();
          expect(now.servedBy).toBe(fromTable ? "materialized" : "live");
       }
@@ -590,12 +519,6 @@ const reviewFiles: Record<string, string> = {
       "id,org,amt\n1,acme,10\n2,acme,20\n3,globex,5\n4,globex,7\n5,globex,9\n6,initech,3\n",
    "v1a.malloy": `${HEAD}
 given: ORG :: string
-${root("pa")}
-#@ persist name="pa" storage="lake"
-source: pa is ev_pa extend { measure: total is amt.sum() }
-source: pmid is pa extend { where: org = $ORG }
-source: pchild2 is pmid extend { dimension: a2 is amt * 2 }
-
 ${root("pb")}
 #@ persist name="pb"
 source: pb is ev_pb extend { measure: total is amt.sum() }
@@ -603,14 +526,13 @@ source: pbmid is pb extend { where: org = $ORG }
 source: pbchild is pbmid extend { dimension: a2 is amt * 2 }
 
 ${root("ms")}
-#@ persist storage="lake"
+#@ persist
 source:
   ms1 is ev_ms extend { where: org = $ORG }
   ms2 is ms1 extend { dimension: a3 is amt * 3 }
 `,
    "v1b.malloy": `${HEAD}
 import "v1a.malloy"
-source: pchild is pmid extend { dimension: a4 is amt * 4 }
 source: pbchildx is pbmid extend { dimension: a4 is amt * 4 }
 `,
    "zbase.malloy": `${HEAD}
@@ -627,12 +549,12 @@ source: ev_z is duckdb.sql("""
   FROM read_csv_auto('data/ev.csv')
 """)
 source: zb is ev_z extend { dimension: ts_day is ts.day }
-#(materialize) storage="lake"
+#(materialize)
 source: mz is zb extend { measure: total is amt.sum() }
 source: mz_ny is mz extend { timezone: 'America/New_York' }
 source: mz_ny_ext is mz_ny extend { dimension: k is 1 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: mz2 is zb2 extend { measure: total is amt.sum() }
 source: mz2_ny is mz2 extend { timezone: 'America/New_York' }
 
@@ -640,7 +562,7 @@ source: ev_z3 is duckdb.sql("""
   SELECT id, org, amt, 'z3' AS tag, TIMESTAMP '2026-01-01 20:30:00' + INTERVAL (id) HOUR AS ts
   FROM read_csv_auto('data/ev.csv')
 """)
-#(materialize) storage="lake"
+#(materialize)
 source: mz3 is ev_z3 extend {
   dimension: ts_day is ts.day
   measure: total is amt.sum()
@@ -653,7 +575,7 @@ source: ev_n is duckdb.sql("""
   FROM read_csv_auto('data/ev.csv')
 """)
 source: nb is ev_n extend { dimension: past is ts < now }
-#(materialize) storage="lake"
+#(materialize)
 source: mn is nb extend { measure: total is amt.sum() }
 `,
 };
@@ -672,9 +594,6 @@ const REVIEW: {
 }[] = [
    ...(
       [
-         ["v1a.malloy", "pmid"],
-         ["v1a.malloy", "pchild2"],
-         ["v1b.malloy", "pchild"],
          ["v1a.malloy", "pbmid"],
          ["v1a.malloy", "pbchild"],
          ["v1b.malloy", "pbchildx"],

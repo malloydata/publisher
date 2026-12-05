@@ -11,9 +11,9 @@ SPDX-License-Identifier: MIT
 
 # A database `#(materialize)` is built and served from its own warehouse
 
-A `#(materialize)` source with no `storage=` is built into the Postgres it
-reads, at its `name=`, and the served copy answers it from that table on the
-source's own connection, with no storage tier at all. Its stored computed
+A `#(materialize)` source is built into the Postgres it reads, at its
+`name=`, and the served copy answers it from that table on the source's own
+connection. Its stored computed
 dimension reads the stored column, and its `where:` is applied again at read.
 
 Proves, against a real Postgres warehouse and a real server:
@@ -21,8 +21,7 @@ Proves, against a real Postgres warehouse and a real server:
 - the build writes the table `public.cmz_big` in the source warehouse, holding
   only the rows the source's `where:` keeps, with the computed `tier` stored;
 - a query is answered from that table: after the source table changes, the
-  answer is the built snapshot, not a fresh recompute;
-- no storage tier is involved: the source declares no `storage=`.
+  answer is the built snapshot, not a fresh recompute.
 
 ## Data orders_pg.cmz_orders
 

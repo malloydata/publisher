@@ -21,6 +21,7 @@
  */
 
 import { BuildCancelledError } from "../domain/build_cancelled";
+import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -43,7 +44,6 @@ import {
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import type { PairDelta } from "../domain/incremental";
 import { widenedColumns } from "./delta_type_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
@@ -397,10 +397,6 @@ export function lateRowsWindowStart(
  * "Materializing on Postgres".
  *
  * `SELECT *` because the DML projects by name (see {@link deltaStatements}).
- *
- * `end` undefined leaves the range open above: a pair table's delta (see
- * {@link pairDeltaStatements}), which replaces whole parents by key and so
- * needs no upper bound to agree with its delete.
  */
 export function deltaSelect(params: {
    dialect: string;
@@ -408,15 +404,13 @@ export function deltaSelect(params: {
    sourceSQL: string;
    watermarkName: string;
    start: WatermarkBound;
-   end: WatermarkBound | undefined;
+   end: WatermarkBound;
 }): string {
    const watermark = quoteIdentifier(params.watermarkName, params.dialect);
    return (
       `SELECT * ${fromSubselect(params.sourceSQL, "__d")} ` +
       `WHERE ${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
-      (params.end
-         ? ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
-         : "")
+      ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
    );
 }
 
@@ -889,18 +883,7 @@ export function deltaStatements(params: {
     * this refresh on needs (rolling_window.ts).
     */
    windowDeletes?: readonly WindowDelete[];
-   /**
-    * A pair table's parent key and parent-row flag: the delta replaces whole
-    * parents by the key instead of merging rows ({@link pairDeltaStatements}).
-    */
-   pair?: PairDelta & { stagingTable: string };
 }): string[] {
-   if (params.pair) {
-      return pairDeltaStatements({
-         ...params,
-         pair: params.pair,
-      });
-   }
    const {
       dialect,
       quotedTablePath,
@@ -969,15 +952,6 @@ export function deltaStatements(params: {
    return inOneTransaction(dialect, body);
 }
 
-/** The text a pair delta's check fails with; {@link isPairGuardFailure} reads it. */
-export const PAIR_GUARD_MESSAGE =
-   "pair table parent-row check: a parent does not have exactly one parent-row flag";
-
-/** Whether an error is a pair delta's check failing (and the delta rolled back). */
-export function isPairGuardFailure(err: unknown): boolean {
-   return errMessage(err).includes(PAIR_GUARD_MESSAGE);
-}
-
 /**
  * The predicate matching `left` to `right` on every key (already quoted),
  * where a key NULL on both sides is a match: with plain `=` a NULL key never
@@ -995,92 +969,6 @@ export function nullSafeKeyMatch(
             `(${left}.${key} = ${right}.${key} OR (${left}.${key} IS NULL AND ${right}.${key} IS NULL))`,
       )
       .join(" AND ");
-}
-
-/**
- * A pair table's delta (an inlined join_many, `#(materialize)`): replace every
- * row of each parent the delta holds, by the parent key, so the parent-row
- * flag stays exactly one row per parent.
- *
- * The delta holds whole parents: its watermark is one value per parent (the
- * greatest of the parent's and its children's watermark fields), so a range
- * over it selects all of a parent's rows or none, and the flag the build's
- * window writes over them is the full build's. The range is open above (see
- * planIncrementalStep): a parent whose watermark is past the clock, held there
- * by one child stamped in the future, is read again on every refresh rather
- * than never. A row-by-row MERGE cannot
- * apply it: one key matches many rows, and a child that left its parent would
- * stay. So the delta is staged once (one read of the source, so the delete
- * and the insert see one snapshot), then, in one transaction, every stored
- * row of each staged parent is deleted (NULL-safe, as a full build partitions
- * the NULL key as one parent), the staged rows are inserted, the rolling
- * windows' deletes run, and a check fails the transaction unless every parent
- * left in the table has exactly one flagged row. A failed check rolls back
- * and the source is rebuilt in full (see applyIncrementalStep).
- *
- * DuckDB only: the target of every `storage=` table, and a database pair
- * table's own warehouse when that is DuckDB (a database one elsewhere has no
- * pair lineage, see incrementalLineage, and is rebuilt in full). Its `error()`
- * raises the check; the staging table is a session temporary created before
- * the transaction, so the transaction writes one database. Another target
- * dialect has no lineage (see incrementalLineage), so it is never reached.
- */
-export function pairDeltaStatements(params: {
-   dialect: string;
-   quotedTablePath: string;
-   deltaSQL: string;
-   columns: string[];
-   pair: PairDelta & { stagingTable: string };
-   windowDeletes?: readonly WindowDelete[];
-}): string[] {
-   const { dialect, quotedTablePath, pair } = params;
-   if (!capabilitiesOf(dialect).pairDelta) {
-      throw new Error(
-         `a pair table's delta is applied in DuckDB only, not ${dialect}`,
-      );
-   }
-   const q = (name: string) => quoteIdentifier(name, dialect);
-   const staged = q(pair.stagingTable);
-   const key = q(pair.parentKey);
-   const columnList = params.columns.map(q).join(", ");
-   const transaction = transactionKeywords(dialect);
-   return [
-      `CREATE OR REPLACE TEMP TABLE ${staged} AS ${params.deltaSQL}`,
-      transaction.begin,
-      `DELETE FROM ${quotedTablePath} AS __t WHERE EXISTS (` +
-         `SELECT 1 FROM ${staged} AS __s WHERE ${nullSafeKeyMatch([key], "__t", "__s")})`,
-      `INSERT INTO ${quotedTablePath} (${columnList}) ` +
-         `SELECT ${columnList} FROM ${staged}`,
-      ...windowDeleteStatements(dialect, quotedTablePath, params.windowDeletes),
-      // The uniqueness check over the whole table, two columns read: a parent
-      // with no flag or two would be counted wrongly by every parent measure.
-      // A path's level flags are checked the same way, each over the keys
-      // down to its level.
-      ...(
-         pair.checks ?? [{ flag: pair.parentRow, keys: [pair.parentKey] }]
-      ).map(({ flag, keys, lane }) => {
-         const within =
-            lane !== undefined && pair.laneColumn !== undefined
-               ? ` WHERE ${q(pair.laneColumn)} = ${Number(lane)}`
-               : "";
-         return (
-            `SELECT error('${PAIR_GUARD_MESSAGE}') FROM (` +
-            `SELECT ${keys.map(q).join(", ")} FROM ${quotedTablePath}${within} ` +
-            `GROUP BY ${keys.map(q).join(", ")} ` +
-            `HAVING count(*) FILTER (WHERE ${q(flag)}) <> 1) AS __g LIMIT 1`
-         );
-      }),
-      // A table of several blocks: every parent keeps its rows in each.
-      ...(pair.laneColumn !== undefined && pair.lanes !== undefined
-         ? [
-              `SELECT error('${PAIR_GUARD_MESSAGE}') FROM (` +
-                 `SELECT ${key} FROM ${quotedTablePath} GROUP BY ${key} ` +
-                 `HAVING count(DISTINCT ${q(pair.laneColumn)}) <> ${Number(pair.lanes)}) AS __g LIMIT 1`,
-           ]
-         : []),
-      transaction.commit,
-      `DROP TABLE IF EXISTS ${staged}`,
-   ];
 }
 
 /**
@@ -1124,9 +1012,15 @@ export async function applyDeltaScript(
 ): Promise<void> {
    try {
       if (abortSignal?.aborted) throw new BuildCancelledError();
-      await runner(
-         deltaScript(statements),
-         abortSignal ? { abortSignal } : undefined,
+      const script = deltaScript(statements);
+      // Several statements in one call (a transaction around the DML):
+      // admitted past a locked DuckDB instance's one-statement rule for this
+      // exact text only (duckdb_lockdown.ts), as a full build's swap is; no
+      // effect on any other connection. Its SELECT is the source's compiled
+      // query, the one the full build's CTAS ran through the whole gate,
+      // bounded to a range; the load held its author SQL to one SELECT.
+      await runAsInternalStatement(script, () =>
+         runner(script, abortSignal ? { abortSignal } : undefined),
       );
    } catch (err) {
       if (statements.length > 1) {
@@ -1165,8 +1059,8 @@ export interface IncrementalLineage {
    connectionName: string;
    /**
     * The storage destination the table lives in, absent when it lives in
-    * `connectionName`'s own warehouse. Compared, because adding or removing
-    * `storage=` changes neither the physical name nor the content address.
+    * `connectionName`'s own warehouse. Compared, because a table in a
+    * destination is another table at the same name and content address.
     */
    storageDestinationName?: string;
    /**
@@ -1202,15 +1096,6 @@ export interface IncrementalLineage {
     * delta starts, never what a recorded boundary means.
     */
    lookbackSeconds?: number;
-   /**
-    * A pair table's parent key and parent-row flag column
-    * ({@link pairDeltaStatements}): a delta replaces every row of each parent
-    * it holds, by the key, and checks that each parent keeps exactly one
-    * flagged row. Recorded on the ledger as a merge on the key (`mergeKeys`
-    * is `[parentKey]`); not compared on its own, since the pair's build SQL
-    * is in {@link sourceEntityId}.
-    */
-   pair?: PairDelta;
    /**
     * For an incremental extension table: the parent whose table its build
     * reads, as this run holds it ({@link ExtensionParent}). Not compared with
@@ -1298,7 +1183,7 @@ export function ledgerLineageMismatch(
       };
    }
    // A different STORE is a different table, so this is also `table_renamed`.
-   // Gaining or losing `storage=` keeps both name and content address, so
+   // A table in a destination keeps both name and content address, so
    // nothing else here can tell.
    if (
       (entry.storageDestinationName ?? undefined) !==
@@ -1474,7 +1359,7 @@ async function ownDeltaStart(
                "every refresh. Check that the connection's setupSQL does not " +
                "set a session time zone other than UTC (for a timestamp with " +
                "time zone), and that the stored watermark holds no " +
-               "-infinity, which a storage= destination reads as text",
+               "-infinity, which DuckDB reads as text",
             {
                physicalTableName: lineage.physicalTableName,
                watermark: lineage.watermarkName,
@@ -1539,8 +1424,7 @@ function cappedEnd(
 
 /**
  * Where a delta's DML lands, and how its rows are produced: the only facts that
- * differ between a database table and a `storage=` one (rows computed by the
- * SOURCE warehouse, DML issued in the DESTINATION engine).
+ * differ per target.
  *
  * The decision order and reason codes stay in {@link planIncrementalStep} alone,
  * so there is one place for them and they cannot drift per target.
@@ -1561,15 +1445,12 @@ export interface DeltaTarget {
     */
    logicalTablePath: string;
    /**
-    * The rows-yielding SELECT for one bounded range, executable on the TARGET
-    * (`end` undefined: open above, see {@link deltaSelect}). Async because
+    * The rows-yielding SELECT for one bounded range, executable on the TARGET.
+    * Async because
     * producing it can issue the source read (a stored table's rows arrive
     * through a query passthrough).
     */
-   deltaRows(
-      start: WatermarkBound,
-      end: WatermarkBound | undefined,
-   ): Promise<string>;
+   deltaRows(start: WatermarkBound, end: WatermarkBound): Promise<string>;
    /**
     * The SOURCE's rows in `[start, end)`, only `columns` of them (stored
     * names), as a SELECT executable on the TARGET: what the late-row check
@@ -1582,15 +1463,6 @@ export interface DeltaTarget {
       end: WatermarkBound,
       columns: string[],
    ): Promise<string>;
-   /**
-    * The types a full build stores a column of `deltaType` as, where the
-    * build's own casts change it: a `storage=` build stores a 128-bit integer
-    * as `DECIMAL(38,0)`, or, when that cast fails, as computed (see
-    * storedTypesAsBuilt). Absent: a build stores the delta's type as it is.
-    * Read by the widening check, so a column a rebuild would write the same
-    * way is not a widening.
-    */
-   storedAsBuilt?(deltaType: string): readonly string[];
    /**
     * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
     * its type as the TARGET's catalog would spell it, read without reading a
@@ -1614,7 +1486,7 @@ export interface DeltaTarget {
    /**
     * The column the table and the source's SQL hold a field under, where it
     * is not the field's name (a renamed field's column keeps its own name in
-    * a `storage=` table). The DML names the watermark, merge keys, scope and
+    * its table). The DML names the watermark, merge keys, scope and
     * rolling-window columns through it. Absent: every field is its column.
     */
    storedColumn?(field: string): string;
@@ -1637,7 +1509,7 @@ export function sqlDeltaTarget(params: {
    watermarkType: IncrementalLineage["watermarkType"];
 }): DeltaTarget {
    const { dialect, runner, sourceSQL, watermarkName } = params;
-   const range = (start: WatermarkBound, end: WatermarkBound | undefined) =>
+   const range = (start: WatermarkBound, end: WatermarkBound) =>
       deltaSelect({ dialect, sourceSQL, watermarkName, start, end });
    return {
       dialect,
@@ -1892,16 +1764,8 @@ export async function planIncrementalStep(inputs: {
    }
 
    // Built LAST: producing it can issue the source read (DeltaTarget.deltaRows),
-   // which no failed check should pay for. A pair table's range is open
-   // above. Its watermark is a parent's greatest field over all its rows, so
-   // one child stamped past the clock would hold the parent above every
-   // bounded range until the clock caught up, and the parent's own changes
-   // with it; replacing a parent whole is idempotent, so reading it again on
-   // each refresh is safe.
-   const deltaSQL = await target.deltaRows(
-      start,
-      lineage.pair ? undefined : end.bound,
-   );
+   // which no failed check should pay for.
+   const deltaSQL = await target.deltaRows(start, end.bound);
    const narrower = await storedColumnsNarrower(
       target,
       deltaSQL,
@@ -1928,14 +1792,6 @@ export async function planIncrementalStep(inputs: {
             windowDeleteBefore(window, inputs.now),
          ),
       })),
-      ...(lineage.pair
-         ? {
-              pair: {
-                 ...lineage.pair,
-                 stagingTable: pairStagingTable(lineage.physicalTableName),
-              },
-           }
-         : {}),
    });
    return {
       mode: "delta",
@@ -1981,11 +1837,7 @@ async function storedColumnsNarrower(
       };
    }
    if (!delta.types) return undefined;
-   const widened = widenedColumns(
-      storedTypes,
-      delta.types,
-      target.storedAsBuilt,
-   );
+   const widened = widenedColumns(storedTypes, delta.types);
    if (widened.length === 0) return undefined;
    return {
       reason:
@@ -1993,14 +1845,6 @@ async function storedColumnsNarrower(
          `${widened.join(", ")} (stored → source). The source's column was ` +
          `widened after the table was built, so the table is rebuilt at its type`,
    };
-}
-
-/**
- * The session temporary a pair delta is staged in, one per table, so two pair
- * tables refreshed on one session never share one.
- */
-export function pairStagingTable(physicalTableName: string): string {
-   return `__pair_delta_${physicalTableName.replace(/[^A-Za-z0-9_]/g, "_")}`;
 }
 
 /**
@@ -2195,10 +2039,7 @@ function wireBoundValue(bound: WatermarkBound): string {
  * The check is best-effort, so a slow read never holds up the end of a run.
  * Its statement is stopped too: on Postgres by a statement timeout of the
  * same length or the session's own if stricter (withStatementTimeout),
- * elsewhere by the abort signal (a `storage=` session's statement is
- * interrupted, sessionRunner in incremental_storage.ts). A `storage=` source
- * on BigQuery is not checked at all: its window would be read by a billed
- * BigQuery job that an interrupt does not cancel (incremental_storage.ts).
+ * elsewhere by the abort signal.
  */
 const LATE_ROWS_CHECK_TIMEOUT_MS = 60_000;
 
@@ -2214,9 +2055,7 @@ const LATE_ROWS_CHECK_TIMEOUT_MS = 60_000;
  * finds adds to the carried count. A check that does not run, finds nothing,
  * fails or times out returns the carried rows as they were.
  *
- * Nothing new for a pair table (its delta replaces whole parents, so its rows
- * have no per-row identity to compare), a string watermark (a window has no
- * width), or a target that cannot read the source's window. Never throws:
+ * Nothing new for a string watermark (a window has no width), or a target that cannot read the source's window. Never throws:
  * the delta it checks has already committed.
  */
 export async function countLateRows(params: {
@@ -2230,7 +2069,7 @@ export async function countLateRows(params: {
    const { target, lineage, start, end, carried } = params;
    const kept = carried ? { lateRows: carried } : {};
    const windowRows = target.windowRows;
-   if (lineage.pair || !windowRows) return kept;
+   if (!windowRows) return kept;
    let from = lateRowsWindowStart(start, end, lineage.lookbackSeconds);
    if (!from) return kept;
    if (carried) {

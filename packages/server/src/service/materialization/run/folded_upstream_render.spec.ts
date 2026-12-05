@@ -4,8 +4,8 @@
 /**
  * A database build over an upstream whose address folds in its `name=`
  * (foldDistinctTableNames), through real compiles: `col_a` has a `name=`,
- * `twin_a` has the same SQL and none (a `storage=` twin), so `col_a`'s
- * address is no longer the BuildID the compiler looks its table up by.
+ * `twin_a` has the same SQL and none (a twin), so `col_a`'s address is no
+ * longer the BuildID the compiler looks its table up by.
  * `col_b`, a database source over `col_a`, must still render over `col_a`'s
  * table: it once missed it (`runtime-manifest-strict-miss`).
  * Self-instructed and host-instructed, and without the twin (no fold).
@@ -34,7 +34,7 @@ const SEED =
 const COL_A = `#@ persist name="fa"
 source: col_a is duckdb.sql("select k, sum(v) as total from ev_src group by 1")
 `;
-const TWIN_A = `#@ persist storage="lake"
+const TWIN_A = `#@ persist
 source: twin_a is duckdb.sql("select k, sum(v) as total from ev_src group by 1")
 `;
 const COL_B = `#@ persist name="fb"
@@ -44,15 +44,11 @@ source: col_b is col_a -> { group_by: k; aggregate: grand is total.sum() }
 const WITH_TWIN = `##! experimental.persistence\n${COL_A}${TWIN_A}${COL_B}`;
 /** The twin declared first, so it is first to claim the compiler's key. */
 const TWIN_FIRST = `##! experimental.persistence\n${TWIN_A}${COL_A}${COL_B}`;
-/** A storage source over the twin, and a database source over it. */
-const TWIN_B = `#@ persist name="tb" storage="lake"
+/** A source over the twin. */
+const TWIN_B = `#@ persist name="tb"
 source: twin_b is twin_a -> { group_by: k; aggregate: grand is total.sum() }
 `;
-const DB_C = `#@ persist name="fc"
-source: db_c is twin_a -> { group_by: k; aggregate: grand is total.sum() }
-`;
 const OVER_TWIN = `##! experimental.persistence\n${COL_A}${TWIN_A}${TWIN_B}`;
-const DB_OVER_TWIN = `##! experimental.persistence\n${COL_A}${TWIN_A}${DB_C}`;
 /** A second `name=` twin of col_a, and a source reading both through a join. */
 const TWIN2 = `#@ persist name="fa2"
 source: twin2 is duckdb.sql("select k, sum(v) as total from ev_src group by 1")
@@ -63,19 +59,16 @@ const joinBoth = (base: string, joined: string) =>
 #@ persist name="fboth"
 source: both is j -> { group_by: k; aggregate: grand is total.sum(), g2 is t.total.sum() }
 `;
-/** A storage source two levels over the twin. */
-const C3 = `#@ persist name="tc" storage="lake"
+/** A source two levels over the twin. */
+const C3 = `#@ persist name="tc"
 source: c3 is twin_b -> { group_by: k; aggregate: g3 is grand.sum() }
 `;
 const TWO_OVER_TWIN = `##! experimental.persistence\n${COL_A}${TWIN_A}${TWIN_B}${C3}`;
 const WITHOUT_TWIN = `##! experimental.persistence\n${COL_A}${COL_B}`;
 
 async function scenario(model: string) {
-   // The statements each build ran, by source: a database build's, and the
-   // recompute a storage build copies.
+   // The statements each build ran, by source.
    const ran: Record<string, string[]> = {};
-   /** Whether each storage build would stack on a stored parent. */
-   const stacks: Record<string, boolean> = {};
    const pkg = await packages.create(model);
    const duckdb = (await pkg.getMalloyConnection(
       "duckdb",
@@ -88,33 +81,9 @@ async function scenario(model: string) {
    const addresses = planAddresses(compiled);
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => {
-         throw new Error("no storage destination in this spec");
-      },
       getEnvironmentName: () => "env",
       getEnvironmentPath: () => pkg.getPackagePath(),
    } as unknown as BuildEnvironment;
-   // The storage tier, stood in for by the scenario's own database: the
-   // twin's recompute SQL is written to a table of its own there, and the
-   // table is entered in the run's manifest, as the real tier does.
-   const storage: Parameters<typeof buildSource>[1] = async (request) => {
-      const table = request.instruction.physicalTableName;
-      (ran[request.persistSource.name] ??= []).push(request.storedBuildSQL);
-      stacks[request.persistSource.name] = request.dependsOnStorageUpstream;
-      await duckdb.runSQL(
-         `CREATE OR REPLACE TABLE ${table} AS ${request.storedBuildSQL}`,
-      );
-      request.manifest.update(request.contentSourceEntityId ?? "", {
-         tableName: table,
-      });
-      return {
-         sourceEntityId: request.contentSourceEntityId ?? "",
-         sourceName: request.persistSource.name,
-         physicalTableName: table,
-         connectionName: "duckdb",
-         storageDestinationName: "lake",
-      } as ManifestEntry;
-   };
    const build = new InstructedBuild({
       buildOneSource: (options) => {
          const statements = (ran[options.persistSource.name] ??= []);
@@ -132,10 +101,9 @@ async function scenario(model: string) {
                };
             },
          });
-         return buildSource({ ...options, connection }, storage);
+         return buildSource({ ...options, connection });
       },
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
    const { instructions } = deriveSelfInstructions(
       compiled,
@@ -171,7 +139,6 @@ async function scenario(model: string) {
       run,
       address: (name: string) => addresses[idOf(name)] as string,
       compilerKey: (name: string) => compilerBuildId(sources[idOf(name)]),
-      stacks,
       /** Whether `source`'s build read the table `table`. */
       read: (source: string, table: string) =>
          (ran[source] ?? []).some((sql) =>
@@ -192,7 +159,7 @@ describe("a database build over an upstream whose address folds in its name=", (
    ]) {
       for (const mode of MODES) {
          it(
-            `builds col_b over col_a's table beside a storage twin ${order} (${mode.label})`,
+            `builds col_b over col_a's table beside a twin ${order} (${mode.label})`,
             async () => {
                const s = await scenario(model);
                // The fold this spec is about: col_a's address is not the
@@ -223,11 +190,11 @@ describe("a database build over an upstream whose address folds in its name=", (
    }
 
    // The key col_a and twin_a share belongs to twin_a for a source that reads
-   // twin_a: col_a's table, in another tier and possibly of another age, is
-   // never read in its place.
+   // twin_a: col_a's table, possibly of another age, is never read in its
+   // place.
    for (const mode of MODES) {
       it(
-         `builds a storage source over the twin from the twin's rows, not col_a's older table (${mode.label})`,
+         `builds a source over the twin from the twin's rows, not col_a's older table (${mode.label})`,
          async () => {
             const s = await scenario(OVER_TWIN);
             const first = await s.run(mode);
@@ -254,9 +221,7 @@ describe("a database build over an upstream whose address folds in its name=", (
                seedEntries: without(second.entries, "twin_b"),
             });
             expect(third.failures).toEqual({});
-            // It inlined twin_a, so the real tier stacks on twin_a's table.
             expect(s.read("twin_b", "fa")).toBe(false);
-            expect(s.stacks.twin_b).toBe(true);
             expect(
                (
                   await s.duckdb.runSQL(
@@ -271,23 +236,6 @@ describe("a database build over an upstream whose address folds in its name=", (
          { timeout: 60000 },
       );
    }
-
-   it(
-      "never reads col_a's table for a database source over the twin, which is refused at plan",
-      async () => {
-         const s = await scenario(DB_OVER_TWIN);
-         const result = await s.run({ hostInstructed: false });
-         expect(result.failures).toEqual({});
-         // A warehouse build cannot read the twin's `storage=` table, and
-         // never recomputes it from raw: refused at plan, so never built.
-         expect(s.read("db_c", "fa")).toBe(false);
-         expect(s.read("db_c", "ev_src")).toBe(false);
-         expect(
-            Object.values(result.entries).map((e) => e.sourceName),
-         ).not.toContain("db_c");
-      },
-      { timeout: 60000 },
-   );
 
    // Both twins are read (one through a join) and only one is built: the
    // key they share holds the built one's table, whichever is reached first.
@@ -324,7 +272,7 @@ describe("a database build over an upstream whose address folds in its name=", (
    // c3 over twin_b over twin_a: the twin key it looks up is twin_a's,
    // never col_a's older table.
    it(
-      "builds a storage source two levels over the twin from the twin's rows",
+      "builds a source two levels over the twin from the twin's rows",
       async () => {
          const s = await scenario(TWO_OVER_TWIN);
          const mode = { hostInstructed: true };
@@ -351,7 +299,6 @@ describe("a database build over an upstream whose address folds in its name=", (
          });
          expect(third.failures).toEqual({});
          expect(s.read("c3", "fa")).toBe(false);
-         expect(s.stacks.c3).toBe(true);
          expect(
             (
                await s.duckdb.runSQL(

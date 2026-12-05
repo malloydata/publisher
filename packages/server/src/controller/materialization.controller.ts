@@ -344,10 +344,10 @@ export class MaterializationController {
          ...(typeof ref.connectionName === "string"
             ? { connectionName: ref.connectionName }
             : {}),
-         // Where a stored upstream's table lives. Without it a reference to
-         // a stored table reads as a warehouse table, and a chained
-         // `storage=` build over it refuses it. The service
-         // checks it names a configured destination.
+         // Retired, and off the wire type: carried so the service refuses
+         // an older host's reference into a storage destination by name
+         // (a stored table lives only in its source's own connection),
+         // never read as a warehouse table.
          ...(referenceDestination(ref.storageDestinationName) !== undefined
             ? {
                  storageDestinationName: referenceDestination(
@@ -359,11 +359,6 @@ export class MaterializationController {
          ...(ref.nativeSchema !== undefined &&
          validReferenceSchema(ref.nativeSchema).length > 0
             ? { nativeSchema: validReferenceSchema(ref.nativeSchema) }
-            : {}),
-         // A stored upstream's columns, as its build reported them.
-         ...(ref.schema !== undefined &&
-         validReferenceSchema(ref.schema, "schema").length > 0
-            ? { schema: validReferenceSchema(ref.schema, "schema") }
             : {}),
          ...(ref.dataAsOf !== undefined
             ? { dataAsOf: referenceInstant(ref.dataAsOf, "dataAsOf") }
@@ -472,6 +467,18 @@ export class MaterializationController {
             "Build instruction 'reseed' must be a boolean",
          );
       }
+      // Present means a destination: an empty or non-string one is refused,
+      // never dropped, or a host's extract instruction would read as having
+      // none and a stored table's would pass the create's check unseen.
+      if (
+         instruction.destination !== undefined &&
+         (typeof instruction.destination !== "string" ||
+            instruction.destination === "")
+      ) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'destination' must be a non-empty string when present",
+         );
+      }
       return {
          sourceEntityId: instruction.sourceEntityId as string,
          sourceID:
@@ -483,10 +490,11 @@ export class MaterializationController {
          ...(instruction.realization !== undefined
             ? { realization: instruction.realization }
             : {}),
-         // The `storage=` destination. Must be carried through, or an
-         // orchestrated build silently falls back to a database build.
-         ...(typeof instruction.destination === "string"
-            ? { destination: instruction.destination }
+         // An extract's destination (`ExtractInstruction`). Carried so the
+         // run's create holds it to the extract's plan, and refuses it on
+         // any other instruction.
+         ...(instruction.destination !== undefined
+            ? { destination: instruction.destination as string }
             : {}),
          // Per-source full rebuild, OR-ed with the request-level `reseed`;
          // without it a host cannot rebuild one source without all of them.
@@ -721,10 +729,7 @@ function assertUsableTableName(name: string, what: string): void {
  * each a name and a type, both non-empty strings. Anything else is refused
  * (400), so a malformed list never reads as "no types recorded".
  */
-function validReferenceSchema(
-   raw: unknown,
-   field: "nativeSchema" | "schema" = "nativeSchema",
-): { name: string; type: string }[] {
+function validReferenceSchema(raw: unknown): { name: string; type: string }[] {
    if (
       !Array.isArray(raw) ||
       !raw.every(
@@ -738,7 +743,7 @@ function validReferenceSchema(
       )
    ) {
       throw new BuildInstructionsInvalidError(
-         `Manifest reference '${field}' must be an array of { name, type } objects with non-empty string fields`,
+         "Manifest reference 'nativeSchema' must be an array of { name, type } objects with non-empty string fields",
       );
    }
    return raw.map((c: { name: string; type: string }) => ({

@@ -60,8 +60,7 @@
     "sources": {
       "big_orders@<hammer>/ufw/ufw.malloy": {
         "annotationFields": {
-          "name": "ufw_big",
-          "storage": "lake"
+          "name": "ufw_big"
         },
         "columns": [
           {
@@ -92,8 +91,7 @@
       },
       "north_orders@<hammer>/ufw/ufw.malloy": {
         "annotationFields": {
-          "name": "ufw_north",
-          "storage": "lake"
+          "name": "ufw_north"
         },
         "columns": [
           {

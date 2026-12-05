@@ -51,7 +51,7 @@ given: ROLE :: string
 given: KINDS :: string[]
 given: ORG :: string
 
-#(materialize) storage=lake
+#(materialize)
 source: mm is ev_base extend { measure: n is count() }
 
 source: mm_ext is mm extend { measure: k is count() }
@@ -61,22 +61,22 @@ source: plain is duckdb.table('ev.csv') extend { measure: n is count() }
 #@ persist name="p_t"
 source: p is duckdb.table('ev.csv') -> { group_by: kind; aggregate: c is count() }
 
-#(materialize) storage=lake
+#(materialize)
 source: secret is duckdb.table('ev.csv') extend { measure: n is count() }
 
 #(authorize) 'analyst' = $ROLE
-#(materialize) storage=lake
+#(materialize)
 source: locked is duckdb.table('ev.csv') extend { measure: n is count() }
 
 #(access_filter) kind in $KINDS
-#(materialize) storage=lake
+#(materialize)
 source: scoped is duckdb.table('ev.csv') extend { measure: n is count() }
 
 source: org_rows is duckdb.table('ev.csv') extend { where: kind = $ORG }
 
 // Query-shaped over a base whose where: reads a given: the plan refuses it
 // (reads_given), so no table of it is ever built here.
-#(materialize) storage=lake
+#(materialize)
 source: org_kinds is org_rows -> { group_by: id, kind }
 `,
    "index.malloy": `##! experimental.givens
@@ -178,7 +178,7 @@ describe("index queries on a source that declares a stored table", () => {
          const answer = await run("run: mm -> { index: * }", "index");
          const message = "error" in answer ? answer.error.message : "";
          expect(message).toContain('Source "mm"');
-         for (const leak of ["lake", "file:", "ev.csv", "duckdb", "__"]) {
+         for (const leak of ["file:", "ev.csv", "duckdb", "__"]) {
             expect(message).not.toContain(leak);
          }
       });

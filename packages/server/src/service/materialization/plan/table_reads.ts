@@ -65,7 +65,7 @@ function reachedBy(source: PersistSource): Set<string> | undefined {
  * The upstream sources `source` reads, of those its target depends on. Malloy
  * groups same-SQL sources into one target and gives each target the union of
  * its sources' upstream targets, so a target's dependency holds every source
- * of the upstream target: a database twin and its `storage=` twin alike. Each
+ * of the upstream target, every same-SQL twin alike. Each
  * upstream target is narrowed to the sources `source`'s own definition reaches;
  * an upstream target none of whose sources it is seen to reach keeps every
  * source, so an edge is never lost to a walk that could not read the

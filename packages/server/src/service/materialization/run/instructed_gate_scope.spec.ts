@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 // A host-instructed run judges only what the host instructed, and a refusal
-// fails only its own source. `gated_entry` (`open_storage extend {}` with its
-// own `#(access_filter)`) shares `open_storage`'s content address. A host that
-// instructs `open_storage` by sourceID once handed the extension the same
-// instruction through the address fallback; a storage re-assert without the
+// fails only its own source. `gated_entry` (`open_table extend {}` with its
+// own `#(access_filter)`) shares `open_table`'s content address. A host that
+// instructs `open_table` by sourceID once handed the extension the same
+// instruction through the address fallback; a re-assert without the
 // plan's own-gate rule then refused it, outside the per-source refusal path,
 // and failed the whole run after every instructed build had succeeded.
 
@@ -68,13 +68,13 @@ source: via_join is trips extend {
 } -> { group_by: st.region_id; aggregate: trip_count }
 
 #(access_filter) subscriber_type = $SUB
-#@ persist storage="lake"
-source: gated_storage is trips -> { group_by: subscriber_type, start_station_id; aggregate: trip_count }
+#@ persist
+source: gated_table is trips -> { group_by: subscriber_type, start_station_id; aggregate: trip_count }
 
-#@ persist storage="lake"
-source: open_storage is trips -> { group_by: subscriber_type, start_day; aggregate: trip_count }
+#@ persist
+source: open_table is trips -> { group_by: subscriber_type, start_day; aggregate: trip_count }
 #(access_filter) subscriber_type = $SUB
-source: gated_entry is open_storage extend {}
+source: gated_entry is open_table extend {}
 `;
 
 const packages = tempBuildPlanPackages();
@@ -124,7 +124,6 @@ async function plan(): Promise<{
 function instruct(
    p: Awaited<ReturnType<typeof plan>>,
    name: string,
-   destination?: string,
 ): BuildInstruction {
    return {
       sourceID: p.idOf(name),
@@ -132,7 +131,6 @@ function instruct(
       materializedTableId: `mt-${name}`,
       physicalTableName: `host_${name}`,
       realization: "COPY",
-      ...(destination ? { destination } : {}),
    };
 }
 
@@ -160,13 +158,9 @@ async function runHost(
             materializedTableId: instruction.materializedTableId,
             connectionName: "duckdb",
             realization: "COPY",
-            ...(instruction.destination
-               ? { storageDestinationName: instruction.destination }
-               : {}),
          } as ManifestEntry;
       }) as never,
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
    const result = await build.run({
       compiled: p.runPlan,
@@ -180,18 +174,18 @@ async function runHost(
 }
 
 describe("a host-instructed run with an uninstructed gated extension", () => {
-   it("plans no table for gated_entry: it only extends open_storage, whose table it reads", async () => {
+   it("plans no table for gated_entry: it only extends open_table, whose table it reads", async () => {
       const p = await plan();
       expect(
          Object.values(p.runPlan.tables).map((t) => t.source.name),
       ).not.toContain("gated_entry");
-      expect(p.addressOf("open_storage")).toBeDefined();
+      expect(p.addressOf("open_table")).toBeDefined();
    });
 
-   it("resolves no instruction for gated_entry when the host keyed open_storage's by sourceID", async () => {
+   it("resolves no instruction for gated_entry when the host keyed open_table's by sourceID", async () => {
       const p = await plan();
       const index = indexInstructions(
-         [instruct(p, "open_storage", "lake")],
+         [instruct(p, "open_table")],
          p.runPlan.tables,
       );
       const resolve = (name: string) =>
@@ -200,7 +194,7 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
             connectionDigests: p.runPlan.connectionDigests,
             tableFolds: p.runPlan.tableFolds,
          });
-      expect(resolve("open_storage")?.orchestrated).toBe(true);
+      expect(resolve("open_table")?.orchestrated).toBe(true);
    });
 
    it("builds the four instructed sources and neither builds nor judges gated_entry", async () => {
@@ -208,21 +202,21 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
       const { built, result } = await runHost(p, [
          instruct(p, "gated_mat"),
          instruct(p, "gated_persist"),
-         instruct(p, "gated_storage", "lake"),
-         instruct(p, "open_storage", "lake"),
+         instruct(p, "gated_table"),
+         instruct(p, "open_table"),
       ]);
       expect(built.sort()).toEqual([
          "gated_mat",
          "gated_persist",
-         "gated_storage",
-         "open_storage",
+         "gated_table",
+         "open_table",
       ]);
       expect(result.sourcesRefused).toBe(0);
       expect(result.failures).toEqual({});
-      // gated_entry reads open_storage's table, through its own gate.
-      expect(result.entries[p.addressOf("open_storage")]).toMatchObject({
-         sourceName: "open_storage",
-         physicalTableName: "host_open_storage",
+      // gated_entry reads open_table's table, through its own gate.
+      expect(result.entries[p.addressOf("open_table")]).toMatchObject({
+         sourceName: "open_table",
+         physicalTableName: "host_open_table",
       });
    });
 
@@ -230,55 +224,50 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
       const p = await plan();
       const { built, result } = await runHost(p, [
          instruct(p, "inherits"),
-         instruct(p, "gated_storage", "lake"),
-         instruct(p, "open_storage", "lake"),
+         instruct(p, "gated_table"),
+         instruct(p, "open_table"),
       ]);
-      expect(built.sort()).toEqual(["gated_storage", "open_storage"]);
+      expect(built.sort()).toEqual(["gated_table", "open_table"]);
       expect(result.sourcesRefused).toBe(1);
       const failure = result.failures[p.addressOf("inherits")];
       expect(failure).toBeDefined();
       expect(JSON.stringify(failure)).toContain("access_filter");
-      // No table: only the refusal's error entry.
+      // Never built: only the refusal's error entry.
       expect(result.entries[p.addressOf("inherits")]?.error).toBeDefined();
-      expect(
-         result.entries[p.addressOf("inherits")]?.storageDestinationName,
-      ).toBeUndefined();
    });
 
    it("admits gated_entry through its own gate when a host instructs its address without a sourceID", async () => {
       const p = await plan();
       const { built, result } = await runHost(p, [
-         instruct(p, "gated_storage", "lake"),
+         instruct(p, "gated_table"),
          {
-            sourceEntityId: p.addressOf("open_storage"),
+            sourceEntityId: p.addressOf("open_table"),
             materializedTableId: "mt-open",
-            physicalTableName: "host_open_storage",
+            physicalTableName: "host_open_table",
             realization: "COPY",
-            destination: "lake",
          },
       ]);
-      // open_storage and gated_entry both resolve by address and both pass
-      // the plan's storage gate (gated_entry declares its own filter, which
+      // open_table and gated_entry both resolve by address and both pass
+      // the plan's gate (gated_entry declares its own filter, which
       // is applied at read); the table is written once.
-      expect(built.filter((n) => n !== "gated_storage")).toHaveLength(1);
-      expect(result.entries[p.addressOf("open_storage")]).toBeDefined();
+      expect(built.filter((n) => n !== "gated_table")).toHaveLength(1);
+      expect(result.entries[p.addressOf("open_table")]).toBeDefined();
       expect(result.failures).toEqual({});
       expect(result.sourcesRefused).toBe(0);
    });
 
-   it("records a storage refusal against its own source when the instruction carries no sourceID", async () => {
+   it("records a gate refusal against its own source when the instruction carries no sourceID", async () => {
       const p = await plan();
       const { built, result } = await runHost(p, [
-         instruct(p, "open_storage", "lake"),
+         instruct(p, "open_table"),
          {
             sourceEntityId: p.addressOf("via_join"),
             materializedTableId: "mt-via_join",
             physicalTableName: "host_via_join",
             realization: "COPY",
-            destination: "lake",
          },
       ]);
-      expect(built).toEqual(["open_storage"]);
+      expect(built).toEqual(["open_table"]);
       expect(result.sourcesRefused).toBe(1);
       expect(result.failures[p.addressOf("via_join")]).toMatchObject({
          sourceName: "via_join",

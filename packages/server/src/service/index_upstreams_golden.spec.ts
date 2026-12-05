@@ -12,7 +12,7 @@
  * Three packages: a fleet-shaped one (four indexed string dimensions on each
  * fact source, through joins, nothing persisted), one that mixes every
  * stored kind the reach follows (`#@ persist` rollups read through
- * extensions, a `#(materialize)` join, a `storage=` join at depth 2, a
+ * extensions, a `#(materialize)` join, a `#@ persist` join at depth 2, a
  * `#(rollup)`), and a `compose()` source in a package that persists nothing,
  * whose reach is `[]`: a package that stores nothing has no table a run
  * could change, so no source of it is walked (`planStoresNothing`).
@@ -129,7 +129,7 @@ source: by_category_report is by_category extend {
 #(materialize) name="cust_m_t"
 source: cust_m is customers
 
-#@ persist name="tiers_t" storage="lake"
+#@ persist name="tiers_t"
 source: tiers is ${TIERS} -> { select: * }
 source: stores_tiered is ${STORES} extend {
   join_one: tiers on tier_id = tiers.tier_id

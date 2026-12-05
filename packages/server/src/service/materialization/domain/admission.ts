@@ -10,19 +10,14 @@
  * - the gate policy ({@link answerKeepsGates}, which asks `legMayPassGate`
  *   first): a leg past an entry-point gate, and the tables it may read there;
  * - exactness: a column the gates or a row scope read, stored inexactly
- *   ({@link gateColumnsExact}), or an exact number column a `storage=`
- *   table compares with a value its destination reads as a double;
- * - zone: a gate column stored with a zone, compared in the destination
- *   session's zone rather than the source's;
- * - collation: the probes' answers for the source side and the stored side;
+ *   ({@link gateColumnsExact});
+ * - collation: the stored-side probe's answers;
  * - row scope: an ungated `where:` re-applied to a stored table is held to
  *   the exactness and comparison rules too;
  * - the caller's own query filters, re-applied to stored rows, held to the
  *   comparison rules;
- * - the query's result: a string it orders by needs the source to compare
- *   bytes as a `storage=` table does, and one it groups or compares by
- *   equality needs equality to be byte equality there; on a database table,
- *   each needs the stored column to keep its source's collation;
+ * - the query's result: each string it orders, groups or compares by needs
+ *   the stored column to keep its source's collation;
  * - a row filter declared on a composite, which live refuses every caller of.
  *
  * Pure: every fact is an input. The collation probes run
@@ -38,7 +33,6 @@ import {
    legMayPassGate,
    type TableRead,
 } from "./gate_policy";
-import { exactNumberType } from "./number_given_literal";
 import type { Leg } from "./vocabulary";
 
 /** What an answer's gates and row scope read, as admission needs it. */
@@ -89,20 +83,10 @@ export interface ComparisonDecline {
 }
 
 /** A collation probe's answer: why it refuses, or undefined when it does not. */
-interface ProbeAnswer {
+export interface ProbeAnswer {
    readonly refusal: string | undefined;
    /** With a refusal: the comparison it declined on, when the probe says. */
    readonly comparison?: ComparisonDecline;
-}
-
-/**
- * The collation probes' answers for one comparison: the source side (asked
- * only when a `storage=` table is read) and the stored side (every table
- * read). Absent: not probed yet.
- */
-export interface ComparisonProbes {
-   readonly source?: ProbeAnswer;
-   readonly stored?: ProbeAnswer;
 }
 
 /** Which comparison a probe is asked about. */
@@ -119,7 +103,6 @@ export type Comparison =
 /** One probe admission needs before it can decide. */
 export interface ProbeRequest {
    readonly comparison: Comparison;
-   readonly side: "source" | "stored";
 }
 
 /**
@@ -160,17 +143,16 @@ export interface ReadFacts {
    /** What the gates and row scope read; undefined when they cannot be read. */
    readonly reads: ScopeReads | undefined;
    /**
-    * Whether the tables' read columns were listed (a `storage=` table read,
-    * or a database table whose columns moved since its build), so their
-    * stored types were judged.
+    * Whether the tables' read columns were listed (a table whose columns
+    * moved since its build), so their stored types were judged.
     */
    readonly columnsListed: boolean;
    /** The caller's own filters; absent, none is judged. */
    readonly queryFilters?: QueryFilterFacts;
    /** The query's result over stored tables; absent, it is not judged. */
    readonly resultOrder?: ResultOrderFacts;
-   /** The probes' answers, by comparison, as far as they were asked. */
-   readonly probes?: Partial<Record<Comparison, ComparisonProbes>>;
+   /** The stored-side probes' answers, by comparison, as far as they were asked. */
+   readonly probes?: Partial<Record<Comparison, ProbeAnswer>>;
    /**
     * Whether the query is an access decision: it carries a gate or reads a
     * given, in the model or in the caller's own text. Asked only when an
@@ -184,13 +166,6 @@ export interface ReadFacts {
     * any other table it read. Absent reads false.
     */
    readonly readsAsOfBuild?: boolean;
-   /**
-    * A value the gates and row scope compare is written as a literal a
-    * `storage=` destination reads as a double: a caller's number given
-    * (`givensRenderAsDouble`, of the givens they compare) or a number
-    * literal in their text (`GateReads.doubleLiteral`). Absent reads false.
-    */
-   readonly doubleNumberGiven?: boolean;
 }
 
 /** Why a read is declined. */
@@ -220,9 +195,6 @@ export type AdmissionVerdict =
      }
    | { readonly admit: "needs_probe"; readonly probe: ProbeRequest };
 
-/** A stored type that carries a zone: compared in the reading session's zone. */
-const ZONED_STORED_TYPE = /\b(TIMESTAMP\s+WITH\s+TIME\s+ZONE|TIMESTAMPTZ)\b/i;
-
 type GateLeg = (typeof GATE_LEGS)[number];
 
 function gateLegOf(leg: Leg): GateLeg | undefined {
@@ -242,21 +214,9 @@ export function mayAttempt(leg: Leg): boolean {
 }
 
 /**
- * Whether a `storage=` table among `tables` holds a gate column stored with
- * a zone, which the destination session compares in its own zone rather
- * than the source's: {@link admitRead}'s zone rule.
- */
-function storesGateColumnZoned(tables: readonly TableRead[]): boolean {
-   return tables
-      .filter((t) => t.tier === "storage")
-      .flatMap((t) => t.gateColumnTypes ?? [])
-      .some((type) => ZONED_STORED_TYPE.test(type));
-}
-
-/**
  * Whether an answer `leg` produced reading `tables` keeps an entry point's
  * gates, when its read compares as live does: the gate policy's part of
- * {@link admitRead} and its zone rule (both read only the tables), without
+ * {@link admitRead} (which reads only the tables), without
  * the per-query rules (collation, row scope, the caller's filters, a
  * composite's row filter). The serve verdict asks this of a source's own
  * table, before any query.
@@ -266,11 +226,7 @@ export function keepsGatesWhenReadExact(
    tables: readonly TableRead[],
 ): boolean {
    const gateLeg = gateLegOf(leg);
-   return (
-      gateLeg !== undefined &&
-      !storesGateColumnZoned(tables) &&
-      answerKeepsGates(gateLeg, tables)
-   );
+   return gateLeg !== undefined && answerKeepsGates(gateLeg, tables);
 }
 
 /** A comparison's outcome: a refusal (or none), or the probe it needs first. */
@@ -283,32 +239,16 @@ type ComparisonOutcome =
 
 /**
  * Why the stored tables do not compare what `comparison` reads as the
- * source does, or undefined: a column stored with a zone, then the source
- * side (when a `storage=` table is read), then the stored side.
+ * source does, or undefined: the stored-side probe's answer.
  */
 function comparisonRefusal(
    comparison: Comparison,
    tables: readonly TableRead[],
    facts: ReadFacts,
-   /** The tables the stored side judges; absent, every one. */
-   storedTables: readonly TableRead[] = tables,
 ): ComparisonOutcome {
-   const stored = tables.filter((t) => t.tier === "storage");
-   if (storesGateColumnZoned(tables)) {
-      return { refusal: "a gate column stored with a zone" };
-   }
-   const probes = facts.probes?.[comparison];
-   if (stored.length > 0) {
-      if (probes?.source === undefined) {
-         return { probe: { comparison, side: "source" } };
-      }
-      if (probes.source.refusal !== undefined) return probes.source;
-   }
-   if (storedTables.length === 0) return { refusal: undefined };
-   if (probes?.stored === undefined) {
-      return { probe: { comparison, side: "stored" } };
-   }
-   return probes.stored;
+   if (tables.length === 0) return { refusal: undefined };
+   const answer = facts.probes?.[comparison];
+   return answer ?? { probe: { comparison } };
 }
 
 const decline = (
@@ -342,8 +282,8 @@ function rowScopeVerdict(
    const { reads } = facts;
    if (reads === undefined && !facts.columnsListed) return undefined;
    if (reads !== undefined && (!reads.scoped || reads.gated)) return undefined;
-   // Only a listed table carries gateColumnTypes; an unlisted database one
-   // is exact by its tier (gateColumnsExact).
+   // Only a listed table carries gateColumnTypes; an unlisted one is exact
+   // (gateColumnsExact).
    if (leg === "served" && !tables.every(gateColumnsExact)) {
       return decline(
          "row_scope_inexact",
@@ -392,12 +332,10 @@ function queryFilterVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
 }
 
 /**
- * The result rule: a string the result orders by must compare bytes at the
- * source (a binary collation) when a `storage=` table is read, and one it
- * groups or compares by must at least compare equal as bytes do; and every
- * database table must hold those strings under the collation the source
- * compares them by (the stored side, as the gates' and filters' are
- * judged). Fails closed when the result cannot be read.
+ * The result rule: every table must hold the strings the result orders,
+ * groups or compares by under the collation the source compares them by (the
+ * stored side, as the gates' and filters' are judged). Fails closed when the
+ * result cannot be read.
  */
 function resultOrderVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
    const result = facts.resultOrder;
@@ -409,16 +347,7 @@ function resultOrderVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
       ["result_ordered", "orders"],
       ["result_grouped", "groups or compares"],
    ] as const) {
-      // The stored side judges database tables: a `storage=` table's own
-      // collation is judged where its gates, scopes and filters compare, and
-      // a result over one by its source's alone (the read of a table its
-      // catalog does not list then fails, and its fallback decides).
-      const outcome = comparisonRefusal(
-         comparison,
-         result.tables,
-         facts,
-         result.tables.filter((t) => t.tier === "database"),
-      );
+      const outcome = comparisonRefusal(comparison, result.tables, facts);
       if ("probe" in outcome) return needs(outcome.probe);
       if (outcome.refusal !== undefined) {
          return decline(
@@ -432,40 +361,17 @@ function resultOrderVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
 }
 
 /**
- * `tables` as the exactness rule reads them when the gates or the row scope
- * compare a value the destination reads as a double
- * ({@link ReadFacts.doubleNumberGiven}): a `storage=` table whose gate
- * columns hold an exact number (a `DECIMAL`, an integer) would compare that
- * column as a double there, which no warehouse's live comparison is
- * guaranteed to match, so its gate columns read as not exact. That makes it
- * the row scope's `row_scope_inexact` before the gate, and the gate policy's
- * `row_level_gate` past it.
- */
-function comparedAsDouble(
-   tables: readonly TableRead[],
-   facts: ReadFacts,
-): readonly TableRead[] {
-   if (facts.doubleNumberGiven !== true) return tables;
-   return tables.map((t) =>
-      t.tier === "storage" && (t.gateColumnTypes ?? []).some(exactNumberType)
-         ? { ...t, gateColumnsExactRecorded: false }
-         : t,
-   );
-}
-
-/**
  * Whether the answer `leg` produced, reading `tables`, is used: the row
  * scope first (judged as the leg answers), then the caller's own filters,
- * then the query's result, then, past an entry-point gate, the gate policy with the composite, zone
- * and collation rules. A leg the gate policy has no row for (the query leg)
+ * then the query's result, then, past an entry-point gate, the gate policy
+ * with the composite and collation rules. A leg the gate policy has no row for (the query leg)
  * is never used past a gate.
  */
 export function admitRead(
    leg: Leg,
-   read: readonly TableRead[],
+   tables: readonly TableRead[],
    facts: ReadFacts,
 ): AdmissionVerdict {
-   const tables = comparedAsDouble(read, facts);
    // First, whatever else holds: a table stored as of its build holds the
    // rows its build saw, so an access decision (a gate, or a given that
    // selects what a caller may see) over it would read a grant past its time.
@@ -493,8 +399,6 @@ export function admitRead(
    );
    const gateLeg = gateLegOf(leg);
    if (gateLeg === undefined || facts.compositeRowFilter) return notKept;
-   // The zone rule is the comparison's first: a gate column stored with a
-   // zone refuses there, so only the gate policy is left to ask.
    const outcome = comparisonRefusal("scope", tables, facts);
    if ("probe" in outcome) return needs(outcome.probe);
    if (outcome.refusal !== undefined || !answerKeepsGates(gateLeg, tables)) {

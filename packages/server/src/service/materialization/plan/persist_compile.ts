@@ -46,10 +46,7 @@ import {
    persistCompanionText,
    type ForwardedParameter,
 } from "../text/persist_companion";
-import {
-   declaredStorage,
-   deriveAnnotationFields,
-} from "./persist_source_fields";
+import { deriveAnnotationFields } from "./persist_source_fields";
 
 /** One persist-leg source of the declaring file, as the leg selected it. */
 export interface PersistLegSource {
@@ -333,8 +330,7 @@ function sameRoute(a: PersistSource, b: PersistSource): boolean {
    try {
       return (
          JSON.stringify(deriveAnnotationFields(a)) ===
-            JSON.stringify(deriveAnnotationFields(b)) &&
-         declaredStorage(a) === declaredStorage(b)
+         JSON.stringify(deriveAnnotationFields(b))
       );
    } catch {
       return false;

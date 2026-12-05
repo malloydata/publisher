@@ -2,17 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` table compares a string column byte-exact; the source compares
- * it under its own collation. A gate or a re-applied `where:` over a column
- * that compares case-insensitively at the source (here DuckDB's `NOCASE`)
- * must not be read from the stored copy: live hides `East` from
- * `region != 'east'` and the copy showed it, and live admits `East` and
- * `EAST` to `region = 'east'` and the copy dropped them. Through the real
- * package path, on the served copy (`#(materialize)` and `#@ persist`,
- * gated and not) and the rollup leg. Every caller equals live; a byte-exact column is still served.
- *
- * A gate column stored with a zone (`TIMESTAMP WITH TIME ZONE`) is compared
- * in the destination session's zone, so it is not read from the copy either.
+ * A stored table compares a string column as its source does. A gate or a
+ * re-applied `where:` over a column that compares case-insensitively at the
+ * source (here DuckDB's `NOCASE`) must answer as live does: live hides `East`
+ * from `region != 'east'`, and admits `East` and `EAST` to
+ * `region = 'east'`. Through the real package path, on the served copy
+ * (`#(materialize)` and `#@ persist`, gated and not) and the rollup leg.
+ * Every caller equals live; a byte-exact column is served.
  *
  * A composite source's own row filter is refused live for every caller; a
  * rollup of it is not built, so its queries are refused as live refuses them.
@@ -22,7 +18,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -45,48 +40,48 @@ given: CAT :: string
 given: AT :: timestamp
 
 #(access_filter) region = $REGION
-#@ persist name="ci_p_eq" storage="${LAKE}"
+#@ persist name="ci_p_eq"
 source: ci_p_eq is ${CI} extend { primary_key: id }
 
 #(access_filter) region = $REGION
-#(materialize) name="ci_m_eq" storage="${LAKE}"
+#(materialize) name="ci_m_eq"
 source: ci_m_eq is ${CI} extend { primary_key: id }
 
 #(access_filter) category = $CAT
-#(materialize) name="ci_m_ne" storage="${LAKE}"
+#(materialize) name="ci_m_ne"
 source: ci_m_ne is ${CI} extend { primary_key: id; where: region != $EXCL }
 
 #(access_filter) category = $CAT
-#@ persist name="ci_p_ne" storage="${LAKE}"
+#@ persist name="ci_p_ne"
 source: ci_p_ne is ${CI} extend { primary_key: id; where: region != $EXCL }
 
-#(materialize) name="ci_open" storage="${LAKE}"
+#(materialize) name="ci_open"
 source: ci_open is ${CI} extend { primary_key: id; where: region != $EXCL }
 
 source: ci_roll is ${CI} extend {
   where: region != $EXCL
-  #(rollup) grain=["category", "region"] storage="${LAKE}"
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 
 // Controls: the same over a byte-exact column, still served.
 #(access_filter) category = $CAT
-#(materialize) name="bin_m_ne" storage="${LAKE}"
+#(materialize) name="bin_m_ne"
 source: bin_m_ne is ${BIN} extend { primary_key: id; where: region != $EXCL }
 
 #(access_filter) region = $REGION
-#(materialize) name="bin_m_eq" storage="${LAKE}"
+#(materialize) name="bin_m_eq"
 source: bin_m_eq is ${BIN} extend { primary_key: id }
 
 source: bin_roll is ${BIN} extend {
   where: region != $EXCL
-  #(rollup) grain=["category", "region"] storage="${LAKE}"
+  #(rollup) grain=["category", "region"]
   measure: total is amount.sum()
 }
 
-// A gate column stored with a zone: compared in the destination's zone.
+// A gate column held with a zone.
 #(access_filter) tsz = $AT
-#(materialize) name="tz_m_eq" storage="${LAKE}"
+#(materialize) name="tz_m_eq"
 source: tz_m_eq is duckdb.sql("""
   SELECT CAST(id AS BIGINT) AS id, CAST(ts AS TIMESTAMPTZ) AS tsz
   FROM (VALUES (1, '2026-01-04 04:00:00'), (2, '2026-01-05 06:00:00')) AS t(id, ts)
@@ -163,7 +158,7 @@ const CASES: Case[] = [
       served: "live",
    },
    {
-      name: "a NOCASE where: on an ungated source's storage= rollup",
+      name: "a NOCASE where: on an ungated source's rollup",
       malloy:
          "run: ci_roll -> { group_by: region; aggregate: total; order_by: region }",
       callers: [{ EXCL: "east" }, { EXCL: "WEST" }],
@@ -185,7 +180,7 @@ const CASES: Case[] = [
       served: "served_copy",
    },
    {
-      name: "a byte-exact where: on an ungated source's storage= rollup (control)",
+      name: "a byte-exact where: on an ungated source's rollup (control)",
       malloy:
          "run: bin_roll -> { group_by: region; aggregate: total; order_by: region }",
       callers: [{ EXCL: "east" }, { EXCL: "West" }],
@@ -195,7 +190,7 @@ const CASES: Case[] = [
       name: "a TIMESTAMPTZ gate column",
       malloy: "run: tz_m_eq -> { select: id; order_by: id }",
       callers: [{ AT: "2026-01-04 04:00:00" }, { AT: "2026-01-05 06:00:00" }],
-      served: "live",
+      served: "served_copy",
    },
    {
       name: "an extension of a composite with a row filter",
@@ -307,9 +302,8 @@ describe("a stored copy compares a string column as its source does", () => {
 });
 
 /**
- * The stored side: a `storage=` table's gate column made case-insensitive
- * after the build (`ALTER … SET DATA TYPE VARCHAR COLLATE NOCASE` in the
- * destination), or a destination instance with a `default_collation`,
+ * The stored side: a table's gate column made case-insensitive after the
+ * build (`ALTER … SET DATA TYPE VARCHAR COLLATE NOCASE` in the warehouse)
  * compares other rows than the byte-exact source. Read past its own gate
  * (G3), such a table answers live; untouched, it is served.
  */
@@ -317,15 +311,15 @@ const STORED_MODEL = `##! experimental { givens persistence access_modifiers }
 given: REGION :: string
 
 #(access_filter) region = $REGION
-#(materialize) name="dest_altered" storage="${LAKE}"
-source: dest_altered is ${BIN} extend { primary_key: id }
+#(materialize) name="altered"
+source: altered is ${BIN} extend { primary_key: id }
 
 #(access_filter) region = $REGION
-#(materialize) name="dest_kept" storage="${LAKE}"
-source: dest_kept is ${BIN} extend { primary_key: id }
+#(materialize) name="kept"
+source: kept is ${BIN} extend { primary_key: id }
 `;
 
-describe("a stored table whose gate column the destination compares case-insensitively answers live", () => {
+describe("a stored table whose gate column the warehouse now compares case-insensitively answers live", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
@@ -340,19 +334,18 @@ describe("a stored table whose gate column the destination compares case-insensi
       }).restore;
       await freshLoadPool();
       loader = await loadFixture({ "m.malloy": STORED_MODEL });
-      for (const s of ["dest_altered", "dest_kept"]) {
+      for (const s of ["altered", "kept"]) {
          for (const [i, g] of callers.entries()) {
             live.set(`${s}${i}`, await loader.run("m.malloy", query(s), g));
          }
       }
       fixture = await loader.bind();
-      for (const entry of Object.values(fixture.stored)) {
-         if (entry.sourceName !== "dest_altered") continue;
-         const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
-         await loader.lake.runSQL(
-            `ALTER TABLE ${table} ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
-         );
-      }
+      const warehouse = (await loader.pkg.getMalloyConnection(
+         loader.origin,
+      )) as unknown as { runSQL(sql: string): Promise<unknown> };
+      await warehouse.runSQL(
+         `ALTER TABLE "altered" ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
+      );
       await fixture.rebind();
    }, 900_000);
 
@@ -365,34 +358,17 @@ describe("a stored table whose gate column the destination compares case-insensi
 
    it("answers every caller of the altered table as live does, from live", async () => {
       for (const [i, g] of callers.entries()) {
-         const got = await fixture.run("m.malloy", query("dest_altered"), g);
-         expect(difference(live.get(`dest_altered${i}`)!, got)).toBeUndefined();
+         const got = await fixture.run("m.malloy", query("altered"), g);
+         expect(difference(live.get(`altered${i}`)!, got)).toBeUndefined();
          expect("answer" in got && got.answer.servedBy).toBe("live");
       }
    });
 
-   it("still serves the untouched table from the copy", async () => {
+   it("still serves the untouched table from its table", async () => {
       for (const [i, g] of callers.entries()) {
-         const got = await fixture.run("m.malloy", query("dest_kept"), g);
-         expect(difference(live.get(`dest_kept${i}`)!, got)).toBeUndefined();
+         const got = await fixture.run("m.malloy", query("kept"), g);
+         expect(difference(live.get(`kept${i}`)!, got)).toBeUndefined();
          expect("answer" in got && got.answer.via).toBe("served_copy");
-      }
-   });
-
-   it("answers live under a destination default_collation", async () => {
-      // Set in the destination's configuration, which every session it
-      // opens runs (a bind's own read among them), after the build.
-      await loader.reconfigureLake(NOCASE_DESTINATION);
-      // Seen at the next bind, which holds the table to its contract.
-      await fixture.rebind();
-      try {
-         for (const [i, g] of callers.entries()) {
-            const got = await fixture.run("m.malloy", query("dest_kept"), g);
-            expect(difference(live.get(`dest_kept${i}`)!, got)).toBeUndefined();
-            expect("answer" in got && got.answer.servedBy).toBe("live");
-         }
-      } finally {
-         await loader.reconfigureLake(undefined);
       }
    });
 });
@@ -462,12 +438,6 @@ describe("a collated table elsewhere in the warehouse leaves an unrelated databa
 });
 
 /**
- * A destination configuration whose every session compares strings
- * case-insensitively, as an operator sets one (`setupSQL`).
- */
-const NOCASE_DESTINATION = "SET default_collation = 'nocase'";
-
-/**
  * A warehouse whose session compares strings case-insensitively, configured
  * as an operator would: an environment DuckDB connection whose `setupSQL`
  * sets the collation before the lockdown locks its configuration (the
@@ -487,39 +457,38 @@ function onNocaseWarehouse(model: string): string {
 /**
  * A comparison that makes a string of something else (a cast, a `pick`)
  * compares under a collation too, though no field it reads is a string: a
- * NOCASE session on either side changes what it admits. On the destination
- * (its configured `default_collation` changed after the build) and on the source (the
- * warehouse session's), every caller of a scope or gate written that way, on
- * the served copy and on a `storage=` rollup, gets live's answer.
+ * NOCASE warehouse session changes what it admits. Every caller of a scope or
+ * gate written that way, on the served copy and on a rollup, gets live's
+ * answer.
  */
 const CAST_MODEL = `##! experimental { givens access_modifiers persistence }
 given: S :: string
 given: CAT :: string
 source: rows is duckdb.sql("""SELECT CAST(id AS BIGINT) AS id, CAST(amount AS DOUBLE) AS amount, category, CAST(active AS BOOLEAN) AS active
   FROM (VALUES (1, 10.0, 'A', true), (2, 20.0, 'A', false), (3, 30.0, 'B', true), (4, 5.0, 'B', false)) AS t(id, amount, category, active)""") extend { primary_key: id }
-#(materialize) name="m_cast_eq" storage="${LAKE}"
+#(materialize) name="m_cast_eq"
 source: m_cast_eq is rows extend { where: active::string = $S }
-#(materialize) name="m_cast_ne" storage="${LAKE}"
+#(materialize) name="m_cast_ne"
 source: m_cast_ne is rows extend { where: active::string != $S }
 #(access_filter) category = $CAT
-#(materialize) name="m_g_cast_eq" storage="${LAKE}"
+#(materialize) name="m_g_cast_eq"
 source: m_g_cast_eq is rows extend { where: active::string = $S }
-#(materialize) name="m_pick_ne" storage="${LAKE}"
+#(materialize) name="m_pick_ne"
 source: m_pick_ne is rows extend { where: (pick 'yes' when active else 'no') != $S }
 source: r_cast_eq is rows extend {
   where: active::string = $S
-  #(rollup) grain=["category", "active"] storage="${LAKE}"
+  #(rollup) grain=["category", "active"]
   measure: total is amount.sum()
 }
 source: r_cast_ne is rows extend {
   where: active::string != $S
-  #(rollup) grain=["category", "active"] storage="${LAKE}"
+  #(rollup) grain=["category", "active"]
   measure: total is amount.sum()
 }
 #(access_filter) category = $CAT
 source: r_g_cast_eq is rows extend {
   where: active::string = $S
-  #(rollup) grain=["category", "active"] storage="${LAKE}"
+  #(rollup) grain=["category", "active"]
   measure: total is amount.sum()
 }
 `;
@@ -548,70 +517,55 @@ const CAST_CALLERS: Record<string, string>[] = [
    { S: "YES", CAT: "A" },
 ];
 
-for (const side of ["destination", "source"] as const) {
-   describe(`a comparison that makes a string compares as live does, under a NOCASE ${side}`, () => {
-      let restore: () => void;
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      const live = new Map<string, Outcome>();
+describe("a comparison that makes a string compares as live does, under a NOCASE warehouse", () => {
+   let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const live = new Map<string, Outcome>();
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               // The operator's opt-in to a connection's setupSQL.
-               ...(side === "source"
-                  ? { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" }
-                  : {}),
-            },
-         }).restore;
-         await freshLoadPool();
-         loader =
-            side === "source"
-               ? await loadFixture(
-                    { "m.malloy": onNocaseWarehouse(CAST_MODEL) },
-                    { connections: [NOCASE_WAREHOUSE] },
-                 )
-               : await loadFixture({ "m.malloy": CAST_MODEL });
-         for (const [name, malloy] of CAST_CASES) {
-            for (const [i, g] of CAST_CALLERS.entries()) {
-               live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
-            }
-         }
-         fixture = await loader.bind({ includeRollups: true });
-         if (side === "destination") {
-            // The destination reconfigured after the build; seen at the
-            // next bind, which holds the tables to their contracts.
-            await loader.reconfigureLake(NOCASE_DESTINATION);
-            await fixture.rebind();
-         }
-      }, 900_000);
-
-      afterAll(async () => {
-         await fixture?.dispose();
-         await loader?.dispose().catch(() => {});
-         restore?.();
-         await freshLoadPool();
-      });
-
+   beforeAll(async () => {
+      restore = installSettings({
+         // The operator's opt-in to a connection's setupSQL.
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture(
+         { "m.malloy": onNocaseWarehouse(CAST_MODEL) },
+         { connections: [NOCASE_WAREHOUSE] },
+      );
       for (const [name, malloy] of CAST_CASES) {
-         it(`${name}: every caller gets live's answer`, async () => {
-            for (const [i, g] of CAST_CALLERS.entries()) {
-               const got = await fixture.run("m.malloy", malloy, g);
-               const diff = difference(live.get(`${name}${i}`)!, got);
-               expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
-            }
-         });
+         for (const [i, g] of CAST_CALLERS.entries()) {
+            live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
+         }
       }
+      fixture = await loader.bind({ includeRollups: true });
+   }, 900_000);
+
+   afterAll(async () => {
+      await fixture?.dispose();
+      await loader?.dispose().catch(() => {});
+      restore?.();
+      await freshLoadPool();
    });
-}
+
+   for (const [name, malloy] of CAST_CASES) {
+      it(`${name}: every caller gets live's answer`, async () => {
+         for (const [i, g] of CAST_CALLERS.entries()) {
+            const got = await fixture.run("m.malloy", malloy, g);
+            const diff = difference(live.get(`${name}${i}`)!, got);
+            expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
+         }
+      });
+   }
+});
 
 /**
  * A given compared with a string literal (`$S = 'ADMIN'`, `$S ? 'ADMIN' |
  * 'OWNER'`) compares strings too, though it reads no string field: under a
- * NOCASE session on either side, `'admin' = 'ADMIN'` holds. The served copy
- * and `storage=` rollups, gated and not, answer every caller as live does.
- * A lock (`#(authorize) 'admin' = $ROLE`) is decided in Publisher, exactly,
- * never by either side's collation, so a lock-only source stays served.
+ * NOCASE warehouse session, `'admin' = 'ADMIN'` holds. The served copy and
+ * rollups, gated and not, answer every caller as live does. A lock
+ * (`#(authorize) 'admin' = $ROLE`) is decided in Publisher, exactly, never by
+ * the warehouse's collation, so a lock-only source stays served.
  */
 const ROLE_MODEL = `##! experimental { givens access_modifiers persistence }
 given: S :: string
@@ -619,33 +573,33 @@ given: G :: number
 given: ROLE :: string
 source: rows is duckdb.sql("""SELECT CAST(id AS BIGINT) AS id, CAST(amount AS DOUBLE) AS amount, category, CAST(active AS BOOLEAN) AS active, CAST(grp AS BIGINT) AS grp
   FROM (VALUES (1, 10.0, 'A', true, 1), (2, 20.0, 'A', false, 1), (3, 30.0, 'B', true, 0), (4, 5.0, 'B', false, 0)) AS t(id, amount, category, active, grp)""") extend { primary_key: id }
-#(materialize) name="m_role" storage="${LAKE}"
+#(materialize) name="m_role"
 source: m_role is rows extend { where: $S = 'ADMIN' or active = true }
 #(access_filter) grp = $G
-#(materialize) name="m_g_role" storage="${LAKE}"
+#(materialize) name="m_g_role"
 source: m_g_role is rows extend { where: $S = 'ADMIN' or active = true }
 #(access_filter) grp = $G
-#(materialize) name="m_g_in" storage="${LAKE}"
+#(materialize) name="m_g_in"
 source: m_g_in is rows extend { where: ($S ? 'ADMIN' | 'OWNER') or active = true }
 source: r_role is rows extend {
   where: $S = 'ADMIN' or active = true
-  #(rollup) grain=["category", "active", "grp"] storage="${LAKE}"
+  #(rollup) grain=["category", "active", "grp"]
   measure: total is amount.sum()
 }
 #(access_filter) grp = $G
 source: r_g_role is rows extend {
   where: $S = 'ADMIN' or active = true
-  #(rollup) grain=["category", "active", "grp"] storage="${LAKE}"
+  #(rollup) grain=["category", "active", "grp"]
   measure: total is amount.sum()
 }
 #(access_filter) grp = $G
 source: r_g_in is rows extend {
   where: ($S ? 'ADMIN' | 'OWNER') or active = true
-  #(rollup) grain=["category", "active", "grp"] storage="${LAKE}"
+  #(rollup) grain=["category", "active", "grp"]
   measure: total is amount.sum()
 }
 #(authorize) 'admin' = $ROLE
-#(materialize) name="m_lock" storage="${LAKE}"
+#(materialize) name="m_lock"
 source: m_lock is rows extend {}
 `;
 
@@ -668,82 +622,49 @@ const ROLE_CALLERS: Record<string, string | number>[] = [
    { S: "owner", G: 1, ROLE: "admin" },
 ];
 
-for (const side of ["destination", "source"] as const) {
-   describe(`a given compared with a string literal compares as live does, under a NOCASE ${side}`, () => {
-      let restore: () => void;
-      let loader: Awaited<ReturnType<typeof loadFixture>>;
-      let fixture: LoadedFixture;
-      const live = new Map<string, Outcome>();
+describe("a given compared with a string literal compares as live does, under a NOCASE warehouse", () => {
+   let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const live = new Map<string, Outcome>();
 
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               // The operator's opt-in to a connection's setupSQL.
-               ...(side === "source"
-                  ? { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" }
-                  : {}),
-            },
-         }).restore;
-         await freshLoadPool();
-         loader =
-            side === "source"
-               ? await loadFixture(
-                    { "m.malloy": onNocaseWarehouse(ROLE_MODEL) },
-                    { connections: [NOCASE_WAREHOUSE] },
-                 )
-               : await loadFixture({ "m.malloy": ROLE_MODEL });
-         for (const [name, malloy] of ROLE_CASES) {
-            for (const [i, g] of ROLE_CALLERS.entries()) {
-               live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
-            }
-         }
-         fixture = await loader.bind({ includeRollups: true });
-         if (side === "destination") {
-            // The destination reconfigured after the build; seen at the
-            // next bind, which holds the tables to their contracts.
-            await loader.reconfigureLake(NOCASE_DESTINATION);
-            await fixture.rebind();
-         }
-      }, 900_000);
-
-      afterAll(async () => {
-         await fixture?.dispose();
-         await loader?.dispose().catch(() => {});
-         restore?.();
-         await freshLoadPool();
-      });
-
+   beforeAll(async () => {
+      restore = installSettings({
+         // The operator's opt-in to a connection's setupSQL.
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
+      await freshLoadPool();
+      loader = await loadFixture(
+         { "m.malloy": onNocaseWarehouse(ROLE_MODEL) },
+         { connections: [NOCASE_WAREHOUSE] },
+      );
       for (const [name, malloy] of ROLE_CASES) {
-         it(`${name}: every caller gets live's answer`, async () => {
-            for (const [i, g] of ROLE_CALLERS.entries()) {
-               const got = await fixture.run("m.malloy", malloy, g);
-               const diff = difference(live.get(`${name}${i}`)!, got);
-               expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
-            }
-         });
+         for (const [i, g] of ROLE_CALLERS.entries()) {
+            live.set(`${name}${i}`, await loader.run("m.malloy", malloy, g));
+         }
       }
+      fixture = await loader.bind({ includeRollups: true });
+   }, 900_000);
 
-      if (side === "source") {
-         it("m_lock: a lock alone is decided in Publisher, so the source stays served", async () => {
-            const got = await fixture.run(
-               "m.malloy",
-               sel("m_lock"),
-               ROLE_CALLERS[0],
-            );
-            expect("answer" in got && got.answer.via).toBe("served_copy");
-         });
-      } else {
-         // A destination whose configured default is not the one its
-         // tables were built under no longer holds them to their
-         // contracts: the bind unbinds each, a lock-only source's too.
-         it("m_lock: its table, built under another destination default, answers live", async () => {
-            const got = await fixture.run(
-               "m.malloy",
-               sel("m_lock"),
-               ROLE_CALLERS[0],
-            );
-            expect("answer" in got && got.answer.servedBy).toBe("live");
-         });
-      }
+   afterAll(async () => {
+      await fixture?.dispose();
+      await loader?.dispose().catch(() => {});
+      restore?.();
+      await freshLoadPool();
    });
-}
+
+   for (const [name, malloy] of ROLE_CASES) {
+      it(`${name}: every caller gets live's answer`, async () => {
+         for (const [i, g] of ROLE_CALLERS.entries()) {
+            const got = await fixture.run("m.malloy", malloy, g);
+            const diff = difference(live.get(`${name}${i}`)!, got);
+            expect(diff, `${JSON.stringify(g)}: ${diff}`).toBeUndefined();
+         }
+      });
+   }
+
+   it("m_lock: a lock alone is decided in Publisher, so the source stays served", async () => {
+      const got = await fixture.run("m.malloy", sel("m_lock"), ROLE_CALLERS[0]);
+      expect("answer" in got && got.answer.via).toBe("served_copy");
+   });
+});

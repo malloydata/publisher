@@ -49,15 +49,7 @@ export {
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";
-export { chainBuildStringReads } from "./reads/chain_string_reads";
-export { planChainBuildText } from "./serve/served_copy_serve";
-export { destinationOfAlias } from "./serve/served_copy_config";
-export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
-export {
-   type DestinationAbsence,
-   SimulationCache,
-   simulateBuild,
-} from "./simulated_build";
+export { SimulationCache, simulateBuild } from "./simulated_build";
 export { simulationNoteMessage } from "./simulation_facts";
 export {
    readColumnCollations,

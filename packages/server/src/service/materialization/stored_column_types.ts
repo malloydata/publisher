@@ -7,7 +7,7 @@
  * - What a field is stored as: the type a build writes for each column
  *   ({@link storedColumnsOfOutput}), with the casts that make the table hold
  *   the declared type whatever the warehouse returned ({@link
- *   BUILD_CAST_TARGETS}, {@link storageBuildCasts}).
+ *   BUILD_CAST_TARGETS}).
  * - What a stored column is declared as when served: one declaration rule
  *   ({@link storedMalloyType}, {@link storedMalloyTypeFor}), and per
  *   column a verdict: declared as its stored type,
@@ -20,16 +20,12 @@
  *
  * The warehouse need not return the type Malloy declares: Postgres answers a
  * date truncation with a timestamp, DuckDB answers `date + 1 month` with one,
- * and a `sql_boolean` over an integer stays an integer. An incremental source
- * whose stored table holds a type a rebuild would cast re-seeds on its next
- * run ({@link rebuildWouldRecast}), since a delta never reaches the CTAS that
- * casts. The capture of a database table's native types stays in
+ * and a `sql_boolean` over an integer stays an integer. The capture of a database table's native types stays in
  * `run/database_native_types.ts`.
  *
  * Pure: the build and the served copy apply what it decides.
  */
 
-import { queryTimezoneOf } from "../governance/ir/compiled_model";
 import { exploreOf } from "../governance/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
@@ -303,20 +299,6 @@ export interface BuildCastOptions {
 const EXACT_INTEGER_STORAGE_TYPE = "DECIMAL(38,0)";
 
 /**
- * Each type a `storage=` build may store a column the session computes as
- * `computedType`: a 128-bit integer (a DuckDB `sum` of integers) is cast to
- * `DECIMAL(38,0)` ({@link castToDeclaredTypes}' exact integers), or, when a
- * value does not fit, stored as computed, which DuckLake holds as a DOUBLE
- * ({@link ducklakeStoresAsDouble}); any other type as it is. Numbers are
- * never cast to a declared type.
- */
-export function storedTypesAsBuilt(computedType: string): readonly string[] {
-   return ducklakeStoresAsDouble(computedType)
-      ? [EXACT_INTEGER_STORAGE_TYPE, computedType, "DOUBLE"]
-      : [computedType];
-}
-
-/**
  * The columns of a described SELECT that DuckLake would store as a DOUBLE: a
  * 128-bit integer, such as DuckDB's sum of BIGINTs. A build stores each as
  * {@link EXACT_INTEGER_STORAGE_TYPE}; a value past 38 digits fails that cast,
@@ -338,35 +320,6 @@ export function buildCastTarget(
 ): string | undefined {
    if (declaredType === "date" && options.queryTimezone) return undefined;
    return BUILD_CAST_TARGETS[declaredType];
-}
-
-/** {@link queryTimezoneOf} for a persist source being built. */
-export function persistSourceQueryTimezone(persistSource: {
-   _explore: unknown;
-}): string | undefined {
-   try {
-      const explore = exploreOf(persistSource) as {
-         _structDef?: unknown;
-         structDef?: unknown;
-      };
-      return queryTimezoneOf(explore._structDef ?? explore.structDef);
-   } catch {
-      return undefined;
-   }
-}
-
-/**
- * What a storage build of `persistSource` casts to: its declared columns, and
- * the options that decide each cast. The one derivation every build path uses
- * (a recompute, a chained build, a same-catalog build), so they cannot drift.
- */
-export function storageBuildCasts(persistSource: {
-   _explore: { intrinsicFields: readonly unknown[] };
-}): { declaredColumns: DeclaredColumn[]; castOptions: BuildCastOptions } {
-   return {
-      declaredColumns: persistSourceDeclaredColumns(persistSource),
-      castOptions: { queryTimezone: persistSourceQueryTimezone(persistSource) },
-   };
 }
 
 /** Whether `err` is DuckDB refusing a value a cast cannot convert. */
@@ -408,9 +361,8 @@ export function isZonedTimestamp(type: string): boolean {
 
 /**
  * The DuckDB type a mismatched column can be CAST to with no value able to fail
- * the cast and no value changed from what live gives, or undefined. One rule
- * for the serve side's read cast ({@link serveTypePlan}) and the incremental
- * re-seed ({@link rebuildWouldRecast}), so the two never disagree:
+ * the cast and no value changed from what live gives, or undefined: the serve
+ * side's read cast ({@link serveTypePlan}):
  *
  * - `boolean` from any integer width: the flag the integer encodes.
  * - `date` from a naive timestamp: its wall-clock date. From an instant
@@ -439,41 +391,6 @@ function faithfulCastTarget(
       return "DATE";
    }
    return undefined;
-}
-
-/**
- * The stored columns a rebuild would cast to their declared type: a table an
- * older build typed, which a delta (an INSERT into the existing columns) can
- * never correct, so its incremental source re-seeds.
- *
- * Only when the rebuild's casts are sure to succeed: every mismatched column
- * the build casts must be one {@link faithfulCastTarget} casts, or a declared
- * `string` (any value renders as text). One that is neither, such as a boolean
- * the warehouse returned as text, is what a build leaves when its cast could
- * not convert a value and it stored the warehouse's types instead
- * ({@link isCastConversionError}). The build casts every column in one
- * statement, so a re-seed would fail the same way and store the same types,
- * and re-seed again on the next run, a full read every time. None is returned
- * then: the table keeps advancing by delta, and the serve side reads its
- * castable columns through a cast and answers the rest live.
- */
-export function rebuildWouldRecast(
-   schema: readonly { name: string; type: string }[],
-   declared: readonly DeclaredColumn[],
-   options: BuildCastOptions = {},
-): StoredColumnTypeMismatch[] {
-   const recast = storedColumnTypeMismatches(schema, declared).filter(
-      (m) =>
-         buildCastTarget(m.declaredType, options) !== undefined &&
-         // Stored as the warehouse typed it on purpose: a rebuild keeps it.
-         !keepsWarehouseType(m.storedType, m.declaredType),
-   );
-   const sure = recast.every(
-      (m) =>
-         m.declaredType === "string" ||
-         faithfulCastTarget(m, options) !== undefined,
-   );
-   return sure ? recast : [];
 }
 
 /**
@@ -1148,15 +1065,6 @@ export function ducklakeStoresAsDouble(storedType: string): boolean {
 }
 
 /**
- * Whether a stored column of this type holds a 128-bit integer anywhere,
- * a list's element or a struct's field included: each such leaf DuckLake
- * holds as a DOUBLE too.
- */
-export function holdsDucklakeDouble(storedType: string): boolean {
-   return /\b(HUGEINT|INT128|UHUGEINT)\b/i.test(storedType);
-}
-
-/**
  * The Malloy basic type a DuckDB column type (as reported by `DESCRIBE`) maps
  * onto, or `undefined` for a type with no faithful mapping: a collection
  * (`array`) or anything unrecognized (nested, struct, enum, blob). Pure; see
@@ -1234,11 +1142,9 @@ export function duckdbTypeToMalloyType(
  * INTERVAL, JSON, or a list or struct holding one) has no faithful
  * declaration: Malloy refuses `json` in a `type:`, and a quoted native type
  * would change how its values come back. Such a column is left out of the
- * declaration ({@link declarableColumns}), so a query reading it is answered
- * live.
+ * declaration, so a query reading it is answered live.
  *
- * The one rule for every stored table's `type:`: the chained build's parents
- * and the served copy.
+ * The one rule for every stored table's `type:` the served copy declares.
  */
 export function storedMalloyType(stored: string): string | undefined {
    const parsed = parseStoredType(stored);
@@ -1416,36 +1322,6 @@ function parseNestedType(
    return { type, rest };
 }
 
-/** A stored column, by name and DuckDB type, that no `type:` can declare. */
-export interface UndeclarableColumn {
-   name: string;
-   type: string;
-}
-
-/**
- * Split a stored table's schema into the columns a `type:` declares, each
- * with its Malloy type ({@link storedMalloyType}), and the ones it leaves out.
- * A left-out column is never declared as a type that would change its values:
- * a query reading it fails to compile against the shape and is answered live,
- * and every other query still reads the table. Pure; a caller emitting a
- * shape reports what it left out ({@link reportLeftOutColumns}).
- */
-export function declarableColumns(
-   schema: readonly { name: string; type: string }[],
-): {
-   declared: { name: string; type: string; malloyType: string }[];
-   leftOut: UndeclarableColumn[];
-} {
-   const declared: { name: string; type: string; malloyType: string }[] = [];
-   const leftOut: UndeclarableColumn[] = [];
-   for (const c of schema) {
-      const malloyType = storedMalloyType(c.type);
-      if (malloyType !== undefined) declared.push({ ...c, malloyType });
-      else leftOut.push({ name: c.name, type: c.type.trim() });
-   }
-   return { declared, leftOut };
-}
-
 /** `name TYPE, …` for an error or log line: names and types, never values. */
 
 /**
@@ -1484,7 +1360,7 @@ export function previewNativeSchema(
    sources: Readonly<Record<string, { dialect?: string }>>,
 ): Binding {
    const dialect = sources[binding.sourceIDs?.[0] ?? ""]?.dialect;
-   if (binding.tier !== "database" || !dialect) return binding;
+   if (!dialect) return binding;
    let type: string;
    try {
       type = getDialect(dialect).malloyTypeToSQLType({
@@ -1543,38 +1419,4 @@ export function canonicalStoredSchema<C extends { name: string }>(
    return schema.map((c) =>
       renamed.has(c.name) ? { ...c, name: renamed.get(c.name)! } : c,
    );
-}
-
-/**
- * Whether a stored column's native type reads as the Malloy type the plan's
- * stand-in declared it as. A `storage=` build casts a string, boolean or
- * date to its declared type and keeps a number's warehouse type
- * ({@link castToDeclaredTypes}), so a number stood in as BIGINT or DOUBLE may be
- * stored as any integer, float or decimal type: every numeric type matches
- * every other (a Malloy `bigint` stood in as a DOUBLE and stored as the
- * warehouse's BIGINT among them), compared by class, never by spelling.
- */
-export function sameStoredTypeClass(stored: string, standIn: string): boolean {
-   const a = storedClass(stored);
-   const b = storedClass(standIn);
-   return a === b || (NUMERIC_CLASSES.has(a) && NUMERIC_CLASSES.has(b));
-}
-
-const NUMERIC_CLASSES = new Set(["integer", "float", "decimal"]);
-
-/** A native type's class, case, spacing and parameters aside. */
-function storedClass(nativeType: string): string {
-   const spelled = nativeType.replace(/\s+/g, " ").trim().toUpperCase();
-   const base = spelled.replace(/\(.*\)/, "").trim();
-   if (/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)/.test(base)) return "string";
-   if (base === "BOOLEAN" || base === "BOOL") return "boolean";
-   if (base === "DATE") return "date";
-   if (isZonedTimestamp(base)) return "timestamptz";
-   if (base.startsWith("TIMESTAMP")) return "timestamp";
-   if (/^U?(TINYINT|SMALLINT|INTEGER|INT|BIGINT|HUGEINT)$/.test(base)) {
-      return "integer";
-   }
-   if (/^(FLOAT|REAL|DOUBLE)/.test(base)) return "float";
-   if (base === "DECIMAL" || base === "NUMERIC") return "decimal";
-   return spelled;
 }

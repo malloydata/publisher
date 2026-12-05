@@ -3,8 +3,7 @@
 
 // The path report (materialization v2, D1) over a real compiled package with
 // a real bound database manifest: which table answered, which could not and
-// why, and the nearby tables the query could not use. The `storage=` tier is
-// covered over the R4 harness in r4/path_report.component.spec.ts.
+// why, and the nearby tables the query could not use.
 import {
    recordedNativeSchema,
    withNativeSchema,

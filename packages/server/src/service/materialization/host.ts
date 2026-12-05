@@ -17,7 +17,6 @@ import type { EnvironmentName, PackageName, VersionRef } from "../identity";
 import type { ApiConnection } from "../model";
 import type { ServingReader } from "../versions/materialization_scope";
 import type { BuildPlanPackage } from "./domain/plan_input";
-import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import type { ColumnContract } from "./domain/column_contract";
 import type { ExtractDescription } from "../extracts/extract_types";
 import type {
@@ -56,12 +55,6 @@ export interface BoundTables {
     */
    boundExtractEntries(): readonly ManifestEntry[];
    /**
-    * Every bound storage entry, a `storage=` table's or an extract
-    * generation's: what a caller's drop of a destination table refuses
-    * (Reclaimer.dropDestinationTable).
-    */
-   boundStorageEntries(): readonly ManifestEntry[];
-   /**
     * The `lateRows` the bound entries report, by content address, which an
     * incremental delta carries until a rebuild.
     */
@@ -79,24 +72,8 @@ export interface BoundTables {
       string,
       Pick<ManifestEntry, "builtAt" | "ledger">
    >;
-   /** The stored columns bound for the upstream `sourceID` in `destination`. */
-   boundStorageColumns(
-      sourceID: string,
-      destination: string,
-   ): { name: string; type: string }[] | undefined;
-   /** The column contract bound for the upstream `sourceID` in `destination`. */
-   boundStorageContract(
-      sourceID: string,
-      destination: string,
-   ): ColumnContract | undefined;
-   /**
-    * The column contract bound for the table of `sourceID`: in `storage`
-    * when given, else its database table.
-    */
-   boundTableContract(
-      sourceID: string,
-      storage: string | undefined,
-   ): ColumnContract | undefined;
+   /** The column contract bound for the database table of `sourceID`. */
+   boundTableContract(sourceID: string): ColumnContract | undefined;
 }
 
 /** The package surface a run reads: its plan, its metadata, its connections. */
@@ -156,21 +133,9 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    holdCarriedToContracts?(
       prior: Readonly<Record<string, ManifestEntry>>,
-      /** Where a `storage=` table is read (the environment's destinations). */
-      site?: {
-         getStorageDestination(destinationName: string): ApiConnection;
-         getEnvironmentPath(): string;
-      },
       /** The reads' overall budget, and the run's cancel signal. */
       options?: { budgetMs?: number; signal?: AbortSignal },
    ): Promise<{ moved: ReadonlySet<string>; unread: ReadonlySet<string> }>;
-   /**
-    * The text a chained `storage=` build compiles on its destination alone:
-    * the request's downstream, with each stored upstream the request carries
-    * re-rooted as the served copy re-roots it, from those entries alone and
-    * never the package's bound tables.
-    */
-   chainBuildText(request: ChainBuildRequest): ChainBuildText;
    /**
     * The drift handler, for a build that found an upstream's table not as
     * its plan recorded it: read the tables and derive the plan again.
@@ -225,17 +190,9 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    boundTableNames?(): string[];
    /**
-    * The extract targets this package declares into `connectionName`, lower
-    * case, or "every" when its declarations cannot be read: a run's
-    * `storage=` build is refused over them (run/storage_build_strategy.ts).
-    */
-   extractTargetsOf?(
-      connectionName: string,
-   ): Promise<ReadonlySet<string> | "every">;
-   /**
     * The tables in storage destination `destination` (every destination
     * when absent) this copy is bound to
-    * now, a `storage=` table's or an extract generation's, by bare name: a
+    * now, an extract generation's, by bare name: a
     * caller's drop refuses any of them (Reclaimer.dropDestinationTable).
     */
    boundStorageTableNames?(destination?: string): string[];

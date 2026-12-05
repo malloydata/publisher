@@ -110,10 +110,10 @@ the native persist leg). E1 to E12 are accepted only when the base is `v1` and
 the candidate `v2`. On any other pair every difference is `unexpected`, and the
 row's detail names the class it resembles.
 
-**Profiles.** `--profile` is the settings profile both sides plan under:
-`address-dest=` sets `persist.addressIncludesDestination` (default the
-deployment's), which changes how tables are addressed, so a flip gate runs the
-diff once per profile.
+**Profiles.** `--profile` is the settings profile passed to both sides. Only a
+base release reads it: there `address-dest=` set
+`persist.addressIncludesDestination`, which this release retired, so this
+checkout's own snapshot plans without it.
 
 **Hand-accepted rows.** `--allow` names a JSON list of
 `{package, sourceID, class, digest}` (`package` is the fixture's

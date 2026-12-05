@@ -81,8 +81,6 @@ source: shaped is raw -> { select: id, org, amt, big, ts, tag } extend {
 }
 `;
 
-const DATABASE = ["gated", "inherits", "joiner", "shaped"];
-
 interface Case {
    name: string;
    malloy: string;
@@ -197,7 +195,6 @@ describe("R4: database #@ persist past its own row-level gate, and its column sh
       r4 = await buildScenario({
          files: { "m.malloy": MODEL },
          seedSql: [],
-         database: DATABASE,
       });
    }, 120_000);
 

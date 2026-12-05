@@ -12,8 +12,7 @@
  */
 
 import type { BuildTarget } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { installSettings } from "../../../test_helpers/settings_env";
+import { describe, expect, it } from "bun:test";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { errorCodeOf } from "../../../error_code";
 import {
@@ -218,41 +217,6 @@ describe("what else a shared address withholds", () => {
       expect(() => planAddressOf({ addresses }, "z")).toThrow(
          /another connection/,
       );
-   });
-});
-
-describe("two sources that differ by address but share a compiler key", () => {
-   let restore: () => void;
-   beforeAll(() => {
-      restore = installSettings({
-         env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true" },
-      }).restore;
-   });
-   afterAll(() => restore());
-
-   it("withholds both: Malloy files either's table under the one key", () => {
-      const stored = fakeSource({
-         name: "stored_a",
-         sourceEntityId: "key",
-         connectionName: "alpha",
-         annotationFields: { storage: "lake" },
-      });
-      const plain = fakeSource({
-         name: "plain_z",
-         sourceEntityId: "key",
-         connectionName: "zeta",
-      });
-      const addresses = planAddresses({
-         tables: { s: table(stored), p: table(plain) },
-         connectionDigests: { alpha: "fp", zeta: "fp" },
-      });
-      const withheld = withheldKeysOf(addresses);
-      // Their addresses differ (one folds in its destination), so only the
-      // compiler key is shared; both lose every key they had.
-      expect(withheld.has("key")).toBe(true);
-      expect(withheld.size).toBe(2);
-      expect(typeof addresses.s).toBe("object");
-      expect(typeof addresses.p).toBe("object");
    });
 });
 

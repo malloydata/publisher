@@ -60,8 +60,7 @@
     "sources": {
       "alpha@<hammer>/coe/coe.malloy": {
         "annotationFields": {
-          "name": "coe_dup",
-          "storage": "lake"
+          "name": "coe_dup"
         },
         "columns": [
           {
@@ -94,8 +93,7 @@
       },
       "beta@<hammer>/coe/coe.malloy": {
         "annotationFields": {
-          "name": "coe_dup",
-          "storage": "lake"
+          "name": "coe_dup"
         },
         "columns": [
           {
