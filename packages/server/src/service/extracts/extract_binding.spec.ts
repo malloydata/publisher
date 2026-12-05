@@ -134,6 +134,39 @@ function binderFor(name: string, dir: string): ExtractBinder {
    );
 }
 
+/** A binder whose predictor maps every column (a nested one as JSON): the addresses its package's extracts have. */
+function mappingBinderFor(name: string, dir: string): ExtractBinder {
+   return new ExtractBinder(
+      { packageName: name, packagePath: dir },
+      env,
+      async (n) => {
+         if (n === "credible") return managed;
+         if (n === "pg") return origin;
+         throw new UnconfiguredConnectionError(n ?? "");
+      },
+      {
+         async predict(query) {
+            return {
+               columns: query.fields.map((f) => ({
+                  name: f.name,
+                  duckdbType: f.type === "number" ? "BIGINT" : "JSON",
+               })),
+            };
+         },
+      },
+   );
+}
+
+/** The load error `binder`'s scan fails with, as its text. */
+async function loadErrorOf(binder: ExtractBinder): Promise<string> {
+   const error = await binder.scan().then(
+      () => undefined,
+      (e: unknown) => e,
+   );
+   expect(error).toBeInstanceOf(ExtractDeclarationError);
+   return (error as Error).message;
+}
+
 /** Each generation a spec built: its table's tagged snapshot. */
 const snapshots = new Map<string, number>();
 
@@ -776,7 +809,7 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
       ).toEqual([{ id: 5 }]);
    });
 
-   it("refuses an extract whose column maps to no DuckDB type: its readers compile on a stand-in and fail EXTRACT_REFUSED, until a generation is bound, which then keeps serving with a warning", async () => {
+   it("fails the load for a column that maps to no DuckDB type with no generation bound; with one bound, it keeps serving it, warned", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
       );
@@ -785,38 +818,24 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
 query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
 `,
       });
-      const binder = binderFor("refused", dir);
-      const manifest = manifestOf(binder);
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { schemas, errors } = await bound.fetchSchemaForTables(
-         { k: "tagged" },
-         {},
+      // A finding of the origin's state, with no generation bound.
+      expect(await loadErrorOf(binderFor("refused", dir))).toContain(
+         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly",
       );
-      expect(errors).toEqual({});
-      expect(schemas.k.fields.map((f) => f.name)).toEqual(["id", "tags"]);
-      const t = [...bound.addresses][0];
+      const t = [
+         ...(
+            (await mappingBinderFor("refused", dir).lookup(
+               "credible",
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
       await generation(t, 1, `SELECT 1 AS id`);
-      // With no generation bound, it is refused.
-      const error = await failureOf(
-         bound.runSQL(`SELECT * FROM credible.extracts.${t}`),
-      );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
-      const body = internalErrorToHttpError(error as Error, {
-         log: false,
-      }).json;
-      expect(body.message).toContain(
-         "it was refused when the package loaded (extract-type-unmapped: tagged_extract.tags is array on pg; no DuckDB type holds it exactly)",
-      );
-      expect(body.extract).toEqual({
-         target: "credible.tagged",
-         queryName: "tagged_extract",
-         modelPath: "r.malloy",
-         findingCode: "extract-type-unmapped",
-      });
-      // A finding from the origin's state: a bound generation outlasts it,
-      // serving, with a package warning naming the finding.
+      // A bound generation outlasts it, serving, with a package warning
+      // naming the finding.
+      const binder = binderFor("refused", dir);
+      manifestOf(binder).push(entryOf("credible.tagged", t, 1));
       await binder.adopt(await binder.scan());
-      manifest.push(entryOf("credible.tagged", t, 1));
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       expect(
          (await bound.runSQL(`SELECT id FROM credible.extracts.${t}`)).rows,
       ).toEqual([{ id: 1 }]);
@@ -831,57 +850,19 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       ]);
    });
 
-   it("refuses whatever is bound for a finding from the author's text", async () => {
-      const binder = binderFor(
-         "texty",
-         writePackage("texty", {
-            "t.malloy": `#(extract) into="credible.texty"
-query: texty_extract is pg.table('src_orders') -> { select: id }
-`,
-         }),
-      );
-      const manifest = manifestOf(binder);
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const t = [...bound.addresses][0];
-      await generation(t, 1, `SELECT 1 AS id`);
-      manifest.push(entryOf("credible.texty", t, 1));
-      expect(
-         errorReason(
-            await failureOf(
-               bound.runSQL(`SELECT * FROM credible.extracts.${t}`),
-            ),
-         ),
-      ).toBe("EXTRACT_REFUSED");
-   });
-
-   it("refuses an extract that reads a table by a bare name: its readers compile, and fail EXTRACT_REFUSED", async () => {
-      const binder = binderFor(
-         "bare",
-         writePackage("bare", {
-            "b.malloy": `#(extract) into="credible.bare" freshness.window="1h"
+   it("fails the load for a finding from the author's text: a table read by a bare name", async () => {
+      const dir = writePackage("bare", {
+         "b.malloy": `#(extract) into="credible.bare" freshness.window="1h"
 query: bare_extract is pg.table('src_orders') -> { select: id }
 `,
-         }),
-      );
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { errors } = await bound.fetchSchemaForTables({ k: "bare" }, {});
-      expect(errors).toEqual({});
-      const error = await failureOf(
-         bound.runSQL(
-            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
-         ),
-      );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).json.extract
-            ?.findingCode,
-      ).toBe("extract-table-unqualified");
-      expect((error as Error).message).toContain(
-         "(extract-table-unqualified: bare_extract reads src_orders on pg without naming its schema",
+      });
+      const binder = binderFor("bare", dir);
+      expect(await loadErrorOf(binder)).toContain(
+         "b.malloy:2: [extract-table-unqualified] bare_extract reads src_orders on pg without naming its schema",
       );
    });
 
-   it("refuses an extract whose query reads a given: its readers compile, and fail EXTRACT_REFUSED", async () => {
+   it("fails the load for an extract whose query reads a given", async () => {
       const binder = binderFor(
          "caller",
          writePackage("caller", {
@@ -891,20 +872,8 @@ query: caller_extract is pg.table('main.src_orders') -> { select: id; where: nam
 `,
          }),
       );
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      await bound.fetchSchemaForTables({ k: "caller" }, {});
-      const error = await failureOf(
-         bound.runSQL(
-            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
-         ),
-      );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
-      expect(
-         internalErrorToHttpError(error as Error, { log: false }).json.extract
-            ?.findingCode,
-      ).toBe("extract-caller-dependent");
-      expect((error as Error).message).toContain(
-         "caller_extract reads the given $ORG, so its rows depend on the caller",
+      expect(await loadErrorOf(binder)).toContain(
+         "c.malloy:3: [extract-caller-dependent] caller_extract reads the given $ORG, so its rows depend on the caller",
       );
    });
 
@@ -1155,7 +1124,7 @@ query: ${down} is s -> v -> { select: name }
       expect(of("credible.db").sql).toContain(of("credible.vb").address);
    });
 
-   it("refuses an extract that reads a table of the managed database that is no extract's target: DuckLake only as a chain", async () => {
+   it("fails the load for an extract that reads a table of the managed database that is no extract's target: DuckLake only as a chain", async () => {
       const binder = binderFor(
          "unchained",
          writePackage("unchained", {
@@ -1166,20 +1135,12 @@ query: loose_extract is credible.table('customers') -> { select: * }
 `,
          }),
       );
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const loose = [...bound.addresses].find((a) => a.startsWith("loose__"));
-      expect(loose).toBe("loose__xrefused");
-      const error = await failureOf(
-         bound.runSQL(`SELECT * FROM credible.extracts.${loose}`),
+      const error = await loadErrorOf(binder);
+      expect(error).toContain(
+         "c.malloy:4: [extract-origin-unsupported] loose_extract reads credible.table('customers'), a managed destination catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
       );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
-      expect((error as Error).message).toContain(
-         "(extract-origin-unsupported: loose_extract reads credible.table('customers'), a managed destination catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package)",
-      );
-      // The chained read of a target is unchanged.
-      expect([...bound.addresses].find((a) => a.startsWith("up__"))).toMatch(
-         /^up__x[0-9a-f]{16}$/,
-      );
+      // The chained read of a target is not refused.
+      expect(error).not.toContain("up_extract");
    });
 
    it("re-roots a named query target with its outputs' notes and its final stage's ordering, keeping every line", async () => {
@@ -1201,7 +1162,7 @@ query: ordered_extract is pg.table('main.src_orders') -> {
 source: after is pg.table('main.src_orders')
 `;
       const dir = writePackage("ordered", { "o.malloy": text });
-      const binder = binderFor("ordered", dir);
+      const binder = mappingBinderFor("ordered", dir);
       const [file] = await binder.rerootedFiles(await binder.scan());
       expect(file.modelPath).toBe("o.malloy");
       expect(file.source.split("\n").length).toBe(text.split("\n").length);
@@ -1914,13 +1875,19 @@ query: q_extract is src.table('${path}') -> { select: * }
          env,
          async (n) => (n === "credible" ? managed : typed(type)),
       );
+      // A finding of the author's or the configuration's fails the load.
+      const failed = await binder.scan().then(
+         () => undefined,
+         (e: unknown) => e,
+      );
+      if (failed instanceof ExtractDeclarationError) return failed.message;
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       return (await bound.fetchSchemaForTables({ t: "q" }, {})).errors.t;
    };
 
    it("names a Postgres table's schema, a BigQuery table's project and a Snowflake table's database and schema, with the contract's wording", async () => {
       expect(await errorFor("postgres", "orders")).toContain(
-         "extract-table-unqualified: q_extract reads orders on src without naming its schema: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<schema>.orders')",
+         "[extract-table-unqualified] q_extract reads orders on src without naming its schema: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<schema>.orders')",
       );
       expect(await errorFor("bigquery", "sales.orders")).toContain(
          "reads sales.orders on src without naming its project: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<project>.sales.orders')",
@@ -1959,7 +1926,7 @@ query: q_extract is src.table('${path}') -> { select: * }
          "café.s.t",
       ]) {
          expect(await errorFor("snowflake", path)).toContain(
-            `extract-table-unqualified: q_extract reads ${path} on src, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as src.table('"DATABASE"."SCHEMA"."TABLE"')`,
+            `[extract-table-unqualified] q_extract reads ${path} on src, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as src.table('"DATABASE"."SCHEMA"."TABLE"')`,
          );
       }
    });
@@ -1967,7 +1934,7 @@ query: q_extract is src.table('${path}') -> { select: * }
    it("refuses a file outside the package: an absolute local path, or one that escapes the root", async () => {
       for (const path of ["/data/orders.parquet", "../orders.csv", "~/x.csv"]) {
          expect(await errorFor("duckdb", path)).toContain(
-            `extract-file-outside-package: q_extract reads the file ${path} on src, outside the package: an extract reads a file by a path inside the package or by a URL`,
+            `[extract-file-outside-package] q_extract reads the file ${path} on src, outside the package: an extract reads a file by a path inside the package or by a URL`,
          );
       }
    });
@@ -1976,7 +1943,7 @@ query: q_extract is src.table('${path}') -> { select: * }
       expect(
          await errorFor("duckdb", "file://localhost/data/orders.parquet"),
       ).toContain(
-         "extract-file-outside-package: q_extract reads the file file://localhost/data/orders.parquet on src, outside the package",
+         "[extract-file-outside-package] q_extract reads the file file://localhost/data/orders.parquet on src, outside the package",
       );
    });
 
@@ -1984,7 +1951,7 @@ query: q_extract is src.table('${path}') -> { select: * }
       expect(
          await errorFor("duckdb", "https://h.test/o.parquet?X-Amz-Signature=s"),
       ).toContain(
-         "extract-origin-unsupported: q_extract reads the URL https://h.test/o.parquet on src with a query string: an extract reads a URL without one, and src carries the credentials",
+         "[extract-origin-unsupported] q_extract reads the URL https://h.test/o.parquet on src with a query string: an extract reads a URL without one, and src carries the credentials",
       );
       expect(await errorFor("duckdb", "https://h.test/o.parquet#v2")).toContain(
          "reads the URL https://h.test/o.parquet on src with a query string",
@@ -1992,7 +1959,7 @@ query: q_extract is src.table('${path}') -> { select: * }
       expect(
          await errorFor("duckdb", "abfss://container@acct.test/o.parquet"),
       ).toContain(
-         "extract-origin-unsupported: q_extract reads abfss://acct.test/o.parquet on src by a URL with userinfo: an extract reads a URL of this scheme without one, and src carries the credentials",
+         "[extract-origin-unsupported] q_extract reads abfss://acct.test/o.parquet on src by a URL with userinfo: an extract reads a URL of this scheme without one, and src carries the credentials",
       );
       for (const url of [
          "s3://b/a/../o.parquet",
@@ -2066,7 +2033,7 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
 
    it("refuses an extract read from a DuckLake connection it does not extract into", async () => {
       expect(await errorFor("ducklake", "main.orders")).toContain(
-         "extract-origin-unsupported: q_extract reads src, a DuckLake catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
+         "[extract-origin-unsupported] q_extract reads src, a DuckLake catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
       );
    });
 
@@ -2087,7 +2054,7 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
          "without naming its database and schema",
       );
       expect(await errorFor("sqlserver", "linked.sales.dbo.orders")).toContain(
-         "extract-table-unqualified: q_extract reads linked.sales.dbo.orders on src through the linked server linked: an extract's table name hashes the dataset src reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('sales.dbo.orders')",
+         "[extract-table-unqualified] q_extract reads linked.sales.dbo.orders on src through the linked server linked: an extract's table name hashes the dataset src reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('sales.dbo.orders')",
       );
    });
 
@@ -2145,18 +2112,10 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
          });
          plant(dir);
          const binder = binderFor(`planted_${name}`, dir);
-         const bound = (await binder.lookup(
-            "credible",
-         )) as ExtractBoundConnection;
-         const error = await failureOf(
-            bound.runSQL(
-               `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
-            ),
-         );
-         expect([name, errorReason(error)]).toEqual([name, "EXTRACT_REFUSED"]);
-         expect((error as Error).message).toContain(
-            "extract-file-outside-package",
-         );
+         expect([name, await loadErrorOf(binder)]).toEqual([
+            name,
+            expect.stringContaining("[extract-file-outside-package]"),
+         ]);
       }
    });
 
@@ -2248,11 +2207,11 @@ query: q_extract is md_orders extend { join_one: b is bq.table('p.s.sales') on t
                       },
                    }) as Connection),
       );
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
-      expect(errors.t).toBe(
-         "credible.q: extract-origin-unsupported: md is a MotherDuck connection, which an extract cannot read from (MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads)",
+      const error = await loadErrorOf(binder);
+      expect(error).toContain(
+         "q.malloy:3: [extract-origin-unsupported] md is a MotherDuck connection, which an extract cannot read from",
       );
+      expect(error).not.toContain("extract-connection-identity-incomplete");
    });
 
    it("says which fields an incomplete identity lacks, with the contract's wording", async () => {
@@ -2277,10 +2236,8 @@ query: q_extract is bq.table('p.sales.orders') -> { select: * }
                     },
                  }) as Connection),
       );
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
-      expect(errors.t).toContain(
-         "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
+      expect(await loadErrorOf(binder)).toContain(
+         "[extract-connection-identity-incomplete] q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
       );
    });
 
@@ -2308,16 +2265,9 @@ query: q_extract is duck.table('lake.main.orders') -> { select: * }
                     },
                  }) as Connection),
       );
-      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
-      expect(errors.t).toBe(
-         "credible.q: extract-connection-identity-incomplete: q_extract reads duck, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
+      expect(await loadErrorOf(binder)).toContain(
+         "q.malloy:2: [extract-connection-identity-incomplete] q_extract reads duck, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
       );
-      const [target] = await bound.boundTargets();
-      expect(target.refusal?.code).toBe(
-         "extract-connection-identity-incomplete",
-      );
-      expect(target.target.address).toBe("q__xrefused");
    });
 });
 
@@ -2582,5 +2532,140 @@ describe("an extract binder's scans", () => {
       expect([...(await binder.targetsOf("credible"))]).toEqual(["orders2"]);
       // A connection it binds nothing into falls through to the package's own.
       expect(await jobLookup.lookupConnection("pg")).toBe(origin);
+   });
+});
+
+describe("the extract outcome rule, standalone and hosted alike", () => {
+   /**
+    * What a load of `dir` decides for its one extract, with `entries` bound
+    * as a standalone server binds them (its own run store's entries, read
+    * before the compile) or as a host does (its manifest, bound): the load
+    * fails with a code, or the extract is refused, serves, or awaits a
+    * build.
+    */
+   async function outcome(
+      mode: "standalone" | "hosted",
+      name: string,
+      dir: string,
+      entries: ExtractManifestEntry[],
+      originDown = false,
+   ): Promise<string> {
+      const binder = new ExtractBinder(
+         { packageName: name, packagePath: dir },
+         mode === "standalone"
+            ? { ...env, entriesAtLoad: Promise.resolve(entries) }
+            : env,
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg" && originDown) {
+               throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+            }
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      if (mode === "hosted") binder.setManifestEntries(() => entries);
+      const failed = await binder.scan().then(
+         (scan) => ({ scan }),
+         (e: unknown) => ({ e }),
+      );
+      if ("e" in failed) {
+         expect(failed.e).toBeInstanceOf(ExtractDeclarationError);
+         return `fails_load ${String((failed.e as Error).message).match(/\[([a-z-]+)\]/)?.[1]}`;
+      }
+      await binder.adopt(failed.scan);
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const [status] = await bound.statuses();
+      return status.state === "refused"
+         ? `refused ${status.finding?.code}`
+         : status.state;
+   }
+
+   it("gives one package the same outcome in every row, standalone and hosted", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
+      );
+      const packages = {
+         author: `#(extract) into="credible.p_author"
+query: p_author is pg.table('src_orders') -> { select: id }
+`,
+         origin_state: `#(extract) into="credible.p_state"
+query: p_state is pg.table('main.src_tags') -> { select: id, tags }
+`,
+         reachable: `#(extract) into="credible.p_ok"
+query: p_ok is pg.table('main.src_orders') -> { select: id }
+`,
+      };
+      const dirs = Object.fromEntries(
+         Object.entries(packages).map(([k, text]) => [
+            k,
+            writePackage(`parity_${k}`, { "p.malloy": text }),
+         ]),
+      ) as Record<keyof typeof packages, string>;
+      const addressOf = async (k: keyof typeof packages) =>
+         [
+            ...(
+               (await mappingBinderFor(`parity_${k}`, dirs[k]).lookup(
+                  "credible",
+               )) as ExtractBoundConnection
+            ).addresses,
+         ][0];
+      const stateAddress = await addressOf("origin_state");
+      await generation(stateAddress, 1, "SELECT 1::BIGINT AS id");
+      const okAddress = await addressOf("reachable");
+      await generation(okAddress, 1, "SELECT 1::BIGINT AS id");
+      const rows: [
+         string,
+         keyof typeof packages,
+         ExtractManifestEntry[],
+         boolean,
+         string,
+      ][] = [
+         [
+            "an author's finding",
+            "author",
+            [],
+            false,
+            "fails_load extract-table-unqualified",
+         ],
+         [
+            "an origin-state finding, nothing bound",
+            "origin_state",
+            [],
+            false,
+            "fails_load extract-type-unmapped",
+         ],
+         [
+            "an origin-state finding, a generation bound",
+            "origin_state",
+            [entryOf("credible.p_state", stateAddress, 1)],
+            false,
+            "bound",
+         ],
+         [
+            "an unreachable origin, nothing bound",
+            "reachable",
+            [],
+            true,
+            "refused extract-origin-unreachable",
+         ],
+         ["no finding, nothing bound", "reachable", [], false, "not_built"],
+         [
+            "no finding, a generation bound",
+            "reachable",
+            [entryOf("credible.p_ok", okAddress, 1)],
+            false,
+            "bound",
+         ],
+      ];
+      for (const [row, k, entries, down, expected] of rows) {
+         for (const mode of ["standalone", "hosted"] as const) {
+            expect([
+               row,
+               mode,
+               await outcome(mode, `parity_${k}`, dirs[k], entries, down),
+            ]).toEqual([row, mode, expected]);
+         }
+      }
    });
 });

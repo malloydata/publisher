@@ -20,6 +20,7 @@ import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { ExtractBinder, ExtractBoundConnection } from "./extract_binding";
+import { malloyTypePredictor } from "./extract_columns";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-malloy-sql-"));
@@ -117,6 +118,14 @@ beforeAll(async () => {
          destinationConfig: () => destinations,
       },
       async (name) => (name === "credible" ? managed : origin) as Connection,
+      // Its list column read as the stand-in Malloy's types give it: the
+      // generation built below holds it.
+      {
+         async predict(query, declaration) {
+            const p = await malloyTypePredictor.predict(query, declaration);
+            return "refused" in p ? { columns: p.standIn } : p;
+         },
+      },
    );
    const connections = binder.connectionsFor(await binder.scan());
    const bound = (await connections.lookupConnection(

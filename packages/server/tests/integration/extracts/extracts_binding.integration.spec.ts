@@ -201,26 +201,6 @@ source: w_sales is pg.table('public.orders') -> {
   measure: revenue is amount.sum()
 }
 
-#(authorize) 'admin' = $ROLE
-source: locked is pg.table('public.orders')
-
-#(extract) into="credible.l_sales"
-source: l_sales is locked -> { select: id, amount } extend {
-  measure: revenue is amount.sum()
-}
-
-#(extract) into="credible.g_down"
-source: g_down is credible.table('g_sales') -> { select: id, amount } extend {
-  measure: revenue is amount.sum()
-}
-
-#(extract) into="credible.g_down_full"
-source: g_down_full is credible.table('credible.main.g_sales') -> {
-  select: id, amount
-} extend {
-  measure: revenue is amount.sum()
-}
-
 #(extract) into="credible.o_up"
 source: o_up is pg.table('public.orders') -> {
   select: id, account_id, name, amount
@@ -230,6 +210,44 @@ source: o_up is pg.table('public.orders') -> {
 
 #(extract) into="credible.o_down"
 source: o_down is credible.table('o_up') -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+`;
+
+/**
+ * Extracts whose copied query reads a gated source, directly or as a chain
+ * over a gated upstream target: an author's finding, which fails the load.
+ */
+const GATED_REFUSED = `##! experimental.givens
+
+given:
+  ROLE :: string
+
+#(extract) into="credible.gr_sales"
+#(authorize) 'admin' = $ROLE
+source: gr_sales is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
+#(authorize) 'admin' = $ROLE
+source: locked is pg.table('public.orders')
+
+#(extract) into="credible.l_sales"
+source: l_sales is locked -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.g_down"
+source: g_down is credible.table('gr_sales') -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.g_down_full"
+source: g_down_full is credible.table('credible.main.gr_sales') -> {
+  select: id, amount
+} extend {
   measure: revenue is amount.sum()
 }
 `;
@@ -251,19 +269,22 @@ source: x_orders is pg.table('public.orders') -> {
 }
 `;
 
-/** Freshness and refusal: a max age, and an extract whose column maps to no DuckDB type. */
+/** An extract whose column maps to no DuckDB type, with no generation bound: its package fails to load. */
+const TAGGED = `#(extract) into="credible.tagged" freshness.window="1h"
+query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
+
+source: tagged is credible.table('tagged') extend { measure: n is count() }
+`;
+
+/** Freshness: a max age, and an entry with no dataAsOf. */
 const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
 query: fresh_extract is pg.table('public.orders') -> { select: id }
-
-#(extract) into="credible.tagged" freshness.window="1h"
-query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
 
 #(extract) into="credible.undated" freshness.window="1h" freshness.max="1h"
 query: undated_extract is pg.table('public.orders') -> { select: id }
 
 source: fresh is credible.table('fresh') extend { measure: n is count() }
 source: undated is credible.table('undated') extend { measure: n is count() }
-source: tagged is credible.table('tagged') extend { measure: n is count() }
 source: customers is credible.table('customers') extend { measure: n is count() }
 `;
 
@@ -674,6 +695,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          other: { "other.malloy": OTHER },
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
+         tagged: { "tagged.malloy": TAGGED },
          served: { "served.malloy": SERVED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
@@ -750,6 +772,7 @@ query: md_pq is md_queried -> { group_by: account_id; aggregate: q_total; order_
             "readers2.malloy": READERS2,
          },
          gated: { "gated.malloy": GATED },
+         gated_refused: { "gated.malloy": GATED_REFUSED },
          xconn: { "xconn.malloy": XCONN },
          // A served copy whose model reaches a re-rooted file only through
          // an import of an import: b imports m, m imports a, a declares.
@@ -830,6 +853,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "other",
                "plain",
                "edges",
+               "tagged",
                "served",
                "shapes",
                "astral",
@@ -837,6 +861,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "served2",
                "readers",
                "gated",
+               "gated_refused",
                "xconn",
                "stored",
                "stored_over",
@@ -933,7 +958,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          }
       });
 
-      it("fails EXTRACT_EXPIRED past freshness.max, and EXTRACT_REFUSED for an extract refused at load while the file's other sources serve", async () => {
+      it("fails EXTRACT_EXPIRED past freshness.max", async () => {
          const fresh = generationTable("edges", "credible.fresh", 1);
          await asBuild(fresh, [
             `CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`,
@@ -962,18 +987,18 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             generation: 1,
             freshnessMaxSeconds: 1,
          });
-         // `tags` is an array: no exact DuckDB type in this release's map.
-         const refused = await run(
-            "edges",
-            "edges.malloy",
-            "run: tagged -> { aggregate: n }",
+      });
+
+      it("fails the load of a package whose extract's column maps to no DuckDB type, with no generation bound, while the other packages serve", async () => {
+         const status = (await (
+            await fetch(`${server!.baseUrl}/api/v0/status`)
+         ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+         const tagged = (status.loadErrors ?? []).filter(
+            (e) => e.package === "tagged",
          );
-         expect([refused.status, refused.body.reason]).toEqual([
-            409,
-            "EXTRACT_REFUSED",
-         ]);
-         expect(String(refused.body.message)).toContain(
-            "extract-type-unmapped",
+         // `tags` is an array: no exact DuckDB type in this release's map.
+         expect(tagged.map((e) => e.message ?? "").join("\n")).toContain(
+            "tagged.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg",
          );
          const other = await run(
             "edges",
@@ -1859,22 +1884,22 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             }
          });
 
-         it("refuses a chained extract over a gated upstream target, and binds one over an ungated upstream", async () => {
-            for (const down of ["g_down", "g_down_full"]) {
-               const gated = await gatedRun(
-                  `run: ${down} -> { aggregate: revenue }`,
-                  { ROLE: "admin" },
-               );
-               expect([down, gated.status, gated.body.reason]).toEqual([
-                  down,
-                  409,
-                  "EXTRACT_REFUSED",
+         it("fails the load for a chained extract over a gated upstream target, or one whose copied query reads a gated source, and binds one over an ungated upstream", async () => {
+            const refused = (await loadErrorsOf("gated_refused")) as {
+               message?: string;
+            }[];
+            const message = refused.map((e) => e.message ?? "").join("\n");
+            for (const name of ["l_sales", "g_down", "g_down_full"]) {
+               expect([name, message]).toEqual([
+                  name,
+                  expect.stringMatching(
+                     new RegExp(
+                        `\\[extract-caller-dependent\\] ${name} reads `,
+                     ),
+                  ),
                ]);
-               expect(JSON.stringify(gated.body)).toContain(
-                  "extract-caller-dependent",
-               );
-               expect(JSON.stringify(gated.body)).not.toMatch(/Acme|Globex/);
             }
+            expect(message).not.toMatch(/Acme|Globex/);
             const open = await gatedRun(
                "run: o_down -> { aggregate: revenue }",
                {},
@@ -1886,19 +1911,6 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             expect(boundTable("gated", "credible.o_down")).toMatch(
                /^credible\.extracts\.o_down__x[0-9a-f]{16}$/,
             );
-         });
-
-         it("still refuses an extract whose copied query reads a gated source", async () => {
-            const call = "run: l_sales -> { aggregate: revenue }";
-            const admitted = await gatedRun(call, { ROLE: "admin" });
-            expect([admitted.status, admitted.body.reason]).toEqual([
-               409,
-               "EXTRACT_REFUSED",
-            ]);
-            expect(JSON.stringify(admitted.body)).toContain(
-               "extract-caller-dependent",
-            );
-            expect(JSON.stringify(admitted.body)).not.toMatch(/Acme|Globex/);
          });
 
          it("joins two extracts from two origins over the managed connection, answering from both copies", async () => {

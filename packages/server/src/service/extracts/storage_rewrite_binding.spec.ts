@@ -435,7 +435,7 @@ describe("a rewritten storage= declaration, bound", () => {
          { describe: unreachable },
       );
       const aloneScan = await alone.scan();
-      const verdicts = (
+      const verdicts = await (
          (await alone.lookup("credible", aloneScan)) as ExtractBoundConnection
       ).loadVerdicts([]);
       expect(
@@ -713,9 +713,11 @@ source: report is activity extend { }
       expect(finding?.message).toContain("ECONNREFUSED");
       expect(finding?.message).not.toContain("does not compile");
       expect(
-         ((await binder.lookup("credible", scan)) as ExtractBoundConnection)
-            .loadVerdicts([])
-            .map((v) => v.generationBound),
+         (
+            await (
+               (await binder.lookup("credible", scan)) as ExtractBoundConnection
+            ).loadVerdicts([])
+         ).map((v) => v.generationBound),
       ).toEqual([false]);
    });
 
@@ -1334,7 +1336,9 @@ source: orders is bq.table('sales.orders') -> { select: id }
       const scan = await binder.scan();
       await binder.adopt(scan);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      expect(bound.loadVerdicts([]).map((v) => v.refusal)).toEqual([undefined]);
+      expect((await bound.loadVerdicts([])).map((v) => v.finding)).toEqual([
+         undefined,
+      ]);
       expect(binder.noticeWarnings()[0].message).toContain(
          "sales.orders is read in project acme-data, the connection's default.",
       );

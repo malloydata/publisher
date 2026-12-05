@@ -157,6 +157,7 @@ import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
 import { duckdbString } from "../materialization/domain/duckdb_sql";
 import {
    ORIGIN_STATE_CODES,
+   loadOutcome,
    originStateVerdict,
    type ExtractFindingCode,
 } from "./extract_origin_state";
@@ -1348,22 +1349,30 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * Each target's verdict at load, before anything is described: why it
-    * has no address, when it has none, and whether the manifest bound at
-    * (re)load binds a generation at the address it has.
+    * Each target's verdict at load: the finding it carries, when it carries
+    * one (why it has no address, what its prediction refused, or the
+    * origin's state its address outlived), and whether the manifest bound
+    * at (re)load binds a generation at the address it has.
     */
-   loadVerdicts(entries: readonly ExtractManifestEntry[]): {
-      declaration: ExtractDeclaration;
-      refusal?: ExtractRefusal;
-      generationBound: boolean;
-   }[] {
-      return [...this.args.targets.values()].map((t) => ({
-         declaration: t.declaration,
-         ...(t.unaddressable ? { refusal: t.unaddressable } : {}),
-         generationBound:
-            !!this.args.destination &&
-            "table" in generationOf(entries, t, this.args.destination.name),
-      }));
+   async loadVerdicts(entries: readonly ExtractManifestEntry[]): Promise<
+      {
+         declaration: ExtractDeclaration;
+         finding?: ExtractRefusal;
+         generationBound: boolean;
+      }[]
+   > {
+      return (await this.boundTargets()).map(({ target, refusal }) => {
+         const finding = refusal ?? target.originState;
+         return {
+            declaration: target.declaration,
+            ...(finding ? { finding } : {}),
+            generationBound:
+               !target.unaddressable &&
+               !!this.args.destination &&
+               "table" in
+                  generationOf(entries, target, this.args.destination.name),
+         };
+      });
    }
 
    /**
@@ -1439,26 +1448,31 @@ export class ExtractBoundConnection implements Connection {
             typeof named[0].extract?.generation === "number"
                ? named[0].extract.generation
                : undefined;
-         if (refusal) {
+         const finding = (found: ExtractRefusal) => ({
+            code: found.code as components["schemas"]["ExtractFindingCode"],
+            severity: "error" as const,
+            location: {
+               file: declaration.modelPath,
+               line: declaration.at.line,
+               ...form,
+            },
+            message: found.message,
+            why: found.why ?? "",
+            fix: found.fix ?? [],
+         });
+         const state = states?.get(target.address);
+         // A finding of the origin's state a bound generation outlasts
+         // leaves it bound, its finding set.
+         const held = refusal ?? target.originState;
+         const outlasted = held && state?.state === "bound" ? held : undefined;
+         if (refusal && !outlasted) {
             return {
                ...base,
                state: "refused" as const,
-               finding: {
-                  code: refusal.code as components["schemas"]["ExtractFindingCode"],
-                  severity: "error" as const,
-                  location: {
-                     file: declaration.modelPath,
-                     line: declaration.at.line,
-                     ...form,
-                  },
-                  message: refusal.message,
-                  why: refusal.why ?? "",
-                  fix: refusal.fix ?? [],
-               },
+               finding: finding(refusal),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
-         const state = states?.get(target.address);
          const common = {
             ...base,
             ...(manifestGeneration !== undefined ? { manifestGeneration } : {}),
@@ -1489,6 +1503,7 @@ export class ExtractBoundConnection implements Connection {
          return {
             ...common,
             state: expired ? ("expired" as const) : ("bound" as const),
+            ...(outlasted ? { finding: finding(outlasted) } : {}),
             physicalTableName: served.table,
             storageDestinationName: d!.name,
             generation: served.generation,
@@ -3372,7 +3387,9 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
-      return this.deriveGenerated(scan);
+      const derived = await this.deriveGenerated(scan);
+      await this.assertLoadOutcomes(derived);
+      return derived;
    }
 
    /**
@@ -3651,36 +3668,45 @@ export class ExtractBinder {
                : withInferred,
          );
       }
-      const out: ExtractScan = {
+      if (findings.length > 0) throw new ExtractDeclarationError(findings);
+      return {
          ...scan,
          declarations: scan.declarations.map((d) => derived.get(d) ?? d),
       };
-      // What only a binding can say: an address it cannot have, and
-      // whether a generation is bound at the one it has, in the manifest
-      // bound now or, on a load before one is, the manifest it will bind.
+   }
+
+   /**
+    * Fail the load for each extract, hand-written or generated, whose
+    * finding at load the outcome rule (extract_origin_state.ts,
+    * `loadOutcome`) does not let it outlive: the binding says what only it
+    * can (an address it cannot have, what its prediction refuses, and
+    * whether a generation is bound at the address it has, in the manifest
+    * bound now or, on a load before one is, the manifest it will bind).
+    */
+   private async assertLoadOutcomes(scan: ExtractScan): Promise<void> {
+      const findings: ExtractFinding[] = [];
       const entries = this.manifestEntries();
-      for (const name of new Set(
-         [...derived.values()].map((d) => d.connection),
-      )) {
-         const bound = await this.lookup(name, out);
+      for (const name of new Set(scan.declarations.map((d) => d.connection))) {
+         const bound = await this.lookup(name, scan);
          if (!(bound instanceof ExtractBoundConnection)) continue;
          for (const {
             declaration,
-            refusal,
+            finding,
             generationBound,
-         } of bound.loadVerdicts(entries)) {
-            if (!declaration.generatedFrom) continue;
-            const finding = refusal ?? declaration.rewrite?.originFinding;
-            if (!finding || (!refusal && generationBound)) continue;
-            // An origin that cannot be reached never fails the load: with
-            // no generation bound, the extract is refused alone, and its
-            // readers answer 409.
-            if (finding.code === "extract-origin-unreachable") continue;
-            fail(declaration, finding.code, finding.message);
+         } of await bound.loadVerdicts(entries)) {
+            if (!finding) continue;
+            if (loadOutcome(finding, generationBound) !== "fails_load") {
+               continue;
+            }
+            findings.push({
+               code: finding.code,
+               modelPath: declaration.modelPath,
+               line: declaration.at.line,
+               message: finding.message,
+            });
          }
       }
       if (findings.length > 0) throw new ExtractDeclarationError(findings);
-      return out;
    }
 
    /**

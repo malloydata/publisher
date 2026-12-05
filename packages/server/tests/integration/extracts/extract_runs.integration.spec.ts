@@ -638,20 +638,21 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       ).toEqual([{ n: 2 }]);
    });
 
-   it("refuses a numeric array at load today, so no NaN in one can reach a copy unchecked", async () => {
-      // Malloy's type predictor maps no array of numbers to a DuckDB type,
-      // so the extract is refused before any build; the build's numeric-
-      // array check (extract_builds.integration.spec.ts) applies once the
+   it("fails the load of a numeric array today, so no NaN in one can reach a copy unchecked", async () => {
+      // Malloy's type predictor maps no array of numbers to a DuckDB type:
+      // a finding of the origin's state, with no generation bound, fails
+      // the package's load before any build; the build's numeric-array
+      // check (extract_builds.integration.spec.ts) applies once the
       // describe maps arrays from the origin's own types.
-      const settled = await run("arrays");
-      expect(Object.keys(settled.manifest?.entries ?? {})).toEqual([]);
-      expect(await statusOf("arrays")).toMatchObject([
-         {
-            target: "credible.arrs",
-            state: "refused",
-            finding: { code: "extract-type-unmapped" },
-         },
-      ]);
+      const status = (await (
+         await fetch(`${server.baseUrl}/api/v0/status`)
+      ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+      const arrays = (status.loadErrors ?? []).filter(
+         (e) => e.package === "arrays",
+      );
+      expect(arrays.map((e) => e.message ?? "").join("\n")).toContain(
+         "[extract-type-unmapped]",
+      );
    });
 
    it("builds and serves a standalone package's own generations, the second extending the first", async () => {

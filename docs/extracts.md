@@ -150,11 +150,12 @@ not written as a query is copied as a query over the name it starts from, or its
 read, so `source: s is pg.sql("…") extend { … }` and `source: b is q extend { … }` over a
 query-shaped `q` are copied as `pg.sql("…") -> { select: * }` and `q -> { select: * }`. A head
 whose compiled definition holds what a copy of its rows cannot carry, and a source rooted on a
-table, fail the load (`extract-not-query`). An origin that cannot be read at load never fails it:
-a source built on a name is then copied from its text and refused alone
-(`extract-origin-unreachable` or `extract-origin-incompatible`; its readers answer 409
-`EXTRACT_REFUSED`) until its origin answers, while a generation bound at its address keeps
-serving.
+table, fail the load (`extract-not-query`). A source built on a name whose root its origin's state
+kept the load from compiling is copied from its text and carries that state as its finding, under
+the outcome rule ([Findings](#findings)): an origin that cannot be reached
+(`extract-origin-unreachable`) never fails the load, and refuses that extract alone until it
+answers; one that answers without what the file reads (`extract-origin-incompatible`) fails the
+load. Either way, a generation bound at its address keeps serving.
 
 Running the target answers from its stored copy, never live; readers may still write
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
@@ -218,8 +219,8 @@ for stored tables and shapes, where `type=` is its other decided key.
 An extract query is built for no caller, which is stricter than a stored table's build. Only the
 copied query part counts: if it reads a given (`$NAME`) or passes through a gated source
 (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their
-extend/derive chains, joins included, the extract is refused (`extract-caller-dependent`), with no
-fix edit, so a host rejects the publish. A joined source's gate counts, at any depth.
+extend/derive chains, joins included, the package's load fails (`extract-caller-dependent`). A
+joined source's gate counts, at any depth.
 
 A gate or a given on the target source itself, or in its extension (written outside the copied
 `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the
@@ -509,9 +510,8 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   several; an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
   no inferred `compare=` can acknowledge; a definition that cannot be carried, a source rooted on a table, a chained upstream in another package, a managed-database origin, a MotherDuck
-  origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
-  refusals still refuse that extract alone. So a generated extract is never refused alone, and a
-  host's empty-`fix` rejection never applies to it.
+  origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`
+  follows the same outcome rule for the findings both can raise ([Findings](#findings)).
 - **Origin state, with a generation bound.** Three of those findings can come from the origin's
   state rather than the author's text: a column retyped at the origin to a type with no exact stored
   type, a gate column recollated so that it compares case-insensitively, and any column recollated
@@ -957,14 +957,22 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`. A `.sql()` on an origin, in an extract's reads, is not refused: it is identified by its SQL text and its connection's identity ([The table's name](#the-tables-name)). Only SQL on the connection the package extracts into is refused. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix), `A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`, names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
 | `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one`, or, with more than one candidate and none of the destination's name, `<dest> has more than one managed DuckLake connection or storage destination over its catalog (connections <names>; destinations <names>): name the managed connection to extract into <dest>` |
 
-**Refusals refuse that extract alone.** Its readers fail `EXTRACT_REFUSED` and the rest of the
-package serves. One exception, for a hand-written extract and a generated one alike: only a finding
-from the origin's state (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation bound at its
-current address in the manifest bound at (re)load, does not refuse it. It keeps serving that
-generation, `bound`, with `finding` set and a package warning naming the finding, and the next build
-fails without changing what serves. It is not a `refusedSources` entry, so a host's empty-`fix`
-rejection cannot fire on it. With no generation bound it refuses the extract, and every other
-finding refuses the extract whatever is bound. Each is an `ExtractFinding` (`ExtractFindingCode`): `code`, `severity`, `location`
+**The outcome rule.** Every finding is decided at load, the same way on a standalone server (whose
+bound generations are its own run store's) and a host (whose are its manifest's), for a
+hand-written extract and a generated one alike:
+
+| Finding | No generation bound | A generation bound at its address |
+|---|---|---|
+| an author's or a configuration's: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported` | the package's load fails | the package's load fails |
+| the origin's state: `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported`, `extract-origin-incompatible` | the package's load fails | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
+| `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |
+
+A load that fails names each finding as a `<file>:<line>: [<code>] <message>` line, under "The
+package's #(extract) declarations cannot be bound:". A held extract is not a `refusedSources`
+entry. A code this table does not list fails the load. A hand-written extract reads its origin's
+types and collations at build, so at load it raises `extract-type-unmapped` only from Malloy's own
+types; a generated one is described at load. Each finding is an `ExtractFinding`
+(`ExtractFindingCode`): `code`, `severity`, `location`
 (file, a 0-based `line`, the target's form as on `ExtractPlan`, column; model names only, never a
 physical table), `message`, `why`
 and `fix`. `fix` lists alternatives, first preferred, each an ordered list of edits:
@@ -972,12 +980,9 @@ and `fix`. `fix` lists alternatives, first preferred, each an ordered list of ed
 sets `#(column) compare=` on an output column (`value` `"exact"` today, always
 `requiresConfirmation`). Each edit names its target as `ExtractPlan` does. Edit kinds and values
 are open sets: a client ignores a fix with an edit it does not know. Every fix makes at least one edit (`edits` has `minItems: 1`): advice
-that would be only a note is not a fix, so a refusal with no edit to offer carries `fix: []` and puts
-that advice in its `why` or `message`, and the host rule below still rejects a publish carrying it. An alternative that changes answers has
+that would be only a note is not a fix, so a finding with no edit to offer carries `fix: []` and puts
+that advice in its `why` or `message`. An alternative that changes answers has
 `requiresConfirmation: true`; an agent applies only unflagged ones and asks about the rest.
-
-**A host rule, not Publisher's:** a publish carrying a refusal whose `fix` is empty is rejected; a
-refusal that comes with a fix leaves that extract refused alone until the fix is applied.
 
 `<path>` is the output column or a path into it, prefixed `<q>.`; `<conn>` is the connection read.
 

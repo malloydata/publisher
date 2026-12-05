@@ -953,8 +953,9 @@ describe("the extracts contract", () => {
             "generatedFrom",
          );
          expect(flat(gen?.description)).toContain(
-            "a host's empty-`fix` rejection never applies to it",
+            "fails the package's load instead of being refused alone, so it is never a `refusedSources` entry.",
          );
+         expect(flat(gen?.description)).not.toContain("empty-`fix`");
       }
       const d = flat(docs);
       for (const phrase of [
@@ -965,7 +966,7 @@ describe("the extracts contract", () => {
          "a cast on an unconstrained numeric, at the widest scale read",
          '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
          "A declaration the rewrite cannot convert **fails the whole package's load**",
-         "A hand-written `#(extract)`'s refusals still refuse that extract alone",
+         "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
@@ -1060,10 +1061,10 @@ describe("the extracts contract", () => {
          const status = schemas.ExtractStatus;
          const state = flat(status.properties?.state?.description);
          expect(state).toContain(
-            "`refused`: the extract was refused when this version loaded, by a load finding (`finding`), with no generation bound.",
+            "`refused`: the extract's origin could not be reached when this version loaded (`finding`, `extract-origin-unreachable`), with no generation bound.",
          );
          expect(state).toContain(
-            "on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves. Such an extract is not a `refusedSources` entry. Any other finding refuses the extract whatever is bound.",
+            "on an extract with a generation bound at its current address in the manifest bound at (re)load: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves. Such an extract is not a `refusedSources` entry.",
          );
          expect(flat(status.properties?.finding?.description)).toContain(
             "and on a `bound` extract kept serving past a finding from the origin's state",
@@ -1093,8 +1094,9 @@ describe("the extracts contract", () => {
       expect(v1.ErrorReason.enum).toContain("EXTRACT_TIMEZONE_REFUSED");
       const d = flat(docs);
       for (const phrase of [
-         "One exception, for a hand-written extract and a generated one alike: only a finding from the origin's state",
-         "With no generation bound it refuses the extract, and every other finding refuses the extract whatever is bound.",
+         "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's), for a hand-written extract and a generated one alike",
+         "| `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |",
+         "A code this table does not list fails the load.",
          "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
          // The conservative reading: no stored truncation is carried to read time.
@@ -1137,7 +1139,7 @@ describe("the extracts contract", () => {
          'a column given an inferred `compare="exact"` (a deny-list term fails open over it) that an access gate or a `where:` reads',
          "reads an inferred-exact column (settled 8 and 24)",
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
-         "It is not a `refusedSources` entry, so a host's empty-`fix` rejection cannot fire on it.",
+         "A held extract is not a `refusedSources` entry.",
          "evaluated against the manifest bound at (re)load",
          "the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`) on `location` and on each edit in place of `query`",
          "**the deletion (release step 9).** Done: no table but an extract's is built or served in a storage destination.",
@@ -1214,7 +1216,7 @@ describe("the extracts contract", () => {
 
    it("the origin streams' additions", () => {
       const origin =
-         "`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
+         "`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-watermark-unsupported`";
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-collation-unsupported",
@@ -1227,7 +1229,9 @@ describe("the extracts contract", () => {
          ).toContain(origin);
       }
       const d = flat(docs);
-      expect(d.split(origin).length - 1).toBe(2);
+      expect(d).toContain(
+         "| the origin's state: `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported`, `extract-origin-incompatible` | the package's load fails |",
+      );
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       expect(row("| `extract-collation-unsupported`")).toContain(
@@ -2460,7 +2464,7 @@ source: orders is pg.table('public.orders') -> {
          );
       }
       for (const phrase of [
-         "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the extract is refused (`extract-caller-dependent`)",
+         "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the package's load fails (`extract-caller-dependent`)",
          "A gate or a given on the target source itself, or in its extension (written outside the copied `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the copy.",
          "so an `#(authorize)` or an `#(access_filter)` evaluated over it is as strict as it is live.",
          "The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no caller and is not refused. They apply per caller over the copy",
@@ -2532,7 +2536,7 @@ source: orders is pg.table('public.orders') -> {
       // No longer a load-failing declaration finding.
       const declarations = docs.slice(
          docs.indexOf("**Declaration findings fail the load**"),
-         docs.indexOf("**Refusals refuse that extract alone.**"),
+         docs.indexOf("**The outcome rule.**"),
       );
       expect(declarations).not.toContain("extract-reader-stored");
       expect(d).not.toContain("| `extract-reader-stored` | declaration |");

@@ -15185,8 +15185,7 @@ components:
             query exists in no file; the build runs it from Publisher's
             compiled model. A generated extract that cannot be derived fails
             the package's load instead of being refused alone, so it is never
-            a `refusedSources` entry, and a host's empty-`fix` rejection never
-            applies to it.
+            a `refusedSources` entry.
           required: [modelPath, annotation]
           properties:
             modelPath:
@@ -15567,17 +15566,22 @@ components:
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
               `EXTRACT_NOT_BUILT`.
-            * `refused`: the extract was refused when this version loaded,
-              by a load finding (`finding`), with no generation bound.
-              Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
-              still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
-              bound at its current address in the manifest bound at (re)load,
-              does not refuse it: it stays `bound` and keeps serving that
-              generation, with `finding` set and a package warning naming it,
-              and the next build fails without changing what serves. Such an
-              extract is not a `refusedSources` entry. Any other finding
-              refuses the extract whatever is bound.
+            * `refused`: the extract's origin could not be reached when this
+              version loaded (`finding`, `extract-origin-unreachable`), with
+              no generation bound. Readers fail 409 `EXTRACT_REFUSED`; the
+              file's other sources still serve. Every other load finding
+              fails the package's load instead (`ExtractFindingCode`), except
+              a finding from the origin's state (`extract-origin-unreachable`,
+              `extract-origin-incompatible`, `extract-type-unmapped`,
+              `extract-numeric-unconstrained`,
+              `extract-collation-unacknowledged`,
+              `extract-collation-unsupported` and
+              `extract-watermark-unsupported`) on an extract with a generation
+              bound at its current address in the manifest bound at (re)load:
+              it stays `bound` and keeps serving that generation, with
+              `finding` set and a package warning naming it, and the next
+              build fails without changing what serves. Such an extract is
+              not a `refusedSources` entry.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -15658,14 +15662,25 @@ components:
       description: |
         In development; not yet emitted by any release. The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
-        carries it. Every one is a refusal (`error`): the extract's readers
-        fail `EXTRACT_REFUSED`, and the rest of the package serves. One
-        exception: `extract-precision-lost` appears only on a build failure,
-        as that build's `SourceFailure` (with `extractFinding`), never at
-        load. `extract-key-not-output` (a `watermark=` or `merge_key=` that
-        is not an output column of the target) and
-        `extract-watermark-unsupported` (a watermark of a type an incremental
-        extract cannot bound exactly) refuse the extract at load.
+        carries it. Each is decided at load, the same way standalone and
+        hosted, for a hand-written extract and a generated one alike: an
+        author's or a configuration's finding (`extract-caller-dependent`,
+        `extract-key-not-output`, `extract-table-unqualified`,
+        `extract-file-outside-package`,
+        `extract-connection-identity-incomplete`,
+        `extract-origin-unsupported`) fails the package's load. A finding of
+        the origin's state (`extract-type-unmapped`,
+        `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
+        `extract-collation-unsupported`, `extract-watermark-unsupported`,
+        `extract-origin-incompatible`) fails the load with no generation
+        bound at the extract's address, and with one bound leaves it serving
+        that generation, warned, while its builds fail.
+        `extract-origin-unreachable` never fails the load: with nothing bound
+        the extract alone is refused (`error`), its readers failing
+        `EXTRACT_REFUSED` while the rest of the package serves; with a
+        generation bound it keeps serving. One exception:
+        `extract-precision-lost` appears only on a build failure, as that
+        build's `SourceFailure` (with `extractFinding`), never at load.
 
         `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build, as its `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` or `EXTRACT_BUILD_CONFLICT`), with no `extractFinding`; the first two are never retryable, and `extract-build-conflict` is retryable.
 
@@ -15695,10 +15710,7 @@ components:
         alternatives, first preferred, each an ordered list of edits; an
         alternative that changes answers (a `compare="exact"` declaration, a rounding
         cast) has `requiresConfirmation`, and an agent applies only the
-        unflagged ones and asks about the rest. A host rule, not Publisher's:
-        a publish carrying a refusal whose `fix` is empty is rejected, and a
-        refusal that comes with a fix leaves that extract refused alone until
-        the fix is applied.
+        unflagged ones and asks about the rest.
       required: [code, severity, location, message, why, fix]
       properties:
         code:
