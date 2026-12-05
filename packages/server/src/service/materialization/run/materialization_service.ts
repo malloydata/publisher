@@ -132,6 +132,7 @@ import { StorageBuildStrategy } from "./storage_build_strategy";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
+import { readRunHistory } from "../../versions/run_history";
 
 /** What a run is asked to do: createMaterialization's options, resolved. */
 export interface RunBuildOptions {
@@ -1903,7 +1904,8 @@ export class MaterializationService {
          // Fresh on each ask: a run committed since the run began may name
          // the table.
          packageRuns: async () =>
-            (await this.repository.listMaterializations(
+            (await readRunHistory(
+               this.repository,
                environmentId,
                packageName,
             )) ?? [],
@@ -2207,7 +2209,8 @@ export class MaterializationService {
       let runs: Materialization[];
       try {
          runs = (
-            (await this.repository.listMaterializations(
+            (await readRunHistory(
+               this.repository,
                environmentId,
                packageName,
             )) ?? []
@@ -2235,10 +2238,8 @@ export class MaterializationService {
       // Read fresh, after the drop: each run's metadata is written back
       // whole, so an older copy would undo what another run wrote since.
       const runs =
-         (await this.repository.listMaterializations(
-            environmentId,
-            packageName,
-         )) ?? [];
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
       for (const run of runs) {
          if (run.id === deletedId) continue;
          const metadata = withoutUniquenessPasses(run.metadata);

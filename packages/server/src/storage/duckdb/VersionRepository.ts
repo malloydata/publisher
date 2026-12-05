@@ -119,7 +119,10 @@ export class VersionRepository {
    async commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options: { createPackage?: boolean } = {},
+      options: {
+         createPackage?: boolean;
+         packageDescription?: string | null;
+      } = {},
    ): Promise<{ version: Version; promoted: boolean }> {
       const { environmentId, packageName, versionId } = version;
       return this.db.transaction(async (tx) => {
@@ -140,6 +143,12 @@ export class VersionRepository {
                   environmentId,
                   packageName,
                ],
+            );
+         }
+         if (options.packageDescription !== undefined) {
+            await tx.run(
+               "UPDATE packages SET description = ?, updated_at = ? WHERE environment_id = ? AND name = ?",
+               [options.packageDescription, now, environmentId, packageName],
             );
          }
          const current = await readLatest(tx, environmentId, packageName);
@@ -291,13 +300,25 @@ export class VersionRepository {
     * (VERSION_IS_LATEST) nor its last version in service while archived ones
     * remain (VERSION_IS_LAST_ACTIVE). `wasLast` says it was the package's
     * only version; the package itself goes separately
-    * (deletePackageIfNoVersions), once no publish of it is in flight.
+    * (deletePackageIfNoVersions), once no publish of it is in flight, unless
+    * `removePackageIfLast` is given: then a last version's delete also deletes
+    * the package's rows, and runs `within`, in this same transaction, so a
+    * crash leaves the version and its package both or neither, never a package
+    * row with no versions.
     */
    async delete(
       environmentId: string,
       packageName: string,
       versionId: string,
-   ): Promise<{ version: Version; wasLast: boolean }> {
+      removePackageIfLast?: {
+         within?: (tx: TransactionQueries) => Promise<void>;
+         allowed?: () => boolean;
+      },
+   ): Promise<{
+      version: Version;
+      wasLast: boolean;
+      packageRemoved?: boolean;
+   }> {
       return this.db.transaction(async (tx) => {
          const target = await tx.get<Row>(
             `SELECT * FROM versions WHERE ${KEY}`,
@@ -326,6 +347,18 @@ export class VersionRepository {
             packageName,
             versionId,
          ]);
+         // `allowed` is asked last, after the version's row is gone and with
+         // no statement between it and the package's: a publish that started
+         // meanwhile keeps the package.
+         if (
+            wasLast &&
+            removePackageIfLast &&
+            (removePackageIfLast.allowed?.() ?? true)
+         ) {
+            await deletePackageRows(tx, environmentId, packageName);
+            await removePackageIfLast.within?.(tx);
+            return { version: mapRow(target), wasLast, packageRemoved: true };
+         }
          return { version: mapRow(target), wasLast };
       });
    }
@@ -337,11 +370,12 @@ export class VersionRepository {
     * `scope: version` (auto-runs), which those versions' reclaim drops and
     * then deletes, and any run of a version still going
     * (RUNNING_VERSION_RUN). False, and nothing deleted, when it has a
-    * version again.
+    * version again. `within` runs on the same transaction, after the deletes.
     */
    async deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
    ): Promise<boolean> {
       return this.db.transaction(async (tx) => {
          const byPackage = "WHERE environment_id = ? AND package_name = ?";
@@ -350,18 +384,10 @@ export class VersionRepository {
             [environmentId, packageName],
          );
          if (Number(left?.n ?? 0) > 0) return false;
-         await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
-            environmentId,
-            packageName,
-         ]);
-         await tx.run(
-            `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
-            [environmentId, packageName],
-         );
-         await tx.run(
-            "DELETE FROM packages WHERE environment_id = ? AND name = ?",
-            [environmentId, packageName],
-         );
+         await deletePackageRows(tx, environmentId, packageName);
+         // In the same commit: what the caller keyed by this package
+         // (retrieval's rows) goes with the row, or stays with it.
+         await within?.(tx);
          return true;
       });
    }
@@ -378,9 +404,12 @@ export class VersionRepository {
     * version goes too) or after it (and is refused with a 404: the package has
     * no row). A crash leaves all of it or none. Returns the version ids it
     * deleted: what the transaction saw, a version that committed just before
-    * it included.
+    * it included. `within` runs on the same transaction, after the deletes.
     */
-   async deletePackage(id: string): Promise<string[]> {
+   async deletePackage(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<string[]> {
       return this.db.transaction(async (tx) => {
          const pkg = await tx.get<{ environment_id: string; name: string }>(
             "SELECT environment_id, name FROM packages WHERE id = ?",
@@ -399,6 +428,9 @@ export class VersionRepository {
             key,
          );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         // Last, in the same commit: what the caller keyed by this package
+         // (retrieval's rows) goes with the row, or stays with it.
+         await within?.(tx);
          return deleted.map((r) => r.version_id);
       });
    }
@@ -549,4 +581,28 @@ function mapRow(row: Row): Version {
       createdAt: new Date(row.created_at as string),
       updatedAt: new Date(row.updated_at as string),
    };
+}
+
+/**
+ * A package with no versions left: its ledger, its runs (but its deleted
+ * versions' own auto-runs and any run still going) and its row.
+ */
+async function deletePackageRows(
+   tx: TransactionQueries,
+   environmentId: string,
+   packageName: string,
+): Promise<void> {
+   const byPackage = "WHERE environment_id = ? AND package_name = ?";
+   await tx.run(`DELETE FROM incremental_ledger ${byPackage}`, [
+      environmentId,
+      packageName,
+   ]);
+   await tx.run(
+      `DELETE FROM materializations ${byPackage} AND NOT (${OWED_RECLAIM_RUN}) AND NOT (${RUNNING_VERSION_RUN})`,
+      [environmentId, packageName],
+   );
+   await tx.run("DELETE FROM packages WHERE environment_id = ? AND name = ?", [
+      environmentId,
+      packageName,
+   ]);
 }

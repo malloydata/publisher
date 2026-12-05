@@ -358,11 +358,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       retrieval.onPackageLoaded(environmentName, pkg),
    );
    // A deleted package or environment takes what retrieval derived from it along.
-   environmentStore.setPackageDeletedHook((environmentName, packageName) =>
-      retrieval.purge(environmentName, packageName),
+   environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
+      retrieval.purge(environmentName, packageName, tx),
    );
-   environmentStore.setEnvironmentDeletedHook((environmentName) =>
-      retrieval.purge(environmentName),
+   environmentStore.setEnvironmentDeletedHook((environmentName, tx) =>
+      retrieval.purge(environmentName, undefined, tx),
    );
    const packageController = new PackageController(environmentStore, retrieval);
    const reportController = new ReportController(environmentStore);

@@ -7,6 +7,7 @@ import type {
    PackageLookup,
 } from "../service/environment_ports";
 import type { Package } from "../service/package";
+import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
 import {
    deleteEnvironmentEmbeddings,
@@ -143,14 +144,26 @@ export class RetrievalService {
     * Drop what retrieval stored for a deleted package, or for a whole
     * environment when `packageName` is omitted: embeddings, keyphrases,
     * source summaries and the engine's rows. Rejects on a storage failure;
-    * the caller decides whether that matters.
+    * the caller decides whether that matters. One transaction, so a failure
+    * leaves every row; with `within` (the transaction that deletes the
+    * package's or environment's own row, on this same database) the rows
+    * go in that commit instead.
     */
-   async purge(environmentName: string, packageName?: string): Promise<void> {
+   async purge(
+      environmentName: string,
+      packageName?: string,
+      within?: TransactionQueries,
+   ): Promise<void> {
       const db = this.catalog.getDuckDbConnection();
       if (packageName === undefined) {
-         await deleteEnvironmentEmbeddings(db, environmentName);
+         await deleteEnvironmentEmbeddings(db, environmentName, within);
       } else {
-         await deletePackageEmbeddings(db, environmentName, packageName);
+         await deletePackageEmbeddings(
+            db,
+            environmentName,
+            packageName,
+            within,
+         );
       }
    }
 }

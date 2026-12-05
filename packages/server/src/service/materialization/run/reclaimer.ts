@@ -107,6 +107,7 @@ import {
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * The one occasion a reclaim drops on: a run's delete is record-only, so
@@ -182,11 +183,12 @@ function newestListing(
  * whenever the package (re)loads, as its served tables are.
  */
 export function keptTablesResolverFor(
-   repository: Pick<RunStore, "listMaterializations">,
+   repository: Pick<RunStore, "listMaterializations" | "listRunHistory">,
    environmentId: string,
 ): (packageName: string, reader: ServingReader) => Promise<KeptTable[]> {
    return async (packageName, reader) => {
-      const runs = await repository.listMaterializations(
+      const runs = await readRunHistory(
+         repository,
          environmentId,
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -964,7 +966,8 @@ export class Reclaimer {
             if (builtThisRun.length === 0) return;
             try {
                const stillReferenced = tablesStillReferenced(
-                  (await this.repository.listMaterializations(
+                  (await readRunHistory(
+                     this.repository,
                      owner.environmentId,
                      owner.packageName,
                   )) ?? [],
@@ -1061,7 +1064,8 @@ export class Reclaimer {
             if (request.targets.length === 0) return;
             try {
                const listed =
-                  (await this.repository.listMaterializations(
+                  (await readRunHistory(
+                     this.repository,
                      environmentId,
                      packageName,
                   )) ?? [];
@@ -1233,7 +1237,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async () => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -1467,7 +1472,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async (): Promise<void> => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -1972,7 +1978,8 @@ export class Reclaimer {
                );
                const decide = async (log: boolean) => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -2574,7 +2581,8 @@ export class Reclaimer {
       versionId: string,
    ): Promise<void> {
       const environmentId = await this.resolveEnvironmentId(environmentName);
-      const runs = await this.repository.listMaterializations(
+      const runs = await readRunHistory(
+         this.repository,
          environmentId,
          packageName,
          { version: versionId },
@@ -2606,10 +2614,8 @@ export class Reclaimer {
       // out of service, so it starts no run, and its tables carry its name,
       // so no other version's run writes them.
       const listed =
-         (await this.repository.listMaterializations(
-            environmentId,
-            packageName,
-         )) ?? [];
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
       const runs = listed.filter(
          (m) =>
             m.version === versionId &&
