@@ -40,13 +40,18 @@ only `a`'s columns, so when `a` defines anything else, `b` fails to load (below)
     drop storage=`;
   - a source built on another (`b is a extend { … }`, `a include { … }`, or a bare `b is a`) whose
     head `a` defines anything a copy of its rows cannot carry: a measure, a view, a join, a
-    dimension read through a join, a `primary_key`, or an internal or private field. These sources
-    fail to load until rewritten, even when `b` reads none of it:
+    dimension read through a join, a `primary_key`, a `timezone:`, an internal or private field, a
+    classified field, or a `#(classification)` or `#(carries)` on `a`. These sources fail to load
+    until rewritten, even when `b` reads none of it, and an `include` that leaves such a field out
+    fails the same way:
     `[extract-not-query] <q>'s storage="<dest>" is retired, and <q> builds on <head>, whose
     measures (…) a copy of its rows cannot carry: write <q> as a query that selects the columns it
     needs, then extend it, or drop storage=`;
+  - a declaring file that does not compile as written (the rewrite never decides from the text);
+  - two `storage=` declarations on one definition, or one note over a statement of several;
   - a copied query that reads a given or a gated source;
-  - an access gate that reads a column inferred to compare exactly;
+  - an access gate, or a given-reading `where:`, that reads a column inferred to compare exactly,
+    on the source itself or on any source or query that reads it;
   - a column no stored type holds;
   - an origin that cannot be described, unless a generation is already bound.
 

@@ -1705,11 +1705,17 @@ function givensOutsideCopiedQuery(
 }
 
 /**
- * The names `def`'s access gates and its extension's given-reading `where:`
- * read: every identifier in their text, so a name is never missed (a
- * keyword read as one refuses nothing a column of that name would not).
+ * The names `def`'s access gates and its given-reading `where:` read: every
+ * identifier in their text, so a name is never missed (a keyword read as
+ * one refuses nothing a column of that name would not). A target's own
+ * copied query part (`def.queryNode`) is left out (`ownQuery`); a reader's
+ * is not.
  */
-function gateReadsOf(file: FileStatements, def: Definition): string[] {
+function gateReadsOf(
+   file: FileStatements,
+   def: Definition,
+   ownQuery = true,
+): string[] {
    const names = new Set<string>();
    const read = (text: string) => {
       for (const m of text.matchAll(/`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*)/g)) {
@@ -1727,7 +1733,7 @@ function gateReadsOf(file: FileStatements, def: Definition): string[] {
          }
       }
    }
-   const query = def.queryNode;
+   const query = ownQuery ? def.queryNode : undefined;
    for (const node of parseNodesOf(def.node)) {
       if (!call(node, "WHERE") || !node.start || !node.stop) continue;
       if (
@@ -2374,6 +2380,8 @@ function declarationsOf(
    }
    /** What each declaration's query and ancestors read. */
    const readsOf = new Map<ExtractDeclaration, SourceRead[]>();
+   /** The definition each generated extract's readers read: its target, or a view target's source. */
+   const readTargetOf = new Map<ExtractDeclaration, Definition>();
    /** Each declaration's compile text, in parts: what a chained upstream re-roots. */
    const compiledOf = new Map<
       ExtractDeclaration,
@@ -2655,6 +2663,9 @@ function declarationsOf(
          };
          declarations.push(declaration);
          readsOf.set(declaration, reads);
+         if (generatedFrom) {
+            readTargetOf.set(declaration, gateSource ?? def);
+         }
          compiledOf.set(declaration, {
             flags: [...flags],
             ordered,
@@ -2713,6 +2724,40 @@ function declarationsOf(
             path: unchained.path ?? "",
          };
       }
+   }
+
+   // A generated extract's readers apply their gates and given-reading
+   // `where:` over its copy as its own do: a column any of them reads is
+   // never inferred exact. Every definition in the package that reaches the
+   // target, through any chain of names and imports, counts.
+   /** Whether `def` (in `file`) reads `target`, through any chain of names. */
+   const reaches = (
+      def: Definition,
+      file: FileStatements,
+      target: Definition,
+      seen: Set<Definition>,
+   ): boolean => {
+      const visible = scopeOf(file, byUrl);
+      for (const name of referencesOf(file.file, def.node).names) {
+         const found = visible.get(name);
+         if (!found) continue;
+         if (found.def === target) return true;
+         if (seen.has(found.def)) continue;
+         seen.add(found.def);
+         if (reaches(found.def, found.file, target, seen)) return true;
+      }
+      return false;
+   };
+   for (const [d, target] of readTargetOf) {
+      const names = new Set(d.gateReads ?? []);
+      for (const file of files) {
+         for (const def of file.definitions) {
+            if (def === target || def.kind === "view") continue;
+            if (!reaches(def, file, target, new Set([def]))) continue;
+            for (const n of gateReadsOf(file, def, false)) names.add(n);
+         }
+      }
+      d.gateReads = [...names].sort();
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
