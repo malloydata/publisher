@@ -195,6 +195,10 @@ export async function compileDeclaringFileVariant(args: {
       (namesModel as { exports?: string[] }).exports ?? [],
    );
    const modelHref = overlayKey(pathToFileURL(modelFile));
+   // The files this variant writes at an author file's URL, from the text
+   // the compile read: read as written, so a file an extract's compile
+   // re-roots is not refused as an edit of it.
+   const written = new Set<string>([overlayKey(declaringURL)]);
    for (const importer of importersOf(namesModel, declaringURL)) {
       if (
          overlayKey(importer) === modelHref &&
@@ -212,7 +216,10 @@ export async function compileDeclaringFileVariant(args: {
          declaringURL,
          copyURL,
       );
-      if (retargeted !== undefined) overlay.set(importer.href, retargeted);
+      if (retargeted !== undefined) {
+         overlay.set(importer.href, retargeted);
+         written.add(overlayKey(importer));
+      }
    }
    const declaration = await args.declare({
       declaringURL,
@@ -279,6 +286,7 @@ ${extra}`,
       modelPath,
       args.config,
       compiledTextsOf(modelDef),
+      written,
    ).compile(args.queryModelURL, overlay);
    return {
       materializer,
