@@ -199,6 +199,17 @@ async function describedColumns(
       target: extractTargetFormOf(planned),
       exactCompare: planned.columns.map((c) => c.name),
    });
+   // The copy's columns are named case-insensitively, as DuckDB names them.
+   const seen = new Map<string, string>();
+   for (const c of described.columns) {
+      const other = seen.get(c.name.toLowerCase());
+      if (other !== undefined) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${other === c.name ? `${c.name} twice` : `${other} and ${c.name}`}, which the copy cannot hold as two columns: DuckDB names columns case-insensitively. Give each output a name of its own`,
+         );
+      }
+      seen.set(c.name.toLowerCase(), c.name);
+   }
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
       if (c.duckdbType === undefined) {

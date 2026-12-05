@@ -251,3 +251,18 @@ describe("a staged build's check columns", () => {
       expect(built.entry.schema?.map((c) => c.name)).toEqual(["id", "w"]);
    });
 });
+
+describe("a staged build's output names", () => {
+   it("refuses outputs whose names differ only in case, which the copy cannot hold apart", async () => {
+      await duck.runSQL("CREATE TABLE cased (id INTEGER)");
+      const p = {
+         ...planned("cased", "number"),
+         incremental: undefined,
+         sql: 'SELECT id AS "a", id + 1 AS "A" FROM cased',
+      };
+      const failed = await build(p, 1, context([]));
+      expect(failed.failure?.reason).toContain(
+         "its query outputs a and A, which the copy cannot hold as two columns: DuckDB names columns case-insensitively",
+      );
+   });
+});
