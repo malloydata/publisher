@@ -235,6 +235,19 @@ Origin rules the type mapping and the collation reads carry:
   and the rewrite infers it. Snowflake's punctuation-insensitive `-pi` has no declaration: a
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
+- **Databricks** is described by one `DESCRIBE QUERY` request, and a string's collation is read
+  from its described type, a computed column's included: `UTF8_BINARY` (a plain `string`)
+  compares bytewise; `UTF8_LCASE` and a `_CI`, `_AI` or `_RTRIM` modifier change equality and
+  need `compare="exact"`; `UNICODE` and a locale keep equality and order by the collation (the
+  order notice). `char(n)` ignores trailing spaces and takes `compare="exact"` as its one fix.
+  Every `decimal` has a fixed scale, so none is `extract-numeric-unconstrained`. `timestamp` and
+  `timestamp_ntz` are stored as `TIMESTAMP` (a `timestamp` as its UTC wall clock); both hold
+  microseconds, so neither meets `extract-precision-lost`. `binary`, `map`, `variant`,
+  `geography`, `geometry`, `interval` and `void` are `extract-type-unmapped`, each fixed by
+  `hex`, `to_json`, `st_aswkt` or a cast to `STRING`. A build reads on a session of its own, set
+  up as the connection's live session is and refused unless its time zone reads back as UTC, and
+  writes each decimal, wide integer, float, date and timestamp as text at the origin, since the
+  driver hands them over inexactly.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
