@@ -52,8 +52,11 @@ describe("Databricks names", () => {
 });
 
 describe("a Databricks extract's table qualification", () => {
+   // A Databricks path is never a file, so the verdict is a refusal or none.
    const read = (path: string) =>
-      unqualifiedRead("q", "dbx", path, "databricks", "/pkg");
+      unqualifiedRead("q", "dbx", path, "databricks", "/pkg") as
+         | { code: string; message: string }
+         | undefined;
 
    it("admits a table that names its catalog and schema, quoted or not", () => {
       expect(read("main.sales.orders")).toBeUndefined();
