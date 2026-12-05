@@ -463,6 +463,12 @@ function readAttach(
       return refuse("a DuckLake catalog without naming it");
    }
    const prefix = /^(postgres|mysql|sqlite|duckdb):(?!\/\/)/i.exec(inner);
+   // DuckDB strips a type prefix only when no TYPE is given.
+   if (prefix && options.has("type")) {
+      return refuse(
+         `${JSON.stringify(target)} with both a ${prefix[1]}: prefix and a TYPE, which an extract's identity cannot read`,
+      );
+   }
    const type = (options.get("type") ?? prefix?.[1] ?? "duckdb").toLowerCase();
    const location = inner.slice(prefix?.[0].length ?? 0);
    let named: string | { why: string };
@@ -490,31 +496,47 @@ function readAttach(
 
 /**
  * A file's location as identity names it: an absolute local path verbatim
- * (relative to `localRoot` when under it), or a URL with its userinfo
- * dropped; refused for a relative path, which names a different file in
- * each working directory, or a URL with a query or fragment, which can
- * carry settings that say where the data is.
+ * (relative to `localRoot` when under it; a drive path only on Windows),
+ * or a URL with its userinfo dropped; refused for a relative path, which
+ * names a different file in each working directory, a `file:` URL, whose
+ * host DuckDB reads as part of the path, or a URL with a query, fragment
+ * or backslash, which can carry settings that say where the data is.
  */
 function fileLocation(
    location: string,
    localRoot: string | undefined,
 ): string | { why: string } {
    if (location === ":memory:") return location;
+   if (/^file:/i.test(location)) {
+      return {
+         why: `${JSON.stringify(location)}, a file: URL: give the absolute path itself`,
+      };
+   }
    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location)) {
-      if (/[?#]/.test(location)) {
+      if (/[?#\\]/.test(location)) {
          return {
-            why: `${JSON.stringify(location)}, a URL with a query string or fragment, which an extract's identity cannot read`,
+            why: `${JSON.stringify(location)}, a URL with a query string, fragment or backslash, which an extract's identity cannot read`,
          };
       }
       return withoutCredentials(location);
    }
-   if (!/^(\/|[a-z]:[\\/])/i.test(location)) {
+   const absolute =
+      location.startsWith("/") ||
+      (process.platform === "win32" && /^[a-z]:[\\/]/i.test(location));
+   if (!absolute) {
       return {
          why: `${JSON.stringify(location)}, a relative path: give an absolute path`,
       };
    }
    return localPath(location, localRoot);
 }
+
+/** The keys that name a server target's database, of which it may give one. */
+const DATABASE_KEYS: ReadonlySet<string> = new Set([
+   "dbname",
+   "database",
+   "db",
+]);
 
 /** Connection-string keys a server target may carry, by type: where it points, and credentials. */
 const SERVER_KEYS: Record<string, ReadonlySet<string>> = {
@@ -579,6 +601,11 @@ function serverTarget(
             why: `a ${type} database whose target has a fragment, which an extract's identity cannot read`,
          };
       }
+      if (url.hostname.includes("%")) {
+         return {
+            why: `a ${type} database whose host is percent-encoded, which an extract's identity cannot read`,
+         };
+      }
       host = url.hostname || undefined;
       port = url.port || undefined;
       database =
@@ -593,6 +620,12 @@ function serverTarget(
          if (!SERVER_KEYS[type].has(key)) {
             return {
                why: `a ${type} database with ${key}, which an extract's identity cannot read`,
+            };
+         }
+         const same = DATABASE_KEYS.has(key) ? [...DATABASE_KEYS] : [key];
+         if (same.some((k) => k in fields)) {
+            return {
+               why: `a ${type} database that names its ${key} twice, which an extract's identity cannot read`,
             };
          }
          fields[key] = m[2].replace(/^'|'$/g, "");

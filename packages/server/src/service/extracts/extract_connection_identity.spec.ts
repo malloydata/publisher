@@ -945,15 +945,15 @@ describe("pinned extract addresses", () => {
          ],
          [
             "ATTACH 's3://bucket/lake.duckdb?s3_endpoint=evil:9000' AS l",
-            'setupSQL attaches "s3://bucket/lake.duckdb?s3_endpoint=evil:9000", a URL with a query string or fragment, which an extract\'s identity cannot read',
+            'setupSQL attaches "s3://bucket/lake.duckdb?s3_endpoint=evil:9000", a URL with a query string, fragment or backslash, which an extract\'s identity cannot read',
          ],
          [
             "ATTACH 'https://h/lake.duckdb#v2' AS l",
-            'setupSQL attaches "https://h/lake.duckdb#v2", a URL with a query string or fragment, which an extract\'s identity cannot read',
+            'setupSQL attaches "https://h/lake.duckdb#v2", a URL with a query string, fragment or backslash, which an extract\'s identity cannot read',
          ],
          [
             "ATTACH 'ducklake:/srv/l.ducklake' AS l (DATA_PATH 's3://b/d/?s3_endpoint=evil')",
-            'setupSQL attaches a DATA_PATH of "s3://b/d/?s3_endpoint=evil", a URL with a query string or fragment, which an extract\'s identity cannot read',
+            'setupSQL attaches a DATA_PATH of "s3://b/d/?s3_endpoint=evil", a URL with a query string, fragment or backslash, which an extract\'s identity cannot read',
          ],
          [
             "ATTACH 'a.duckdb' AS a",
@@ -966,6 +966,54 @@ describe("pinned extract addresses", () => {
       ]) {
          expect(duck(setupSQL)).toEqual({ unread: [why] });
       }
+      for (const [setupSQL, why] of [
+         [
+            "ATTACH 'file://evil/abs/x.duckdb' AS x",
+            'setupSQL attaches "file://evil/abs/x.duckdb", a file: URL: give the absolute path itself',
+         ],
+         [
+            "ATTACH 'file:///abs/x.duckdb' AS x",
+            'setupSQL attaches "file:///abs/x.duckdb", a file: URL: give the absolute path itself',
+         ],
+         [
+            "ATTACH 'sqlite:/d/x.db' AS x (TYPE sqlite)",
+            'setupSQL attaches "sqlite:/d/x.db" with both a sqlite: prefix and a TYPE, which an extract\'s identity cannot read',
+         ],
+         [
+            "ATTACH 'postgresql://%2Ftmp:5432/d' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database whose host is percent-encoded, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'https://h/a\\b.duckdb' AS x",
+            'setupSQL attaches "https://h/a\\\\b.duckdb", a URL with a query string, fragment or backslash, which an extract\'s identity cannot read',
+         ],
+         [
+            "ATTACH 'host=h port=3306 database=a db=b' AS my (TYPE mysql)",
+            "setupSQL attaches a mysql database that names its db twice, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'host=h port=5432 dbname=a dbname=b' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database that names its dbname twice, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'host=h host=g port=5432 dbname=a' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database that names its host twice, which an extract's identity cannot read",
+         ],
+      ]) {
+         expect(duck(setupSQL)).toEqual({ unread: [why] });
+      }
+      // A drive path is absolute only on Windows; the sqlite: prefix is
+      // stripped when no TYPE is given, as DuckDB strips it.
+      if (process.platform !== "win32") {
+         expect(duck("ATTACH 'C:/data/x.duckdb' AS x")).toEqual({
+            unread: [
+               'setupSQL attaches "C:/data/x.duckdb", a relative path: give an absolute path',
+            ],
+         });
+      }
+      expect(setupSqlDatasets("ATTACH 'sqlite:/d/x.db' AS x").datasets).toEqual(
+         ["attach sqlite:/d/x.db as x"],
+      );
       // A local path is kept verbatim, `#` and `?` included.
       expect(duck("ATTACH '/d/s#1.duckdb' AS s")).not.toEqual(
          duck("ATTACH '/d/s#2.duckdb' AS s"),
