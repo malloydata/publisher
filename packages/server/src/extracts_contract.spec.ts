@@ -1104,7 +1104,7 @@ describe("the extracts contract", () => {
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
          "its statement-scope check accepting an incremental generation's read",
          "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
-         "and `inline=` and a nested result each refused (`extract-invalid`), with no co-extraction and no nested conversion",
+         "and `inline=`, a nested result and a managed-database origin each refused (`extract-invalid`), with no co-extraction and no nested conversion",
          "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);

@@ -480,6 +480,25 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
       );
    });
 
+   it("fails the load for a storage= over a managed database, on a #@ persist query and a #(materialize) source, and still rewrites one over a regular origin", async () => {
+      for (const text of [
+         `#@ persist storage="lake"\nquery: by_name is credible.table('main.orders') -> { select: id }\n`,
+         `#(materialize) storage="lake"\nsource: by_name is credible.table('main.orders') -> { select: id }\n`,
+      ]) {
+         expect(
+            await loadError(binderFor({ "m.malloy": text }).scan()),
+         ).toContain(
+            `m.malloy:2: [extract-invalid] by_name's storage="lake" is retired, and credible is a managed database: drop storage= and it builds in credible itself`,
+         );
+      }
+      const regular = binderFor({ "m.malloy": ORDER_ROWS });
+      await regular.adopt(await regular.scan());
+      const [planned] = await regular.planExtracts();
+      expect(planned).toMatchObject({
+         generatedFrom: { annotation: "persist", queryName: "order_rows" },
+      });
+   });
+
    it("fails the load for a nested result, on a #@ persist query and a #(materialize) query-shaped source", async () => {
       const nest =
          "pg.table('main.src_orders_r') -> { group_by: name; nest: rows is { select: id, amount } }";

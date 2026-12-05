@@ -2520,6 +2520,36 @@ function isUnknownConnection(error: unknown): boolean {
    );
 }
 
+/**
+ * The managed DuckLake connection a generated extract's query reads as its
+ * origin, if any: a connection configured `managed` whose read is not one of
+ * the package's own extract targets (a chained extract reads those, and is
+ * not refused). A `storage=` on such a source has no extract form: the
+ * source builds in that connection itself.
+ */
+function managedOriginOf(
+   d: ExtractDeclaration,
+   scan: ExtractScan,
+   managed: ReadonlySet<string>,
+): string | undefined {
+   const targets = new Set(
+      scan.declarations.map((x) => `${x.connection}.${x.target}`.toLowerCase()),
+   );
+   return d.readsConnections.find((connection) => {
+      if (!managed.has(connection)) return false;
+      const reads = (d.tableReads ?? []).filter(
+         (r) => r.connection === connection,
+      );
+      return (
+         reads.length === 0 ||
+         reads.some((r) => {
+            const leaf = (r.path ?? "").split(".").pop() ?? "";
+            return !targets.has(`${connection}.${leaf}`.toLowerCase());
+         })
+      );
+   });
+}
+
 /** The extract binder of package config `config`, when its package has one. */
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
@@ -3175,6 +3205,13 @@ export class ExtractBinder {
             message,
          });
       const into = new Set(scan.declarations.map((d) => d.connection));
+      const managed = new Set(
+         (this.env.connections?.() ?? [])
+            .filter(
+               (c) => c.managed === true && c.type === "ducklake" && c.name,
+            )
+            .map((c) => c.name!),
+      );
       const derived = new Map<ExtractDeclaration, ExtractDeclaration>();
       for (const d of scan.declarations) {
          if (!d.generatedFrom) continue;
@@ -3182,17 +3219,27 @@ export class ExtractBinder {
             fail(d, "extract-caller-dependent", d.callerDependent);
             continue;
          }
-         const nested = await this.nestedResultOf(d, scan);
-         if (nested !== undefined) {
-            const destination = scan.storageRewritten?.find(
+         const destination =
+            scan.storageRewritten?.find(
                (r) =>
                   r.into.toLowerCase() ===
                   `${d.connection}.${d.target}`.toLowerCase(),
-            )?.destination;
+            )?.destination ?? "";
+         const managedOrigin = managedOriginOf(d, scan, managed);
+         if (managedOrigin !== undefined) {
             fail(
                d,
                "extract-invalid",
-               `${d.queryName}'s storage="${destination ?? ""}" is retired, and its nested result ${nested} has no extract form: drop the nest from the stored query (store the flat rows, and nest at read), or drop storage=`,
+               `${d.queryName}'s storage="${destination}" is retired, and ${managedOrigin} is a managed database: drop storage= and it builds in ${managedOrigin} itself`,
+            );
+            continue;
+         }
+         const nested = await this.nestedResultOf(d, scan);
+         if (nested !== undefined) {
+            fail(
+               d,
+               "extract-invalid",
+               `${d.queryName}'s storage="${destination}" is retired, and its nested result ${nested} has no extract form: drop the nest from the stored query (store the flat rows, and nest at read), or drop storage=`,
             );
             continue;
          }

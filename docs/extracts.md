@@ -392,7 +392,7 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   extract would read; an access gate, or a given-reading `where:` kept on the re-root, that reads a
   column given an inferred `compare="exact"` (a deny-list term fails open over it); an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
-  no inferred `compare=` can acknowledge; a definition that cannot be carried, a chained upstream in another package, a MotherDuck
+  no inferred `compare=` can acknowledge; a definition that cannot be carried, a chained upstream in another package, a managed-database origin, a MotherDuck
   origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`'s
   refusals still refuse that extract alone. So a generated extract is never refused alone, and a
   host's empty-`fix` rejection never applies to it.
@@ -426,6 +426,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     view used as one, in the output), which has no extract form and is always refused: `<q>'s
     storage="<dest>" is retired, and its nested result <field> has no extract form: drop the nest
     from the stored query (store the flat rows, and nest at read), or drop storage=`.
+  - `extract-invalid`, for a declaration whose source's own connection is a managed database (a
+    `managed` DuckLake connection), outside a chain over the package's own extracts, which is always
+    refused: `<q>'s storage="<dest>" is retired, and <conn> is a managed database: drop storage= and
+    it builds in <conn> itself`.
   - `extract-not-query`, for a table-shaped source that is not a table or `.sql()` read: `<q>'s
     storage="<dest>" is retired, and <q> is not a query or a table read (it extends <head>), which
     a generated extract cannot copy: write it as a query, as source: <q> is … -> { select: … }, or
@@ -1067,8 +1071,8 @@ item is owed by the PR or step named.
   scope and the origin-state rule with a generation bound; refusing the conversion when an access
   gate, or a given-reading `where:` kept on the re-root, reads an inferred-exact column (settled 8
   and 24); rollups and stored readers over a rewritten base; the second
-  `extract-destination-unconfigured` message; and `inline=` and a nested result each refused
-  (`extract-invalid`), with no co-extraction and no nested conversion.
+  `extract-destination-unconfigured` message; and `inline=`, a nested result and a managed-database
+  origin each refused (`extract-invalid`), with no co-extraction and no nested conversion.
 - **the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination`
   described as the `storage=` axis; the `storage` tier and the `storage_source_unsupported` text in
   `RefusedSource`; the `ManifestReference` storage fields; and the `delete-storage-destination-table`
