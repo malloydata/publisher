@@ -326,9 +326,13 @@ function replaceNote(file: StorageFile, note: StorageNote, text: string) {
    return { start: note.start, end: note.end, text: text + breaks };
 }
 
-/** A rollup note's `storage=` key, as written: what the rewrite drops. */
+/**
+ * A rollup note's `storage=` key naming a destination (a quoted or bare
+ * word), as written: what the rewrite drops. A list or block names none, and
+ * is left for the rollup planner to refuse.
+ */
 const ROLLUP_STORAGE =
-   /\s*\bstorage\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s)\]}]+)/;
+   /\s*\bstorage\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s)\]}[{"']+)/;
 
 /** Whether `note` declares a rollup: `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`. */
 function isRollupNote(note: StorageNote): boolean {

@@ -260,6 +260,17 @@ source: other is pg.table('public.other') extend {
       ]);
    });
 
+   it("leaves a rollup's storage= that names no destination (a list) for the rollup planner to refuse", async () => {
+      const text = `source: other is pg.table('public.other') extend {
+  #(rollup) grain=[id] storage=["lake"]
+  measure: total is amount.sum()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.storageWarnings ?? []).toEqual([]);
+      expect(s.texts?.get("m.malloy") ?? text).toBe(text);
+   });
+
    it("names the columns an access gate and a given-reading where: read", async () => {
       const s = await scan({
          "m.malloy": `##! experimental.givens
