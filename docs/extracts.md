@@ -236,6 +236,22 @@ Origin rules the type mapping and the collation reads carry:
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
+- **Trino** is described by `PREPARE` and `DESCRIBE OUTPUT` on a session of the extract's own,
+  with the connection's server, user, password, catalog, schema and extra credential, and its
+  time zone pinned to UTC; the statement is deallocated after. Every decimal has a fixed
+  precision and scale (a `sum` of `decimal(10,2)` is `decimal(38,2)`), so no Trino column is
+  `extract-numeric-unconstrained`. `varchar` compares byte for byte, as the copy does, and needs
+  no declaration; `char(n)` pads with spaces, so it is `extract-collation-unacknowledged`, fixed
+  by a cast to `VARCHAR` with `compare="exact"`. `timestamp(p) with time zone` is stored as the
+  instant, its zone not kept, and each timestamp and `time(p)` with p past 6 is held to the
+  microsecond (`extract-precision-lost` at build; the fix casts to `timestamp(6)`, which rounds
+  at the origin). Arrays and rows with named fields map member by member; `map`, `varbinary`,
+  `json`, an unnamed row field and any type with no DuckDB match are `extract-type-unmapped`
+  (`time with time zone`, `interval` and `ipaddress` with a cast to `VARCHAR`). Trino evaluates
+  every comparison by its own rules, which a connector must keep when it pushes one down, so a
+  column is read as Trino compares it, never as the system behind its catalog does. The build
+  reads the rows through the same session, every number as its exact text and every timestamp at
+  its full precision (`PARAMETRIC_DATETIME`; Trino otherwise writes them to the millisecond).
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
   so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
@@ -445,7 +461,7 @@ fingerprinter reads:
 | Snowflake | account, database, schema |
 | BigQuery | the data project: `defaultProjectId`, else the key's `project_id` |
 | Postgres | host, port, database (from a connection string, its credentials and parameters dropped) |
-| Trino | server, port, catalog, schema |
+| Trino | the coordinator's host, lower-cased, and port (the `server` URL's, else `port`, else its scheme's default; its scheme, userinfo and path dropped), catalog, schema |
 | Databricks | host, default catalog, default schema |
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
