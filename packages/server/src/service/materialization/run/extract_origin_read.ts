@@ -13,6 +13,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { POSTGRES } from "../../dialects/postgres";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -39,7 +40,7 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
  */
 export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
    "duckdb",
-   "sqlserver",
+   SQLSERVER.type,
 ]);
 
 /**
@@ -146,7 +147,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 /** The exact reads production builds use, by origin connection type. */
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
-   ["sqlserver", sqlserverOriginRead],
+   [SQLSERVER.type, sqlserverOriginRead],
 ]);
 
 /**

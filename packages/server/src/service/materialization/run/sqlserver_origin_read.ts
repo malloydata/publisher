@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * SQL Server's exact read of an extract (extract_origin_read.ts), staged
+ * SQL Server's exact read of an extract (an `ExtractOriginRead`), staged
  * through its Malloy connection's stream (extract_staged_build.ts), by
  * each column's type as the origin describes it at build.
  *
@@ -24,6 +24,7 @@
  */
 
 import type { components } from "../../../api";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
 import {
    extractTargetFormOf,
@@ -32,11 +33,10 @@ import {
 } from "../domain/extract_generation";
 import { sqlserverSubselect } from "../sqlserver_subselect";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
-import type { ExtractOriginRead } from "./extract_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
-const q = (name: string) => quoteIdentifier(name, "sqlserver");
+const q = (name: string) => quoteIdentifier(name, SQLSERVER.type);
 
 /** An origin type's name, lower-cased, without its arguments: `datetime2(7)` is `datetime2`. */
 const baseOf = (originType: string | undefined) =>
@@ -66,7 +66,11 @@ const SUB_MICROSECOND = new Set(["datetime2", "datetimeoffset"]);
 export function sqlserverOriginRead(
    planned: PlannedExtract,
    described: readonly ExtractDescribedColumn[] = [],
-): ExtractOriginRead {
+): {
+   sql: string;
+   checks: string[];
+   findings(row: Record<string, unknown>): ExtractFinding[];
+} {
    const originType = new Map(described.map((c) => [c.name, c.originType]));
    const column = (c: ExtractColumn) => `__o.${q(c.name)}`;
    const timed = planned.columns.filter((c) =>
