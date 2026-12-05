@@ -24,6 +24,7 @@ import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
 import { ExtractBuildFindingError } from "./extract_build_errors";
+import { sqlserverOriginRead } from "./sqlserver_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -36,7 +37,10 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
  */
-export const STAGED_ORIGINS: ReadonlySet<string> = new Set(["duckdb"]);
+export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
+   "duckdb",
+   "sqlserver",
+]);
 
 /**
  * How one origin's rows are read exactly: the SQL the origin runs, which may
@@ -142,6 +146,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 /** The exact reads production builds use, by origin connection type. */
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
+   ["sqlserver", sqlserverOriginRead],
 ]);
 
 /**
