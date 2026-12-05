@@ -51,7 +51,10 @@ only `a`'s columns, so when `a` defines anything else, `b` fails to load (below)
     when what failed is a read at the origin, the declaration keeps serving a generation already
     bound at its address; without one, an origin that cannot be reached refuses that extract
     alone (`extract-origin-unreachable`, readers answer 409) and one that answers without a table
-    the file reads fails the load (`extract-origin-incompatible`, a new finding code);
+    the file reads fails the load (`extract-origin-incompatible`, a new finding code). A bound
+    generation is held only while the text it was decided from, notes included, is unchanged,
+    which its build records in its snapshot tag; a generation built before this release records
+    none, and is refused while its origin cannot be read until it is rebuilt;
   - two `storage=` declarations on one definition, or one note over a statement of several;
   - a copied query that reads a given or a gated source;
   - an access gate, or a `where:`, that reads a column inferred to compare exactly, through any

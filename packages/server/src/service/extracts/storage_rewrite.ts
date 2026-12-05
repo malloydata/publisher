@@ -75,8 +75,6 @@ export interface StorageDefinition {
    headEnd?: number;
    /** The UTF-16 offset just past a source's own `.sql()` read, through any `extend`, `include` or parentheses. */
    sqlEnd?: number;
-   /** The same for its own `.table()` read: where an undecided declaration is copied over it. */
-   tableEnd?: number;
    /** Its UTF-16 span: the notes inside it are its fields' and views'. */
    span: { start: number; end: number };
 }
@@ -736,26 +734,33 @@ export function rewriteStorage(
                compiled &&
                ("unreachable" in compiled || "incompatible" in compiled)
             ) {
-               // The origin's state, never the author's: rewritten from its
-               // text, undecided, and served only from a generation bound
-               // at its address, which was decided when it was built.
-               headEnd = def.headEnd ?? def.sqlEnd ?? def.tableEnd;
-               undecided =
-                  "unreachable" in compiled
-                     ? { kind: "unreachable", reason: compiled.unreachable }
-                     : {
-                          kind: "incompatible",
-                          // The compile's own errors too: an author's error
-                          // beside a read the origin could not answer is
-                          // never dropped.
-                          reason: `${compiled.incompatible}${compiled.error ? `; ${file.modelPath} does not compile as written (${compiled.error})` : ""}`,
-                       };
-               if (headEnd === undefined) {
+               // Where the text settles its shape, it decides: its own
+               // `.sql()` read is a query; with no name to start from and no
+               // `.sql()` read (a `.table()` root, no `->` anywhere), it is
+               // not one. Only a source built on a name needs the compiler,
+               // and is undecided: the origin's state, never the author's,
+               // rewritten from its text and served only from a generation
+               // its decision digest still matches.
+               if (def.headEnd === undefined && def.sqlEnd === undefined) {
                   fail(
-                     `extract-origin-${undecided.kind}`,
-                     `${undecided.reason}: ${subject}'s storage="${decl.destination}" is retired, and whether it converts cannot be decided while its origin cannot be read`,
+                     "extract-not-query",
+                     // malloy-text: a load line's example, never compiled
+                     `${retired}, and ${subject} is not a query: write it as a query, e.g. source: ${def.name} is ${exampleRead(undefined)} -> { select: * } extend { … }, or drop storage=`,
                   );
                   continue;
+               }
+               headEnd = def.headEnd ?? def.sqlEnd;
+               if (def.headEnd !== undefined) {
+                  undecided =
+                     "unreachable" in compiled
+                        ? { kind: "unreachable", reason: compiled.unreachable }
+                        : {
+                             kind: "incompatible",
+                             // The compile's own errors too: an author's
+                             // error beside a read the origin could not
+                             // answer is never dropped.
+                             reason: `${compiled.incompatible}${compiled.error ? `; ${file.modelPath} does not compile as written (${compiled.error})` : ""}`,
+                          };
                }
             } else {
                if (!compiled || "error" in compiled) {

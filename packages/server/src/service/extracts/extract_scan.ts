@@ -152,6 +152,15 @@ export interface ExtractDeclaration {
     */
    classifiedText?: boolean;
    /**
+    * A generated extract's decision digest: a hash of the text as written,
+    * notes included, of its target, every definition it reads (imports
+    * included), every definition that reads it, and their files' compiler
+    * flags and model-level gate notes. Recorded with each generation its
+    * build commits; a generation held while its origin cannot be read is
+    * served only while the digest still matches.
+    */
+   decisionDigest?: string;
+   /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
     */
@@ -1424,14 +1433,11 @@ function storageFileOf(statements: FileStatements): StorageFile {
 function sqlEndOf(
    file: ParsedFile,
    source: ParseNode,
-): Pick<StorageDefinition, "sqlEnd" | "tableEnd"> {
+): Pick<StorageDefinition, "sqlEnd"> {
    let node = call<ParseNode>(call(source, "sqExplore"), "sqExpr");
    for (let depth = 0; node && depth < 64; depth++) {
       if (call(node, "sqlSource")) {
          return node.stop ? { sqlEnd: file.at(node.stop.stop + 1) } : {};
-      }
-      if (call(node, "exploreTable")) {
-         return node.stop ? { tableEnd: file.at(node.stop.stop + 1) } : {};
       }
       const inner = callList(node, "sqExpr");
       if (
@@ -1796,6 +1802,19 @@ function gateReadsOf(
       if (text.includes("$")) read(text.replace(/^where\s*:/i, ""));
    }
    return [...names].sort();
+}
+
+/** `def`'s text as written, its notes included. */
+function writtenTextOf(file: ParsedFile, def: Definition): string {
+   const notes = [...def.blockNotes, ...def.notes].map((n) => n.text);
+   const body =
+      def.node.start && def.node.stop
+         ? file.text.slice(
+              file.at(def.node.start.start),
+              file.at(def.node.stop.stop + 1),
+           )
+         : "";
+   return [...notes, body].join("\n");
 }
 
 /** Whether `def`'s text, its notes included, carries a `#(classification)` or `#(carries)` note. */
@@ -2822,7 +2841,22 @@ function declarationsOf(
    for (const [d, target] of readTargetOf) {
       const names = new Set(d.gateReads ?? []);
       const readers: NonNullable<ExtractDeclaration["gateReaders"]> = [];
+      /** What its decision digest covers: each definition, by file, as written. */
+      const decided = new Map<string, string>();
+      const decides = (file: FileStatements, def: Definition) =>
+         decided.set(
+            `${file.file.modelPath}\u0000${def.name}`,
+            [
+               ...file.flags,
+               ...file.modelGateTexts,
+               writtenTextOf(file.file, def),
+            ].join("\n"),
+         );
+      for (const e of compiledOf.get(d)?.entryOf.values() ?? []) {
+         decides(e.statements, e.def);
+      }
       const reader = (file: FileStatements, def: Definition) => {
+         decides(file, def);
          if (def.kind === "source" || def.kind === "query") {
             readers.push({
                modelPath: file.file.modelPath,
@@ -2835,6 +2869,7 @@ function declarationsOf(
          for (const def of file.definitions) {
             if (def.kind === "view") continue;
             if (def === target) {
+               decides(file, def);
                if (def.kind === "source") reader(file, def);
                continue;
             }
@@ -2845,6 +2880,13 @@ function declarationsOf(
       }
       d.gateReads = [...names].sort();
       d.gateReaders = readers;
+      d.decisionDigest = createHash("sha256")
+         .update(
+            JSON.stringify(
+               [...decided].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+            ),
+         )
+         .digest("hex");
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a
