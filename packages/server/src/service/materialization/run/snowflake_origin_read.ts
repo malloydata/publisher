@@ -26,15 +26,22 @@
  */
 
 import type { components } from "../../../api";
-import { parseSnowflakeType } from "../../extracts/snowflake_describe";
 import {
    extractTargetFormOf,
    type PlannedExtract,
 } from "../domain/extract_generation";
 import { fromSubselect } from "../subselect";
-import type { ExtractOriginRead } from "./extract_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
+
+/** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
+interface SnowflakeRead {
+   readonly sql: string;
+   readonly checks: readonly string[];
+   findings(row: Record<string, unknown>): ExtractFinding[];
+   select?(relation: string): string;
+   bounded(bound: (sql: string) => string): SnowflakeRead;
+}
 
 /** A double-quoted identifier, as Snowflake and DuckDB both write one. */
 function quoted(name: string): string {
@@ -76,9 +83,7 @@ function malloyName(name: string): string {
 }
 
 /** `planned`'s read from a Snowflake origin. */
-export function snowflakeOriginRead(
-   planned: PlannedExtract,
-): ExtractOriginRead {
+export function snowflakeOriginRead(planned: PlannedExtract): SnowflakeRead {
    const timestamps = planned.columns.filter((c) => isTimestamp(c.type));
    const bounded = (bound: (sql: string) => string) =>
       snowflakeOriginRead({ ...planned, sql: bound(planned.sql) });
@@ -137,7 +142,8 @@ function subMicrosecondFinding(
       column.type === "timestamptz" ? "TIMESTAMP_TZ" : "TIMESTAMP_NTZ";
    const originType = m ? m[1].replace(/\[[^\]]*\]$/, "") : fallback;
    const value = m ? m[2] : check;
-   const base = parseSnowflakeType(originType)?.base;
+   // The type's name before its precision: `TIMESTAMP_NTZ(9)` is `TIMESTAMP_NTZ`.
+   const base = originType.replace(/\(.*$/, "").trim().toUpperCase();
    const kind =
       base === "TIMESTAMP_LTZ" || base === "TIMESTAMP_TZ"
          ? base
