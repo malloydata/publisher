@@ -26,6 +26,7 @@ import { DUCKDB } from "../../dialects/duckdb";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect } from "../subselect";
+import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -2390,4 +2391,184 @@ function snowflakeStatsRead(
          };
       },
    };
+}
+
+// ---------------------------------------------------------------------------
+// An incremental extract's delta bound (domain/extract_watermark.ts)
+// ---------------------------------------------------------------------------
+
+const MARK_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
+const MARK_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MARK_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,9})?$/;
+
+/**
+ * An extract's high-water mark `text` (as `markSql` writes it) as a literal
+ * of Malloy type `type` in `dialect`: a `timestamptz` as an explicit UTC
+ * instant in the dialect's syntax, so no session zone decides it; a naive
+ * `timestamp` naive; a number from its exact text; a string escaped as the
+ * dialect reads it. `originType`, the column's own type when the plan has
+ * it, decides a civil datetime's literal: BigQuery's DATETIME takes
+ * `DATETIME '…'`, which its TIMESTAMP literal is not comparable with. Throws
+ * when the text is not what the mark's type writes, rather than paste it.
+ */
+export function watermarkLiteralSql(
+   type: string,
+   text: string,
+   dialect: string,
+   originType?: string,
+): string {
+   if (type === "timestamp" && originType === "datetime") {
+      if (!MARK_TIMESTAMP.test(text)) {
+         throw new Error(`not a timestamp mark: ${text}`);
+      }
+      return `DATETIME '${text}'`;
+   }
+   switch (type) {
+      case "date":
+         if (!MARK_DATE.test(text)) throw new Error(`not a date mark: ${text}`);
+         return `DATE '${text}'`;
+      case "timestamp":
+      case "timestamptz":
+         if (!MARK_TIMESTAMP.test(text)) {
+            throw new Error(`not a timestamp mark: ${text}`);
+         }
+         return timestampLiteral(text, type === "timestamptz", dialect);
+      case "number":
+         if (!MARK_NUMBER.test(text)) {
+            throw new Error(`not a number mark: ${text}`);
+         }
+         return text;
+      default:
+         return sqlString(text, dialect);
+   }
+}
+
+/**
+ * The predicate, in `dialect`, for a watermark `column` (quoted) of Malloy
+ * type `type` that no mark bounds: NaN or ±Infinity, a number's or a
+ * date's or timestamp's. Such a row is in every delta, as a NULL is.
+ * Undefined where the type holds no such value in the dialect.
+ */
+export function nonFiniteWatermarkSql(
+   type: string,
+   column: string,
+   dialect: string,
+): string | undefined {
+   const numeric = type === "number";
+   const temporal =
+      type === "date" || type === "timestamp" || type === "timestamptz";
+   if (!numeric && !temporal) return undefined;
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "duckdb":
+         return numeric
+            ? `NOT isfinite(${column}::DOUBLE)`
+            : `NOT isfinite(${column})`;
+      case "postgres":
+         // numeric and float8 both spell NaN and ±Infinity so (numeric's
+         // infinities since 14); isfinite() reads only dates and timestamps.
+         return numeric
+            ? `${column}::text IN ('NaN', 'Infinity', '-Infinity')`
+            : `NOT isfinite(${column})`;
+      case "standardsql":
+         // A NUMERIC holds no such value; a FLOAT64 may. Dates and
+         // timestamps are always finite.
+         return numeric
+            ? `(IS_NAN(CAST(${column} AS FLOAT64)) OR IS_INF(CAST(${column} AS FLOAT64)))`
+            : undefined;
+      case "snowflake":
+         return numeric
+            ? `${column}::FLOAT IN ('NaN'::FLOAT, 'inf'::FLOAT, '-inf'::FLOAT)`
+            : undefined;
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return undefined;
+      default:
+         unregistered(knownDialect);
+         return undefined;
+   }
+}
+
+/**
+ * A string watermark `column` (quoted) as `dialect` compares it bytewise,
+ * whatever its collation: the copy compares bytewise, so the origin's delta
+ * must bound the same rows. Undefined where a comparison cannot be forced
+ * bytewise, where a string watermark is refused at load
+ * (domain/dialect.ts, `bytewiseStringCompare`).
+ */
+export function bytewiseWatermarkSql(
+   column: string,
+   dialect: string,
+): string | undefined {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "duckdb":
+         return column;
+      case "postgres":
+         return `${column} COLLATE "C"`;
+      case "standardsql":
+      case "snowflake":
+         return `COLLATE(${column}, '')`;
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return undefined;
+      default:
+         unregistered(knownDialect);
+         return undefined;
+   }
+}
+
+/**
+ * The rows of `selectSQL` (in its dialect) an extract's delta reads: those
+ * at or past `literal` on `column`, and every one whose watermark no mark
+ * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
+ * (every stored watermark NULL), every row. Wrapped by `fromSubselect`, so
+ * a trailing `--` comment or `;` in the extract's SQL cannot break it.
+ */
+export function extractDeltaSql(
+   selectSQL: string,
+   quotedColumn: string,
+   literal: string | undefined,
+   bound: DeltaBound = {},
+): string {
+   if (literal === undefined) return selectSQL;
+   return `SELECT * ${fromSubselect(selectSQL, "__d")} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+}
+
+/** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */
+function timestampLiteral(
+   text: string,
+   zoned: boolean,
+   dialect: string,
+): string {
+   const knownDialect = registeredDialect(dialect);
+   switch (knownDialect) {
+      case "snowflake":
+         return zoned
+            ? `'${text} +00:00'::TIMESTAMP_TZ`
+            : `'${text}'::TIMESTAMP_NTZ`;
+      // Malloy's `timestamp` on BigQuery is its TIMESTAMP, a UTC instant
+      // (the dialect maps DATETIME to `sql native`, rendered above), so its
+      // literal names UTC explicitly.
+      case "standardsql":
+         return `TIMESTAMP '${text}+00'`;
+      case "postgres":
+         return zoned ? `TIMESTAMPTZ '${text}+00:00'` : `TIMESTAMP '${text}'`;
+      case "duckdb":
+      case "databricks":
+      case "trino":
+      case "presto":
+      case "mysql":
+      case "sqlserver":
+         return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+      default:
+         unregistered(knownDialect);
+         return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+   }
 }

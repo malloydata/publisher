@@ -681,10 +681,13 @@ export class ServedCopyServe {
     * Whether the copy has judged before and is no longer the one a query
     * pinned now reads ({@link isCurrent}): an invalidation dropped it, or
     * the tables moved since. Its last judgment is still what verdicts read
-    * until it is compiled again.
+    * until it is compiled again. A copy that never judged is not stale,
+    * known without pinning the tables (which builds the package's
+    * snapshot), so asking every model of a package is cheap until one has.
     */
-   isStale(pinned: Pinned = this.current()): boolean {
-      return this.lanes.stale(0, this.freshBindings(pinned));
+   isStale(pinned?: Pinned): boolean {
+      if (!this.lanes.mayBeStale(0)) return false;
+      return this.lanes.stale(0, this.freshBindings(pinned ?? this.current()));
    }
 
    /**

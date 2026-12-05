@@ -53,7 +53,7 @@ import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
-import { identifier } from "../malloy_text";
+import { identifier, stringLiteral } from "../malloy_text";
 import { parseRouteTag } from "../motly";
 
 /** The route an extract is declared on: `#(extract)`. */
@@ -116,6 +116,16 @@ export interface ExtractDeclaration {
     * passes through a gated source.
     */
    callerDependent?: string;
+   /**
+    * `refresh="incremental"` with its `watermark=`, and optionally
+    * `merge_key=` and `lookback=` (in seconds): each refresh commits a delta
+    * as a generation of its own (docs/extracts.md, "Incremental extracts").
+    */
+   incrementalBuild?: {
+      watermark: string;
+      mergeKey?: string;
+      lookback?: string;
+   };
    /**
     * The query's definition (its name, `is`, and expression; no note), as
     * Malloy's lexer reads it: its tokens, comments and layout dropped, so an
@@ -189,8 +199,34 @@ export interface ExtractReaderStored {
    message: string;
 }
 
+/**
+ * A model-level query that refines a named query target before any later
+ * stage (`query: r is q + { … }`), or a view target's head call in place
+ * (`query: x is s -> v + { … }`), read from the parse tree: its
+ * refinements' text, which the binder compiles against the copy's outputs
+ * before the package compiles, so one the copy cannot take fails the load
+ * in the target's names. Its where: rule is read from the compiled model
+ * (extract_query_checks.ts).
+ */
+export interface ExtractModelRefinement {
+   modelPath: string;
+   /** 0-based line of its definition. */
+   line: number;
+   /** The refining query's name. */
+   name: string;
+   /** The target it refines. */
+   declaration: ExtractDeclaration;
+   /**
+    * Each refinement's text, as the author wrote it, innermost first: what
+    * the binder compiles against the copy's outputs.
+    */
+   refinements: string[];
+}
+
 export interface ExtractScan {
    declarations: ExtractDeclaration[];
+   /** Model-level refinements of named query and view targets, each compiled against its copy at load. */
+   modelRefinements?: ExtractModelRefinement[];
    findings: ExtractFinding[];
    /** Stored sources over an extract's readers, each refused alone. */
    readerStored?: ExtractReaderStored[];
@@ -532,6 +568,66 @@ function headOf(
       node = inner[0];
    }
    return {};
+}
+
+/**
+ * The refinements an expression applies to its head itself, before any
+ * later stage (`q + { … } + { … }`, not `q -> { … } + { … }`), from the
+ * parse tree; undefined when it has no single head.
+ */
+function headRefinementsOf(
+   expr: ParseNode | undefined,
+): ParseNode[] | undefined {
+   let node = expr;
+   let sinceArrow: ParseNode[] = [];
+   for (let depth = 0; node && depth < 64; depth++) {
+      const inner = callList(node, "sqExpr");
+      if (call(node, "id") && inner.length === 0) return sinceArrow;
+      if (inner.length !== 1) return undefined;
+      if (call(node, "ARROW")) sinceArrow = [];
+      else if (call(node, "PLUS")) {
+         const seg = call<ParseNode>(node, "segExpr");
+         if (seg) sinceArrow.push(seg);
+      }
+      node = inner[0];
+   }
+   return undefined;
+}
+
+/**
+ * A head call of a view refined in place (`s -> v + { … } + { … }`), from
+ * the parse tree: its source's name, its view's, and each refinement,
+ * innermost first; undefined for any other expression, a later stage
+ * after the call (`s -> v -> { … }`) included.
+ */
+function viewRefinementsOf(
+   file: ParsedFile,
+   expr: ParseNode | undefined,
+): { source: string; view: string; segs: ParseNode[] } | undefined {
+   if (!expr || !call(expr, "ARROW")) return undefined;
+   const head = callList(expr, "sqExpr");
+   if (head.length !== 1) return undefined;
+   const id = call<ParseNode>(head[0], "id");
+   if (!id || callList(head[0], "sqExpr").length > 0) return undefined;
+   const segs: ParseNode[] = [];
+   let node = call<ParseNode>(expr, "segExpr");
+   for (let depth = 0; node && depth < 64; depth++) {
+      const parts = callList(node, "segExpr");
+      if (call(node, "PLUS") && parts.length === 2) {
+         segs.unshift(parts[1]);
+         node = parts[0];
+         continue;
+      }
+      if (segs.length === 0) return undefined;
+      const names = callList(call<ParseNode>(node, "fieldPath"), "fieldName");
+      if (names.length !== 1) return undefined;
+      return {
+         source: idName(file, id),
+         view: idName(file, call(names[0], "id")),
+         segs,
+      };
+   }
+   return undefined;
 }
 
 function statementsOf(file: ParsedFile): FileStatements {
@@ -919,7 +1015,14 @@ export async function scanExtracts(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
       await packageWindowOf(root),
    );
-   return { ...scan, findings: [...notebooks, ...scan.findings] };
+   // In a stable order, whichever file a load finished reading first: by
+   // file, then line, in the order each file's findings were found.
+   const findings = [...notebooks, ...scan.findings].sort(
+      (x, y) =>
+         compareCodepoints(x.modelPath, y.modelPath) ||
+         (x.line ?? -1) - (y.line ?? -1),
+   );
+   return { ...scan, findings };
 }
 
 /**
@@ -1495,6 +1598,33 @@ export function generatedQueryName(declared: {
 }
 
 /**
+ * `text` (a diagnostic) with every generated query `scan`'s view targets
+ * are re-rooted on named as its author names the view, `<source>.<view>`:
+ * no diagnostic names a query no author wrote. Identity when none
+ * appears.
+ */
+export function withGeneratedNamesMapped(
+   scan: Pick<ExtractScan, "declarations">,
+   text: string,
+): string {
+   if (!text.includes(GENERATED_PREFIX)) return text;
+   let out = text;
+   const views = scan.declarations
+      .filter((d) => d.generatedQuery && d.sourceName && d.viewName)
+      .sort((a, b) => b.generatedQuery!.length - a.generatedQuery!.length);
+   for (const d of views) {
+      const name = d.generatedQuery!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const view = `${d.sourceName}.${d.viewName}`;
+      // A replacer function, so a name holding `$&` or `$1` is written as is.
+      out = out.replace(
+         new RegExp(`\`?(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])\`?`, "g"),
+         () => view,
+      );
+   }
+   return out;
+}
+
+/**
  * Whether `def` derives from `target` (a source): its expression's head, or
  * its head's head, and on, names `target` in its file's scope. A view of a
  * source derived from it is its source's.
@@ -1530,6 +1660,27 @@ function derivesFrom(
  * The replacement keeps the replaced text's line breaks, so every line after
  * it keeps its number.
  */
+/** What a re-root's marker compares to itself: this prefix, a space, and the target. */
+export const REROOT_MARKER_PREFIX = "publisher-extract-reroot";
+
+/**
+ * The `where:` that marks a re-root's projection stage, the stage a call of
+ * target `<connection>.<target>` reads its copy through: a comparison of
+ * one string with itself, always true, which a refinement (`+ { … }`)
+ * merges into along with its own filters, through any alias, and which a
+ * later stage (`-> { … }`) does not carry. The query checks find the stage
+ * by it (extract_query_checks.ts).
+ */
+export function rerootMarker(declared: {
+   connection: string;
+   target: string;
+}): string {
+   const marker = stringLiteral(
+      `${REROOT_MARKER_PREFIX} ${declared.connection}.${declared.target}`,
+   );
+   return `where: ${marker} = ${marker}`;
+}
+
 function rerootOf(
    file: ParsedFile,
    def: Definition,
@@ -1549,7 +1700,7 @@ function rerootOf(
          reroot: {
             start: at,
             end: at,
-            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: * }`,
+            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: *; ${rerootMarker(declared)} }`,
          },
       };
    }
@@ -1567,7 +1718,7 @@ function rerootOf(
       reroot: {
          start,
          end,
-         text: `${target.kind === "query" ? `${table} -> { select: * }` : table}${breaks}`,
+         text: `${target.kind === "query" ? `${table} -> { select: *; ${rerootMarker(declared)} }` : table}${breaks}`,
       },
    };
 }
@@ -2078,6 +2229,101 @@ function declarationsOf(
       }
    }
 
+   // A model-level query refining a named query target before any later
+   // stage is compiled against the target's copy at load. The link is
+   // followed through aliases and refinements of other queries; a head that
+   // does not resolve, but names a target, fails closed.
+   const modelRefinements: ExtractModelRefinement[] = [];
+   const queryTargets = declarations.filter((d) => d.targetKind === "query");
+   for (const file of files) {
+      const scope = scopeOf(file, byUrl);
+      for (const def of file.definitions) {
+         if (def.kind !== "query" || !def.head) continue;
+         const own = headRefinementsOf(call<ParseNode>(def.node, "sqExpr"));
+         if (!own || own.length === 0) continue;
+         // Follow the head through queries that are aliases or refinements of another.
+         const texts: string[] = [];
+         const add = (f: ParsedFile, segs: ParseNode[]) => {
+            // Outermost first, as a chain reads them down to its head.
+            for (const seg of segs) texts.unshift(textOf(f, seg));
+         };
+         add(file.file, own);
+         let name = def.head;
+         let at = scope;
+         let target: ExtractDeclaration | undefined;
+         let unlinked = false;
+         for (let depth = 0; depth < 32; depth++) {
+            const found = at.get(name);
+            if (!found) {
+               unlinked = queryTargets.some((d) => d.queryName === name);
+               break;
+            }
+            target = queryTargets.find(
+               (d) =>
+                  d.modelPath === found.file.file.modelPath &&
+                  d.queryName === found.def.name,
+            );
+            if (target || found.def.kind !== "query" || !found.def.head) break;
+            const next = headRefinementsOf(
+               call<ParseNode>(found.def.node, "sqExpr"),
+            );
+            // A query with a later stage is a query of its own: its output
+            // is not the target's.
+            if (!next || found.def.headOp === "arrow") break;
+            add(found.file.file, next);
+            name = found.def.head;
+            at = scopeOf(found.file, byUrl);
+         }
+         if (unlinked) {
+            findings.push({
+               code: "extract-refined",
+               modelPath: file.file.modelPath,
+               line: (def.node.start?.line ?? 1) - 1,
+               message: `${def.name} refines ${name}, which names an extract's target but could not be resolved to it, so its refinement cannot be checked against the stored copy: import the file that declares ${name}`,
+            });
+            continue;
+         }
+         if (!target) continue;
+         modelRefinements.push({
+            modelPath: file.file.modelPath,
+            line: (def.node.start?.line ?? 1) - 1,
+            name: def.name,
+            declaration: target,
+            refinements: texts,
+         });
+      }
+   }
+   // A model-level head call of a view target refined in place (`query: x
+   // is s -> v + { … }`), which the re-root answers from its copy: compiled
+   // against it the same way.
+   for (const file of files) {
+      const scope = scopeOf(file, byUrl);
+      for (const def of file.definitions) {
+         if (def.kind !== "query") continue;
+         const call_ = viewRefinementsOf(
+            file.file,
+            call<ParseNode>(def.node, "sqExpr"),
+         );
+         if (!call_) continue;
+         const source = scope.get(call_.source);
+         const target = declarations.find(
+            (d) =>
+               d.targetKind === "view" &&
+               d.viewName === call_.view &&
+               d.sourceName === source?.def.name &&
+               d.modelPath === source?.file.file.modelPath,
+         );
+         if (!target) continue;
+         modelRefinements.push({
+            modelPath: file.file.modelPath,
+            line: (def.node.start?.line ?? 1) - 1,
+            name: def.name,
+            declaration: target,
+            refinements: call_.segs.map((seg) => textOf(file.file, seg)),
+         });
+      }
+   }
+
    // One target, one extract.
    const byTarget = new Map<string, ExtractDeclaration[]>();
    for (const d of declarations) {
@@ -2087,6 +2333,14 @@ function declarationsOf(
    // Case-insensitively: an address lower-cases the target's name.
    for (const declared of byTarget.values()) {
       if (declared.length < 2) continue;
+      // By file and line: files are read concurrently, in no fixed order.
+      declared.sort((a, b) =>
+         a.modelPath === b.modelPath
+            ? a.at.line - b.at.line
+            : a.modelPath < b.modelPath
+              ? -1
+              : 1,
+      );
       for (const d of declared) {
          findings.push({
             code: "extract-target-duplicate",
@@ -2129,6 +2383,81 @@ function declarationsOf(
       ),
       findings,
       ...(readerStored.length > 0 ? { readerStored } : {}),
+      ...(modelRefinements.length > 0 ? { modelRefinements } : {}),
+   };
+}
+
+/**
+ * An incremental extract's keys (`refresh="incremental"`, `watermark=`, and
+ * `merge_key=` and `lookback=`), or undefined for an extract built in full.
+ * Each that is wrong is reported through `fail`: a `refresh=` other than
+ * `incremental` or `full`, an incremental one with no `watermark=`, a
+ * `watermark=`, `merge_key=` or `lookback=` on an extract that is not
+ * incremental, a name that is not one plain column, and a `lookback=` that
+ * is not a positive duration. That the columns are the query's outputs is
+ * checked where the query's columns are known, at its build.
+ */
+function readIncremental(
+   tag: Tag,
+   fail: (message: string) => void,
+): NonNullable<ExtractDeclaration["incrementalBuild"]> | undefined {
+   const refresh = tag.has("refresh") ? tag.text("refresh") : undefined;
+   if (tag.has("refresh") && refresh !== "incremental" && refresh !== "full") {
+      fail(
+         'refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
+      );
+      return undefined;
+   }
+   const keys = ["watermark", "merge_key", "lookback"].filter((k) =>
+      tag.has(k),
+   );
+   if (refresh !== "incremental") {
+      if (keys.length > 0) {
+         fail(
+            `${keys.map((k) => `${k}=`).join(", ")} ${keys.length > 1 ? "are" : "is"} read only with refresh="incremental"`,
+         );
+      }
+      return undefined;
+   }
+   const column = (key: string): string | undefined => {
+      if (!tag.has(key)) return undefined;
+      const name = tag.text(key);
+      if (name === undefined || !PLAIN.test(name)) {
+         fail(`${key}= names one output column, as ${key}="updated_at"`);
+         return undefined;
+      }
+      return name;
+   };
+   const watermark = column("watermark");
+   if (!tag.has("watermark")) {
+      fail(
+         'refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
+      );
+   }
+   const mergeKey = column("merge_key");
+   // A duration for a temporal watermark, a number in the column's own
+   // units for a numeric one: which one the watermark's type takes is
+   // checked where its type is known, at its plan.
+   let lookback: string | undefined;
+   if (tag.has("lookback")) {
+      const text = tag.text("lookback");
+      if (
+         text === undefined ||
+         (freshnessWindowSeconds(text) === undefined &&
+            !/^\d+(\.\d+)?$/.test(text))
+      ) {
+         fail(
+            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+         );
+      } else {
+         lookback = text;
+      }
+   }
+   if (watermark === undefined) return undefined;
+   return {
+      watermark,
+      ...(mergeKey !== undefined ? { mergeKey } : {}),
+      ...(lookback !== undefined ? { lookback } : {}),
    };
 }
 
@@ -2145,6 +2474,7 @@ function readDeclaration(
         | "freshnessWindow"
         | "freshnessMax"
         | "incremental"
+        | "incrementalBuild"
      >
    | undefined {
    let ok = true;
@@ -2206,10 +2536,14 @@ function readDeclaration(
       const value = tag.text(key);
       if (value !== undefined) incremental[key] = value;
    }
+   const incrementalBuild = readIncremental(tag, (m) =>
+      fail("extract-invalid", m),
+   );
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
       target: parts[1],
+      ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
       ...(Object.keys(incremental).length > 0 ? { incremental } : {}),
@@ -2219,6 +2553,11 @@ function readDeclaration(
 /** The load error's first line, above each declaration finding's. */
 export const EXTRACT_DECLARATIONS_HEADER =
    "The package's #(extract) declarations cannot be bound:";
+
+/** `a` against `b` by UTF-16 code unit, never the locale's collation. */
+function compareCodepoints(a: string, b: string): number {
+   return a < b ? -1 : a > b ? 1 : 0;
+}
 
 /** Every finding, one per line, for a load error. */
 export function formatExtractFindings(

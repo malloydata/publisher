@@ -335,6 +335,7 @@ source: orders is ${ROWS} extend {
             compilerKeys: planState().compilerKeys,
             connectionDigests: planState().connectionDigests,
             declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
+            storesNothing: false,
          },
       );
       expect(walked.reach).toMatchObject({
@@ -438,6 +439,7 @@ source: orders_live is orders extend {
          compilerKeys: planState().compilerKeys,
          connectionDigests: {},
          declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
+         storesNothing: false,
       });
       expect(reach.reach).toEqual({ unknown: "digest_missing" });
    });

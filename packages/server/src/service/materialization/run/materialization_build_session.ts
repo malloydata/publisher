@@ -1176,6 +1176,17 @@ export async function buildSourceIntoStorage(params: {
     * Absent for a non-incremental source, which always builds in full.
     */
    incremental?: StorageIncrementalRefresh;
+   /**
+    * An extract's generation (run/extract_build.ts): the table is written
+    * once, `CREATE TABLE` (an existing one fails the build, never replaced),
+    * and `beforeCommit` runs last in its transaction, on the session that
+    * holds the destination's catalog attached as `alias`.
+    */
+   extract?: {
+      beforeCommit: (session: DuckDBConnection) => Promise<void>;
+      /** Called once the transaction's COMMIT has returned. */
+      afterCommit?: () => void;
+   };
    /** The run's cancel signal: interrupts the build's session on abort. */
    signal?: AbortSignal;
    /**
@@ -1361,6 +1372,15 @@ async function buildOnFederatedSession(
             captured,
             sourceType,
             ...(recast?.described ? { described: recast.described } : {}),
+            ...(params.extract
+               ? {
+                    writeOnce: true,
+                    beforeCommit: () => params.extract!.beforeCommit(session),
+                    ...(params.extract.afterCommit
+                       ? { afterCommit: params.extract.afterCommit }
+                       : {}),
+                 }
+               : {}),
          },
       );
    } finally {
@@ -2452,15 +2472,27 @@ export async function createTableAndDescribe(
        * serving.
        */
       captured?: { collations?: TableCollations };
+      /**
+       * Write-once (an extract's generation): `CREATE TABLE`, which fails
+       * when the table exists, never `CREATE OR REPLACE`.
+       */
+      writeOnce?: boolean;
+      /**
+       * Run last in the same transaction, before its COMMIT: an extract's
+       * build tags the commit with the generation it writes.
+       */
+      beforeCommit?: () => Promise<void>;
+      /** Run once its COMMIT has returned: what an extract's build knows landed. */
+      afterCommit?: () => void;
    } = {},
 ): Promise<WireColumn[]> {
    // In the transaction, not create-then-drop-on-failure: a DROP after the
    // CREATE OR REPLACE committed would delete the name the previous manifest
    // serves from.
-   return await inTransaction(session, quotedTablePath, async () => {
+   const described = await inTransaction(session, quotedTablePath, async () => {
       await options.beforeCreate?.();
       await session.runSQL(
-         `CREATE OR REPLACE TABLE ${quotedTablePath} AS (${selectSQL})`,
+         `${options.writeOnce ? "CREATE TABLE" : "CREATE OR REPLACE TABLE"} ${quotedTablePath} AS (${selectSQL})`,
       );
       let described = await describeTable(session, quotedTablePath);
       const renames = canonicalRenames(described, options.declaredNames ?? []);
@@ -2478,8 +2510,11 @@ export async function createTableAndDescribe(
             quotedTablePath,
          );
       }
+      await options.beforeCommit?.();
       return described;
    });
+   options.afterCommit?.();
+   return described;
 }
 
 /** A COMMIT that failed with its outcome unknown: the catalog database may have committed it before the reply was lost. */
