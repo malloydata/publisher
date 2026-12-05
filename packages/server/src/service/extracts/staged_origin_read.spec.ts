@@ -1,0 +1,219 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The staged read, with DuckDB as its first origin: the origin's rows are
+ * streamed to a file and read back into a DuckLake table under the
+ * described types, and every value reads back as the origin holds it (a
+ * HUGEINT, a BIGINT past 2^53, a DECIMAL, a nanosecond timestamp, doubles
+ * including NaN and the infinities, lists, a struct, NULLs).
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {
+   stagedSelect,
+   stageOriginRead,
+   stageRows,
+   stagingDirectory,
+   type StagedColumn,
+} from "./staged_origin_read";
+
+const COLUMNS: StagedColumn[] = [
+   { name: "id", type: "BIGINT" },
+   { name: "big", type: "HUGEINT" },
+   { name: "amount", type: "DECIMAL(38,10)" },
+   { name: "f", type: "DOUBLE" },
+   { name: "tsn", type: "TIMESTAMP_NS" },
+   { name: "tstz", type: "TIMESTAMP WITH TIME ZONE" },
+   { name: "d", type: "DATE" },
+   { name: "ok", type: "BOOLEAN" },
+   { name: "tags", type: "VARCHAR[]" },
+   { name: "rec", type: 'STRUCT("a" INTEGER, "s" VARCHAR)' },
+   { name: "name", type: "VARCHAR" },
+];
+
+describe("an extract's staged origin read", () => {
+   let dir: string;
+   let origin: DuckDBConnection;
+   let dest: DuckDBConnection;
+
+   beforeAll(async () => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-read-"));
+      origin = new DuckDBConnection("duckdb", path.join(dir, "origin.duckdb"));
+      dest = new DuckDBConnection("dest", path.join(dir, "dest.duckdb"));
+      await dest.runSQL("INSTALL ducklake; LOAD ducklake;");
+      await dest.runSQL(
+         `ATTACH 'ducklake:${path.join(dir, "cat.ducklake")}' AS lake (DATA_PATH '${path.join(dir, "data")}/')`,
+      );
+      await origin.runSQL(`CREATE TABLE t (
+         id BIGINT, big HUGEINT, amount DECIMAL(38,10), f DOUBLE,
+         tsn TIMESTAMP_NS, tstz TIMESTAMPTZ, d DATE, ok BOOLEAN,
+         tags VARCHAR[], rec STRUCT(a INTEGER, s VARCHAR), name VARCHAR)`);
+      await origin.runSQL(`INSERT INTO t VALUES
+         (9007199254740993, 170141183460469231731687303715884105727,
+          1234567890123456789012345678.0123456789, 0.1,
+          '2026-01-02 03:04:05.123456789', '2026-01-02 03:04:05.123456+00', '2026-01-02', true,
+          ['a', 'b"c', NULL], {'a': 1, 's': 'x\ny'}, 'ACME'),
+         (2, -170141183460469231731687303715884105727, -0.0000000001, 'NaN',
+          NULL, NULL, NULL, false, [], {'a': NULL, 's': NULL}, ''),
+         (3, 0, 0, 'Infinity', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+         (4, 0, 0, '-Infinity', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+         (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`);
+   });
+
+   afterAll(async () => {
+      await origin.close();
+      await dest.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   /** Every column of `table`, as text a comparison cannot round. */
+   const asText = (c: DuckDBConnection, table: string) =>
+      c
+         .runSQL(
+            `SELECT id::VARCHAR AS id, big::VARCHAR AS big, amount::VARCHAR AS amount,
+               f::VARCHAR AS f, tsn::VARCHAR AS tsn, epoch_us(tstz)::VARCHAR AS tstz,
+               d::VARCHAR AS d, ok::VARCHAR AS ok, to_json(tags)::VARCHAR AS tags,
+               to_json(rec)::VARCHAR AS rec, name FROM ${table} ORDER BY id NULLS LAST`,
+            { rowLimit: 100 },
+         )
+         .then((r) => r.rows);
+
+   it("holds every value exactly in DuckLake, under the described types", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            origin,
+            `SELECT ${COLUMNS.map((c) => c.name).join(", ")} FROM t`,
+            COLUMNS,
+            staging.dir,
+         );
+         expect(rows).toBe(5);
+         await dest.runSQL(`CREATE TABLE lake.main.copy AS ${select}`);
+      } finally {
+         await staging.remove();
+      }
+      expect(fs.existsSync(staging.dir)).toBe(false);
+      const want = await asText(origin, "t");
+      expect(await asText(dest, "lake.main.copy")).toEqual(want);
+      expect(want[3]).toMatchObject({
+         id: "9007199254740993",
+         big: "170141183460469231731687303715884105727",
+         amount: "1234567890123456789012345678.0123456789",
+         tsn: "2026-01-02 03:04:05.123456789",
+      });
+      expect(want.map((r) => r.f)).toEqual(["nan", "inf", "-inf", "0.1", null]);
+      const described = await dest.runSQL("DESCRIBE lake.main.copy", {
+         rowLimit: 100,
+      });
+      expect(
+         Object.fromEntries(
+            described.rows.map((r) => [r.column_name, r.column_type]),
+         ),
+      ).toEqual(
+         Object.fromEntries(
+            COLUMNS.map((c) => [c.name, c.type.replace(/"/g, "")]),
+         ),
+      );
+   });
+
+   it("writes a JS bigint as its text and a non-finite number as DuckDB reads it", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const file = path.join(staging.dir, "values.ndjson");
+         const columns = [
+            { name: "n", type: "HUGEINT" },
+            { name: "x", type: "DOUBLE" },
+         ];
+         async function* rows() {
+            yield { n: 2n ** 100n, x: Number.NaN };
+            yield { n: -(2n ** 64n), x: Number.POSITIVE_INFINITY };
+            yield { n: 1n, x: Number.NEGATIVE_INFINITY, ignored: "y" };
+            yield { x: 0.1 };
+         }
+         expect(await stageRows(rows(), columns, file)).toBe(4);
+         const read = await dest.runSQL(
+            `SELECT n::VARCHAR AS n, x::VARCHAR AS x FROM (${stagedSelect(file, columns)})`,
+            { rowLimit: 10 },
+         );
+         expect(read.rows).toEqual([
+            { n: "1267650600228229401496703205376", x: "nan" },
+            { n: "-18446744073709551616", x: "inf" },
+            { n: "1", x: "-inf" },
+            { n: null, x: "0.1" },
+         ]);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("loads an empty read as an empty table of the described types", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            origin,
+            "SELECT id, amount FROM t WHERE false",
+            [
+               { name: "id", type: "BIGINT" },
+               { name: "amount", type: "DECIMAL(38,10)" },
+            ],
+            staging.dir,
+         );
+         expect(rows).toBe(0);
+         await dest.runSQL(`CREATE TABLE lake.main.empty AS ${select}`);
+      } finally {
+         await staging.remove();
+      }
+      const described = await dest.runSQL("DESCRIBE lake.main.empty", {
+         rowLimit: 10,
+      });
+      expect(described.rows.map((r) => r.column_type)).toEqual([
+         "BIGINT",
+         "DECIMAL(38,10)",
+      ]);
+   });
+
+   it("streams a large read to its file rather than holding it", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            origin,
+            "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
+            [
+               { name: "id", type: "BIGINT" },
+               { name: "pad", type: "VARCHAR" },
+            ],
+            staging.dir,
+         );
+         expect(rows).toBe(300000);
+         const [counted] = (
+            await dest.runSQL(
+               `SELECT count(*)::INTEGER AS n, sum(id)::VARCHAR AS s FROM (${select})`,
+            )
+         ).rows;
+         expect(counted).toEqual({ n: 300000, s: "44999850000" });
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("refuses a connection that cannot stream its rows", async () => {
+      const staging = await stagingDirectory();
+      try {
+         await expect(
+            stageOriginRead(
+               { name: "plain" } as never,
+               "SELECT 1",
+               [{ name: "x", type: "INTEGER" }],
+               staging.dir,
+            ),
+         ).rejects.toThrow(/cannot stream/);
+      } finally {
+         await staging.remove();
+      }
+   });
+});

@@ -32,6 +32,12 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
 );
 
 /**
+ * The origin types a build reads through their Malloy connection and stages
+ * (extract_staged_build.ts): those with no passthrough.
+ */
+export const STAGED_ORIGINS: ReadonlySet<string> = new Set(["duckdb"]);
+
+/**
  * How one origin's rows are read exactly: the SQL the origin runs, which may
  * add check columns the build reads and drops, and the findings a row of
  * those checks' first values fails the build with.

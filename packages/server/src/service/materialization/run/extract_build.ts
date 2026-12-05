@@ -27,8 +27,10 @@
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
+import { connectionTypeOf } from "../../connection_type";
 import { renameIdentifiers } from "../../extracts/extract_binding";
 import { boundCatalogReads } from "../../managed_catalog_scope";
 import { quoteIdentifier } from "../../quoting";
@@ -69,8 +71,10 @@ import {
    originReadFor,
    plainRead,
    refuseOnFindings,
+   STAGED_ORIGINS,
    type ExtractOriginReads,
 } from "./extract_origin_read";
+import { buildStagedGeneration } from "./extract_staged_build";
 import {
    buildSourceIntoStorage,
    createTableAndDescribe,
@@ -91,6 +95,12 @@ export interface ExtractBuildContext {
     * the catalog, besides the package's own extracts.
     */
    managedSchemas(connection: string): Promise<ReadonlySet<string>>;
+   /**
+    * The Malloy connection `name` the package's queries run on: an origin
+    * with no passthrough is read through it (extract_staged_build.ts).
+    * Absent: none is.
+    */
+   originConnection?(name: string): Promise<Connection>;
    /**
     * A generation of upstream `target` (lower case) the run neither wrote
     * nor was given: a standalone run's newest of it. Absent: none.
@@ -275,13 +285,23 @@ async function buildFromOrigin(
    context: ExtractBuildContext,
 ): Promise<GenerationWritten> {
    const { planned } = order;
+   const connection = await context.originConnection?.(
+      planned.originConnection,
+   );
+   const staged = connectionTypeOf(connection);
+   if (connection && staged && STAGED_ORIGINS.has(staged)) {
+      return buildStagedGeneration(order, site, connection, staged, nonce, {
+         ...(context.signal ? { signal: context.signal } : {}),
+         ...(context.originReads ? { originReads: context.originReads } : {}),
+      });
+   }
    const origin = context.environment.getApiConnection(
       planned.originConnection,
    );
    const type = origin.type ?? "";
    if (!ORIGIN_BUILDS.has(type)) {
       throw new ExtractBuildRefusedError(
-         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads (Postgres, BigQuery and Snowflake do)`,
+         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads`,
       );
    }
    const read = originReadFor(type, planned, context.originReads);
