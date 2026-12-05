@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -534,17 +535,16 @@ describe("buildSourceIntoStorage (happy path, real DuckDB file destination)", ()
 
    // A cast that cannot convert a value must not fail a build that used to
    // succeed: it stores what the warehouse returned, never TRY_CAST's NULLs.
-   it("stores the warehouse's types when a declared-type cast cannot convert a value", async () => {
+   it("fails the build, not retried, when a declared-type cast cannot convert a value", async () => {
       const lake = fileLakeBuild("SELECT 'open' AS is_open, 1 AS n");
       try {
-         const result = await buildSourceIntoStorage({
+         const failed = await buildSourceIntoStorage({
             ...lake.params,
             declaredColumns: [{ name: "is_open", type: "boolean" }],
-         });
-         expect(result.schema).toEqual([
-            { name: "is_open", type: "VARCHAR" },
-            { name: "n", type: "INTEGER" },
-         ]);
+         }).catch((err: unknown) => err);
+         // Refused: extractFailureOf reports it as not retryable.
+         expect(failed).toBeInstanceOf(ExtractBuildRefusedError);
+         expect((failed as Error).message).not.toContain("open");
       } finally {
          lake.cleanup();
       }

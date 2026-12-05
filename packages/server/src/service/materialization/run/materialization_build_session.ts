@@ -17,6 +17,7 @@
  * destination; logs and counts.
  */
 
+import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { assertAttachableCatalogName } from "../../reserved_catalog_names";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -1473,11 +1474,9 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
 /**
  * {@link createTableAndDescribe} over `selectSQL` with its columns cast to their
  * declared types (stored_types_ducklake.spec.ts). A value a cast cannot
- * convert (a boolean the warehouse returned as 'Y'/'N') retries the CTAS
- * without the casts, storing what the warehouse returned, rather than failing
- * the build; the serve side then decides that column. Never TRY_CAST,
- * whose NULLs would be wrong answers. The retry re-reads the source, so it is
- * paid only by a source whose data the cast rejects.
+ * convert (a boolean the warehouse returned as 'Y'/'N', an integer past 38
+ * digits) fails the build: an extract holds its declared types or is not
+ * written. Never TRY_CAST, whose NULLs would be wrong answers.
  */
 export async function createTableWithDeclaredTypes(
    session: IsolatedSessionConnection,
@@ -1515,42 +1514,35 @@ export async function createTableWithDeclaredTypes(
       options.sourceType,
       options.described,
    );
-   // Each class of cast is tried alone after the whole set fails, so one
-   // value past 38 digits does not leave every other column uncast: the
-   // declared-type casts and the exact-integer casts, then the computed
-   // types as they are.
-   const attempts = [
-      castToDeclaredTypes(selectSQL, columns, { ...declared, exactIntegers }),
-      castToDeclaredTypes(selectSQL, columns, { ...declared }),
-      castToDeclaredTypes(selectSQL, [], { exactIntegers }),
-      selectSQL,
-   ].filter((sql, i, all) => all.indexOf(sql) === i);
-   for (const [i, sql] of attempts.entries()) {
-      try {
-         return await createTableAndDescribe(
-            session,
-            quotedTablePath,
-            sql,
-            options,
-         );
-      } catch (err) {
-         if (!isCastConversionError(err) || i === attempts.length - 1) {
-            throw err;
-         }
-         // Once per build, as before: one cast failed.
-         if (i === 0) recordStoredColumnTypeMismatch("build", "cast_failed");
-         logger.warn(
-            "A declared-type cast could not convert a stored value; storing that class of column as the warehouse computed it",
-            {
-               code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-               table: quotedTablePath,
-               // Not the message: it quotes the value the cast refused.
-               errorCode: errorCodeOf(err),
-            },
-         );
-      }
+   const sql = castToDeclaredTypes(selectSQL, columns, {
+      ...declared,
+      exactIntegers,
+   });
+   try {
+      return await createTableAndDescribe(
+         session,
+         quotedTablePath,
+         sql,
+         options,
+      );
+   } catch (err) {
+      if (!isCastConversionError(err)) throw err;
+      recordStoredColumnTypeMismatch("build", "cast_failed");
+      const errorCode = errorCodeOf(err);
+      logger.warn(
+         "A declared-type cast could not convert a stored value; the build fails",
+         {
+            code: STORED_COLUMN_TYPE_MISMATCH_CODE,
+            table: quotedTablePath,
+            // Not the message: it quotes the value the cast refused.
+            errorCode,
+         },
+      );
+      // Not the message either: it reaches the run's failures.
+      throw new ExtractBuildRefusedError(
+         `a value could not be cast to its column's declared type${errorCode ? ` (${errorCode})` : ""}, so no generation was written: the origin holds a value the copy's column cannot`,
+      );
    }
-   throw new Error("unreachable: the last attempt returns or throws");
 }
 
 /**

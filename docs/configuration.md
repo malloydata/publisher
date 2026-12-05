@@ -965,7 +965,7 @@ source, model, table, destination, connection or query.
 | `publisher_served_copy_compile_duration_ms{leg,where,outcome}` | Histogram | Compiling one pass of a model's served copy (`leg` `served`) or one variant of a persisted view, persisted query or rollup (`view`, `query`, `rollup`): `where` `worker` (a package-load worker, off the event loop) or `inline` (this thread), `outcome` `compiled` or `failed`. |
 | `publisher_materialization_pin_excluded_total{reason}` | Counter | Built tables a query looked up and its pin left out, once per table per query, so the query answered live. `reason`: `stale` (past its freshness window, with no fallback that serves it). |
 | `publisher_materialization_simulation_reads_total{outcome}` | Counter | Warehouse reads a simulated materialization made to predict its tables: `read`, `failed`, `timed_out`, or `budget_spent` (it never started, the simulation's read budget spent). Recorded once the simulation's unmetered scope has ended: the simulated build and bind themselves record no metric. |
-| `publisher_storage_column_type_mismatch_total{stage,declared}` | Counter | Stored columns whose type does not serve as Malloy declares it: `stage` `build` with `declared` `cast_failed`, when an extract's build's cast to the declared type failed. |
+| `publisher_storage_column_type_mismatch_total{stage,declared}` | Counter | Stored columns whose type does not serve as Malloy declares it: `stage` `build` with `declared` `cast_failed`, when an extract's build's cast to the declared type failed, failing the build. |
 
 `table_collision_total` and `build_plan_compute_failed_total` are the ones to alert on: the first is
 two sources answering from one table's rows, the second a package whose stored tables all went live.
