@@ -972,8 +972,8 @@ describe("pinned extract addresses", () => {
             'setupSQL attaches "file://evil/abs/x.duckdb", a file: URL: give the absolute path itself',
          ],
          [
-            "ATTACH 'file:///abs/x.duckdb' AS x",
-            'setupSQL attaches "file:///abs/x.duckdb", a file: URL: give the absolute path itself',
+            "ATTACH 'file://localhost/abs/x.duckdb' AS x",
+            'setupSQL attaches "file://localhost/abs/x.duckdb", a file: URL: give the absolute path itself',
          ],
          [
             "ATTACH 'sqlite:/d/x.db' AS x (TYPE sqlite)",
