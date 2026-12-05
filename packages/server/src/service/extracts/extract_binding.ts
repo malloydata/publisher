@@ -137,6 +137,7 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { sqlserverTableParts } from "./sqlserver_table_path";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -611,7 +612,12 @@ function unqualifiedRead(
       return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
+   const named =
+      path === undefined
+         ? []
+         : type === "sqlserver"
+           ? (sqlserverTableParts(path) ?? [])
+           : path.split(".");
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [
