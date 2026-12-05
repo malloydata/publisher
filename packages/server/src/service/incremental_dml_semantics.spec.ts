@@ -28,6 +28,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { beforeAll, describe, expect, it } from "bun:test";
 import {
    applyDeltaScript,
+   deltaSelect,
    deltaStatements,
    isMergeKeyGuardFailure,
    planIncrementalStep,
@@ -498,3 +499,82 @@ describe.each(["snowflake", "duckdb"])(
       );
    },
 );
+
+describe("a NULL watermark after a refresh", () => {
+   /**
+    * Seed `stored` as a full copy of `live` (NULL rows included), apply
+    * `change` to the source, refresh through deltaSelect as the build does,
+    * and return both tables' rows.
+    */
+   async function refreshed(
+      mergeKeys: string[],
+      change: (live: string) => Promise<void>,
+   ) {
+      const live = `live_${table++}`;
+      await duckdb.runSQL(
+         `CREATE TABLE "${live}" AS ${rowsSQL([[1, "2024-06-01", 10]])}`,
+      );
+      await duckdb.runSQL(
+         `INSERT INTO "${live}" VALUES (2, NULL, 20), (3, NULL, 30), (4, DATE '2024-06-02', 40)`,
+      );
+      const stored = `stored_${table++}`;
+      await duckdb.runSQL(
+         `CREATE TABLE "${stored}" AS SELECT * FROM "${live}"`,
+      );
+      await change(live);
+      const start = { malloyType: "date" as const, value: "2024-07-01" };
+      const end = { malloyType: "date" as const, value: "2024-08-01" };
+      await applyDeltaScript(
+         runner,
+         "duckdb",
+         deltaStatements({
+            dialect: "duckdb",
+            quotedTablePath: `"${stored}"`,
+            deltaSQL: deltaSelect({
+               dialect: "duckdb",
+               sourceSQL: `SELECT * FROM "${live}"`,
+               watermarkName: "order_date",
+               start,
+               end,
+            }),
+            columns: COLUMNS,
+            mergeKeys,
+            watermarkName: "order_date",
+            start,
+            end,
+         }),
+      );
+      const rowsOf = async (name: string) =>
+         (
+            await duckdb.runSQL(
+               `SELECT "order_id", CAST("order_date" AS VARCHAR) AS d, "revenue" FROM "${name}" ORDER BY "order_id"`,
+            )
+         ).rows;
+      return { stored: await rowsOf(stored), live: await rowsOf(live) };
+   }
+   const ids = (rows: unknown[]) =>
+      rows.map((r) => (r as { order_id: number }).order_id);
+
+   it("range replace: a new NULL row arrives and one the source dropped leaves", async () => {
+      const { stored, live } = await refreshed([], async (t) => {
+         await duckdb.runSQL(`INSERT INTO "${t}" VALUES (5, NULL, 50)`);
+         await duckdb.runSQL(`DELETE FROM "${t}" WHERE "order_id" = 3`);
+         await duckdb.runSQL(
+            `UPDATE "${t}" SET "revenue" = 21 WHERE "order_id" = 2`,
+         );
+      });
+      expect(stored).toEqual(live);
+      expect(ids(stored)).toEqual([1, 2, 4, 5]);
+   });
+
+   it("merge: a new NULL row arrives and one whose watermark became NULL is updated", async () => {
+      const { stored, live } = await refreshed(["order_id"], async (t) => {
+         await duckdb.runSQL(`INSERT INTO "${t}" VALUES (5, NULL, 50)`);
+         await duckdb.runSQL(
+            `UPDATE "${t}" SET "order_date" = NULL, "revenue" = 41 WHERE "order_id" = 4`,
+         );
+      });
+      expect(stored).toEqual(live);
+      expect(ids(stored)).toEqual([1, 2, 3, 4, 5]);
+   });
+});

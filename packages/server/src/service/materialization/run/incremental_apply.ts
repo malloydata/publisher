@@ -406,11 +406,30 @@ export function deltaSelect(params: {
    start: WatermarkBound;
    end: WatermarkBound;
 }): string {
-   const watermark = quoteIdentifier(params.watermarkName, params.dialect);
    return (
       `SELECT * ${fromSubselect(params.sourceSQL, "__d")} ` +
-      `WHERE ${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
-      ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
+      `WHERE ${deltaRange(params)}`
+   );
+}
+
+/**
+ * The rows one delta recomputes: the half-open range, plus every row whose
+ * watermark is NULL. A NULL watermark falls in no range, so without the
+ * second term a new NULL row would never arrive, a range replace would never
+ * delete a NULL row the source dropped, and a merge would keep the old values
+ * of a row whose watermark became NULL.
+ */
+function deltaRange(params: {
+   dialect: string;
+   watermarkName: string;
+   start: WatermarkBound;
+   end: WatermarkBound;
+}): string {
+   const watermark = quoteIdentifier(params.watermarkName, params.dialect);
+   return (
+      `((${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
+      ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)})` +
+      ` OR ${watermark} IS NULL)`
    );
 }
 
@@ -939,10 +958,12 @@ export function deltaStatements(params: {
       return inOneTransaction(dialect, [clauses.join("\n"), ...windowDeletes]);
    }
 
-   const watermark = q(watermarkName);
-   const range =
-      `${watermark} >= ${renderSqlBound(params.start, dialect)} AND ` +
-      `${watermark} < ${renderSqlBound(params.end, dialect)}`;
+   const range = deltaRange({
+      dialect,
+      watermarkName,
+      start: params.start,
+      end: params.end,
+   });
    const body = [
       `DELETE FROM ${quotedTablePath} WHERE ${range}`,
       `INSERT INTO ${quotedTablePath} (${columnList}) ` +
@@ -1934,11 +1955,9 @@ export async function probeRepeatedKeyInRange(params: {
    const { dialect } = params;
    const q = (name: string) => quoteIdentifier(name, dialect);
    const keys = params.matchNames.map(q);
-   const w = q(params.watermark);
    const touched =
       `SELECT DISTINCT ${keys.join(", ")} FROM ${params.quotedTablePath} ` +
-      `WHERE ${w} >= ${renderSqlBound(params.start, dialect)} AND ` +
-      `${w} < ${renderSqlBound(params.end, dialect)}`;
+      `WHERE ${deltaRange({ dialect, watermarkName: params.watermark, start: params.start, end: params.end })}`;
    const sql = probeSelect(
       dialect,
       `SELECT 1 AS ${probeAlias("repeated", dialect)} FROM ` +
