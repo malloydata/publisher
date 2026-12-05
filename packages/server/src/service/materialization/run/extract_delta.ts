@@ -174,6 +174,7 @@ export async function commitDelta(
                   ? undefined
                   : watermarkLiteralSql(kind, text, dialect, originType),
                boundOf(kind, originColumn, dialect),
+               dialect,
             ),
          ),
       );

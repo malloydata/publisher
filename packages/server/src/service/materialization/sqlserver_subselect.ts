@@ -112,6 +112,12 @@ function balanced(code: string, open: number): number | undefined {
    return undefined;
 }
 
+/** A read of a SELECT: a `WITH` clause to put first (or none), and the `FROM` that reads its rows. */
+export interface SqlSubselect {
+   readonly with: string;
+   readonly from: string;
+}
+
 /**
  * The `WITH` clause, if any, and the `FROM` that reads `selectSQL`'s rows
  * as `alias`, for a SELECT that ends `${with}SELECT … ${from}`.
@@ -119,7 +125,7 @@ function balanced(code: string, open: number): number | undefined {
 export function sqlserverSubselect(
    selectSQL: string,
    alias: string,
-): { with: string; from: string } {
+): SqlSubselect {
    const sql = selectSQL.replace(/[\s;]+$/, "");
    const end = cteListEnd(sql);
    if (end === undefined) return { with: "", from: fromSubselect(sql, alias) };
