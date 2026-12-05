@@ -199,8 +199,6 @@ export const INCREMENTAL_STEP_REASONS = [
    // its contract (a seed whose run never committed, a destination left).
    "ledger_unheld",
    "plan_error",
-   "chained_storage",
-   "pair_parent_row",
    "merge_key_not_unique",
    // An incremental extension that could not prove it last read its
    // incremental parent's immediately prior table, so it rebuilds.

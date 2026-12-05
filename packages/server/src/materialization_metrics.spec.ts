@@ -264,7 +264,7 @@ describe("materialization_metrics", () => {
          "failed",
          "cancelled",
       ]);
-      expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
+      expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
 
       // build_total: failure_class is none for the four other outcomes, and
       // one of the four failure classes when failed: 6 x 1 x (4 + 4) = 48.

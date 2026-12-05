@@ -534,32 +534,4 @@ describe("incremental refresh fallback reasons", () => {
       },
    );
 
-   it("fails, rather than rebuilding, when a pair delta fails for any other reason", async () => {
-      const pair = {
-         ...LINEAGE,
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      } as unknown as typeof LINEAGE;
-      const failing: DeltaTarget = {
-         ...target(pair),
-         runner: async () => {
-            throw new Error("disk full");
-         },
-      };
-      await expect(
-         applyIncrementalStep({
-            context: context(),
-            lineage: pair,
-            step: {
-               mode: "delta",
-               start: { malloyType: "date", value: "2024-06-01" },
-               end: { malloyType: "date", value: "2024-07-01" },
-               coveredThrough: { malloyType: "date", value: "2024-07-01" },
-               statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
-            } as never,
-            target: failing,
-            sourceName: "orders_all",
-         }),
-      ).rejects.toThrow("disk full");
-      expect(await counted("seed", "pair_parent_row")).toBe(0);
-   });
 });
