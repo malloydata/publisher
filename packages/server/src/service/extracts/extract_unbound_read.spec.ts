@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { pathToFileURL } from "url";
 import { MalloyConfig } from "@malloydata/malloy";
 import {
    internalErrorToHttpError,
@@ -19,7 +20,7 @@ import {
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { Environment } from "../environment";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
-import { createModelRuntime } from "../model_runtime";
+import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
 import { ExtractBinder } from "./extract_binding";
 import { NO_EXTRACTS } from "./extract_scan";
 
@@ -123,5 +124,34 @@ describe("a file holding an extract note the load did not bind", () => {
       await expect(runtime.loadModel(modelURL).getModel()).rejects.toThrow(
          "i.txt: [extract-invalid] declares an extract the package's load did not bind",
       );
+   });
+
+   it("refuses it in an unrestricted compile on a hydrated model's runtime", async () => {
+      const pkgDir = path.join(linkDir, "hydrated");
+      writePackageFiles(pkgDir, {
+         "m.malloy": `source: t is duckdb.sql("SELECT 1 AS a")\n`,
+         "i.txt": DECLARING,
+      });
+      const config = new MalloyConfig({ connections: {} });
+      new ExtractBinder(
+         { packageName: "hydrated", packagePath: pkgDir },
+         {
+            environmentName: "e",
+            snapshotsChanging,
+            destinations: () => [],
+            destinationConfig: () => config,
+         },
+         async (name) => {
+            throw new UnconfiguredConnectionError(name ?? "");
+         },
+      ).register(config);
+      const runtime = makeHydrationRuntime(pkgDir, config);
+      await expect(
+         runtime
+            .loadModel(`import "i.txt"\nsource: u is q\n`, {
+               importBaseURL: pathToFileURL(`${pkgDir}/`),
+            })
+            .getModel(),
+      ).rejects.toThrow(REFUSED);
    });
 });
