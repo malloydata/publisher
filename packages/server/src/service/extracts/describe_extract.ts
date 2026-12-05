@@ -10,7 +10,7 @@
  * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
  * Each dialect that describes is one {@link OriginDescriber} in
- * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB): it reads the
+ * {@link ORIGIN_DESCRIBERS} (Postgres, BigQuery, DuckDB, MySQL): it reads the
  * origin's types, and {@link judgeExtractColumns} judges them the same for
  * every dialect. A `publisher` proxy is described by its remote
  * (`proxy_describe.ts`). MotherDuck and any other origin is refused with
@@ -49,6 +49,7 @@ import {
    judgeExtractColumns,
    type OriginColumn,
 } from "./extract_types";
+import { describeMysqlColumns, MYSQL_CAST_TYPES } from "./mysql_describe";
 import {
    describePostgresColumns,
    POSTGRES_CAST_TYPES,
@@ -121,6 +122,7 @@ export const ORIGIN_DESCRIBERS: Readonly<Record<string, OriginDescriber>> = {
       describe: describeDuckdbColumns,
       castTypes: DUCKDB_CAST_TYPES,
    },
+   mysql: { describe: describeMysqlColumns, castTypes: MYSQL_CAST_TYPES },
 };
 
 /** What every describer writes and reports, together: what a proxy may relay. */
