@@ -1436,9 +1436,9 @@ async function assertDestinationSchemaExists(
    if (rows.length === 0) {
       // A managed connection's build session attaches its own catalog here
       // (managed_build.ts): named as what it is, not as a destination.
+      // Every destination is a DuckLake catalog, so `managed` alone says which.
       const what =
-         destinationConnection.managed === true &&
-         destinationConnection.type === "ducklake"
+         destinationConnection.managed === true
             ? "Managed connection"
             : "Storage destination";
       throw new BadRequestError(
