@@ -456,9 +456,10 @@ function locatingFields(
          const s = config.sqlserverConnection;
          const fields = {
             server: s?.server,
+            // The driver dials 1433 when no port is set.
             ...(s?.instanceName
                ? { instance: s.instanceName }
-               : { port: s?.port }),
+               : { port: s?.port ?? 1433 }),
             database: s?.database,
          };
          return (
