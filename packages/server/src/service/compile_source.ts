@@ -1354,26 +1354,27 @@ async function assertExtractReads(
 }
 
 /**
- * At scope "append", the caller's refined call of a view target judged as
- * the query route judges it: re-rooted on its copy and compiled over the
- * served model, refused with EXTRACT_REFINEMENT_REFUSED when it does not
+ * The compiled text's refined call of a view target (the caller's whole
+ * text at scope "append", the file's last `run:` otherwise) judged as the
+ * query route judges it: re-rooted on its copy and compiled over the model
+ * as served, refused with EXTRACT_REFINEMENT_REFUSED when it does not
  * compile there or breaks the where: rule. Nothing for text that calls no
- * view target.
+ * view target. Its live compile, which fails on a refinement only the copy
+ * can take, is never the answer.
  */
 async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
    if (ctx.source === undefined) return;
+   const text =
+      ctx.scope === "append" ? ctx.source : lastRunStatementText(ctx.source);
    const served = ctx.pkg.getModel(ctx.modelName);
-   const rerooted = served?.getModelDef()
-      ? served.rerootExtractViewCall({ query: ctx.source })
-      : undefined;
+   if (text === undefined || !served?.getModelDef()) return;
+   const rerooted = served.rerootExtractViewCall({ query: text });
    const run =
       rerooted?.request.query !== undefined
          ? lastRunStatementText(rerooted.request.query)
          : undefined;
-   if (!rerooted || run === undefined) return;
-   const query = ctx.runtime
-      .loadModel(pathToFileURL(path.join(ctx.packagePath, ctx.modelName)))
-      .loadQuery(run);
+   const query = run === undefined ? undefined : served.loadServedQuery(run);
+   if (!rerooted || !query) return;
    try {
       await query.getPreparedQuery();
    } catch (error) {
@@ -1453,8 +1454,10 @@ async function compileVirtualFile(
          }
       }
       // A query the copy would answer differently from live is refused as
-      // the query route refuses it, at every scope.
+      // the query route refuses it, at every scope: a file's own view call,
+      // which only a query re-roots, judged as the query route runs it.
       await assertExtractReads(ctx, queryMaterializer ?? undefined);
+      if (scope !== "append") await assertViewCallAsServed(ctx);
       if (includeSql && queryMaterializer) {
          // A given value the compiled text's own filter types cannot read is
          // a 400, as on the query route; checked against the submitted text's
@@ -1538,7 +1541,7 @@ async function compileVirtualFile(
       // A refined call of a view target fails the appended text's live
       // compile; the query route answers it from the copy, so it is judged
       // there, never by its live diagnostic.
-      if (error instanceof MalloyError && scope === "append") {
+      if (error instanceof MalloyError) {
          await assertViewCallAsServed(ctx);
       }
       if (error instanceof MalloyError) {
@@ -1582,6 +1585,7 @@ async function compilePackageDryRun(
          finalQuery = undefined;
       }
       await assertExtractReads(ctx, finalQuery);
+      await assertViewCallAsServed(ctx);
    }
 
    // Package scope intentionally reports diagnostics from every model

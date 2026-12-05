@@ -3850,6 +3850,15 @@ export class Model {
       );
    }
 
+   /**
+    * `text` (a `run:`, as a re-rooted view call is) compiled over this
+    * model as served, for compile_model to judge a call as the query route
+    * would; undefined when the model did not compile.
+    */
+   public loadServedQuery(text: string): QueryMaterializer | undefined {
+      return this.modelMaterializer?.loadQuery(text);
+   }
+
    /** This model's query pipeline (model_serving.ts), made on first use. */
    private get serving(): ModelServing {
       this.servingMemo ??= new ModelServing(this.servingPort());
