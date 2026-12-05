@@ -12,6 +12,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
+import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
@@ -39,19 +40,23 @@ export const ORIGIN_BUILDS: ReadonlySet<string> = new Set(
  * (extract_staged_build.ts): those with no passthrough.
  */
 export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
-   "duckdb",
+   DUCKDB.type,
    SQLSERVER.type,
 ]);
 
 /**
- * How one origin's rows are read exactly: the SQL the origin runs, which may
- * add check columns the build reads and drops, and the findings a row of
- * those checks' first values fails the build with.
+ * How one origin's rows are read exactly: the SQL the origin runs around a
+ * query, which may add check columns the build reads and drops, and the
+ * findings a row of those checks' first values fails the build with.
  */
 export interface ExtractOriginRead {
-   /** The SQL the origin runs, the extract's columns and any check column. */
-   readonly sql: string;
-   /** The check columns `sql` adds: each read, then left out of the copy. */
+   /**
+    * The SQL the origin runs for `sql`, the extract's SQL as planned or its
+    * delta (bounded on the planned SQL, so a bound compares the origin's
+    * own types, never a read's rendering): its columns and any check column.
+    */
+   wrap(sql: string): string;
+   /** The check columns `wrap` adds: each read, then left out of the copy. */
    readonly checks: readonly string[];
    /** The findings the checks' first values (`min` of each) fail the build with. */
    findings(row: Record<string, unknown>): ExtractFinding[];
@@ -71,9 +76,9 @@ export type ExtractOriginReads = ReadonlyMap<
    ) => ExtractOriginRead
 >;
 
-/** The read of an origin with no exact read of its own: the extract's SQL as it is. */
-export function plainRead(sql: string): ExtractOriginRead {
-   return { sql, checks: [], findings: () => [] };
+/** The read of an origin with no exact read of its own: the SQL as it is. */
+export function plainRead(): ExtractOriginRead {
+   return { wrap: (sql) => sql, checks: [], findings: () => [] };
 }
 
 /**
@@ -90,7 +95,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
          c.type === "number" ||
          (c.type === "array" && c.elementType === "number"),
    );
-   if (watched.length === 0) return plainRead(planned.sql);
+   if (watched.length === 0) return plainRead();
    // By position: an identifier is cut at 63 bytes, so a check named after
    // its column could be cut, or meet another's.
    const checkOf = (i: number) => `__publisher_nan_${i}`;
@@ -115,12 +120,13 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
             : `${col} = 'NaN'::numeric`;
       return `CASE WHEN ${nan} THEN CASE WHEN ${notFloatAtBottom(col)} THEN 0 ELSE 1 END ELSE 1 END`;
    };
-   const sql = `SELECT __o.*, ${watched
-      .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
-      .join(", ")} ${fromSubselect(planned.sql, "__o")}`;
+   const wrap = (sql: string) =>
+      `SELECT __o.*, ${watched
+         .map((c, i) => `${nanCheck(c)} AS ${q(checkOf(i))}`)
+         .join(", ")} ${fromSubselect(sql, "__o")}`;
    const label = planned.label ?? planned.queryName;
    return {
-      sql,
+      wrap,
       checks: watched.map((_, i) => checkOf(i)),
       findings: (row) =>
          watched
@@ -161,7 +167,7 @@ export function originReadFor(
    reads: ExtractOriginReads = ORIGIN_READS,
    described?: readonly ExtractDescribedColumn[],
 ): ExtractOriginRead {
-   return reads.get(type)?.(planned, described) ?? plainRead(planned.sql);
+   return reads.get(type)?.(planned, described) ?? plainRead();
 }
 
 /**

@@ -67,7 +67,7 @@ export function sqlserverOriginRead(
    planned: PlannedExtract,
    described: readonly ExtractDescribedColumn[] = [],
 ): {
-   sql: string;
+   wrap(sql: string): string;
    checks: string[];
    findings(row: Record<string, unknown>): ExtractFinding[];
 } {
@@ -97,7 +97,7 @@ export function sqlserverOriginRead(
    };
    const label = planned.label ?? planned.queryName;
    return {
-      sql: wrap(planned.sql),
+      wrap,
       checks: timed.map((_, i) => checkOf(i)),
       findings: (row) =>
          timed

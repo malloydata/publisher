@@ -93,8 +93,8 @@ function context(
       originReads: new Map([
          [
             "postgres",
-            (p: PlannedExtract) => ({
-               sql: p.sql,
+            () => ({
+               wrap: (sql: string) => sql,
                checks: [],
                findings: () => [],
             }),
@@ -217,8 +217,8 @@ describe("what an extract build reports", () => {
             originReads: new Map([
                [
                   "postgres",
-                  (p: PlannedExtract) => ({
-                     sql: p.sql,
+                  () => ({
+                     wrap: (sql: string) => sql,
                      checks: ["__check"],
                      findings: (row: Record<string, unknown>) =>
                         Number(row.__check) === 0 ? [finding] : [],

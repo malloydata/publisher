@@ -50,7 +50,7 @@ const described = (
 describe("sqlserverOriginRead", () => {
    it("renders what the connector would round as exact text, and checks sub-microsecond digits", () => {
       const read = sqlserverOriginRead(planned, described);
-      expect(read.sql).toBe(
+      expect(read.wrap(planned.sql)).toBe(
          `SELECT __o."id" AS "id", CONVERT(nvarchar(64), __o."amount") AS "amount", CONVERT(nvarchar(64), __o."fee", 2) AS "fee", CONVERT(nvarchar(64), __o."big") AS "big", __o."ratio" AS "ratio", CONVERT(nvarchar(40), __o."at", 126) AS "at", CONVERT(nvarchar(40), __o."legacy_at", 126) AS "legacy_at", CONVERT(nvarchar(40), __o."zoned", 126) AS "zoned", CONVERT(nchar(10), __o."day", 23) AS "day", __o."name" AS "name", ` +
             `CASE WHEN DATEPART(nanosecond, __o."at") % 1000 <> 0 THEN 0 ELSE 1 END AS "__publisher_subus_0", ` +
             `CASE WHEN DATEPART(nanosecond, __o."zoned") % 1000 <> 0 THEN 0 ELSE 1 END AS "__publisher_subus_1" FROM (\nSELECT 1\n) AS __o`,
@@ -79,5 +79,15 @@ describe("sqlserverOriginRead", () => {
             "orders_extract.zoned holds a value with a digit past the microsecond on mssql; the extract stores timestamps to the microsecond",
          fix: [],
       });
+   });
+
+   it("wraps a delta bounded on the planned SQL, its WITH hoisted", () => {
+      const read = sqlserverOriginRead(planned, described);
+      const delta =
+         'WITH __stage0 AS (SELECT 1 AS "id"),\n__d AS (\nSELECT base."id" AS "id" FROM __stage0 AS base\n)\nSELECT * FROM __d WHERE "id" >= 1';
+      expect(read.wrap(delta)).toStartWith(
+         'WITH __stage0 AS (SELECT 1 AS "id"),\n__d AS (\nSELECT base."id" AS "id" FROM __stage0 AS base\n),\n__o AS (\nSELECT * FROM __d WHERE "id" >= 1\n)\nSELECT __o."id" AS "id",',
+      );
+      expect(read.wrap(delta)).toEndWith("FROM __o");
    });
 });

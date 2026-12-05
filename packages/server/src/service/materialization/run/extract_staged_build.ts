@@ -21,7 +21,6 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import { describeExtractColumns } from "../../extracts/describe_extract";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
@@ -35,6 +34,7 @@ import {
    extractTargetFormOf,
    type ExtractBuildOrder,
 } from "../domain/extract_generation";
+import type { OriginDescribe } from "../host";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import {
    claimGeneration,
@@ -68,6 +68,7 @@ export async function buildStagedGeneration(
    origin: StagedOrigin,
    type: string,
    nonce: string,
+   describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
       originReads?: ExtractOriginReads;
@@ -76,7 +77,7 @@ export async function buildStagedGeneration(
    } = {},
 ): Promise<GenerationWritten> {
    const { planned } = order;
-   const described = await describedColumns(order, origin.connection);
+   const described = await describedColumns(order, origin.connection, describe);
    const read = originReadFor(type, planned, options.originReads, described);
    const columns = [
       ...described.map((c) => ({ name: c.name, type: c.duckdbType! })),
@@ -112,13 +113,14 @@ export async function buildStagedGeneration(
                order,
                site,
                session,
+               planned.sql,
                read,
                async (deltaSQL) => (await stage(deltaSQL)).select,
                nonce,
             ),
          );
       }
-      const { select } = await stage(read.sql);
+      const { select } = await stage(read.wrap(planned.sql));
       return await onSession((session) =>
          writeFull(order, site, session, select, read, nonce),
       );
@@ -187,17 +189,14 @@ async function writeFull(
 async function describedColumns(
    order: ExtractBuildOrder,
    origin: Connection,
+   describe: OriginDescribe,
 ): Promise<ExtractDescribedColumn[]> {
    const { planned } = order;
-   const described = await describeExtractColumns(
-      origin,
-      { sql: planned.sql, columns: [] },
-      {
-         file: planned.modelPath,
-         target: extractTargetFormOf(planned),
-         exactCompare: planned.columns.map((c) => c.name),
-      },
-   );
+   const described = await describe(origin, planned.sql, {
+      file: planned.modelPath,
+      target: extractTargetFormOf(planned),
+      exactCompare: planned.columns.map((c) => c.name),
+   });
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
       if (c.duckdbType === undefined) {
