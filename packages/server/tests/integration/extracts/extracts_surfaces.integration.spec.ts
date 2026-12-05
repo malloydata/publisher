@@ -102,6 +102,12 @@ source: s_src is pg.table('public.orders') -> {
 source: s_table is credible.table('s_orders') extend { measure: c is count() }
 
 query: s_daily_alias is s_daily
+query: s_acct_alias is s_base -> s_by_acct
+`;
+
+/** A file importing the declaring one, calling a view target at a definition's head. */
+const IMPORTER = `import "surf.malloy"
+query: imp_q is s_base -> s_by_acct
 `;
 
 /**
@@ -136,6 +142,21 @@ const REFINED_VIEW_WHERE = `source: vb is pg.table('public.orders') extend {
   view: vb_by_acct is { group_by: account_id; aggregate: total }
 }
 query: x is vb -> vb_by_acct + { where: total > 100 }
+`;
+/** Model-level refinements only the compiled model shows: after a later stage, in a source. */
+const REFINED_IR = `source: wb is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #(extract) into="credible.wb_by_acct"
+  view: wb_by_acct is { group_by: account_id; aggregate: total }
+}
+#(extract) into="credible.w_q"
+query: w_q is pg.table('public.orders') -> {
+  group_by: account_id
+  aggregate: n is count()
+}
+query: x1 is wb -> wb_by_acct + { where: total > 100 } -> { select: * }
+source: x2 is wb -> wb_by_acct + { where: total > 100 }
+source: x3 is w_q + { where: n > 1 }
 `;
 const REFINED_VIEW_AGG = `source: va is pg.table('public.orders') extend {
   measure: total is amount.sum()
@@ -385,11 +406,13 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
       fs.writeFileSync(path.join(packageDir, "surf.malloy"), SURF);
       fs.writeFileSync(path.join(packageDir, "report.malloy"), REPORT);
       fs.writeFileSync(path.join(packageDir, "nb.malloynb"), NOTEBOOK);
+      fs.writeFileSync(path.join(packageDir, "imp.malloy"), IMPORTER);
       for (const [name, text] of [
          ["refined_ok", REFINED_OK],
          ["refined_bad", REFINED_BAD],
          ["refined_view_where", REFINED_VIEW_WHERE],
          ["refined_view_agg", REFINED_VIEW_AGG],
+         ["refined_ir", REFINED_IR],
       ] as const) {
          const d = tempDir(`extract-surf-${name}-`);
          cleanups.push(d.cleanup);
@@ -804,6 +827,14 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
             viewName: "s_by_acct",
             modelPath: "surf.malloy",
          });
+         for (const malloy of [
+            "run: s_acct_alias + { where: total > 1 }",
+            "query: al is s_acct_alias + { select: t2 is total }\nrun: al + { where: total > 1 }",
+         ]) {
+            const refused = await run("surf.malloy", malloy);
+            expectRefused(refused, 400, "EXTRACT_REFINEMENT_REFUSED");
+            expect(refused.body.extract).toEqual(view.body.extract);
+         }
          expect(String(view.body.message)).toStartWith(
             "EXTRACT_REFINEMENT_REFUSED: the extract into credible.s_by_acct (view s_base.s_by_acct in surf.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names total,",
          );
@@ -814,6 +845,10 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
             "run: s_daily_alias + { where: n > 1 }",
             "query: al is s_daily\nrun: al + { where: n > 1 }",
             "query: al2 is s_daily + { where: n > 1 }\nrun: al2",
+            // A first stage that adds an output still merges into the re-root.
+            "query: al is s_daily + { select: n2 is n }\nrun: al + { where: n > 1 }",
+            "query: al is s_daily + { calculate: r is rank() }\nrun: al + { where: n > 1 }",
+            "query: al is s_daily + { select: d2 is d }\nrun: al + { where: d > @2024-01-02 }",
          ]) {
             const refused = await run("surf.malloy", malloy);
             expectRefused(refused, 400, "EXTRACT_REFINEMENT_REFUSED");
@@ -879,15 +914,24 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
             (e) => e.package === "refined_view_where",
          );
          expect(viewWhere?.message).toContain(
-            "m.malloy:6: [extract-refined] x refines credible.vb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total, which vb.vb_by_acct does not output as a plain projection of a source field of that name",
+            "m.malloy:6: [extract-refined] x refines credible.vb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total, which vb -> vb_by_acct outputs as something other than vb's total",
          );
          const viewAgg = errors.find((e) => e.package === "refined_view_agg");
          expect(viewAgg?.message).toContain(
             "m.malloy:6: [extract-refined] y2 refines credible.va_by_acct, an extract's target, and does not compile against its stored copy: ",
          );
          expect(viewAgg?.message ?? "").not.toContain("__publisher");
+         const ir =
+            errors.find((e) => e.package === "refined_ir")?.message ?? "";
+         for (const line of [
+            "m.malloy:11: [extract-refined] x1 refines credible.wb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total,",
+            "m.malloy:12: [extract-refined] x2 refines credible.wb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total,",
+            "m.malloy:13: [extract-refined] x3 refines credible.w_q, an extract's target, and does not compile against its stored copy: its where: names n,",
+         ]) {
+            expect(ir).toContain(line);
+         }
          expect(bad?.message).toContain(
-            "m.malloy:7: [extract-refined] b_big refines credible.b_q, an extract's target, and does not compile against its stored copy: its where: names n, which b_q does not output as a plain projection of a source field of that name",
+            "m.malloy:7: [extract-refined] b_big refines credible.b_q, an extract's target, and does not compile against its stored copy: its where: names n, which b_q outputs as something other than pg.table('public.orders')'s n",
          );
       });
 

@@ -33,9 +33,10 @@ import {
    ExtractTimezoneRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
-import { extractTargetTableOf } from "./extract_scan";
+import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
 import {
    fieldOf,
+   fieldsOf,
    fieldPathsIn,
    outputNameOf,
    pipelineOf,
@@ -57,87 +58,132 @@ export interface ExtractQueryTarget {
    /** Its table name there, lower case. */
    table: string;
    kind: "query" | "view" | "source";
-   /** A named query target's declaration: its file URL and 0-based line. */
-   queryAt?: { url: string; line: number };
-   /** A view target's generated query, which its calls are re-rooted on. */
-   generatedQuery?: string;
    /** What its copy holds; undefined when it could not be read. */
    shape?: ExtractQueryShape;
 }
 
-/** A compiled `location`'s file and start line. */
-function startOf(location: unknown): { url: string; line: number } | undefined {
-   if (!isNode(location) || typeof location.url !== "string") return undefined;
-   const range = isNode(location.range) ? location.range : undefined;
-   const start = range && isNode(range.start) ? range.start : undefined;
-   return typeof start?.line === "number"
-      ? { url: location.url, line: start.line }
+/** The target a filter marks as its re-root's projection stage, lower case, when it is that marker. */
+function markedTarget(filter: unknown): string | undefined {
+   const e = isNode(filter) ? filter.e : undefined;
+   if (!isNode(e) || e.node !== "=" || !isNode(e.kids)) return undefined;
+   const { left, right } = e.kids as { left?: unknown; right?: unknown };
+   if (!isNode(left) || !isNode(right)) return undefined;
+   if (left.node !== "stringLiteral" || right.node !== "stringLiteral") {
+      return undefined;
+   }
+   const text = left.literal;
+   if (typeof text !== "string" || text !== right.literal) return undefined;
+   const prefix = `${REROOT_MARKER_PREFIX} `;
+   return text.startsWith(prefix)
+      ? text.slice(prefix.length).toLowerCase()
       : undefined;
 }
 
-/**
- * The target `query` calls, and the definition it calls in `modelDef`: by
- * the compiler's own record of the call (the named query target's
- * declaration as the query's location, or the generated query a view call
- * is re-rooted on as its name), or, for a call through an alias or another
- * definition that records neither, by what it compiled to: a query whose
- * head is a target's copy and whose first stage outputs exactly the
- * target's outputs, as the target's re-root does, is that target's output
- * however it was named.
- */
-function calledTarget(
-   query: Node,
-   modelDef: Pick<ModelDef, "contents">,
-   targets: readonly ExtractQueryTarget[],
-): { target: ExtractQueryTarget; def: Node | undefined } | undefined {
-   const at = startOf(query.location);
-   const name = typeof query.name === "string" ? query.name : undefined;
-   for (const t of targets) {
-      if (t.kind === "view" && t.generatedQuery && name === t.generatedQuery) {
-         return { target: t, def: structOf(t.generatedQuery, modelDef) };
-      }
-      if (
-         t.kind === "query" &&
-         t.queryAt &&
-         at &&
-         at.url === t.queryAt.url &&
-         at.line === t.queryAt.line
-      ) {
-         // The definition the call compiled from: the model's query declared there.
-         const def = Object.values(
-            modelDef.contents as Record<string, unknown>,
-         ).find((d) => {
-            if (!isNode(d) || d.type !== "query") return false;
-            const s = startOf(d.location);
-            return s?.url === at.url && s.line === at.line;
-         });
-         return { target: t, def: isNode(def) ? def : undefined };
-      }
-   }
-   const head = structOf(query.structRef, modelDef);
-   const copy = head ? copyTarget(head, targets) : undefined;
-   if (!copy || copy.kind === "source" || !copy.shape) return undefined;
-   const first = pipelineOf(query)[0];
-   const outputs = queryFieldsOf(first).map((f) =>
-      f.type === "fieldref" &&
-      Array.isArray(f.path) &&
-      f.path.length === 1 &&
-      typeof f.path[0] === "string"
-         ? f.path[0]
-         : undefined,
-   );
-   const same =
-      first?.type === "project" &&
-      outputs.length === copy.shape.outputs.length &&
-      outputs.every((o, i) => o === copy.shape!.outputs[i]);
-   return same ? { target: copy, def: undefined } : undefined;
+/** A re-root's projection stage, the target it reads, and the filters merged into it. */
+interface MarkedStage {
+   target: string;
+   /** Every filter of the stage but the marker: a refinement's. */
+   refinement: unknown[];
 }
 
 /**
- * Refuse a refinement of an extract target's call whose `where:` names an
- * output that is not a plain projection of a same-named source field.
- * Nothing for a query that calls no target, or refines one without a
- * `where:`.
+ * Every re-root projection stage `root` (a compiled query, or a source)
+ * reads, by its marker (extract_scan.ts, `rerootMarker`): in its own
+ * pipeline and nested queries, and in every source it reads through its
+ * head, a query-shaped source, a join or a view. A refinement (`+ { … }`)
+ * merges into the stage, through any alias; a later stage (`-> { … }`)
+ * does not, so its filters are its own.
+ */
+export function markedStagesOf(
+   root: Node,
+   modelDef: Pick<ModelDef, "contents">,
+): MarkedStage[] {
+   const out: MarkedStage[] = [];
+   const seen = new Set<unknown>();
+   const visitQuery = (query: Node) => {
+      if (seen.has(query)) return;
+      seen.add(query);
+      for (const segment of pipelineOf(query)) {
+         const filters = Array.isArray(segment.filterList)
+            ? (segment.filterList as unknown[])
+            : [];
+         const target = filters.map(markedTarget).find((t) => t);
+         if (target) {
+            out.push({
+               target,
+               refinement: filters.filter((f) => !markedTarget(f)),
+            });
+         }
+         for (const qf of queryFieldsOf(segment)) {
+            if (qf.type === "turtle") visitQuery(qf);
+         }
+      }
+      const head = structOf(query.structRef, modelDef);
+      if (head) visitStruct(head);
+   };
+   const visitStruct = (struct: Node) => {
+      if (seen.has(struct)) return;
+      seen.add(struct);
+      if (isNode(struct.query)) visitQuery(struct.query);
+      for (const field of fieldsOf(struct)) {
+         if (field.type === "turtle") visitQuery(field);
+         else if (Array.isArray(field.fields)) visitStruct(field);
+      }
+   };
+   if (isNode(root.query) || Array.isArray(root.fields)) visitStruct(root);
+   else visitQuery(root);
+   return out;
+}
+
+/**
+ * The first refinement `root` reads whose `where:` names a target's output
+ * that is not a plain projection of a same-named source field: the target,
+ * and what the refinement needs. A target whose shape could not be read
+ * admits no refinement `where:`.
+ */
+export function refinementWhereProblem(
+   root: Node,
+   modelDef: Pick<ModelDef, "contents">,
+   targets: readonly ExtractQueryTarget[],
+): { target: ExtractQueryTarget; needs: string } | undefined {
+   for (const stage of markedStagesOf(root, modelDef)) {
+      const target = targets.find(
+         (t) => t.declaredBy.target.toLowerCase() === stage.target,
+      );
+      const subject = !target
+         ? stage.target
+         : target.kind === "view"
+           ? `${target.declaredBy.sourceName} -> ${target.declaredBy.viewName}`
+           : (target.declaredBy.queryName ?? "");
+      // malloy-text: a message naming the author's own target, never compiled
+      const later = `filter in a later stage (${subject} -> { where: … }) instead`;
+      for (const filter of stage.refinement) {
+         const e = isNode(filter) ? filter.e : undefined;
+         for (const path of fieldPathsIn(e)) {
+            const name = path.join(".");
+            const whereable = target?.shape?.whereable;
+            if (path.length === 1 && whereable?.has(path[0])) continue;
+            if (!target) return undefined;
+            const output = target.shape?.outputs.includes(path[0]);
+            return {
+               target,
+               needs: !whereable
+                  ? `its where: on ${name} cannot be checked against ${subject}'s outputs, which could not be read; ${later}`
+                  : path.length !== 1 || !output
+                    ? `its where: names ${name}, which ${subject} does not output as a plain projection of a source field of that name; ${later}`
+                    : `its where: names ${name}, which ${subject} outputs as something other than ${target.shape!.head}'s ${name} (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters ${target.shape!.head}'s rows; ${later}`,
+            };
+         }
+      }
+   }
+   return undefined;
+}
+
+/**
+ * Refuse a query that reads a refinement of an extract target whose
+ * `where:` names an output that is not a plain projection of a same-named
+ * source field, however the refinement was reached (a call, an alias, a
+ * source built on one). Nothing for a query that reads none.
  */
 export function assertRefinementWhere(
    query: unknown,
@@ -145,41 +191,12 @@ export function assertRefinementWhere(
    targets: readonly ExtractQueryTarget[],
 ): void {
    if (!isNode(query) || !modelDef || targets.length === 0) return;
-   const called = calledTarget(query, modelDef, targets);
-   if (!called) return;
-   const own = pipelineOf(called.def);
-   // The refinement refines the target's final stage; a later stage
-   // (`-> { … }`) is its own query and always compiles.
-   const index = Math.max(own.length - 1, 0);
-   const ownFilters = Array.isArray(own[index]?.filterList)
-      ? (own[index].filterList as unknown[]).length
-      : 0;
-   const stage = pipelineOf(query)[index];
-   const filters = Array.isArray(stage?.filterList)
-      ? (stage.filterList as unknown[]).slice(ownFilters)
-      : [];
-   if (filters.length === 0) return;
-   const { target } = called;
-   const whereable = target.shape?.whereable;
-   const subject =
-      target.kind === "view"
-         ? `${target.declaredBy.sourceName} -> ${target.declaredBy.viewName}`
-         : (target.declaredBy.queryName ?? "");
-   for (const filter of filters) {
-      const e = isNode(filter) ? filter.e : undefined;
-      for (const path of fieldPathsIn(e)) {
-         const name = path.join(".");
-         if (path.length === 1 && whereable?.has(path[0])) continue;
-         const output = target.shape?.outputs.includes(path[0]);
-         throw new ExtractRefinementRefusedError(
-            !whereable
-               ? `its where: on ${name} cannot be checked against ${subject}'s outputs, which could not be read; filter in a later stage (${subject} -> { where: … }) instead`
-               : path.length !== 1 || !output
-                 ? `its where: names ${name}, which ${subject} does not output as a plain projection of a source field of that name; filter in a later stage (${subject} -> { where: … }) instead`
-                 : `its where: names ${name}, which ${subject} outputs as something other than ${target.shape!.head}'s ${name} (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters ${target.shape!.head}'s rows; filter in a later stage (${subject} -> { where: … }) instead`,
-            target.declaredBy,
-         );
-      }
+   const problem = refinementWhereProblem(query, modelDef, targets);
+   if (problem) {
+      throw new ExtractRefinementRefusedError(
+         problem.needs,
+         problem.target.declaredBy,
+      );
    }
 }
 
@@ -378,4 +395,48 @@ export function assertTimezoneReads(
    if (hit) {
       throw new ExtractTimezoneRefusedError(hit.target.declaredBy, hit.field);
    }
+}
+
+/**
+ * Each model-level definition of `models` (a query or a source) that
+ * reads a refinement of an extract target its copy cannot answer, as the
+ * load fails on it (`extract-refined`, docs/extracts.md, "Model-level
+ * uses"): `<file>:<line>: [extract-refined] <message>`, 1-based, once per
+ * definition however many models import it. `relative` names a compiled
+ * location's file as the package does; a definition outside the package
+ * is not this package's to report.
+ */
+export function extractRefinedLines(
+   models: Iterable<Pick<ModelDef, "contents"> | undefined>,
+   targets: readonly ExtractQueryTarget[],
+   relative: (url: string) => string | undefined,
+): string[] {
+   if (targets.length === 0) return [];
+   const lines: string[] = [];
+   const seen = new Set<string>();
+   for (const modelDef of models) {
+      if (!modelDef) continue;
+      for (const [name, def] of Object.entries(
+         modelDef.contents as Record<string, unknown>,
+      )) {
+         if (!isNode(def)) continue;
+         if (def.type !== "query" && !Array.isArray(def.fields)) continue;
+         const at = isNode(def.location) ? def.location : undefined;
+         const url = typeof at?.url === "string" ? at.url : undefined;
+         const file = url ? relative(url) : undefined;
+         if (!file) continue;
+         const range = isNode(at?.range) ? at.range : undefined;
+         const start = isNode(range?.start) ? range.start : undefined;
+         const line = typeof start?.line === "number" ? start.line : 0;
+         const key = `${file}\u0000${line}\u0000${name}`;
+         if (seen.has(key)) continue;
+         seen.add(key);
+         const problem = refinementWhereProblem(def, modelDef, targets);
+         if (!problem) continue;
+         lines.push(
+            `${file}:${line + 1}: [extract-refined] ${name} refines ${problem.target.declaredBy.target}, an extract's target, and does not compile against its stored copy: ${problem.needs}`,
+         );
+      }
+   }
+   return lines;
 }

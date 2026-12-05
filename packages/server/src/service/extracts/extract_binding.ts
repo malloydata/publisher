@@ -143,6 +143,7 @@ import {
    extractTargetTableOf,
    persistNoteSpans,
    formatExtractFindings,
+   rerootMarker,
    scanExtracts,
    type ExtractDeclaration,
    type ExtractFinding,
@@ -2594,42 +2595,26 @@ export class ExtractBinder {
 
    /**
     * Fail the load for a model-level refinement of a named query or view
-    * target that its copy cannot answer (`extract-refined`), as a query's
-    * call is refused at run time: a `where:` on an output that is not a
-    * plain projection of a same-named source field, or a refinement that
-    * does not compile against the copy's outputs. A refinement whose text
-    * cannot be read, or whose target's shape could not be, fails closed.
-    * Its message names the target, never a generated query.
+    * target that does not compile against its copy's outputs
+    * (`extract-refined`), before the package's compile would fail on the
+    * re-rooted text in names no author wrote. Its message names the
+    * target. A target whose shape could not be read is left to the
+    * package's compile. The where: rule is the compiled model's
+    * (extract_query_checks.ts, `extractRefinedLines`).
     */
    private async assertModelRefinements(scan: ExtractScan): Promise<void> {
       const shapes = this.shapes.get(scan);
       const findings: ExtractFinding[] = [];
       for (const r of scan.modelRefinements ?? []) {
          const d = r.declaration;
-         const label = targetLabel(d);
-         // malloy-text: a message naming the author's own target, never compiled
-         const later = `filter in a later stage (${d.targetKind === "view" ? `${d.sourceName} -> ${d.viewName}` : d.queryName} -> { where: … }) instead`;
          const shape = shapes?.get(d);
-         let needs: string | undefined;
-         if (r.wheres === "unreadable") {
-            needs = `its refinement is not a { … } block whose where: can be read; refine ${label} in a block, or ${later}`;
-         } else if (!shape) {
-            needs = `its refinement cannot be checked against ${label}'s outputs, which could not be read; ${later}`;
-         } else {
-            const bad = r.wheres.find(
-               (p) => p.length !== 1 || !shape.whereable.has(p[0]),
-            );
-            if (bad) {
-               needs = `its where: names ${bad.join(".")}, which ${label} does not output as a plain projection of a source field of that name, so it would filter the stored output where live filters ${shape.head}'s rows; ${later}`;
-            } else {
-               needs = await this.refinementCompileProblem(
-                  scan,
-                  d,
-                  shape,
-                  r.refinements,
-               );
-            }
-         }
+         if (!shape) continue;
+         const needs = await this.refinementCompileProblem(
+            scan,
+            d,
+            shape,
+            r.refinements,
+         );
          if (needs === undefined) continue;
          findings.push({
             code: "extract-refined",
@@ -2700,9 +2685,6 @@ export class ExtractBinder {
       if (!scan) return [];
       const shapes = this.shapes.get(scan);
       return scan.declarations.map((d) => {
-         const url = pathToFileURL(
-            nodePath.join(this.pkg.packagePath, d.modelPath),
-         ).href;
          const shape = shapes?.get(d);
          return {
             declaredBy: {
@@ -2712,12 +2694,6 @@ export class ExtractBinder {
             connection: d.connection,
             table: d.target.toLowerCase(),
             kind: d.targetKind,
-            ...(d.targetKind === "query"
-               ? { queryAt: { url, line: d.at.line } }
-               : {}),
-            ...(d.targetKind === "view" && d.generatedQuery
-               ? { generatedQuery: d.generatedQuery }
-               : {}),
             ...(shape ? { shape } : {}),
          };
       });
@@ -3619,14 +3595,16 @@ export class ExtractBinder {
          }
          first = false;
       }
-      text += `${orderBy} }`;
+      const marker = rerootMarker(d);
+      text += `${orderBy}; ${marker} }`;
       const breaks = (original.match(/\n/g) ?? []).length;
       const used = (text.match(/\n/g) ?? []).length;
       if (used > breaks) {
          const plain = compiled.fields
             .map((f) => identifier(f.name))
             .join(", ");
-         text = `${table} -> { select: ${plain}${orderBy} }`;
+         // malloy-text: each output by quoted name, its ordering, and the re-root's marker
+         text = `${table} -> { select: ${plain}${orderBy}; ${marker} }`;
       }
       return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
    }

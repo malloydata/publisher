@@ -53,7 +53,7 @@ import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
-import { identifier } from "../malloy_text";
+import { identifier, stringLiteral } from "../malloy_text";
 import { parseRouteTag } from "../motly";
 
 /** The route an extract is declared on: `#(extract)`. */
@@ -201,9 +201,12 @@ export interface ExtractReaderStored {
 
 /**
  * A model-level query that refines a named query target before any later
- * stage (`query: r is q + { where: … }`), read from the parse tree: what
- * its refinements' `where:` clauses name, for the binder to hold against
- * the copy's plain projections (extract_query_checks.ts's rule, at load).
+ * stage (`query: r is q + { … }`), or a view target's head call in place
+ * (`query: x is s -> v + { … }`), read from the parse tree: its
+ * refinements' text, which the binder compiles against the copy's outputs
+ * before the package compiles, so one the copy cannot take fails the load
+ * in the target's names. Its where: rule is read from the compiled model
+ * (extract_query_checks.ts).
  */
 export interface ExtractModelRefinement {
    modelPath: string;
@@ -214,12 +217,6 @@ export interface ExtractModelRefinement {
    /** The target it refines. */
    declaration: ExtractDeclaration;
    /**
-    * The field paths its refinements' `where:` clauses name; "unreadable"
-    * when a refinement is not a `{ … }` the parse tree spells out (a view
-    * name, say), which the binder refuses rather than guess.
-    */
-   wheres: string[][] | "unreadable";
-   /**
     * Each refinement's text, as the author wrote it, innermost first: what
     * the binder compiles against the copy's outputs.
     */
@@ -228,7 +225,7 @@ export interface ExtractModelRefinement {
 
 export interface ExtractScan {
    declarations: ExtractDeclaration[];
-   /** Model-level refinements of named query targets, each checked at load. */
+   /** Model-level refinements of named query and view targets, each compiled against its copy at load. */
    modelRefinements?: ExtractModelRefinement[];
    findings: ExtractFinding[];
    /** Stored sources over an extract's readers, each refused alone. */
@@ -631,32 +628,6 @@ function viewRefinementsOf(
       };
    }
    return undefined;
-}
-
-/**
- * The field paths a refinement's `where:` clauses name, from the parse
- * tree; "unreadable" when the refinement is not one `{ … }` block.
- */
-function refinementWheres(
-   file: ParsedFile,
-   seg: ParseNode,
-): string[][] | "unreadable" {
-   const nodes = [...parseNodesOf(seg)];
-   if (!nodes.some((n) => call(n, "OCURLY") || call(n, "queryProperties"))) {
-      return "unreadable";
-   }
-   // A refinement that is itself refined, or names a view, is not one block.
-   if (nodes.some((n) => n !== seg && call(n, "PLUS"))) return "unreadable";
-   const out: string[][] = [];
-   for (const n of nodes) {
-      if (!call(n, "WHERE")) continue;
-      for (const f of parseNodesOf(call<ParseNode>(n, "filterClauseList"))) {
-         const names = callList(f, "fieldName");
-         if (names.length === 0 || !("DOT" in f)) continue;
-         out.push(names.map((name) => idName(file, call(name, "id"))));
-      }
-   }
-   return out;
 }
 
 function statementsOf(file: ParsedFile): FileStatements {
@@ -1662,6 +1633,27 @@ function derivesFrom(
  * The replacement keeps the replaced text's line breaks, so every line after
  * it keeps its number.
  */
+/** What a re-root's marker compares to itself: this prefix, a space, and the target. */
+export const REROOT_MARKER_PREFIX = "publisher-extract-reroot";
+
+/**
+ * The `where:` that marks a re-root's projection stage, the stage a call of
+ * target `<connection>.<target>` reads its copy through: a comparison of
+ * one string with itself, always true, which a refinement (`+ { … }`)
+ * merges into along with its own filters, through any alias, and which a
+ * later stage (`-> { … }`) does not carry. The query checks find the stage
+ * by it (extract_query_checks.ts).
+ */
+export function rerootMarker(declared: {
+   connection: string;
+   target: string;
+}): string {
+   const marker = stringLiteral(
+      `${REROOT_MARKER_PREFIX} ${declared.connection}.${declared.target}`,
+   );
+   return `where: ${marker} = ${marker}`;
+}
+
 function rerootOf(
    file: ParsedFile,
    def: Definition,
@@ -1681,7 +1673,7 @@ function rerootOf(
          reroot: {
             start: at,
             end: at,
-            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: * }`,
+            text: ` query: ${identifier(generatedQueryName(declared))} is ${table} -> { select: *; ${rerootMarker(declared)} }`,
          },
       };
    }
@@ -1699,7 +1691,7 @@ function rerootOf(
       reroot: {
          start,
          end,
-         text: `${target.kind === "query" ? `${table} -> { select: * }` : table}${breaks}`,
+         text: `${target.kind === "query" ? `${table} -> { select: *; ${rerootMarker(declared)} }` : table}${breaks}`,
       },
    };
 }
@@ -2211,10 +2203,9 @@ function declarationsOf(
    }
 
    // A model-level query refining a named query target before any later
-   // stage is held to the refinement rule at load: its where: may name only
-   // plain projections, which the binder reads from the compiled target.
-   // The link is followed through aliases and refinements of other queries;
-   // a head that does not resolve, but names a target, fails closed.
+   // stage is compiled against the target's copy at load. The link is
+   // followed through aliases and refinements of other queries; a head that
+   // does not resolve, but names a target, fails closed.
    const modelRefinements: ExtractModelRefinement[] = [];
    const queryTargets = declarations.filter((d) => d.targetKind === "query");
    for (const file of files) {
@@ -2224,17 +2215,10 @@ function declarationsOf(
          const own = headRefinementsOf(call<ParseNode>(def.node, "sqExpr"));
          if (!own || own.length === 0) continue;
          // Follow the head through queries that are aliases or refinements of another.
-         const wheres: string[][] = [];
          const texts: string[] = [];
-         let unreadable = false;
          const add = (f: ParsedFile, segs: ParseNode[]) => {
             // Outermost first, as a chain reads them down to its head.
-            for (const seg of segs) {
-               const read = refinementWheres(f, seg);
-               if (read === "unreadable") unreadable = true;
-               else wheres.push(...read);
-               texts.unshift(textOf(f, seg));
-            }
+            for (const seg of segs) texts.unshift(textOf(f, seg));
          };
          add(file.file, own);
          let name = def.head;
@@ -2278,14 +2262,13 @@ function declarationsOf(
             line: (def.node.start?.line ?? 1) - 1,
             name: def.name,
             declaration: target,
-            wheres: unreadable ? "unreadable" : wheres,
             refinements: texts,
          });
       }
    }
    // A model-level head call of a view target refined in place (`query: x
-   // is s -> v + { … }`), which the re-root answers from its copy: held to
-   // the same rule.
+   // is s -> v + { … }`), which the re-root answers from its copy: compiled
+   // against it the same way.
    for (const file of files) {
       const scope = scopeOf(file, byUrl);
       for (const def of file.definitions) {
@@ -2304,19 +2287,11 @@ function declarationsOf(
                d.modelPath === source?.file.file.modelPath,
          );
          if (!target) continue;
-         const wheres: string[][] = [];
-         let unreadable = false;
-         for (const seg of call_.segs) {
-            const read = refinementWheres(file.file, seg);
-            if (read === "unreadable") unreadable = true;
-            else wheres.push(...read);
-         }
          modelRefinements.push({
             modelPath: file.file.modelPath,
             line: (def.node.start?.line ?? 1) - 1,
             name: def.name,
             declaration: target,
-            wheres: unreadable ? "unreadable" : wheres,
             refinements: call_.segs.map((seg) => textOf(file.file, seg)),
          });
       }

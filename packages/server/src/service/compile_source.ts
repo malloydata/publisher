@@ -663,11 +663,7 @@ async function openCompileContext(
       pkg,
       gateModel,
       hasExactGateModel,
-      extractQueryTargets: (binder?.queryTargets() ?? []).map((t) =>
-         t.queryAt && scope === "append" && t.declaredBy.modelPath === modelName
-            ? { ...t, queryAt: { ...t.queryAt, url: virtualUri } }
-            : t,
-      ),
+      extractQueryTargets: binder?.queryTargets() ?? [],
       viewTargets: (binder?.viewTargets() ?? []).map((t) => {
          // Named by this compile's URL for the file that declares it.
          const url =

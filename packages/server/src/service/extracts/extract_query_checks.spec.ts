@@ -60,9 +60,9 @@ query: z is s -> { select: id, name, ts, d_month, c is ts::date }
 /** The served model: each target re-rooted on its copy. */
 const SERVED_URL = testFileURL("pkg", "m.malloy");
 const SERVED = `source: base is credible.table('qc_base_copy')
-query: q is credible.table('qc_q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r }
-query: z is credible.table('qc_z_copy') -> { select: id, name, ts, d_month, c }
-query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: name, d, total }
+query: q is credible.table('qc_q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r; where: 'publisher-extract-reroot credible.qc_q_copy' = 'publisher-extract-reroot credible.qc_q_copy' }
+query: z is credible.table('qc_z_copy') -> { select: id, name, ts, d_month, c; where: 'publisher-extract-reroot credible.qc_z_copy' = 'publisher-extract-reroot credible.qc_z_copy' }
+query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: *; where: 'publisher-extract-reroot credible.qc_v_copy' = 'publisher-extract-reroot credible.qc_v_copy' }
 source: reader is z extend {
   dimension: m2 is d_month
 }
@@ -118,7 +118,6 @@ beforeAll(async () => {
          connection: "credible",
          table: "qc_q_copy",
          kind: "query",
-         queryAt: { url: SERVED_URL, line: 1 },
          shape: shapeOf(original, "q"),
       },
       {
@@ -130,7 +129,6 @@ beforeAll(async () => {
          connection: "credible",
          table: "qc_z_copy",
          kind: "query",
-         queryAt: { url: SERVED_URL, line: 2 },
          shape: shapeOf(original, "z"),
       },
       {
@@ -143,7 +141,6 @@ beforeAll(async () => {
          connection: "credible",
          table: "qc_v_copy",
          kind: "view",
-         generatedQuery: "__publisher_x_by_name",
          shape: shapeOf(view, "vq"),
       },
    ];
@@ -294,6 +291,26 @@ describe("a refinement's where: on a target's call", () => {
          ["query: al is q\nrun: al + { where: n > 1 }", "n"],
          ["query: al2 is q + { where: total > 1 }\nrun: al2", "total"],
          ["run: v_alias + { where: total > 0 }", "total"],
+         // A first stage that adds an output still merges into the re-root.
+         [
+            "query: al is q + { select: n2 is n }\nrun: al + { where: n > 1 }",
+            "n",
+         ],
+         [
+            "query: al is q + { calculate: r2 is rank() }\nrun: al + { where: total > 1 }",
+            "total",
+         ],
+         [
+            "query: al is v_alias + { select: t2 is total }\nrun: al + { where: total > 1 }",
+            "total",
+         ],
+         // A later stage after the refinement does not hide it.
+         ["run: q + { where: total > 1 } -> { select: * }", "total"],
+         // Nor does a source built on it.
+         [
+            "source: sx is q + { where: total > 1 }\nrun: sx -> { select: * }",
+            "total",
+         ],
       ] as const) {
          const refusal = await refusalOf(query, assertRefinementWhere);
          expect([query, refusal?.constructor]).toEqual([
