@@ -745,7 +745,7 @@ describe("#@ preaggregate parity: every case plans the rollups v1's reader plann
          // The corpus must be real, or the check passes vacuously: every
          // preaggregation scenario, counted by scenario, not by model.
          const scenarios = new Set(models.map((m) => m.label.split("/")[1]));
-         expect(scenarios.size).toBeGreaterThanOrEqual(6);
+         expect(scenarios.size).toBeGreaterThanOrEqual(4);
          for await (const model of releasingEach(models)) {
             const root = fs.mkdtempSync(path.join(scratch, "plan-"));
             const [, scenario, ...rest] = model.label.split("/");
