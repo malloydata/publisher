@@ -472,7 +472,7 @@ describe.skipIf(!mysqlUrl)("a MySQL extract origin", () => {
          const stored = await lake(`DESCRIBE ${table}`);
          expect(
             Object.fromEntries(
-               stored.map((r) => [
+               stored.map((r): [string, string | undefined] => [
                   String(r.column_name),
                   String(r.column_type),
                ]),
