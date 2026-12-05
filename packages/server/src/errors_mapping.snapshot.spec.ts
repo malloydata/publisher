@@ -529,7 +529,7 @@ const CASES: Array<[string, () => unknown]> = [
    ],
    [
       "ConnectionSetupCrashedError",
-      () => new ConnectionSetupCrashedError("INTERNAL"),
+      () => new ConnectionSetupCrashedError("INTERNAL", "lake"),
    ],
    [
       "DuckDBQueryCrashedError",

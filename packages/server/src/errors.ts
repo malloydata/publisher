@@ -1204,9 +1204,9 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * A connection's own setup (an `attachedDatabases` ATTACH, its `setupSQL`, a
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
- * the fault is the connection's configuration, so a retry fails the same way
- * (the latch answers it) and a restart reruns the same setup. It names the
- * error class only, as
+ * the fault is usually the connection's configuration, so a retry fails the
+ * same way (the latch answers it) and a restart reruns the same setup. It
+ * names the connection and the error class only, as
  * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
@@ -1214,9 +1214,12 @@ export class ConnectionSetupCrashedError extends ConnectionError {
       return "connection_setup_crashed";
    }
 
-   constructor(readonly fatalType: "INTERNAL" | "FATAL") {
+   constructor(
+      readonly fatalType: "INTERNAL" | "FATAL",
+      connection: string,
+   ) {
       super(
-         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.`,
+         `The setup of connection "${connection}" crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a restart reruns the same setup, so a restart helps only when the cause was outside the configuration, such as a file the setup reads.`,
          { callerSafe: true },
       );
       this.name = "ConnectionSetupCrashedError";
@@ -3463,7 +3466,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
-   // The message is fixed and names the error class only; a retry fails the same way and a restart reruns the same setup.
+   // The message is fixed and names the connection and the error class only; a retry fails the same way and a restart reruns the same setup.
    connection_setup_crashed: {
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",
@@ -3471,7 +3474,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
-            "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
+            "A server restart reruns the same setup, so a restart helps only when the cause was outside the connection's configuration (a file the setup reads, say). Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
          ],
       },
       mcpSetup: "resource",
