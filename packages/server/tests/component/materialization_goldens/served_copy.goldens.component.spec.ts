@@ -183,11 +183,10 @@ const CASES: ServedCopyCase[] = [
    },
    {
       name: "cast plan",
-      // An older build's table: every column as the warehouse typed it.
+      // A database table: every column as the warehouse typed it.
       scenario: {
          files: { "m.malloy": CAST_MODEL },
          seedSql: CAST_SEED,
-         uncast: true,
       },
       queries: [
          {

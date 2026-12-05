@@ -13,8 +13,8 @@
  *  - built in a run that rebuilds only the rollup, it reads the base's table
  *    carried from the run before;
  *  - a run of the rollup alone builds its base first and reads that table;
- *  - a host's reference to the base at another tier refuses the rollup,
- *    never builds it from the warehouse;
+ *  - a host's reference to the base that names a storage destination is
+ *    refused at create, never built from the warehouse;
  *  - a rollup over a base that is not persisted is never offered the base's
  *    table.
  */
@@ -44,17 +44,6 @@ import { serviceOverEnvironment } from "../../src/test_helpers/materialization_s
 
 const ENV = "e1";
 const ENV_ID = "env-1";
-/** The destination a wrong-tier reference names: configured, never written. */
-const LAKE_DESTINATION = {
-   name: "lake",
-   type: "ducklake",
-   ducklakeConnection: {
-      catalog: {
-         postgresConnection: { host: "h", databaseName: "d", userName: "u" },
-      },
-      storage: { bucketUrl: "/nonexistent-lake" },
-   },
-} as never;
 const PKG = "pkg";
 
 /** The raw rows, read only through `raw`, so a build that reads them names RAW_MARK. */
@@ -129,7 +118,7 @@ describe("a database rollup over a database #@ persist base", () => {
       );
       // A storage destination the host's references may name (the
       // wrong-tier test); nothing here builds into it.
-      env = await Environment.create(ENV, envPath, [], [LAKE_DESTINATION]);
+      env = await Environment.create(ENV, envPath, []);
       await env.addPackage(PKG);
       service = serviceOverEnvironment(
          () => repo,
@@ -527,7 +516,7 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       });
    });
 
-   it("refuses a rollup on a host's run whose reference to the base is at another tier", async () => {
+   it("reads a host's reference to the base, and refuses one that names a storage destination at create", async () => {
       await setUp();
       const first = await build();
       const base = entries(first).find((e) => e.sourceName === "daily")!;
@@ -560,13 +549,11 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       expect(createdBy(read.physicalTableName)).toContain(
          base.physicalTableName,
       );
-      // At another tier, it is not, and the rollup is refused as the
-      // host's: never built from the warehouse.
+      // One naming a storage destination names no table a run reads: the
+      // run is refused at create, never built from the warehouse.
       statements.length = 0;
-      const moved = await host({ storageDestinationName: "lake" });
-      expect(moved.status).toBe("FAILED");
-      expect(JSON.stringify(moved.manifest ?? moved.error)).toContain(
-         "supplied at the wrong tier",
+      await expect(host({ storageDestinationName: "lake" })).rejects.toThrow(
+         "names storageDestinationName 'lake', which is retired",
       );
       expect(statements.some((s) => s.includes(RAW_MARK))).toBe(false);
    });

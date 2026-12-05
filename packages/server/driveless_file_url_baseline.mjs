@@ -123,7 +123,6 @@ export const DRIVELESS_FILE_URL_BASELINE = [
    "packages/server/src/service/materialization/serve/view_call.spec.ts",
    "packages/server/src/service/materialization/serve/view_variants.spec.ts",
    "packages/server/src/service/materialization/serve/view_variants_serve.spec.ts",
-   "packages/server/src/service/materialization/stored_column_types.spec.ts",
    "packages/server/src/service/materialization/text/author_model.spec.ts",
    "packages/server/src/service/materialization/text/cross_connection_text.spec.ts",
    "packages/server/src/service/materialization/text/kept_ancestors.spec.ts",

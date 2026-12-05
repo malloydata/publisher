@@ -543,20 +543,6 @@ describe("g-mixed: a gated entry point over an ungated stored source", () => {
             /^v1_(by_home|regional|locked|inh_lock)/.test(v),
          ),
       ).toEqual([]);
-      const plan = fixture.pkg.getBuildPlan()?.sources ?? {};
-      const ungated = (
-         fixture.pkg.materialization() as unknown as {
-            plan: { sourceEligibility?: { ungated?: string[] } };
-         }
-      ).plan.sourceEligibility?.ungated;
-      const names = (ungated ?? []).map((id) => plan[id]?.name).sort();
-      expect(names).toContain("mz_orders");
-      expect(names).not.toContain("mz_derived");
-      // `v1_orders` is ungated itself, and its gated extensions only inherit
-      // its `#@ persist`, so they hold no table: its table holds only
-      // ungated rows, and is marked so (below).
-      expect(names).toContain("v1_orders");
-      expect(names).not.toContain("v1_regional");
    });
 
    it("a caller whose regions hold no rows gets an empty answer, never a denial", async () => {

@@ -51,10 +51,10 @@ import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
 import {
-   openPostgresLake,
+   openPostgresWarehouse,
    POSTGRES_URL,
-   type PostgresLake,
-} from "./r4/postgres_lake";
+   type PostgresWarehouse,
+} from "./r4/postgres_warehouse";
 
 /**
  * Every session the database has free, held until {@link Hogs.release}. A
@@ -130,7 +130,7 @@ const Q = (source: string) =>
 describe.skipIf(!POSTGRES_URL)(
    "a refresh while the database is out of sessions",
    () => {
-      let lake: PostgresLake;
+      let pg: PostgresWarehouse;
       let hogs: Hogs;
       let reloadError = "";
       let during = "";
@@ -143,40 +143,40 @@ describe.skipIf(!POSTGRES_URL)(
             firstDelayMs: 300,
             maxDelayMs: 1_000,
          });
-         lake = await openPostgresLake(
+         pg = await openPostgresWarehouse(
             "tce_refresh",
             { "m.malloy": MODEL },
             SEED,
          );
-         await lake.build();
-         hogs = new Hogs(lake.warehouseUrl);
-         expect(await lake.ask("m.malloy", Q("deals"))).toMatchObject({
+         await pg.build();
+         hogs = new Hogs(pg.warehouseUrl);
+         expect(await pg.ask("m.malloy", Q("deals"))).toMatchObject({
             kind: "materialized",
          });
 
          await hogs.holdAll();
          try {
-            await lake.reload();
+            await pg.reload();
          } catch (error) {
             reloadError = (error as Error).message;
          }
-         during = await lake.ask("m.malloy", Q("deals")).then(
+         during = await pg.ask("m.malloy", Q("deals")).then(
             (answer) => JSON.stringify(answer),
             (error: Error) => error.message,
          );
-         stale = lake.env.getStaleCompileErrors().get("pkg")?.message ?? "";
+         stale = pg.env.getStaleCompileErrors().get("pkg")?.message ?? "";
          kept = (await currentPackage()).keptUnreadSources();
-         problems = packageLoadProblems("e1", lake.env);
+         problems = packageLoadProblems("e1", pg.env);
       }, 300_000);
 
       afterAll(async () => {
          await hogs?.release();
-         await lake?.close();
+         await pg?.close();
          setTransientRetryPolicyForTesting(undefined);
       });
 
       const currentPackage = () =>
-         lake.env.getPackage(parsePackageName("pkg"), false);
+         pg.env.getPackage(parsePackageName("pkg"), false);
 
       it("ran the database out of sessions, and the reload failed on it", () => {
          expect(hogs.refusal).toContain("too many clients");
@@ -220,13 +220,13 @@ describe.skipIf(!POSTGRES_URL)(
             "the background read finds deals' upstream",
             () => pkg.keptUnreadSources().length === 0,
          );
-         const live = await lake.ask("m.malloy", Q("deals_live"));
+         const live = await pg.ask("m.malloy", Q("deals_live"));
          expect(live.rows).toEqual([{ n: "4", total_text: "100.00" }]);
-         const after = await lake.ask("m.malloy", Q("deals"));
+         const after = await pg.ask("m.malloy", Q("deals"));
          expect(after.kind).toBe("live");
          expect(after.rows).toEqual(live.rows);
          expect(
-            packageLoadProblems("e1", lake.env).filter((p) => p.transient),
+            packageLoadProblems("e1", pg.env).filter((p) => p.transient),
          ).toEqual([]);
       });
    },

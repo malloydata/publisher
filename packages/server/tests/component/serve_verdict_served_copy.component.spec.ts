@@ -611,7 +611,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       const database = mz.boundTables().boundDatabaseEntries() ?? {};
       // The model's served copy, whose compile a spec may watch or fail.
       const copy = (model as unknown as { servedCopy: object }).servedCopy as {
-         compileWithFallbacks(...args: unknown[]): Promise<unknown>;
+         compileOver(...args: unknown[]): Promise<unknown>;
          isCurrent(): boolean;
       };
       return { pkg, mz, model, entry, database, copy };
@@ -642,7 +642,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       });
       expect(verdict(s.fixture, "acc_db").verdict).toBe("serves");
       expect(copy.isCurrent()).toBe(true);
-      const compiles = spyOn(copy, "compileWithFallbacks");
+      const compiles = spyOn(copy, "compileOver");
       try {
          // Nothing reads the package across the edge: the commit armed at
          // it is what compiles the copy over the tables read after it.
@@ -670,7 +670,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       await mz.bindCompiled({
          database: lapsing(database, entry.sourceEntityId, 1, "stale_ok"),
       });
-      const compiles = spyOn(copy, "compileWithFallbacks");
+      const compiles = spyOn(copy, "compileOver");
       try {
          await new Promise((r) => setTimeout(r, 1_500));
          expect(compiles).toHaveBeenCalledTimes(0);
@@ -685,7 +685,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
       const { mz, database, copy } = parts();
       await mz.bindCompiled({ database: {} });
       await mz.bindCompiled({ database: database as never });
-      const compiles = spyOn(copy, "compileWithFallbacks");
+      const compiles = spyOn(copy, "compileOver");
       try {
          for (let i = 0; i < 25; i++) verdictsOf(s.fixture);
          expect(compiles).toHaveBeenCalledTimes(0);
@@ -697,8 +697,8 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
    it("a compile that throws is compile_failed the moment the commit returns, answers live, and serves again on a later query with no bind", async () => {
       const { mz, model, database, copy } = parts();
       await mz.bindCompiled({ database: {} });
-      const thrown = spyOn(copy, "compileWithFallbacks").mockImplementation(
-         () => Promise.reject(new Error("an escaped failure")),
+      const thrown = spyOn(copy, "compileOver").mockImplementation(() =>
+         Promise.reject(new Error("an escaped failure")),
       );
       try {
          await mz.bindCompiled({ database: database as never });

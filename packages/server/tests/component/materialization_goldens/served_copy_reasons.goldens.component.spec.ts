@@ -174,12 +174,20 @@ source: x is m extend {
 source: base is duckdb.table('ex')
 
 #@ persist name="ex_stored"
-source: s is base -> { select: x }
+source: s is base -> { select: id, x }
 `,
          },
          seedSql: [
             "CREATE TABLE ex AS SELECT * FROM (VALUES (1, MAP {'k': 1}), (2, MAP {'k': 2})) AS t(id, x)",
          ],
+      },
+      // A database build captures no column it cannot declare (the MAP is
+      // left out of its schema); as if a table's binding held only that one.
+      tamper: (f) => {
+         const [binding] = f.bindings.filter((b) => b.sourceName === "s");
+         (binding as { schema: typeof binding.schema }).schema = [
+            { name: "x", type: "MAP(VARCHAR, INTEGER)" },
+         ];
       },
       query: "run: s -> { aggregate: n is count() }",
    },

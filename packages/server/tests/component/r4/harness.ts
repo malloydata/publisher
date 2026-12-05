@@ -300,8 +300,6 @@ export interface R4Fixture {
       servedFrom: string | null;
       path: Awaited<ReturnType<Model["runQuery"]>>["path"];
    }>;
-   /** The bound columns the serve side leaves off for their stored type. */
-   typeMismatches(): ReturnType<Model["storedColumnTypeMismatches"]>;
    /** The served copy's problems after compiling it over {@link bindings}. */
    servedCopyProblems(): Promise<ReturnType<Model["servedCopyProblems"]>>;
    /** The annotation lines on a field of a source in the compiled served copy. */
@@ -690,7 +688,6 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             contract: await captureTableContract({
                connection: duckdb,
                tableName: table,
-               tier: "database",
             }),
          };
          const check = plan.keyCheck;
@@ -927,7 +924,6 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          contract: await captureTableContract({
             connection: builder,
             tableName: table,
-            tier: "database",
          }),
       };
    }
@@ -1250,10 +1246,6 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          return model
             .servedCopyProblems()
             .map(({ sourceID: _sourceID, ...problem }) => problem);
-      },
-      typeMismatches() {
-         model.setServeBindings(bindings);
-         return model.storedColumnTypeMismatches();
       },
       async run(query: R4Query): Promise<R4Run> {
          model.setServeBindings([]);

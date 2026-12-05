@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A `storage=` table straight out of its build matches the column contract
+ * A DuckLake table straight out of its build matches the column contract
  * the build recorded, at the next bind, for every column type a build
- * writes. The build records its contract from a `DESCRIBE` inside its CTAS
- * transaction (`createTableAndDescribe`); the bind reads the table on a fresh
- * read-only session after the commit. In a DuckLake destination a GEOMETRY
- * with a CRS reads `GEOMETRY('OGC:CRS84')` inside the transaction and
- * `GEOMETRY` after it, since DuckLake's catalog keeps no CRS: before 0.18.3
- * such a table failed its own contract (`column_retyped`) at every bind.
+ * writes. The build writes the table in a CTAS transaction
+ * (`createTableAndDescribe`) and records its contract on its own session
+ * (`captureDatabaseContract`); the bind reads the table on a fresh read-only
+ * session after the commit. In DuckLake a GEOMETRY with a CRS reads
+ * `GEOMETRY('OGC:CRS84')` inside the transaction and `GEOMETRY` after it,
+ * since DuckLake's catalog keeps no CRS: a contract that kept the CRS would
+ * fail its own table (`column_retyped`) at every bind.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -22,7 +23,7 @@ import {
    parseContract,
 } from "../../src/service/materialization/domain/column_contract";
 import type { ObservedColumns } from "../../src/service/materialization/domain/types";
-import { storageContract } from "../../src/service/materialization/run/column_contract_capture";
+import { captureDatabaseContract } from "../../src/service/materialization/run/column_contract_capture";
 import {
    readTableCollations,
    readTableColumns,
@@ -67,12 +68,12 @@ const TABLE = '"lake"."t"';
 describe.skipIf(process.platform === "win32")(
    // Skipped on Windows: the catalog file is opened by two in-process
    // DuckDB instances at once, which Windows' mandatory file locks refuse.
-   "a storage= table's contract, at the bind after its build",
+   "a DuckLake table's contract, at the bind after its build",
    () => {
       let dir: string;
       let build: IsolatedSessionConnection;
       let described: { name?: string; type?: string }[];
-      let contract: Awaited<ReturnType<typeof storageContract>>;
+      let contract: Awaited<ReturnType<typeof captureDatabaseContract>>;
       let observed: ObservedColumns;
 
       const attach = async (c: DuckDBConnection, readOnly: boolean) => {
@@ -99,20 +100,19 @@ describe.skipIf(process.platform === "win32")(
             { rowLimit: Number.MAX_SAFE_INTEGER },
          );
          await attach(build, false);
-         // The build: CTAS, then its DESCRIBE and collations, in one transaction.
-         const captured: { collations?: never } = {};
+         // The build: CTAS and its DESCRIBE in one transaction, then its
+         // contract read on the same session.
          described = await createTableAndDescribe(
             build,
             TABLE,
             `SELECT ${Object.entries(COLUMNS)
                .map(([name, expr]) => `${expr} AS "${name}"`)
                .join(", ")}`,
-            { captured },
          );
-         contract = await storageContract({
-            table: TABLE,
-            schema: described,
-            collations: captured.collations,
+         contract = await captureDatabaseContract({
+            connection: build,
+            tableName: TABLE,
+            physicalTableName: TABLE,
          });
          // The bind: a fresh read-only session, the catalog as committed.
          const bind = session("bind");

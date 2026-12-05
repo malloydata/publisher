@@ -393,7 +393,7 @@ for (const warehouse of POSTGRES_URL ? [DUCKDB, POSTGRES] : [DUCKDB]) {
          const p = await pkg();
          const look = await warehouse.look(p);
          try {
-            for (const t of mz(p).filter((x) => x.tier === "database")) {
+            for (const t of mz(p)) {
                const name = `cmp_${t.sourceName.replace(/\W/g, "_")}`;
                await look.runSQL(`CREATE TABLE ${name} AS ${t.readSQL}`);
                const read = await readOneTable(look as never, name);

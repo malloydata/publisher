@@ -74,7 +74,6 @@ describe("a database source on a connection that cannot hold a table (P13)", () 
       // fact source is replaced with one that answers as a read-only type does.
       let canHold = false;
       pkg.materialization().setDeploymentFacts({
-         destinationNames: () => [],
          connectionCanHoldTable: (name) => (name === "duckdb" ? canHold : true),
       });
       const [warning] = warningsWith(pkg, CANNOT_HOLD_TABLE);

@@ -34,12 +34,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { DATA_FILES } from "../r4/conformance/data";
 import { freshLoadPool } from "../../../src/test_helpers/conformance/package_runner";
-import {
-   isDatabase,
-   renderFiles,
-   SHAPES,
-   VARIANTS,
-} from "../r4/conformance/shapes";
+import { renderFiles, SHAPES, VARIANTS } from "../r4/conformance/shapes";
 import { FEATURE_SHAPES } from "./feature_shapes";
 import {
    expectGolden,
@@ -106,7 +101,7 @@ function readTree(dir: string): Record<string, string> {
 function conformanceCases(): GoldenCase[] {
    const out: GoldenCase[] = [];
    for (const shape of SHAPES) {
-      for (const variant of (shape.variants ?? VARIANTS).filter(isDatabase)) {
+      for (const variant of shape.variants ?? VARIANTS) {
          const entry = Object.keys(shape.files)[0];
          out.push({
             stem: `conformance/${slug(shape.name)}.${variant}`,
