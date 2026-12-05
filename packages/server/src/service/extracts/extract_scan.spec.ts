@@ -1668,3 +1668,49 @@ describe("a diagnostic's generated query names", () => {
       ).toBe(`undefined 'b"$&s.v$1"x'`);
    });
 });
+
+describe("#(extract) beside a stored-table annotation", () => {
+   it("fails the load for #(extract) with #(materialize) or #@ persist on one definition (extract-and-stored)", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.a"
+#(materialize)
+source: a is pg.table('public.orders') -> { select: id }
+
+#(extract) into="credible.q"
+#@ persist
+query: q is pg.table('public.orders') -> { select: id }
+
+source: s is pg.table('public.orders') extend {
+  #(extract) into="credible.v"
+  #@ persist
+  view: v is { group_by: id }
+}
+
+#(extract) into="credible.ok"
+#@ -persist
+query: ok is pg.table('public.orders') -> { select: id }
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-and-stored",
+            3,
+            "a declares both #(extract) and #(materialize): an extract is a copy that replaces its origin, and #(materialize) stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            7,
+            "q declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            12,
+            "s.v declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+      ]);
+      expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
+   });
+});

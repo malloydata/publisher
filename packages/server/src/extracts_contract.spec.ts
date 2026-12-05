@@ -2602,6 +2602,7 @@ source: orders is pg.table('public.orders') -> {
          "extract-target-duplicate",
          "extract-refined",
          "extract-in-notebook",
+         "extract-and-stored",
          "extract-raw-sql",
          "extract-destination-unconfigured",
          "extract-reader-stored",

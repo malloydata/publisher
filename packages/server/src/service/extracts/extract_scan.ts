@@ -57,7 +57,7 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
-import { parseRouteTag } from "../motly";
+import { parseRouteTag, routeHasKey } from "../motly";
 import {
    MAY_DECLARE_STORAGE,
    rewriteStorage,
@@ -1096,7 +1096,7 @@ function windowOfNotes(
 function extractTag(
    file: ParsedFile,
    def: Definition,
-): { tag: Tag; problems: string[] } | undefined {
+): { tag: Tag; problems: string[]; stored?: string } | undefined {
    const note = (n: { text: string; line: number }) => ({
       text: n.text,
       at: {
@@ -1113,11 +1113,19 @@ function extractTag(
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
    if (annotations.forRoute(EXTRACT_ROUTE).length === 0) return undefined;
    const parsed = parseRouteTag(annotations, EXTRACT_ROUTE);
+   // The stored-table annotation its own notes also declare, if any.
+   const stored =
+      annotations.forRoute("materialize").length > 0
+         ? "#(materialize)"
+         : routeHasKey(annotations, "@", "persist")
+           ? "#@ persist"
+           : undefined;
    return {
       tag: parsed.tag,
       problems: parsed.log
          .filter((m) => m.severity === "error")
          .map((m) => m.message),
+      ...(stored ? { stored } : {}),
    };
 }
 
@@ -2575,6 +2583,13 @@ function declarationsOf(
                message,
                line,
             });
+         if (read.stored) {
+            finding(
+               "extract-and-stored",
+               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${read.stored}: an extract is a copy that replaces its origin, and ${read.stored} stores a table in the source's own database, so keep one`,
+            );
+            continue;
+         }
          const target = targetOf(file.file, def);
          if ("notQuery" in target) {
             finding(
