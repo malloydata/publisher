@@ -197,9 +197,11 @@ describe("a DuckDB origin's exact read", () => {
          [],
       ]);
    });
-   describe("a HUGEINT or UHUGEINT, stored as DECIMAL(38,0)", () => {
+   describe("a HUGEINT or UHUGEINT, stored as BIGINT", () => {
+      const MAX = "9223372036854775807";
+      const MIN = "-9223372036854775808";
+      const OVER = "9223372036854775808";
       const NINES = "99999999999999999999999999999999999999";
-      const TEN38 = "100000000000000000000000000000000000000";
       const hugeSql = "SELECT id, h, u, hs FROM huge";
 
       beforeAll(async () => {
@@ -230,48 +232,40 @@ describe("a DuckDB origin's exact read", () => {
          };
       }
 
-      it("holds 2^53+1 and 10^38-1, signed and unsigned, as DECIMAL(38,0)", async () => {
+      it("holds 2^53+1 and BIGINT's own range, signed and unsigned, as BIGINT", async () => {
          const got = await verdict(
-            `(1, 9007199254740993, 9007199254740993, [9007199254740993]), (2, ${NINES}, ${NINES}, [-${NINES}]), (3, -${NINES}, 0, [])`,
+            `(1, 9007199254740993, 9007199254740993, [9007199254740993]), (2, ${MAX}, ${MAX}, [${MIN}]), (3, ${MIN}, 0, [])`,
          );
-         expect(got.types).toEqual([
-            "INTEGER",
-            "DECIMAL(38,0)",
-            "DECIMAL(38,0)",
-            "DECIMAL(38,0)[]",
-         ]);
+         expect(got.types).toEqual(["INTEGER", "BIGINT", "BIGINT", "BIGINT[]"]);
          expect(got.findings).toEqual([]);
          expect(got.stored).toEqual([
             {
                h: "9007199254740993",
                u: "9007199254740993",
-               th: "DECIMAL(38,0)",
-               tu: "DECIMAL(38,0)",
+               th: "BIGINT",
+               tu: "BIGINT",
             },
-            { h: NINES, u: NINES, th: "DECIMAL(38,0)", tu: "DECIMAL(38,0)" },
-            {
-               h: `-${NINES}`,
-               u: "0",
-               th: "DECIMAL(38,0)",
-               tu: "DECIMAL(38,0)",
-            },
+            { h: MAX, u: MAX, th: "BIGINT", tu: "BIGINT" },
+            { h: MIN, u: "0", th: "BIGINT", tu: "BIGINT" },
          ]);
       });
 
-      it("refuses 10^38, signed, negative and unsigned, and in a list, as extract-precision-lost", async () => {
+      it("refuses 2^63 and 10^38-1, signed, negative and unsigned, and in a list, as extract-precision-lost", async () => {
          for (const [values, column, shown] of [
-            [`(1, ${TEN38}, 0, [])`, "h", TEN38],
-            [`(1, -${TEN38}, 0, [])`, "h", `-${TEN38}`],
-            [`(1, 0, ${TEN38}, [])`, "u", TEN38],
-            [`(1, 0, 0, [1, ${TEN38}])`, "hs", `[1,${TEN38}]`],
+            [`(1, ${OVER}, 0, [])`, "h", OVER],
+            [`(1, ${NINES}, 0, [])`, "h", NINES],
+            [`(1, -${OVER}1, 0, [])`, "h", `-${OVER}1`],
+            [`(1, 0, ${OVER}, [])`, "u", OVER],
+            [`(1, 0, ${NINES}, [])`, "u", NINES],
+            [`(1, 0, 0, [1, ${OVER}])`, "hs", `[1,${OVER}]`],
          ] as const) {
             const { findings } = await verdict(values);
             expect(findings).toHaveLength(1);
             expect(findings[0]).toMatchObject({
                code: "extract-precision-lost",
                location: { column },
-               message: `q.${column} holds ${shown} on duck, a ${column === "u" ? "UHUGEINT" : column === "hs" ? "HUGEINT[]" : "HUGEINT"} with more than 38 digits; the extract stores it as a DECIMAL(38,0)`,
-               why: "an extract must hold every value exactly, and a DECIMAL(38,0) holds 38 digits",
+               message: `q.${column} holds ${shown} on duck, a ${column === "u" ? "UHUGEINT" : column === "hs" ? "HUGEINT[]" : "HUGEINT"} past the signed 64-bit range; the extract stores it as a BIGINT`,
+               why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
                fix: [],
             });
          }

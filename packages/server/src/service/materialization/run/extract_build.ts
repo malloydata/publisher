@@ -73,6 +73,7 @@ import {
    plainRead,
    refuseOnFindings,
    DESCRIBED_PASSTHROUGHS,
+   refuseReservedOutputs,
    STAGED_ORIGINS,
    type ExtractOriginReads,
 } from "./extract_origin_read";
@@ -370,6 +371,7 @@ async function buildFromOrigin(
       );
    }
    const origin = config!;
+   refuseReservedOutputs(planned.columns.map((c) => c.name));
    const read = originReadFor(
       type,
       planned,

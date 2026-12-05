@@ -2160,7 +2160,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`)",
          "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
-         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "a URL of any scheme is refused when its text contains whitespace or a control character (`new URL()` drops them, so two keys could collide), or when the text after `scheme://` and any userinfo contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
          "`<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`",
          "`<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`",
       ]) {
@@ -2298,7 +2298,7 @@ describe("the extracts contract", () => {
          );
       }
       expect(d).toContain(
-         "never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo",
       );
       // The bytewise string rule on the wire, in both specs.
       for (const schemas of [v0, v1]) {
@@ -2327,7 +2327,7 @@ describe("the extracts contract", () => {
          "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
       );
       expect(precision).toContain(
-         "on a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`",
+         "a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (each stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`",
       );
       expect(precision).toContain(
          "on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`",

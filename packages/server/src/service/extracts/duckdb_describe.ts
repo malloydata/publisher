@@ -8,8 +8,9 @@
  * DuckDB to DuckDB: every type the copy can hold is kept as DuckDB spells
  * it, `DECIMAL(p,s)`, lists and structs included, but `TIMESTAMP_NS`, which
  * maps to `TIMESTAMP` (timestamps are stored to the microsecond), and
- * `HUGEINT` and `UHUGEINT`, which map to `DECIMAL(38,0)` (DuckLake writes
- * neither exactly). A build that meets a value its stored type cannot hold,
+ * `HUGEINT` and `UHUGEINT`, which map to `BIGINT` (DuckLake writes neither
+ * exactly, and Malloy reads a `DECIMAL(38,0)` as a float, so an integer
+ * past 2^53 would round). A build that meets a value its stored type cannot hold,
  * or an infinite date or timestamp, fails `extract-precision-lost`
  * (materialization/run/duckdb_origin_read.ts). Refused, each with a cast to
  * `VARCHAR`: what Malloy cannot declare on a reader (`MAP`, `UNION`,
@@ -79,8 +80,8 @@ export const TO_VARCHAR = {
  */
 const NARROWED_TYPES: Readonly<Record<string, string>> = {
    TIMESTAMP_NS: "TIMESTAMP",
-   HUGEINT: "DECIMAL(38,0)",
-   UHUGEINT: "DECIMAL(38,0)",
+   HUGEINT: "BIGINT",
+   UHUGEINT: "BIGINT",
 };
 
 /** `t` as an {@link OriginType}, each text leaf compared as `text` says. */

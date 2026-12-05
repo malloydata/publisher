@@ -25,6 +25,7 @@ import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
    StagedReadShortError,
+   StagedValueNotUnicodeError,
    stagingDirectory,
    type OriginRowStream,
    type StagedOrigin,
@@ -50,6 +51,7 @@ import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
    addedColumns,
    originReadFor,
+   refuseReservedOutputs,
    refuseOnFindings,
    type ExtractOriginRead,
    type ExtractOriginReads,
@@ -60,9 +62,6 @@ import {
    lockDownDestinationSession,
    withDestinationSession,
 } from "./materialization_build_session";
-
-/** The prefix of every column a staged read adds beside the query's own. */
-const RESERVED_PREFIX = "__publisher_";
 
 /** `order`'s generation, read from `origin` (connection type `type`) and staged. */
 export async function buildStagedGeneration(
@@ -98,7 +97,8 @@ export async function buildStagedGeneration(
          ...(options.originStreams ? { streams: options.originStreams } : {}),
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
-         throw error instanceof StagedReadShortError
+         throw error instanceof StagedReadShortError ||
+            error instanceof StagedValueNotUnicodeError
             ? new ExtractBuildRefusedError(error.message)
             : error;
       });
@@ -220,15 +220,9 @@ export async function describedColumns(
          );
       }
       seen.set(c.name.toLowerCase(), c.name);
-      // The read adds columns of its own (its total, each check and
-      // witness), all named `__publisher_…`: an output of that name would
-      // meet one.
-      if (c.name.toLowerCase().startsWith(RESERVED_PREFIX)) {
-         throw new ExtractBuildRefusedError(
-            `its query outputs ${c.name}, a name the staged read reserves for the columns it adds (${RESERVED_PREFIX}…): give the output another name`,
-         );
-      }
    }
+   // The read adds columns of its own (its total, each check and witness).
+   refuseReservedOutputs(described.columns.map((c) => c.name));
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
       if (c.duckdbType === undefined) {
