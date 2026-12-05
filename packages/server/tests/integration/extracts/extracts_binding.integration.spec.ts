@@ -661,6 +661,9 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       await origin.runSQL(
          "CREATE TABLE public.mx_src AS SELECT * FROM public.orders",
       );
+      await origin.runSQL(
+         "CREATE TABLE public.md_src AS SELECT * FROM public.orders",
+      );
       await origin.close();
       const data = tempDir("extracts-data-");
       cleanups.push(data.cleanup);
@@ -721,6 +724,37 @@ source: mx_rolled is pg.table('public.mx_src') extend {
 source: mx_viewed is pg.table('public.mx_src') extend {
   measure: total is amount.sum()
   #@ persist storage="credible"
+  view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
+}
+`,
+         },
+         // The same in the origin's own database, with a rollup declared in
+         // a file the extract's file imports.
+         mixed_db: {
+            "rolled.malloy": `##! experimental.persistence
+source: md_far is pg.table('public.md_src') extend {
+  #(rollup) grain=[account_id]
+  measure: far_total is amount.sum()
+}
+`,
+            "mixed.malloy": `##! experimental.persistence
+import "rolled.malloy"
+
+#(extract) into="credible.md_orders"
+source: md_orders is pg.table('public.md_src') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
+source: md_rolled is pg.table('public.md_src') extend {
+  #(rollup) grain=[account_id]
+  measure: total is amount.sum()
+}
+
+source: md_viewed is pg.table('public.md_src') extend {
+  measure: total is amount.sum()
+  #@ persist
   view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
 }
 `,
@@ -821,6 +855,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "stored",
                "stored_over",
                "mixed",
+               "mixed_db",
             ],
             { PUBLISHER_WATCH: ENV },
          );
@@ -1687,6 +1722,75 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   "mixed",
                   "mixed.malloy",
                   "run: mx_orders -> { group_by: name; aggregate: revenue; order_by: name }",
+               ),
+            ).toEqual([
+               { name: "COPY", revenue: 5 },
+               { name: "COPY2", revenue: 7 },
+            ]);
+         });
+
+         it("serves database rollups and a persisted view from their tables in a file that declares an extract, and in a file it imports", async () => {
+            expect(await loadErrorsOf("mixed_db")).toEqual([]);
+            const built = await materialize("mixed_db");
+            expect([built.status, built.error]).toEqual([
+               "MANIFEST_FILE_READY",
+               undefined,
+            ]);
+            const entries = Object.entries(built.entries ?? {}) as [
+               string,
+               {
+                  extract?: unknown;
+                  sourceName?: string;
+                  physicalTableName?: string;
+               },
+            ][];
+            const table = generationTable("mixed_db", "credible.md_orders", 2);
+            await asBuild(table, ORDERS_SQL(table));
+            manifests.mixed_db = Object.fromEntries(
+               entries.filter(([, e]) => e.extract === undefined),
+            );
+            await bindGeneration("mixed_db", "credible.md_orders", 2);
+            // Each stored table in the origin's database gains a value only
+            // it holds, and the origin a row only it holds.
+            const storedTable = (prefix: string) =>
+               entries.find(([, e]) => e.sourceName?.startsWith(prefix))![1]
+                  .physicalTableName!;
+            const origin = new PostgresConnection({
+               name: "seed-mixed-db",
+               connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+            });
+            await origin.runSQL(
+               `UPDATE ${storedTable("md_rolled__rollup")} SET total__partial = total__partial + 1000`,
+            );
+            await origin.runSQL(
+               `UPDATE ${storedTable("md_far__rollup")} SET far_total__partial = far_total__partial + 1000`,
+            );
+            await origin.runSQL(
+               `UPDATE ${storedTable("md_viewed__by_acct")} SET total = total + 1000`,
+            );
+            await origin.runSQL(
+               "INSERT INTO public.md_src VALUES (77, 7, 'LIVEONLY', 999.00)",
+            );
+            await origin.close();
+            const stored = [
+               { account_id: 1, total: 1150.35 },
+               { account_id: 2, total: 1010 },
+            ];
+            for (const call of [
+               "run: md_rolled -> { group_by: account_id; aggregate: total; order_by: account_id }",
+               "run: md_far -> { group_by: account_id; aggregate: total is far_total; order_by: account_id }",
+               "run: md_viewed -> by_acct",
+            ]) {
+               expect([
+                  call,
+                  await answered("mixed_db", "mixed.malloy", call),
+               ]).toEqual([call, stored]);
+            }
+            expect(
+               await answered(
+                  "mixed_db",
+                  "mixed.malloy",
+                  "run: md_orders -> { group_by: name; aggregate: revenue; order_by: name }",
                ),
             ).toEqual([
                { name: "COPY", revenue: 5 },
