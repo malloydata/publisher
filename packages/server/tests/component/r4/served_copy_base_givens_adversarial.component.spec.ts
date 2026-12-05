@@ -767,12 +767,10 @@ describe("R4 adversarial: database and incremental over a scoped base", () => {
    });
 
    it("never builds one caller's rows", async () => {
-      // Both over the scoped base inherit its term and are refused; of the
-      // sources that write their own, the full one is built with no name=
-      // (a database #(materialize) needs none). The package's plan refuses
-      // the incremental one alone (an incremental declaration this
-      // deployment cannot build), so it binds nothing either.
-      expect(built).toEqual(["database_own"]);
+      // Both over the scoped base inherit its term and are refused; the
+      // sources that write their own are built with no name= (a database
+      // #(materialize) needs none), every caller's rows in each.
+      expect(built).toEqual(["database_own", "incremental_own"]);
       for (const source of Object.keys(fixture.physicalTables)) {
          const orgs = await fixture.storedSQL(
             (t) => `SELECT DISTINCT org FROM ${t(source)} ORDER BY org`,
@@ -796,7 +794,7 @@ describe("R4 adversarial: database and incremental over a scoped base", () => {
                givens,
             });
             expect(run.servedVia).toBe(
-               source === "database_own" ? "served_copy" : undefined,
+               source.endsWith("_own") ? "served_copy" : undefined,
             );
             expect(rowDifference(run.live, run.served)).toBeUndefined();
             for (const row of run.served) expect(row.org).toBe(givens.ORG);

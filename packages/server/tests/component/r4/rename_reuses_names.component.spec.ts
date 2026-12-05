@@ -227,7 +227,6 @@ source: gdown is gb extend { where: sub in $ORGS }`,
       ],
    },
    {
-      liveOn: ["mat", "persist"],
       name: "incremental swap",
       kinds: ["persist", "mat"],
       model: (p, k) => `${HEAD}
