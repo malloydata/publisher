@@ -310,11 +310,20 @@ async function buildFromOrigin(
    context: ExtractBuildContext,
 ): Promise<GenerationWritten> {
    const { planned } = order;
-   const connection = await context.originConnection?.(
-      planned.originConnection,
-   );
-   const staged = connectionTypeOf(connection);
-   if (connection && staged && STAGED_ORIGINS.has(staged)) {
+   // A passthrough warehouse is read by its configuration alone; only
+   // another origin is looked up as a Malloy connection.
+   const config = configuredConnection(context, planned.originConnection);
+   const type = config?.type ?? "";
+   if (!ORIGIN_BUILDS.has(type)) {
+      const connection = await context.originConnection?.(
+         planned.originConnection,
+      );
+      const staged = connectionTypeOf(connection);
+      if (!connection || !staged || !STAGED_ORIGINS.has(staged)) {
+         throw new ExtractBuildRefusedError(
+            `its origin ${planned.originConnection} is a ${staged ?? (type || "unknown")} connection, which no extract build reads`,
+         );
+      }
       if (!context.describeOrigin) {
          throw new ExtractBuildRefusedError(
             `its origin ${planned.originConnection} is described at build, which this run cannot`,
@@ -323,10 +332,7 @@ async function buildFromOrigin(
       return buildStagedGeneration(
          order,
          site,
-         {
-            connection,
-            config: configuredConnection(context, planned.originConnection),
-         },
+         { connection, ...(config ? { config } : {}) },
          staged,
          nonce,
          context.describeOrigin,
@@ -341,15 +347,7 @@ async function buildFromOrigin(
          },
       );
    }
-   const origin = context.environment.getApiConnection(
-      planned.originConnection,
-   );
-   const type = origin.type ?? "";
-   if (!ORIGIN_BUILDS.has(type)) {
-      throw new ExtractBuildRefusedError(
-         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads`,
-      );
-   }
+   const origin = config!;
    const read = originReadFor(type, planned, context.originReads);
    const common = {
       destinationName: site.destinationName,

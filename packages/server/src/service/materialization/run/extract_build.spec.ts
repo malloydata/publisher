@@ -185,6 +185,22 @@ describe("what an extract build reports", () => {
       expect(again.failure?.code).toBeUndefined();
    });
 
+   it("reads a passthrough origin by its configuration, never looking up its Malloy connection", async () => {
+      const looked: string[] = [];
+      const built = await build(
+         planned(),
+         1,
+         context(() => ROWS, {
+            originConnection: async (name) => {
+               looked.push(name);
+               throw new Error("a passthrough origin is never looked up");
+            },
+         }),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(looked).toEqual([]);
+   });
+
    it("refuses an origin no extract build reads", async () => {
       const ctx = context(() => ROWS, {
          environment: {
