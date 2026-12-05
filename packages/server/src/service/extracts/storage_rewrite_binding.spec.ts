@@ -20,6 +20,7 @@ import * as path from "path";
 import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { gateReadsOfSource } from "../materialization/reads/gate_reads";
 import type { describeExtractColumns } from "./describe_extract";
 import {
    ExtractBinder,
@@ -70,6 +71,7 @@ const env = (
    ...(entriesAtLoad ? { entriesAtLoad: Promise.resolve(entriesAtLoad) } : {}),
    environmentName: "e",
    snapshotsChanging,
+   gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
    destinations: () => [lakeConfig as never],
    connections: () => connections as never,
    describe,

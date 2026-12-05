@@ -119,6 +119,7 @@ import {
    simulateBuild,
    simulationNoteMessage,
    snapshotsChanging,
+   gateReadsOfSource,
 } from "./materialization";
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
@@ -1400,6 +1401,7 @@ export class Environment {
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
          snapshotsChanging,
+         gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
       };
    }
 

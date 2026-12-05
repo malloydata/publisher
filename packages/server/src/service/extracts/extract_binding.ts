@@ -170,7 +170,6 @@ import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { gateReadsOfSource } from "../materialization";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
@@ -245,6 +244,17 @@ export interface ExtractEnvironment {
       schema: string,
       table: string,
    ): Promise<number[] | undefined>;
+   /**
+    * What source `struct`'s gates and `where:` terms read, and every field
+    * those are computed from (materialization's `gateReadsOfSource`), or
+    * undefined when that cannot be read. Given, not imported, as
+    * {@link snapshotsChanging} is. Absent, a generated extract's gates are
+    * unreadable, which refuses every column it would infer exact.
+    */
+   gateReads?(
+      struct: unknown,
+      modelDef: unknown,
+   ): { names: ReadonlySet<string>; unresolved?: boolean } | undefined;
 }
 
 /** The package a binder binds. */
@@ -3567,8 +3577,8 @@ export class ExtractBinder {
             | { contents?: Record<string, unknown> }
             | undefined;
          const struct = modelDef?.contents?.[reader.name];
-         if (struct === undefined) return "unreadable";
-         const reads = gateReadsOfSource(struct, modelDef);
+         if (struct === undefined || !this.env.gateReads) return "unreadable";
+         const reads = this.env.gateReads(struct, modelDef);
          if (!reads || reads.unresolved) return "unreadable";
          for (const n of reads.names) names.add(n.toLowerCase());
       }
