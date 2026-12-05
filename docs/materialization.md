@@ -478,19 +478,26 @@ as `inherited_where_with_given`: only the materialized source's own declaration 
 applied again over its table at read, so it is not built and is answered live, under the term.
 Move the `where:` onto the materialized source itself to serve it from a table.
 
-Two positions carry a given that is refused even though the build leaves them out: a declared
-`dimension:` or `measure:` that reads a given itself, and a join's `on:` condition. Neither is in
-the artifact, so neither is a leak; they are refused because the served copy has nothing that binds
-the given per caller in that position. Both are refused as `reads_given`, the one reason
-every route gives for a stored result that would read a given, and the detail says where the given
-sits ("the field 'x' reads a given", "the join 'g' has a given in its `on:` condition").
+The other read-time positions of a given are served: a declared `dimension:` or `measure:` that
+reads a given itself, a join's `on:` condition, and a join to a given-scoped source. None is in the
+table, and the served copy keeps each as written, evaluated with the caller's values at read, so
+each caller gets the answer live gives them. A source with any of them still counts as feeding an
+access decision for the [current-time check](#sources-that-read-the-current-time).
 
 #### A join to a given-scoped source
 
-A materialized source that joins a given-scoped source (a grant table scoped to the caller's org
-and user, say) is refused as `reads_given`, its detail naming the joined source: the served copy has
-nothing that binds the joined source's givens per caller over the stored table, so the source is
-not built and is answered live.
+A materialized source can join a given-scoped source: the visibility idiom, where a source scoped to
+the caller's org joins a grant table scoped to the caller's org and user, and a dimension decides
+what the caller may see by null-checking the join. Neither table holds one caller's rows. The join
+is not in the source's build, and the joined source, when it is materialized itself, leaves its own
+extend-block `where:` out of its build like any other. At read the served copy keeps the join as
+written and the joined source's `where:` with it, bound to the caller's givens, so the join reads
+exactly the rows the live query would join. A joined source that is refined inline or not
+materialized is read live beside the table, in the same warehouse.
+
+The grant table's freshness is the revocation latency: a grant revoked in the warehouse is still
+honored until the grant table rebuilds, unless its binding is withheld (stale past its window with
+a live fallback), when the join reads the live grants.
 
 A model that joins sources on two different origin connections does not load at all: Malloy
 refuses a join across connections (`join-connection-mismatch`) for the whole file, whatever is

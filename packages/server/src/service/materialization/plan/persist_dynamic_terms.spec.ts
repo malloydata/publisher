@@ -167,11 +167,14 @@ source: p is scoped -> { group_by: s; aggregate: n is count() }`,
    });
 });
 
-describe("admitGivenPositions: read-time positions the serve shape cannot reproduce", () => {
+describe("admitGivenPositions: read-time positions outside the stripped terms", () => {
    // These are NOT in the build either — each case asserts that — so none is a
-   // leak at build time. They are refused because the serve shape has no way to
-   // re-bind the given per caller in that position.
-   it("refuses a given in a declared dimension", async () => {
+   // leak at build time, and the served copy keeps each as written, evaluated
+   // per caller at read. They are classified `reads_given` because the source's
+   // answer depends on the caller: an access input to the current-time check,
+   // with no stripped terms on the plan. Serving them per caller is
+   // persist_join_given_scoped_target.component.spec.ts.
+   it("classifies a given in a declared dimension", async () => {
       const source = await persistSource(
          `#@ persist name="p"
 source: p is raw -> { select: * } extend { dimension: mine is org_id = $ORG_ID }`,
@@ -187,7 +190,7 @@ source: p is raw -> { select: * } extend { dimension: mine is org_id = $ORG_ID }
       }
    });
 
-   it("refuses a given in a join's on: condition", async () => {
+   it("classifies a given in a join's on: condition", async () => {
       const source = await persistSource(
          `#@ persist name="p"
 source: p is raw -> { select: * } extend {
@@ -206,7 +209,7 @@ source: p is raw -> { select: * } extend {
       }
    });
 
-   it("refuses a given-scoped source joined through a refinement", async () => {
+   it("classifies a given-scoped source joined through a refinement", async () => {
       const source = await persistSource(
          `#@ persist name="p"
 source: p is raw -> { select: * } extend {
@@ -227,8 +230,11 @@ source: p is raw -> { select: * } extend {
 
 describe("admitGivenPositions: a join to a given-scoped source", () => {
    // The per-user visibility idiom: a persisted source joins a grant table
-   // scoped by the caller's givens. The join is not in the build, but a
-   // stored table holding it would hold one caller's rows, so it is refused.
+   // scoped by the caller's givens. The join is not in the build, and the
+   // database tier serves it per caller (hammer partitioned-mz/07, and
+   // persist_join_given_scoped_target.component.spec.ts on DuckDB); the
+   // source is classified `reads_given` because its answer depends on the
+   // caller.
    const GRANTS = `
 source: grants_raw is duckdb.sql("""SELECT * FROM (VALUES (1,7,'a'),(2,9,'b')) AS g(org_id, user_id, s)""")
 #@ persist name="grants"
@@ -268,7 +274,7 @@ source: grants is grants_raw -> { select: * } extend {
          `join_one: g is live_grants on s = g.s`,
       ],
    ] as const) {
-      it(`refuses a join to ${what}: a table holding the join would hold one caller's rows`, async () => {
+      it(`classifies a join to ${what} as reading a given`, async () => {
          const source = await persistSourceWithGrants(
             `source: org_grants is grants_raw -> { select: * } extend { where: org_id = $ORG_ID }
 #@ persist name="user_grants"
@@ -291,13 +297,13 @@ source: p is raw -> { select: * } extend {
             ok: false,
             reason: "reads_given",
             detail:
-               "the source joined as 'g' is itself scoped by a given, so a " +
-               "table holding the join would hold one caller's rows",
+               "the source joined as 'g' is itself scoped by a given, so " +
+               "which of its rows join depends on the caller",
          });
       });
    }
 
-   it("still refuses a dimension that reads a given itself beside the join", async () => {
+   it("still names a dimension that reads a given itself beside the join", async () => {
       const source = await persistSourceWithGrants(
          `#@ persist name="p"
 source: p is raw -> { select: * } extend {
@@ -313,7 +319,7 @@ source: p is raw -> { select: * } extend {
       }
    });
 
-   it("still refuses a given in the join's on: condition", async () => {
+   it("still names a given in the join's on: condition", async () => {
       const source = await persistSourceWithGrants(
          `#@ persist name="p"
 source: p is raw -> { select: * } extend {

@@ -15,10 +15,16 @@
  * default, so every caller is served one caller's slice:
  * {@link buildSubstitutesAGiven}, a hard refusal on both tiers.
  *
- * Of the read-time positions only an extend-block `where:` is admitted. The
- * others (a join to a given-scoped source among them) are not in the build either, but
- * they are refused (fail closed), each with its own reason so the refusal
- * names the position.
+ * Of the read-time positions only an extend-block `where:` is a stripped term,
+ * which the build plan reports and the incremental merge scopes by. A given
+ * anywhere else at read (a field, a join's `on:`, a source joined that is
+ * itself scoped by a given) is not in the build either: the served copy keeps
+ * it as written, so the database tier answers it per caller, as live does
+ * (persist_join_given_scoped_target.component.spec.ts). {@link
+ * admitGivenPositions} classifies such a source `reads_given`, naming the
+ * position, which is what marks it an access input to the current-time check
+ * (materialization_eligibility.ts) and leaves its stripped terms off the
+ * plan. Neither use serves or refuses it.
  *
  * Surface: `admitGivenPositions`, `buildSubstitutesAGiven`,
  * `inheritedGivenWhereRefusal` and `readTimeDynamicTerms` for the eligibility
@@ -396,7 +402,11 @@ function stagesReadPaths(stages: readonly unknown[]): string[] {
  * The baked check runs FIRST: a baked given is the one position nothing at
  * read can rescue, so reporting anything else would send the author to the wrong
  * line. Fails closed: a given in a position this pass does not know is
- * refused, since the failure mode is serving one tenant's rows to another.
+ * classified `reads_given`, so the source counts as an access input.
+ *
+ * A baked given refuses the source (see the eligibility gates); every other
+ * `reads_given` here names a read-time position the served copy keeps as
+ * written and evaluates per caller (see the module comment).
  */
 export function admitGivenPositions(
    persistSource: PersistSource,
@@ -649,11 +659,12 @@ function unreadable(err: unknown, cannotProve: string): FieldRefusal {
 }
 
 /**
- * The first field position carrying a given, or undefined. No field is in the
- * build SQL, so each is refused, as `reads_given` with the position in its
- * detail: a given in a join's `on:`, which nothing re-binds per caller; a
- * join to a given-scoped source, whose stored table would hold one caller's
- * rows; and a dimension or measure reading a given itself.
+ * The first field position carrying a given, or undefined, as `reads_given`
+ * with the position in its detail: a given in a join's `on:`; a join to a
+ * source itself scoped by a given; and a dimension or measure reading a given
+ * itself. No field is in the build SQL, and the served copy keeps each as
+ * written, evaluated per caller at read; the classification only says the
+ * source's answer depends on the caller (see the module comment).
  */
 function classifyFields(fields: unknown): FieldRefusal | undefined {
    if (!Array.isArray(fields)) return undefined;
@@ -687,8 +698,7 @@ function classifyFields(fields: unknown): FieldRefusal | undefined {
                reason: "reads_given",
                detail:
                   `the source joined as '${label}' is itself scoped by a ` +
-                  `given, so a table holding the join would hold one ` +
-                  `caller's rows`,
+                  `given, so which of its rows join depends on the caller`,
             };
          }
          continue;

@@ -23,10 +23,13 @@ the join on `opps` as written, reading that re-rooted `grants`. So the `visible`
 dimension is evaluated over exactly the grant rows the live query would join, and
 two users of the same org get different answers from the same two tables.
 
-The join is admitted because its target is itself a persisted, stored
-source this gate admits, joined by name. The gate still refuses the shapes the
-serve side cannot reproduce: a given in the join's `on:`, a join through an
-inline refinement, and a target that is not materialized.
+Nothing about the join is in a stored table, so the database tier serves it
+whatever its target is: a persisted grant table, as here, re-rooted with its
+`where:` kept; one refined inline or not persisted, read live beside `opps`'s
+table in the same warehouse; or a given in the join's `on:`, evaluated per
+caller at read. Each answers every caller as live does
+(`persist_join_given_scoped_target.component.spec.ts` checks every shape, row by
+row, per caller).
 
 ## Publisher
 
@@ -250,18 +253,19 @@ window with a live fallback, so the grant table's binding is withheld.
 ## Query user 7 sees, with the grant table withheld
 
 With `grants` left out of the query's pin, the served copy keeps `grants` as
-written on `orders_pg`, and the join from `opps`'s stored table to it is refused
-across connections. The served copy leaves that join out with what reads it, so
-this query, which reads `visible`, is answered live, from the warehouse, where the
-revocation above has landed: 100, and two opps hidden. 300 would mean `visible`
-was evaluated over the stored grants the host withheld; any other answer would
-mean it was evaluated against no grants at all.
+written, read live from `orders_pg`, the warehouse `opps`'s stored table is in,
+with its `where:` bound to the caller. So this query is still served from `opps`'s
+table, and `visible` is evaluated over the live grants, where the revocation above
+has landed: 100, and two opps hidden. 300 would mean `visible` was evaluated over
+the stored grants the host withheld; any other answer would mean it was evaluated
+against no grants at all.
 
 ```malloy
 run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
+servedFrom: database
 
 Expect:
 
