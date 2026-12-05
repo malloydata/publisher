@@ -505,7 +505,7 @@ describe("what the Snowflake and DuckDB describes add", () => {
 });
 
 describe("a describer that types a column as a 128-bit integer", () => {
-   it("is refused, at any depth, with a cast to DECIMAL(38,0): DuckLake holds no HUGEINT exactly", () => {
+   it("is refused, at any depth, with a cast to BIGINT: DuckLake holds no HUGEINT exactly", () => {
       // As any describer might: a HUGEINT at the top, a UHUGEINT in a list.
       const judged = judgeExtractColumns(
          [
@@ -549,7 +549,7 @@ describe("a describer that types a column as a 128-bit integer", () => {
             {
                kind: "set_query_column",
                column: "big",
-               expression: 'big::"numeric(38,0)"',
+               expression: 'big::"bigint"',
             },
          ],
       });

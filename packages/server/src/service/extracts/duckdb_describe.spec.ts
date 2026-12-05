@@ -191,12 +191,13 @@ describe("describeExtractColumns on DuckDB", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("keeps every type the copy holds as DuckDB spells it, a TIMESTAMP_NS as the microsecond TIMESTAMP, a HUGEINT as DECIMAL(38,0), and refuses a NOCASE column until it is declared exact", async () => {
+   it("keeps every type the copy holds as DuckDB spells it, a TIMESTAMP_NS as the microsecond TIMESTAMP, a HUGEINT as BIGINT, and refuses a NOCASE column until it is declared exact", async () => {
       const d = await describeOn(duck, MODEL(dir), "kept", ["name"]);
       expect(types(d)).toEqual({
          id: "INTEGER",
-         // No extract column is a HUGEINT, which DuckLake writes as a double.
-         big: "DECIMAL(38,0)",
+         // No extract column is a HUGEINT, which DuckLake writes as a double:
+         // a BIGINT, range-checked at build.
+         big: "BIGINT",
          amount: "DECIMAL(12,2)",
          ts: "TIMESTAMP WITH TIME ZONE",
          // Timestamps map to microseconds; a value past one fails the build.
