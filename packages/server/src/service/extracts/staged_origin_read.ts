@@ -232,12 +232,22 @@ export async function stagingDirectory(): Promise<StagingDirectory> {
 /** The column the staged read adds: the read's own row count, on every row. */
 export const TOTAL_COLUMN = "__publisher_total";
 
-/** `FROM (<select>) AS <alias>`, as an origin's SQL nests a query. */
-export type Subselect = (sql: string, alias: string) => string;
+/**
+ * How an origin's SQL nests a query: the `FROM (…) AS <alias>` clause and
+ * the `WITH …, ` its outer SELECT begins with (the shape of
+ * materialization/subselect.ts `SqlSubselect`, whose registry the build
+ * passes in).
+ */
+export type Subselect = (
+   sql: string,
+   alias: string,
+) => { with: string; from: string };
 
 /** A subselect most SQL dialects read: the select on lines of its own. */
-const plainSubselect: Subselect = (sql, alias) =>
-   `FROM (\n${sql.replace(/[\s;]+$/, "")}\n) AS ${alias}`;
+const plainSubselect: Subselect = (sql, alias) => ({
+   with: "",
+   from: `FROM (\n${sql.replace(/[\s;]+$/, "")}\n) AS ${alias}`,
+});
 
 /**
  * Run `sql` on `origin` and stage its `columns` in a new file in `dir`:
@@ -270,7 +280,11 @@ export async function stageOriginRead(
          `${origin.connection.name} cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer`,
       );
    }
-   const counted = `SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${(options.subselect ?? plainSubselect)(sql, "__publisher_read")}`;
+   const nested = (options.subselect ?? plainSubselect)(
+      sql,
+      "__publisher_read",
+   );
+   const counted = `${nested.with}SELECT __publisher_read.*, COUNT(*) OVER () AS ${TOTAL_COLUMN} ${nested.from}`;
    let total: unknown;
    async function* withTotal(
       rows: AsyncIterable<Record<string, unknown>>,
