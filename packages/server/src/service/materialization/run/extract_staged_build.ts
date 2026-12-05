@@ -61,6 +61,9 @@ import {
    withDestinationSession,
 } from "./materialization_build_session";
 
+/** The prefix of every column a staged read adds beside the query's own. */
+const RESERVED_PREFIX = "__publisher_";
+
 /** `order`'s generation, read from `origin` (connection type `type`) and staged. */
 export async function buildStagedGeneration(
    order: ExtractBuildOrder,
@@ -217,6 +220,14 @@ async function describedColumns(
          );
       }
       seen.set(c.name.toLowerCase(), c.name);
+      // The read adds columns of its own (its total, each check and
+      // witness), all named `__publisher_…`: an output of that name would
+      // meet one.
+      if (c.name.toLowerCase().startsWith(RESERVED_PREFIX)) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${c.name}, a name the staged read reserves for the columns it adds (${RESERVED_PREFIX}…): give the output another name`,
+         );
+      }
    }
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
