@@ -8,6 +8,13 @@
  * under every collation, `_BIN2` included; nothing of the caller's text
  * executes), and the whole judged description of a query over them.
  *
+ * Also the evidence for `naiveWatermarkExact` on SQL Server: a naive
+ * watermark literal, as `watermarkLiteralSql` writes it, compares with a
+ * `datetime2` column as written, whatever the server's own time zone (run
+ * the server under a zone other than UTC), the session's LANGUAGE or
+ * DATEFORMAT, or the driver's `useUTC`, since the literal travels as text in
+ * the batch and SQL Server has no session time zone.
+ *
  * Opt-in: set SQLSERVER_TEST_HOST (and SQLSERVER_TEST_PORT,
  * SQLSERVER_TEST_USER, SQLSERVER_TEST_PASSWORD) to a server the test may
  * create and drop a database on; a Developer edition container will do.
@@ -15,6 +22,7 @@
 
 import { SQLServerConnection } from "@malloydata/db-sqlserver";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { watermarkLiteralSql } from "../materialization/run/warehouse_sql";
 import { describeExtractColumns } from "./describe_extract";
 import { sqlserverDescribeBatch } from "./sqlserver_describe";
 
@@ -236,5 +244,87 @@ describe.skipIf(!host)("SQL Server describe, live", () => {
          ["h", "extract-type-unmapped"],
          ["sv", "extract-type-unmapped"],
       ]);
+   });
+
+   it("compares a naive watermark literal with a datetime2 column as written, under any zone, language, date format or useUTC", async () => {
+      await origin.runSQL(
+         "CREATE TABLE dbo.marks (id int, at datetime2(7)); INSERT INTO dbo.marks VALUES (1, '2026-01-05T00:00:00'), (2, '2026-01-05T00:00:00.0000010'), (3, '2026-01-04T23:59:59.9999990'), (4, '2026-02-01T13:00:00.1234560')",
+      );
+      const literal = watermarkLiteralSql(
+         "timestamp",
+         "2026-01-05 00:00:00.000001",
+         "sqlserver",
+      );
+      expect(literal).toBe(
+         "CAST('2026-01-05 00:00:00.000001' AS datetime2(7))",
+      );
+      const bounded = (prefix: string) =>
+         `${prefix} SELECT (SELECT STRING_AGG(CAST(id AS varchar(4)), ',') WITHIN GROUP (ORDER BY id) FROM dbo.marks WHERE at >= ${literal}) AS ids, CONVERT(varchar(33), ${literal}, 126) AS parsed, CONVERT(varchar(33), CAST('2026-02-01 13:00:00' AS datetime2(7)), 126) AS later`;
+      const expected = {
+         ids: "2,4",
+         parsed: "2026-01-05T00:00:00.0000010",
+         later: "2026-02-01T13:00:00",
+      };
+      // The server runs under a zone other than UTC, which nothing reads.
+      const [zone] = await rows(
+         origin,
+         "SELECT DATEDIFF(minute, SYSUTCDATETIME(), SYSDATETIME()) AS offset_minutes, CURRENT_TIMEZONE() AS zone",
+      );
+      expect(zone.offset_minutes).not.toBe(0);
+      for (const prefix of [
+         "",
+         "SET LANGUAGE French; SET DATEFORMAT dmy;",
+         "SET LANGUAGE us_english; SET DATEFORMAT ydm;",
+         "SET LANGUAGE Japanese; SET DATEFORMAT myd;",
+      ]) {
+         expect(await rows(origin, bounded(prefix))).toEqual([expected]);
+      }
+      // The connector's own driver, with each useUTC: the connector pins it
+      // to true, and the literal is batch text, which no Date conversion
+      // touches.
+      const driver = "mssql";
+      const mssql = (await import(driver)) as {
+         ConnectionPool: new (config: unknown) => {
+            connect(): Promise<{
+               request(): {
+                  query(sql: string): Promise<{ recordset: unknown[] }>;
+               };
+               close(): Promise<void>;
+            }>;
+         };
+      };
+      for (const useUTC of [true, false]) {
+         const pool = await new mssql.ConnectionPool({
+            server: config.server!,
+            port: config.port,
+            user: config.user,
+            password: config.password,
+            database: db,
+            options: { trustServerCertificate: true, useUTC },
+         }).connect();
+         try {
+            const result = await pool.request().query(bounded(""));
+            expect(result.recordset).toEqual([expected]);
+         } finally {
+            await pool.close();
+         }
+      }
+   });
+
+   it("parses a watermark literal to the 100 nanoseconds, and orders the digits a microsecond mark cannot hold", async () => {
+      const [row] = await rows(
+         origin,
+         `SELECT
+            CONVERT(varchar(33), ${watermarkLiteralSql("timestamp", "2026-01-05 00:00:00.1234567", "sqlserver")}, 126) AS seven,
+            CASE WHEN CAST('2026-01-05 00:00:00.1234567' AS datetime2(7)) >= ${watermarkLiteralSql("timestamp", "2026-01-05 00:00:00.123456", "sqlserver")} THEN 1 ELSE 0 END AS past_mark,
+            CONVERT(varchar(40), ${watermarkLiteralSql("timestamptz", "2026-01-05 00:00:00.123456", "sqlserver")}, 126) AS zoned,
+            CONVERT(varchar(10), ${watermarkLiteralSql("date", "2026-01-05", "sqlserver")}, 23) AS day`,
+      );
+      expect(row).toEqual({
+         seven: "2026-01-05T00:00:00.1234567",
+         past_mark: 1,
+         zoned: "2026-01-05T00:00:00.1234560+00:00",
+         day: "2026-01-05",
+      });
    });
 });
