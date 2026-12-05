@@ -92,6 +92,7 @@ import type { ForwardedCollations } from "../service/dialects/types";
 import {
    foldedTablePathParts,
    quotePathParts,
+   sqlStringLiteral,
    tablePathParts,
 } from "../service/quoting";
 import {
@@ -397,6 +398,21 @@ async function assertManagedTableScope(
          managedCatalogMessage("A table read", connectionName, refused),
       );
    }
+}
+
+/**
+ * `tablePath` as the SQL a table read runs: each part quoted for `dialect`,
+ * an unquoted part folded as the dialect folds it, so it names the table it
+ * names unquoted and nothing else. A path that does not parse is refused.
+ */
+function quotedTablePath(tablePath: string, dialect: string): string {
+   const parts = foldedTablePathParts(tablePath, dialect);
+   if (!parts) {
+      throw new BadRequestError(
+         `${JSON.stringify(tablePath)} is not a table path: each part is a name or a quoted name, separated by dots`,
+      );
+   }
+   return quotePathParts(parts, dialect);
 }
 
 /**
@@ -839,12 +855,15 @@ export class ConnectionController {
 
    /**
     * Fetches a table's schema via the Malloy connection's fetchTableSchema,
-    * returning an ApiTable with columns and the raw source JSON.
+    * returning an ApiTable with columns and the raw source JSON. The driver
+    * reads `tablePath`; the answer names the table `resource`, in `source`
+    * too.
     */
    private async fetchTable(
       malloyConnection: Connection,
       tableKey: string,
       tablePath: string,
+      resource: string = tablePath,
    ): Promise<ApiTable> {
       try {
          const source = await (
@@ -882,8 +901,12 @@ export class ConnectionController {
          }
 
          return {
-            source: JSON.stringify(source),
-            resource: tablePath,
+            source: JSON.stringify(
+               resource === tablePath
+                  ? source
+                  : { ...source, tablePath: resource },
+            ),
+            resource,
             // A record column is followed by its members, as in a listing.
             columns: columnsOfSchema(source.fields),
          };
@@ -899,7 +922,7 @@ export class ConnectionController {
             // cannot fill the error log while it is being typed.
             logger.warn("table not resolvable", {
                tableKey,
-               tablePath,
+               tablePath: resource,
                reason: classified.constructor.name,
             });
             throw classified;
@@ -911,7 +934,7 @@ export class ConnectionController {
          logger.error("fetchTableSchema error", {
             error,
             tableKey,
-            tablePath,
+            tablePath: resource,
          });
          throw classified;
       }
@@ -1258,6 +1281,7 @@ export class ConnectionController {
                const table = await this.fetchTable(
                   malloyConnection,
                   fileName,
+                  sqlStringLiteral(fullFileUrl),
                   fullFileUrl,
                );
                return { ...table, resource: tablePath };
@@ -1265,12 +1289,19 @@ export class ConnectionController {
          }
       }
 
+      // BigQuery's driver reads the path through its tables API, not as SQL,
+      // and answers it project-qualified; a `publisher` connection forwards
+      // it to its remote, which quotes it there.
+      const dialect = malloyConnection.dialectName;
+      const sqlPath =
+         connection.type === "publisher" || dialect === "standardsql"
+            ? tablePath
+            : quotedTablePath(tablePath, dialect);
       const tableKey = tablePath.split(".").pop();
       if (!tableKey) {
          throw new Error(`Invalid tablePath: ${tablePath}`);
       }
-
-      return this.fetchTable(malloyConnection, tableKey, tablePath);
+      return this.fetchTable(malloyConnection, tableKey, sqlPath, tablePath);
    }
 
    /**
