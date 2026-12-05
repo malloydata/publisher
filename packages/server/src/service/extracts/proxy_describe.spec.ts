@@ -1069,10 +1069,16 @@ describe("what the relay admits of a Snowflake remote's answer", () => {
             finding("extract-numeric-unconstrained", "n", 'n::"NUMBER(38,9)"'),
          ],
       };
-      // This server's describers write neither.
-      expect(relayed(template)).toBe(
-         "an edit's expression is not this server's cast of geo",
-      );
+      // This server's describers write no NUMBER cast, and no template but
+      // the ones they declare (Databricks' st_aswkt among them).
+      expect(
+         relayed({
+            ...template,
+            findings: [
+               finding("extract-type-unmapped", "geo", "st_astext!string(geo)"),
+            ],
+         }),
+      ).toBe("an edit's expression is not this server's cast of geo");
       expect(relayed(number)).toBe(
          "an edit's expression is not this server's cast of n",
       );
