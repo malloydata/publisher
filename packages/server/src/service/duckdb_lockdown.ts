@@ -105,7 +105,8 @@ import {
  *   setupSQL runs before the lock and may still write a persistent secret
  *   there; no other instance, in this process or a later one, ever reads it,
  *   and the directory is removed when the instance closes
- *   ({@link removeInstanceSecretDirectory}).
+ *   ({@link removeInstanceSecretDirectory}); a process exit leaves it, and
+ *   nothing reads it again.
  */
 export function openTimeLockdownOptions(
    restricted: boolean,

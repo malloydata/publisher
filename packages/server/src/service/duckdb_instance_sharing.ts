@@ -182,7 +182,8 @@ const openedSecretDirectory = new WeakMap<object, string>();
 /**
  * The secret directory each instance opened with, by its shared instance (or,
  * in shareable mode, by the connection that owns its instance): removed when
- * that instance closes, so a secret written there goes with it.
+ * that instance closes, so a secret written there goes with it (a process
+ * exit leaves it, and nothing reads it again).
  */
 const secretDirectoryOf = new WeakMap<object, string>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
