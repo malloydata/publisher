@@ -1706,6 +1706,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--admin-host",
    "--admin_host",
    "--admin-request-timeout-ms",
+   "--admin-load-slots",
    "--admin-memory-limit",
    "--admin-max-temp-directory-size",
    "--admin-storage-provider",
