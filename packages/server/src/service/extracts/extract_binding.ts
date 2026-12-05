@@ -3699,7 +3699,8 @@ export class ExtractBinder {
                   config?.config?.type === "ducklake" && !extractedInto.has(c),
             );
             const read = d.unchainedRead
-               ? `${d.unchainedRead.connection}.table('${d.unchainedRead.path}')`
+               ? // malloy-text: the connection and table path as the author wrote the read, re-emitted
+                 `${d.unchainedRead.connection}.table('${d.unchainedRead.path}')`
                : outside
                  ? `${outside[0]}`
                  : undefined;

@@ -2701,10 +2701,11 @@ function declarationsOf(
    // a query-shaped source, a source built on one) is chained, as through
    // .table(): its compile reads the upstream's copy, never the upstream's
    // query from its origin. Each such ancestor's text is re-rooted on its
-   // copy (its extension kept), which the binding then names by address;
-   // the connection it copies from is one it reads, as through .table().
+   // copy (its extension kept), which the binding then names by address.
    for (const d of declarations) {
       const compiled = compiledOf.get(d)!;
+      let chained = false;
+      /** The connections of the copies it reads, as a .table() chain names them. */
       const copiedFrom = new Set<string>();
       for (const [id, entry] of compiled.entryOf) {
          const upstream = targetOfDef.get(id);
@@ -2713,9 +2714,11 @@ function declarationsOf(
          if (text === undefined) continue;
          compiled.ordered[entry.index] = `${entry.def.kind}: ${text}`;
          copiedFrom.add(upstream.connection);
+         chained = true;
       }
       // A view target, called by name (`s -> v`), reads its copy through
       // the query its readers are re-rooted on.
+      // malloy-text: the author's own definition, re-emitted token for token
       let query = `query: ${d.queryText}`;
       const generated: string[] = [];
       for (const u of declarations) {
@@ -2736,13 +2739,13 @@ function declarationsOf(
             `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
          );
          copiedFrom.add(u.connection);
+         chained = true;
       }
-      if (copiedFrom.size > 0) {
+      if (chained) {
          d.readsConnections = [
             ...new Set([...d.readsConnections, ...copiedFrom]),
          ].sort();
          d.compileText = [
-            // malloy-text: the author's own flags and definitions, re-emitted token for token, an upstream extract's target read from its copy
             ...compiled.flags,
             ...generated,
             ...compiled.ordered,

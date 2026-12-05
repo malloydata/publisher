@@ -148,7 +148,10 @@ export interface StagedOrigin {
 /**
  * A row streamer per origin connection type, for an origin whose Malloy
  * connection does not stream (`runSQLStream`) or whose rows it does not
- * give exactly. Each registers here with one entry.
+ * give exactly. Each registers here with one entry. A streamer passes the
+ * read's every column through, `__publisher_total` included, and throws on
+ * any failure: a stream that ends quietly before its first row reads as an
+ * empty read, which no total carried in its rows can catch.
  */
 export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map();
 

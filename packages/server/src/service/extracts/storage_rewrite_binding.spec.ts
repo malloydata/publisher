@@ -147,7 +147,12 @@ query: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount
 `;
 
 beforeAll(async () => {
-   destination = new DuckDBConnection("lake_dest", ":memory:");
+   // Files of their own: in-memory instances are shared in a process, so
+   // the attached catalog would outlive this spec.
+   destination = new DuckDBConnection(
+      "lake_dest",
+      path.join(tmp, "lake_dest.duckdb"),
+   );
    await destination.runSQL("INSTALL ducklake");
    await destination.runSQL("LOAD ducklake");
    await destination.runSQL(
@@ -159,12 +164,12 @@ beforeAll(async () => {
       lookupConnection: async () => destination,
    }));
    destinations = config;
-   origin = new DuckDBConnection("pg", ":memory:");
+   origin = new DuckDBConnection("pg", path.join(tmp, "pg.duckdb"));
    await origin.runSQL(
       "CREATE OR REPLACE TABLE src_orders_r AS SELECT 1::BIGINT AS id, 'Acme' AS name, 2.5::DECIMAL(10,2) AS amount, 'a' AS tenant",
    );
    managed = recordConnectionType(
-      new DuckDBConnection("credible", ":memory:"),
+      new DuckDBConnection("credible", path.join(tmp, "credible.duckdb")),
       "ducklake",
       { managed: true, schemas: managedSchemas(), config: managedConfig },
    );
@@ -206,6 +211,7 @@ beforeAll(async () => {
 afterAll(async () => {
    await destination?.close();
    await origin?.close();
+   await managed?.close();
    fs.rmSync(tmp, { recursive: true, force: true });
 });
 

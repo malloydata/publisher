@@ -258,6 +258,31 @@ describe("a staged build's check columns", () => {
 });
 
 describe("a staged build's output names", () => {
+   for (const name of [
+      "__publisher_total",
+      "__publisher_precision_0",
+      "__PUBLISHER_witness_0",
+   ]) {
+      it(`refuses an output named ${name}, a name the read reserves for its own columns`, async () => {
+         await duck.runSQL(
+            `CREATE TABLE IF NOT EXISTS reserved (id INTEGER, ts TIMESTAMP_NS)`,
+         );
+         const p = {
+            ...planned("reserved", "number"),
+            incremental: undefined,
+            sql: `SELECT id AS "${name}", ts FROM reserved`,
+         };
+         const failed = await build(p, 1, {
+            ...context([]),
+            originReads: undefined,
+         });
+         expect(failed.failure).toMatchObject({ retryable: false });
+         expect(failed.failure?.reason).toContain(
+            `its query outputs ${name}, a name the staged read reserves for the columns it adds (__publisher_…): give the output another name`,
+         );
+      });
+   }
+
    it("refuses outputs whose names differ only in case, which the copy cannot hold apart", async () => {
       await duck.runSQL("CREATE TABLE cased (id INTEGER)");
       const p = {
