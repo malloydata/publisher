@@ -146,8 +146,7 @@
       },
       "rollup@<hammer>/dcr/dcr.malloy": {
         "annotationFields": {
-          "name": "dcr_rollup",
-          "storage": "lake"
+          "name": "dcr_rollup"
         },
         "columns": [
           {

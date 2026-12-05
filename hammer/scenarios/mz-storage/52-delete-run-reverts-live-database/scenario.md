@@ -10,16 +10,14 @@ SPDX-License-Identifier: MIT
 
 # Deleting a run reverts to live IN PLACE (database) — no restart
 
-The database analogue of `delete-run-reverts-live-external` (51): after deleting
-a **database** (`#@ persist`, no `storage=`) materialization, serving must revert
-to live immediately, WITHOUT a restart. The inline post-delete rebind must
-re-derive BOTH tiers — so a deleted run's database table is not left routed.
+After deleting a **database** (`#@ persist`) materialization, serving must
+revert to live immediately, WITHOUT a restart, so a deleted run's database table
+is not left routed.
 
-This exercises the same symmetry as `database-restart-survival` (50), on the
-delete path instead of the load path: the post-delete rebind must cover database,
-not just `storage=`, or a deleted run's database source keeps routing to its table
-(the delete is record-only, so the table is still there and answers stale), instead
-of falling back to live.
+This is `database-restart-survival` (50) on the delete path instead of the load
+path: the post-delete rebind must drop the deleted run's binding, or the source
+keeps routing to its table (the delete is record-only, so the table is still
+there and answers stale), instead of falling back to live.
 
 Proof: build + route, mutate so live differs from the snapshot, confirm stale
 (routed), delete the run, then re-query with NO restart. Fresh ⇒ the inline post-delete
@@ -37,7 +35,7 @@ rebind cleared the database binding and serving fell back to live.
 
 ## Model rrc.malloy
 
-A plain database `#@ persist` — no `storage=`.
+A plain database `#@ persist`.
 
 ```malloy
 ##! experimental.persistence
@@ -84,7 +82,7 @@ Delete the latest run's record (record-only: its table stays). No restart follow
 
 Live `1150` ⇒ the inline post-delete rebind cleared the database binding (no
 remaining materialization) and serving fell back to the warehouse — in place, with
-no restart, and with the storage tier off.
+no restart.
 
 Expect:
 

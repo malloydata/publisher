@@ -24,12 +24,12 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.es_orders')
 
-                                     
+                        
 source: big_orders is orders -> {
   where: amount > 1000000
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="es_big" storage=lake
+#@ persist name="es_big"
 source: big_orders__persist is big_orders

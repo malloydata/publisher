@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/nd/nd.malloy": {
         "annotationFields": {
-          "name": "nd_daily",
-          "storage": "lake"
+          "name": "nd_daily"
         },
         "columns": [
           {

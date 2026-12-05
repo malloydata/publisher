@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/rmc/rmc.malloy": {
         "annotationFields": {
-          "name": "rmc_daily",
-          "storage": "lake"
+          "name": "rmc_daily"
         },
         "columns": [
           {

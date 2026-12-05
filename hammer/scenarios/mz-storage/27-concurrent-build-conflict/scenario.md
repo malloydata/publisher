@@ -32,7 +32,7 @@ before it finishes and assert the conflict, then `## Await` the first.
 
 source: orders is orders_pg.table('public.cbc_orders')
 
-#@ persist name="cbc_daily" storage=lake
+#@ persist name="cbc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

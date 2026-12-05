@@ -56,7 +56,6 @@ import {
 import { derivePackagePlan } from "./build_plan";
 import type { FinishedBuildPlan } from "./build_plan";
 import { collectIncrementalDeclarations } from "./build_plan";
-import { EMPTY_STORAGE_REASON } from "./declaration";
 import { deriveSelfInstructions } from "../run/run_instructions";
 import type { RunPlan } from "../run/run_plan";
 import type { ManifestEntry } from "../domain/types";
@@ -542,10 +541,16 @@ function sharingIDOf(
 /**
  * The corpus's inherited-only extensions (E1), each a `<stem> <sourceID>`
  * the goldens record and the persist leg no longer plans, at the address of
- * a source it still plans (an extension over a `storage=` source leaves with
- * it, counted in {@link STORAGE_REFUSED}).
+ * a source it still plans.
  */
 const INHERITED_ONLY_LEFT: string[] = [
+   "hammer/06-a-query-term-over-materialized-sources-still-scopes/qts__qts visible_orders@<hammer>/qts/qts.malloy",
+   "hammer/102-a-persisted-extension-builds-its-own-table-under-strict/pex__pex daily_wide@<hammer>/pex/pex.malloy",
+   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals_alias@<hammer>/frp/frp.malloy",
+   "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp pipeline_now@<hammer>/frp/frp.malloy",
+   "hammer/77-extend-routes-to-the-base-table/erb__erb daily_with_avg@<hammer>/erb/erb.malloy",
+   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp joined@<hammer>/ctp/ctp.malloy",
+   "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag__uag shares@<hammer>/uag/uag.malloy",
    "hammer/129-an-own-name-over-an-inherited-persist-keeps-its-own-table/onx__onx a_daily@<hammer>/onx/onx.malloy",
    "hammer/130-query-metadata-alone-claims-no-table/qmo__qmo qm_ext@<hammer>/qmo/qmo.malloy",
    "hammer/56-extended-source-inherits-persist-database/esc__esc daily_with_avg@<hammer>/esc/esc.malloy",
@@ -564,12 +569,34 @@ const MATERIALIZE_OVER_PERSIST: string[] = [
 ];
 
 /**
- * How many recorded sources the planner refuses for `storage=`, with the
- * extensions sharing their tables. The corpus compiles its models as
- * written, so a `storage=` the extract rewrite would consume at load
- * (docs/extracts.md) reaches the planner, which refuses it.
+ * The recorded sources whose hammer model no longer declares `storage=`, so
+ * v1's record is of another declaration: each moves as the database tier
+ * plans it (an address v1 folded its destination into), or under a
+ * moved off its warehouse's own source table, which a database table cannot
+ * share. Pinned, so a change in what moves is seen.
  */
-const STORAGE_REFUSED = 182;
+const CONVERTED_FROM_STORAGE: string[] = [
+   'hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj__pvj accounts@<hammer>/pvj/pvj.malloy: annotationFields {"name":"pvj_accounts"} -> {"name":"pvj_accounts_t"}',
+   'hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj__pvj grants@<hammer>/pvj/pvj.malloy: annotationFields {"name":"pvj_grants"} -> {"name":"pvj_grants_t"}',
+   'hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj__pvj opps@<hammer>/pvj/pvj.malloy: annotationFields {"name":"pvj_opps"} -> {"name":"pvj_opps_t"}',
+   "07-a-join-to-a-materialized-grant-table-serves-per-user/pvj fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195: table name pvj_accounts -> pvj_accounts_t",
+   "07-a-join-to-a-materialized-grant-table-serves-per-user/pvj ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055: table name pvj_grants -> pvj_grants_t",
+   "07-a-join-to-a-materialized-grant-table-serves-per-user/pvj 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12: table name pvj_opps -> pvj_opps_t",
+   'hammer/01-tenant-scoped-source-serves-per-caller/tsp__tsp orders@<hammer>/tsp/tsp.malloy: annotationFields {"name":"tsp_orders"} -> {"name":"tsp_orders_t"}',
+   "01-tenant-scoped-source-serves-per-caller/tsp b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56: table name tsp_orders -> tsp_orders_t",
+   'hammer/81-filter-through-a-materialized-join-still-filters/fmj__fmj regions@<hammer>/fmj/fmj.malloy: annotationFields {"name":"fmj_regions"} -> {"name":"fmj_regions_t"}',
+   "81-filter-through-a-materialized-join-still-filters/fmj 41bb2149613988fd939c3f76d037a9ec4589048c3c09a8114c553f10828b2e3e: table name fmj_regions -> fmj_regions_t",
+   'hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals@<hammer>/frp/frp.malloy: annotationFields {"name":"frp_deals"} -> {"name":"frp_deals_t"}',
+   "105-every-reading-of-a-filtered-parent-applies-its-filter/frp 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb: recorded table name frp_deals not kept (frp_deals_t)",
+   'hammer/15-join-across-two-persisted/jt__jt regions@<hammer>/jt/jt.malloy: annotationFields {"name":"jt_regions"} -> {"name":"jt_regions_t"}',
+   'hammer/15-join-across-two-persisted/jt__jt orders@<hammer>/jt/jt.malloy: annotationFields {"name":"jt_orders"} -> {"name":"jt_orders_t"}',
+   "15-join-across-two-persisted/jt 9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f: table name jt_regions -> jt_regions_t",
+   "15-join-across-two-persisted/jt 564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8: table name jt_orders -> jt_orders_t",
+   'hammer/96-an-intermediate-over-an-inline-extend-is-carried/iie__iie regions_kept@<hammer>/iie/iie.malloy: annotationFields {"name":"iie_regions"} -> {"name":"iie_regions_t"}',
+   "96-an-intermediate-over-an-inline-extend-is-carried/iie 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f: table name iie_regions -> iie_regions_t",
+   "hammer/128-a-parameterized-persist-source-plans-with-its-defaults/ppd__ppd by_region_lake@<hammer>/ppd/ppd.malloy: address f6384e21435f4c83f3fb3b47e8ba6c92366627d2b6d796f63c7e670923dff47d -> 22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133",
+   "hammer/128-a-parameterized-persist-source-plans-with-its-defaults/ppd__ppd by_region_unbound@<hammer>/ppd/ppd.malloy: address 0732fba106b93e360af4e2fe5bed75360c5fd9cfe5cf63bf5f22af7fee48e3d1 -> 4c27cea745ce115b914bbef87f1989c711a90b6cc709d65a127257d977556c35",
+];
 
 afterAll(closeCorpus);
 
@@ -595,7 +622,6 @@ describe("#@ persist address parity over the hammer corpus", () => {
          let namesCompared = 0;
          let namesKept = 0;
          const dropped: string[] = [];
-         const storageRefused = new Set<string>();
          try {
             const { models } = await hammerModels(materializes);
             // Every source the goldens record in each package, which v1's
@@ -628,15 +654,6 @@ describe("#@ persist address parity over the hammer corpus", () => {
                   continue;
                }
                const facts = plannedFacts(compiled);
-               // Refused for `storage=`: out of the comparison both ways.
-               const pkgDir = model.entry
-                  .slice(HAMMER_URL.length)
-                  .split("/")[0];
-               const refused = new Set(
-                  compiled.annotationFindings
-                     .filter((f) => f.message.includes(EMPTY_STORAGE_REASON))
-                     .map((f) => `${f.subject}@<hammer>/${pkgDir}/${f.model}`),
-               );
                const incremental = collectIncrementalDeclarations(
                   compiled.tables,
                );
@@ -644,7 +661,6 @@ describe("#@ persist address parity over the hammer corpus", () => {
                const plannedIDs = new Map<string, string>();
                for (const a of addressesOf(compiled)) {
                   if (compiled.tables[a.sourceID]?.kind !== "persist") continue;
-                  if (refused.has(label(a.sourceID))) continue;
                   // An address or key that cannot be computed is compared
                   // too: it fails against the one the goldens recorded.
                   planned.set(label(a.sourceID), {
@@ -658,23 +674,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
                   [...planned.values()].map((p) => p.address),
                );
                for (const [sourceID, want] of recorded) {
-                  if (refused.has(sourceID)) {
-                     storageRefused.add(`${stem} ${sourceID}`);
-                     continue;
-                  }
                   const got = planned.get(sourceID);
                   if (!got) {
-                     // An extension sharing the table of a source refused for
-                     // `storage=` leaves with it.
-                     if (
-                        [...recorded].some(
-                           ([other, r]) =>
-                              refused.has(other) && r.address === want.address,
-                        )
-                     ) {
-                        storageRefused.add(`${stem} ${sourceID}`);
-                        continue;
-                     }
                      // Expected only of an inherited-only extension sharing a
                      // retained source's table.
                      if (retained.has(want.address))
@@ -755,11 +756,12 @@ describe("#@ persist address parity over the hammer corpus", () => {
          console.log(
             `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
          );
-         // Every source the planner refuses for `storage=`, and each extension
-         // sharing its table, leaves the comparison. Pinned, so a change in
-         // which sources it refuses is seen.
-         expect(storageRefused.size).toBe(STORAGE_REFUSED);
-         expect(moved).toEqual([]);
+         expect(
+            moved.filter((m) => CONVERTED_FROM_STORAGE.includes(m)).sort(),
+         ).toEqual([...CONVERTED_FROM_STORAGE].sort());
+         expect(
+            moved.filter((m) => !CONVERTED_FROM_STORAGE.includes(m)),
+         ).toEqual([]);
          // The persist leg plans no extension that only inherits #@ persist
          // (E1): each left the plan at an address a retained source holds,
          // checked above. Pinned, so a change in which sources leave is seen.

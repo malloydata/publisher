@@ -56,13 +56,13 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.chv_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()
@@ -70,10 +70,10 @@ source: rollup is daily -> {
   except: region
 }
 
-#@ persist name="chv_daily" storage=lake
+#@ persist name="chv_daily"
 source: daily__persist is daily
 
-#@ persist name="chv_rollup" storage=lake
+#@ persist name="chv_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/chv/chv.malloy (text 2 of 2)
@@ -82,13 +82,13 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.chv_orders')
 
-#@ persist name="chv_daily" storage=lake
+#@ persist name="chv_daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()
@@ -96,5 +96,5 @@ source: rollup is daily -> {
   except: region
 }
 
-#@ persist name="chv_rollup" storage=lake
+#@ persist name="chv_rollup"
 source: rollup__persist is rollup

@@ -48,7 +48,7 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="f1_scoped" storage=lake
+#@ persist name="f1_scoped"
 source: scoped_rollup is scoped -> {
   group_by: order_date
   aggregate: t is amount.sum()
@@ -68,4 +68,4 @@ Expect:
 
 | source        | tier    | reason                   |
 | ------------- | ------- | ------------------------ |
-| scoped_rollup | storage | reads_given |
+| scoped_rollup | database | reads_given |

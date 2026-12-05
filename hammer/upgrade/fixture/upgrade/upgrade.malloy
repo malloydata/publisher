@@ -3,9 +3,9 @@
 
 // The upgrade test's fixture (hammer/upgrade/run.ts). Each annotated source is
 // one materialization route a release builds and the next must keep serving:
-// a v1 `#@ persist` and a v2 `#(materialize)` into the `lake` storage
-// destination, a `#(rollup)` stored there too, and a `#(materialize)` and a
-// `#@ persist` in the source's own DuckDB database (the database tier).
+// a v1 `#@ persist`, a v2 `#(materialize)` and a `#(rollup)` in the Postgres
+// warehouse, and a `#(materialize)` and a `#@ persist` in the source's own
+// DuckDB database. Every table is in its source's own connection.
 
 ##! experimental { persistence composite_sources }
 
@@ -14,17 +14,17 @@ source: live_orders is orders_pg.table('public.up_orders')
 
 source: orders is orders_pg.table('public.up_orders') extend {
   measure:
-    #(rollup) grain=["category"] storage="lake"
+    #(rollup) grain=["category"]
     total is amount.sum()
 }
 
-#@ persist name="up_daily" storage=lake
+#@ persist name="up_daily"
 source: daily_persist is orders_pg.table('public.up_orders') -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: by_region is orders_pg.table('public.up_orders') -> {
   group_by: region
   aggregate: total_amount is amount.sum()

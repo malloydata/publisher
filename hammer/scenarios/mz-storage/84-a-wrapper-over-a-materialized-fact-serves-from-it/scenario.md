@@ -18,11 +18,10 @@ because the served copy is the author's whole model text with only the fact
 re-rooted on its table: each wrapper is kept as written and reads the re-rooted
 fact by name. The fact's own `where:` still applies per caller underneath it. A
 wrapper that reaches past the fact — here, a join to a warehouse table nothing
-materializes — joins across connections from the lake table, so the served copy
-leaves that join out with what reads it, and a query through it is answered
-live, which is the only thing it can do. So is one that reads through a join of
-the fact's own to the same warehouse table (`fr`) — and it costs only itself: the
-other wrappers, and the fact's view, keep the tier.
+materializes — joins it from the fact's table in the same warehouse, and is
+served too. One that reads through a join of the fact's own (`fr`) is answered
+live, and it costs only itself: the other wrappers, and the fact's view, keep
+the tier.
 
 ## Publisher
 
@@ -53,7 +52,7 @@ given:
 source: raw is orders_pg.sql('SELECT order_id, org_id, region_id, amount FROM public.wmf_orders')
 source: regions is orders_pg.sql('SELECT region_id, region FROM public.wmf_regions')
 
-#@ persist name="wmf_orders_fact" storage=lake
+#@ persist name="wmf_orders_fact"
 source: _orders_fact is raw -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: fr is regions on region_id = fr.region_id
@@ -76,7 +75,7 @@ source: by_fact_region is _orders_fact -> { group_by: fr.region; aggregate: tota
 
 ## Publish
 
-expect binding: _orders_fact -> lake
+expect binding: _orders_fact -> orders_pg
 
 ## Query org 1 through the wrapper
 
@@ -85,7 +84,7 @@ run: orders -> { aggregate: order_count, s is amount.sum() }
 ```
 
 givens: ORG_ID=1
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -102,7 +101,7 @@ run: orders -> { aggregate: order_count, s is amount.sum() }
 ```
 
 givens: ORG_ID=2
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -120,7 +119,7 @@ run: totals -> { select: org_id, total }
 ```
 
 givens: ORG_ID=1
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -130,15 +129,14 @@ Expect:
 
 ## Query org 1 through the fact's view
 
-The fact's view is still in the served copy: only the join to the warehouse
-table and what reads it were left out, not every source's views.
+The fact's view is still in the served copy.
 
 ```malloy
 run: _orders_fact -> by_org
 ```
 
 givens: ORG_ID=1
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -190,7 +188,7 @@ Still 300: the wrapper reads the fact's stored table. A live recompute would
 answer 400.
 
 givens: ORG_ID=1
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -200,16 +198,18 @@ Expect:
 
 ## Query org 1 by region (again)
 
-East moves to 200: this wrapper joins `regions`, which nothing materializes, so
-a query through that join is answered live from the warehouse, and was all along.
+East stays 100: this wrapper joins `regions`, which nothing materializes, in the
+same warehouse as the fact's table, so the served copy keeps the join and the
+query reads the stored table.
 
 givens: ORG_ID=1
+servedFrom: database
 
 Expect:
 
 | region:text | s:num |
 | ----------- | ----- |
-| east        | 200   |
+| east        | 100   |
 | west        | 200   |
 
 ## Query org 1 by the fact's region (again)

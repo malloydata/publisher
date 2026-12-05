@@ -48,8 +48,7 @@
     "sources": {
       "big_orders@<hammer>/es/es.malloy": {
         "annotationFields": {
-          "name": "es_big",
-          "storage": "lake"
+          "name": "es_big"
         },
         "columns": [
           {

@@ -78,8 +78,7 @@
     "sources": {
       "daily@<hammer>/cim/base.malloy": {
         "annotationFields": {
-          "name": "cim_daily",
-          "storage": "lake"
+          "name": "cim_daily"
         },
         "columns": [
           {
@@ -116,8 +115,7 @@
       },
       "rollup@<hammer>/cim/agg.malloy": {
         "annotationFields": {
-          "name": "cim_rollup",
-          "storage": "lake"
+          "name": "cim_rollup"
         },
         "columns": [
           {

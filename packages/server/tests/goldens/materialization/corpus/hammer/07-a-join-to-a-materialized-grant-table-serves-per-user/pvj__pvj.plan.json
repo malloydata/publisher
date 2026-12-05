@@ -76,8 +76,7 @@
     "sources": {
       "accounts@<hammer>/pvj/pvj.malloy": {
         "annotationFields": {
-          "name": "pvj_accounts",
-          "storage": "lake"
+          "name": "pvj_accounts_t"
         },
         "columns": [
           {
@@ -112,8 +111,7 @@
       },
       "grants@<hammer>/pvj/pvj.malloy": {
         "annotationFields": {
-          "name": "pvj_grants",
-          "storage": "lake"
+          "name": "pvj_grants_t"
         },
         "columns": [
           {
@@ -153,8 +151,7 @@
       },
       "opps@<hammer>/pvj/pvj.malloy": {
         "annotationFields": {
-          "name": "pvj_opps",
-          "storage": "lake"
+          "name": "pvj_opps_t"
         },
         "columns": [
           {
@@ -177,21 +174,6 @@
         "connectionName": "orders_pg",
         "dialect": "duckdb",
         "freshness": null,
-        "joinedTerms": [
-          {
-            "alias": "g",
-            "source": "grants",
-            "terms": [
-              {
-                "code": "org_id = $ORG_ID and user_id = $USER_ID",
-                "givens": [
-                  "ORG_ID",
-                  "USER_ID"
-                ]
-              }
-            ]
-          }
-        ],
         "modelPath": "pvj.malloy",
         "name": "opps",
         "origin": "persist",
@@ -200,15 +182,7 @@
         "refresh": null,
         "sourceEntityId": "74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12",
         "sourceID": "opps@<hammer>/pvj/pvj.malloy",
-        "sql": "sha256:bebccedbe55000c0",
-        "strippedTerms": [
-          {
-            "code": "org_id = $ORG_ID",
-            "givens": [
-              "ORG_ID"
-            ]
-          }
-        ]
+        "sql": "sha256:bebccedbe55000c0"
       }
     }
   }

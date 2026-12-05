@@ -23,10 +23,10 @@ the join on `opps` as written, reading that re-rooted `grants`. So the `visible`
 dimension is evaluated over exactly the grant rows the live query would join, and
 two users of the same org get different answers from the same two tables.
 
-The join is admitted because its target is itself a persisted, storage-bound
+The join is admitted because its target is itself a persisted, stored
 source this gate admits, joined by name. The gate still refuses the shapes the
 serve side cannot reproduce: a given in the join's `on:`, a join through an
-inline refinement, and a target that is not materialized into storage.
+inline refinement, and a target that is not materialized.
 
 ## Publisher
 
@@ -74,18 +74,18 @@ source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FRO
 source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
 source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
 
-#@ persist name="pvj_accounts" storage=lake
+#@ persist name="pvj_accounts_t"
 source: accounts is raw_accounts -> { select: * } extend {
   where: org_id = $ORG_ID
   measure: account_count is count()
 }
 
-#@ persist name="pvj_grants" storage=lake
+#@ persist name="pvj_grants_t"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="pvj_opps" storage=lake
+#@ persist name="pvj_opps_t"
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -99,16 +99,16 @@ source: opps is raw_opps -> { select: * } extend {
 
 ## Publish
 
-expect binding: opps -> lake
-expect binding: grants -> lake
-expect binding: accounts -> lake
+expect binding: opps -> orders_pg
+expect binding: grants -> orders_pg
+expect binding: accounts -> orders_pg
 
-## Operator lake
+## Operator orders_pg
 
 One table per source, holding every org's and every user's rows.
 
 ```sql
-SELECT (SELECT count(*) FROM lake.pvj_opps) AS opps, (SELECT count(*) FROM lake.pvj_grants) AS grants;
+SELECT (SELECT count(*) FROM pvj_opps_t) AS opps, (SELECT count(*) FROM pvj_grants_t) AS grants;
 ```
 
 Expect:
@@ -148,7 +148,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -166,7 +166,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=8
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -184,7 +184,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=2; USER_ID=9
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -202,7 +202,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=2; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -230,7 +230,7 @@ run: opps -> { aggregate: visible_amount, hidden }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -243,14 +243,14 @@ Expect:
 The host keeps `opps` and `accounts` bound and marks `grants` stale past its
 window with a live fallback, so the grant table's binding is withheld.
 
-- opps -> pvj_opps @ lake (fallback=live)
-- grants -> pvj_grants @ lake (fallback=live, asof=2020-01-01T00:00:00Z, fresh=60)
-- accounts -> pvj_accounts @ lake (fallback=live)
+- opps -> pvj_opps_t (fallback=live)
+- grants -> pvj_grants_t (fallback=live, asof=2020-01-01T00:00:00Z, fresh=60)
+- accounts -> pvj_accounts_t (fallback=live)
 
 ## Query user 7 sees, with the grant table withheld
 
 With `grants` left out of the query's pin, the served copy keeps `grants` as
-written on `orders_pg`, and the join from `opps`'s lake table to it is refused
+written on `orders_pg`, and the join from `opps`'s stored table to it is refused
 across connections. The served copy leaves that join out with what reads it, so
 this query, which reads `visible`, is answered live, from the warehouse, where the
 revocation above has landed: 100, and two opps hidden. 300 would mean `visible`
@@ -281,7 +281,7 @@ run: accounts -> { aggregate: account_count }
 ```
 
 givens: ORG_ID=1; USER_ID=7
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

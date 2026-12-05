@@ -75,13 +75,13 @@ FROM __stage0 as base
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-                                             
+                                
 source: mid is orders -> {
   group_by: order_date
   aggregate: v is amount.max()
 }
 
-#@ persist name="chsh_other_mid" storage=lake
+#@ persist name="chsh_other_mid"
 source: mid__persist is mid
 
 -- ==== <hammer>/chsh/report.malloy (text 1 of 2)
@@ -90,7 +90,7 @@ source: mid__persist is mid
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-                                         
+                            
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -101,15 +101,15 @@ source: mid is daily -> {
   aggregate: v is total_amount.sum()
 }
 
-                                          
+                             
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
 
-#@ persist name="chsh_daily" storage=lake
+#@ persist name="chsh_daily"
 source: daily__persist is daily
 
-#@ persist name="chsh_rollup" storage=lake
+#@ persist name="chsh_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/chsh/report.malloy (text 2 of 2)
@@ -118,7 +118,7 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-#@ persist name="chsh_daily" storage=lake
+#@ persist name="chsh_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -129,10 +129,10 @@ source: mid is daily -> {
   aggregate: v is total_amount.sum()
 }
 
-                                          
+                             
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
 
-#@ persist name="chsh_rollup" storage=lake
+#@ persist name="chsh_rollup"
 source: rollup__persist is rollup

@@ -30,11 +30,11 @@ source: scoped is orders extend {
   where: region ~ $REGION
 }
 
-                                       
+                          
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-#@ persist name="gx_daily" storage=lake
+#@ persist name="gx_daily"
 source: daily__persist is daily

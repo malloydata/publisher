@@ -23,11 +23,11 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.sk_orders')
 
-                                       
+                          
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="sk_daily" storage=lake
+#@ persist name="sk_daily"
 source: daily__persist is daily

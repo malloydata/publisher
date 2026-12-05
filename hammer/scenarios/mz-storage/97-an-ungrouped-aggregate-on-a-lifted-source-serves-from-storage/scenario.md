@@ -8,7 +8,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# An ungrouped aggregate on a lifted source serves from storage
+# An ungrouped aggregate on a lifted source serves from its table
 
 `shares` is a non-persisted source over the stored `daily`: a measure that is
 an ungrouped aggregate (`total.sum() / all(total.sum())`) and a view that reads
@@ -38,7 +38,7 @@ reports the shares of the stored rows.
 
 source: orders is orders_pg.table('public.uag_orders')
 
-#@ persist name="uag_daily" storage=lake
+#@ persist name="uag_daily"
 source: daily is orders -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -52,7 +52,7 @@ source: shares is daily extend {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query shares by region
 
@@ -62,7 +62,7 @@ East has 300 of 400.
 run: shares -> by_region
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -85,7 +85,7 @@ Unchanged: the shares came from `daily`'s stored table.
 run: shares -> by_region
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
