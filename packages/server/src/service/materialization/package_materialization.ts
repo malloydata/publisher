@@ -668,8 +668,8 @@ export class PackageMaterialization {
 
    /**
     * Give the package the environment's deployment facts its publish warnings
-    * read, read live on every package read, so a destination configured
-    * after the load clears its warning with no reload.
+    * read, read live on every package read, so a connection edited after the
+    * load changes its warning with no reload.
     */
    setDeploymentFacts(facts: DeploymentFacts): void {
       this.deploymentFacts = facts;

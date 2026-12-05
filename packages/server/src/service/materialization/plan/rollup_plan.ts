@@ -497,7 +497,7 @@ function readDeclaration(
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",
-         `has ${unknown.map((k) => `\`${k}=\``).join(", ")}, which it does not read; it reads grain=, storage=, name= and freshness.window= / freshness.fallback=`,
+         `has ${unknown.map((k) => `\`${k}=\``).join(", ")}, which it does not read; it reads grain=, name= and freshness.window= / freshness.fallback=`,
       );
    }
    const fresh = readFreshnessGroup(tag, ["freshness"]);
@@ -528,7 +528,7 @@ function readDeclaration(
    if (emptyStorageOf(tag)) {
       return refuse(
          ROLLUP_INVALID_CODE,
-         "has a storage= that is not a destination name",
+         "has a storage= that names nothing; remove it, since a rollup is built in its base's own warehouse",
       );
    }
    const keyText = (key: string) =>

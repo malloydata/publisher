@@ -70,7 +70,7 @@ source: placed is orders_raw -> { select: * }
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `);
          const reason = (other: string) =>
-            `its name= \`shared\` is a table in "duckdb", which "${other}" ` +
+            `its name= \`shared\` is a table on connection "duckdb", which "${other}" ` +
             `(m.malloy) also writes, so each build would overwrite the other ` +
             `and one source would read the other's rows; give each source a ` +
             `distinct name=.`;

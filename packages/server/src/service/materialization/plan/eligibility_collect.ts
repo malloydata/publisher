@@ -294,7 +294,7 @@ export function sharedTables(
          shared.set(
             member.sourceID,
             `Sources ${describeMembers(members)} all write the table ` +
-               `"${table}" in destination "${destination}", so it holds ` +
+               `"${table}" on connection "${destination}", so it holds ` +
                `whichever was built last; none is served from it, and queries ` +
                `on them are answered live. Give each a distinct name=.`,
          );
@@ -335,7 +335,7 @@ export function refuseCollidingMaterialize<
             ? `with no name=, its table takes the source's name \`${table}\``
             : `its name= \`${table}\` is a table`;
          const reason =
-            `${named} in "${destination}", which ${describeMembers(others)} also ` +
+            `${named} on connection "${destination}", which ${describeMembers(others)} also ` +
             `${others.length > 1 ? "write" : "writes"}, so each build would ` +
             `overwrite the other and one source would read the other's rows; ` +
             `give each source a distinct name=`;

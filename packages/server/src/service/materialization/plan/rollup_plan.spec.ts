@@ -150,6 +150,29 @@ source: ops is orders include {
          ["d", "malformed", "rollup-not-mergeable"],
       ]);
    });
+
+   it("names only the keys it reads, never a retired storage=, and refuses an empty one", async () => {
+      const { refused } = await plan({
+         "orders.malloy": `source: orders is ${ROWS} extend {
+  #(rollup) grain=["category"] colour="red"
+  measure: a is amount.sum()
+  #(rollup) grain=["category"] storage=""
+  measure: b is amount.sum()
+}`,
+      });
+      expect(refused.map((r) => [r.measure, r.code, r.message])).toEqual([
+         [
+            "a",
+            "rollup-unknown-key",
+            '#(rollup) on measure "a" of source "orders" has `colour=`, which it does not read; it reads grain=, name= and freshness.window= / freshness.fallback=',
+         ],
+         [
+            "b",
+            "rollup-invalid",
+            '#(rollup) on measure "b" of source "orders" has a storage= that names nothing; remove it, since a rollup is built in its base\'s own warehouse',
+         ],
+      ]);
+   });
 });
 
 describe("#(rollup) distinct counts", () => {

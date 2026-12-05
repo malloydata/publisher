@@ -172,7 +172,7 @@ export function planCollisions(
       const kinds = new Set(colliding.map((m) => m.kind));
       const what =
          `#@ persist sources ${describeMembers(colliding)} all resolve ` +
-         `to the same materialized table "${name}" in destination ` +
+         `to the same materialized table "${name}" on connection ` +
          `"${destination}". Distinct sources must not share a physical ` +
          `target — the second build would overwrite the first, and a ` +
          `serve binding or GC drop for one would affect the other, so `;
