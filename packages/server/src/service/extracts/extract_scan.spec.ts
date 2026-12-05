@@ -1000,6 +1000,50 @@ query: down_compose is credible.table('up_compose') -> { select: id }
       );
    });
 
+   it("refuses an extract that reads a gated or given-filtered upstream target by name, as through .table()", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.givens
+given:
+  ROLE :: string
+given:
+  ORG :: string
+#(extract) into="credible.up"
+#(authorize) 'admin' = $ROLE
+source: up is pg.table('public.t') -> { select: id, org } extend {
+  measure: n is count()
+}
+#(extract) into="credible.up_where"
+source: up_where is pg.table('public.t') -> { select: id, org } extend {
+  where: org = $ORG
+}
+#(extract) into="credible.open"
+source: open is pg.table('public.t') -> { select: id, org }
+#(extract) into="credible.down"
+query: down is up -> { select: id }
+#(extract) into="credible.down_where"
+query: down_where is up_where -> { select: id }
+#(extract) into="credible.down_open"
+query: down_open is open -> { select: id }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const why = Object.fromEntries(
+         scan.declarations.map((d) => [d.target, d.callerDependent]),
+      );
+      expect(why.down).toContain(
+         "down reads up, which is protected by an #(authorize) gate",
+      );
+      expect(why.down_where).toContain("the given $ORG");
+      expect(why.down_open).toBeUndefined();
+      // Its compile reads the upstream's copy.
+      const downOpen = scan.declarations.find((d) => d.target === "down_open")!;
+      expect(downOpen.compileText).toContain(
+         "source: open is credible.table('open')",
+      );
+   });
+
    it("refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

@@ -961,6 +961,41 @@ query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is
       ]);
    });
 
+   it("chains an extract that reads an upstream's target by name to the upstream's copy, never its origin", async () => {
+      const binder = binderFor(
+         "byname",
+         writePackage("byname", {
+            "c.malloy": `#(extract) into="credible.up_q"
+query: up_q is pg.table('main.src_orders') -> { select: id, name }
+#(extract) into="credible.up_s"
+source: up_s is pg.table('main.src_orders') -> { select: id, name } extend {
+  measure: n is count()
+}
+source: up_s_more is up_s extend { dimension: k is id + 1 }
+#(extract) into="credible.down_q"
+query: down_q is up_q -> { select: id }
+#(extract) into="credible.down_s"
+query: down_s is up_s_more -> { group_by: k; aggregate: n }
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      const upQ = of("credible.up_q");
+      const upS = of("credible.up_s");
+      for (const [down, up] of [
+         [of("credible.down_q"), upQ],
+         [of("credible.down_s"), upS],
+      ] as const) {
+         expect(down.refusal).toBeUndefined();
+         expect(down.upstreams).toEqual([up.target]);
+         expect(down.originConnection).toBe("credible");
+         // Read from the upstream's copy by its address, never its origin.
+         expect(down.sql).toContain(up.address);
+         expect(down.sql).not.toContain("src_orders");
+      }
+   });
+
    it("refuses an extract that reads a table of the managed database that is no extract's target: DuckLake only as a chain", async () => {
       const binder = binderFor(
          "unchained",
