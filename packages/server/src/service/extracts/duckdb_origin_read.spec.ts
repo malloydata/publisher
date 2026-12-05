@@ -10,6 +10,9 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import { describeExtractColumns } from "./describe_extract";
 import { duckdbOriginRead } from "./duckdb_origin_read";
@@ -177,5 +180,120 @@ describe("a DuckDB origin's exact read", () => {
          "SELECT id, ts FROM t",
          [],
       ]);
+   });
+   describe("a HUGEINT or UHUGEINT, stored as DECIMAL(38,0)", () => {
+      const NINES = "99999999999999999999999999999999999999";
+      const TEN38 = "100000000000000000000000000000000000000";
+      const hugeSql = "SELECT id, h, u, hs FROM huge";
+
+      beforeAll(async () => {
+         await duck.runSQL(
+            "CREATE TABLE huge (id INTEGER, h HUGEINT, u UHUGEINT, hs HUGEINT[])",
+         );
+      });
+
+      async function verdict(values: string) {
+         await duck.runSQL("DELETE FROM huge");
+         await duck.runSQL(`INSERT INTO huge VALUES ${values}`);
+         const described = await describeExtractColumns(
+            duck,
+            { sql: hugeSql, columns: [] },
+            { exactCompare: [] },
+         );
+         const read = duckdbOriginRead(
+            { ...planned, sql: hugeSql },
+            described.columns,
+         );
+         const sql = read.wrap(hugeSql);
+         const [first] = await rows(
+            `SELECT ${read.checks.map((c) => `min("${c}") AS "${c}"`).join(", ")} FROM (${sql})`,
+         );
+         return {
+            types: described.columns.map((c) => c.duckdbType),
+            findings: read.findings(first),
+            stored: await rows(
+               `SELECT CAST(h AS VARCHAR) AS h, CAST(u AS VARCHAR) AS u, typeof(h) AS th, typeof(u) AS tu FROM (${sql}) ORDER BY id`,
+            ),
+         };
+      }
+
+      it("holds 2^53+1 and 10^38-1, signed and unsigned, as DECIMAL(38,0)", async () => {
+         const got = await verdict(
+            `(1, 9007199254740993, 9007199254740993, [9007199254740993]), (2, ${NINES}, ${NINES}, [-${NINES}]), (3, -${NINES}, 0, [])`,
+         );
+         expect(got.types).toEqual([
+            "INTEGER",
+            "DECIMAL(38,0)",
+            "DECIMAL(38,0)",
+            "DECIMAL(38,0)[]",
+         ]);
+         expect(got.findings).toEqual([]);
+         expect(got.stored).toEqual([
+            {
+               h: "9007199254740993",
+               u: "9007199254740993",
+               th: "DECIMAL(38,0)",
+               tu: "DECIMAL(38,0)",
+            },
+            { h: NINES, u: NINES, th: "DECIMAL(38,0)", tu: "DECIMAL(38,0)" },
+            {
+               h: `-${NINES}`,
+               u: "0",
+               th: "DECIMAL(38,0)",
+               tu: "DECIMAL(38,0)",
+            },
+         ]);
+      });
+
+      it("refuses 10^38, signed, negative and unsigned, and in a list, as extract-precision-lost", async () => {
+         for (const [values, column, shown] of [
+            [`(1, ${TEN38}, 0, [])`, "h", TEN38],
+            [`(1, -${TEN38}, 0, [])`, "h", `-${TEN38}`],
+            [`(1, 0, ${TEN38}, [])`, "u", TEN38],
+            [`(1, 0, 0, [1, ${TEN38}])`, "hs", `[1,${TEN38}]`],
+         ] as const) {
+            const { findings } = await verdict(values);
+            expect(findings).toHaveLength(1);
+            expect(findings[0]).toMatchObject({
+               code: "extract-precision-lost",
+               location: { column },
+               message: `q.${column} holds ${shown} on duck, a ${column === "u" ? "UHUGEINT" : column === "hs" ? "HUGEINT[]" : "HUGEINT"} with more than 38 digits; the extract stores it as a DECIMAL(38,0)`,
+               why: "an extract must hold every value exactly, and a DECIMAL(38,0) holds 38 digits",
+               fix: [],
+            });
+         }
+      });
+   });
+
+   it("pins DuckLake writing a HUGEINT to Parquet as a double: why no extract column is one", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ducklake-hugeint-"));
+      const lake = new DuckDBConnection("lake", ":memory:");
+      try {
+         await lake.runSQL("INSTALL ducklake; LOAD ducklake;");
+         await lake.runSQL(
+            `ATTACH 'ducklake:${path.join(dir, "cat.ducklake")}' AS l (DATA_PATH '${path.join(dir, "data")}/', DATA_INLINING_ROW_LIMIT 0)`,
+         );
+         await lake.runSQL(
+            "CREATE TABLE l.main.h AS SELECT 9007199254740993::HUGEINT AS h, 9007199254740993::UHUGEINT AS u, 9007199254740993::DECIMAL(38,0) AS d",
+         );
+         // When DuckLake stores these exactly, this fails: HUGEINT can then
+         // be kept as it is.
+         expect(
+            (
+               await lake.runSQL(
+                  "SELECT CAST(h AS VARCHAR) AS h, CAST(u AS VARCHAR) AS u, CAST(d AS VARCHAR) AS d FROM l.main.h",
+               )
+            ).rows,
+         ).toEqual([
+            {
+               h: "9007199254740992",
+               u: "9007199254740992",
+               d: "9007199254740993",
+            },
+         ]);
+      } finally {
+         await lake.close();
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 });

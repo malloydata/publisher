@@ -6,10 +6,11 @@
  * load with `DESCRIBE`, which plans the query and reads no row.
  *
  * DuckDB to DuckDB: every type the copy can hold is kept as DuckDB spells
- * it, `HUGEINT`, `DECIMAL(p,s)`, lists, fixed arrays and structs included,
- * but `TIMESTAMP_NS`, which maps to `TIMESTAMP`: timestamps are stored to
- * the microsecond, and a build that meets a value past one fails
- * `extract-precision-lost` (duckdb_origin_read.ts). Only what Malloy cannot declare on a reader is refused,
+ * it, `DECIMAL(p,s)`, lists, fixed arrays and structs included, but
+ * `TIMESTAMP_NS`, which maps to `TIMESTAMP` (timestamps are stored to the
+ * microsecond), and `HUGEINT` and `UHUGEINT`, which map to `DECIMAL(38,0)`
+ * (DuckLake writes neither exactly). A build that meets a value its stored
+ * type cannot hold fails `extract-precision-lost` (duckdb_origin_read.ts). Only what Malloy cannot declare on a reader is refused,
  * each with a cast to `VARCHAR`: `MAP`, `UNION`, `ENUM`, `BLOB` and
  * `INTERVAL` (`docs/materialization.md`, "Columns with no Malloy basic
  * type").
@@ -212,6 +213,18 @@ export const TO_VARCHAR = {
    note: "the extract holds the value's text, which a reader cannot compare or aggregate as the original type",
 } as const;
 
+/**
+ * The types the copy stores narrower than DuckDB names them, each read at
+ * build as its stored type, a value it cannot hold failing the build
+ * (duckdb_origin_read.ts): timestamps map to microseconds, and no extract
+ * column is a `HUGEINT` or `UHUGEINT`, which DuckLake writes as a double.
+ */
+const NARROWED_TYPES: Readonly<Record<string, string>> = {
+   TIMESTAMP_NS: "TIMESTAMP",
+   HUGEINT: "DECIMAL(38,0)",
+   UHUGEINT: "DECIMAL(38,0)",
+};
+
 /** `t` as an {@link OriginType}, each text leaf compared as `text` says. */
 export function duckdbOriginType(
    t: DuckdbType,
@@ -241,9 +254,7 @@ export function duckdbOriginType(
          return {
             kind: "scalar",
             origin: t.text,
-            // Timestamps map to microseconds; a value past one fails the
-            // build (duckdb_origin_read.ts).
-            duckdb: t.name === "TIMESTAMP_NS" ? "TIMESTAMP" : t.text,
+            duckdb: NARROWED_TYPES[t.name] ?? t.text,
             ...(t.name === "VARCHAR" ? { text: text(top) } : {}),
          };
    }

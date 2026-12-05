@@ -2,52 +2,95 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A DuckDB origin's exact read (docs/extracts.md, "Origins"): timestamps map
- * to microseconds, so a `TIMESTAMP_NS` column, at the top or anywhere inside
- * a list or a struct, is stored as `TIMESTAMP`, and a build that meets a
- * value with a digit past the microsecond fails `extract-precision-lost`
- * before anything commits.
+ * A DuckDB origin's exact read (docs/extracts.md, "Origins"), for the types
+ * the copy stores narrower than the origin, at the top of a column or
+ * anywhere inside a list or a struct:
  *
- * The read adds one check column per such output column, holding the
- * column's text on a row that holds such a value and NULL otherwise; the
- * build reads the first (`min`) of each (extract_origin_read.ts).
+ * - a `TIMESTAMP_NS` is stored as `TIMESTAMP`: timestamps map to
+ *   microseconds;
+ * - a `HUGEINT` or `UHUGEINT` is stored as `DECIMAL(38,0)`: DuckLake writes
+ *   neither exactly.
+ *
+ * Each such column is read as the type the copy stores, and a check column
+ * per column and kind holds the column's text on a row with a value that
+ * type cannot hold (a digit past the microsecond, or more than 38 digits),
+ * NULL otherwise: the build reads the first (`min`) of each and fails
+ * `extract-precision-lost` before anything commits
+ * (extract_origin_read.ts).
  */
 
 import type { components } from "../../api";
 import type { PlannedExtract } from "../materialization/domain/extract_generation";
 import { extractTargetFormOf } from "../materialization/domain/extract_generation";
 import type { ExtractOriginRead } from "../materialization/run/extract_origin_read";
-import { quoteIdentifier, sqlStringLiteral } from "../quoting";
 import { fromSubselect } from "../materialization/subselect";
+import { quoteIdentifier, sqlStringLiteral } from "../quoting";
 import { type DuckdbType, parseDuckdbType } from "./duckdb_describe";
 import { castHead, type ExtractDescribedColumn } from "./extract_types";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
+/** The largest magnitude a DECIMAL(38,0) holds. */
+const DECIMAL_38_MAX = "99999999999999999999999999999999999999";
+
+/** A value the copy's narrower type cannot hold: what each kind checks. */
+interface Narrowed {
+   /** A DuckDB boolean over scalar `e` of DuckDB type `name`, or undefined when `name` is not narrowed. */
+   lost(e: string, name: string): string | undefined;
+   /** The finding's message after `<path> holds <value> on <conn>, a <origin type>`. */
+   readonly says: string;
+   readonly why: string;
+   /** The Malloy cast a top-level column's fix writes, or none. */
+   readonly cast?: { readonly type: string; readonly note: string };
+}
+
+const NARROWED: readonly Narrowed[] = [
+   {
+      lost: (e, name) =>
+         name === "TIMESTAMP_NS" ? `(epoch_ns(${e}) % 1000 <> 0)` : undefined,
+      says: "with a digit past the microsecond; the extract stores timestamps to the microsecond",
+      why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+      cast: {
+         type: "timestamp",
+         note: "truncates to the microsecond at the origin",
+      },
+   },
+   {
+      lost: (e, name) =>
+         name === "HUGEINT"
+            ? `(${e} > ${DECIMAL_38_MAX}::HUGEINT OR ${e} < -${DECIMAL_38_MAX}::HUGEINT)`
+            : name === "UHUGEINT"
+              ? `(${e} > ${DECIMAL_38_MAX}::UHUGEINT)`
+              : undefined,
+      says: "with more than 38 digits; the extract stores it as a DECIMAL(38,0)",
+      why: "an extract must hold every value exactly, and a DECIMAL(38,0) holds 38 digits",
+   },
+];
+
 /**
- * A DuckDB boolean over `e`, of type `t`: whether it holds a timestamp with
- * a digit past the microsecond. Undefined when `t` holds no `TIMESTAMP_NS`.
+ * A DuckDB boolean over `e`, of type `t`: whether any value in it is one
+ * `kind` loses. Undefined when `t` holds no type `kind` narrows.
  */
-function subMicrosecond(
+function loses(
+   kind: Narrowed,
    e: string,
    t: DuckdbType,
    depth = 0,
 ): string | undefined {
    switch (t.kind) {
       case "named":
-         return t.name === "TIMESTAMP_NS"
-            ? `(epoch_ns(${e}) % 1000 <> 0)`
-            : undefined;
+         return kind.lost(e, t.name);
       case "list": {
          const x = `__e${depth}`;
-         const inner = subMicrosecond(x, t.element, depth + 1);
+         const inner = loses(kind, x, t.element, depth + 1);
          return inner === undefined
             ? undefined
             : `list_bool_or(list_transform(${e}, lambda ${x}: ${inner}))`;
       }
       case "struct": {
          const parts = t.fields.flatMap((f) => {
-            const inner = subMicrosecond(
+            const inner = loses(
+               kind,
                `struct_extract(${e}, ${sqlStringLiteral(f.name)})`,
                f.type,
                depth,
@@ -61,13 +104,14 @@ function subMicrosecond(
    }
 }
 
-/** The check column of the `i`th watched column, named by position. */
+/** The `i`th check column, named by position. */
 const checkOf = (i: number) => `__publisher_precision_${i}`;
 
 /**
  * `planned`'s read from a DuckDB origin whose columns are `described` at
- * build: the query it wraps, plus a check column per column that holds a
- * `TIMESTAMP_NS`. Without a describe, the query as it is.
+ * build: the query it wraps, with each narrowed column read as its stored
+ * type and a check column per narrowed column and kind. Without a describe,
+ * or with nothing narrowed, the query as it is.
  */
 export function duckdbOriginRead(
    planned: PlannedExtract,
@@ -80,43 +124,49 @@ export function duckdbOriginRead(
       } catch {
          return [];
       }
-      const column = `__o.${quoteIdentifier(c.name, "duckdb")}`;
-      const check = subMicrosecond(column, type);
-      return check === undefined
-         ? []
-         : [{ column: c, check, top: type.kind === "named", ref: column }];
+      const ref = `__o.${quoteIdentifier(c.name, "duckdb")}`;
+      return NARROWED.flatMap((kind) => {
+         const check = loses(kind, ref, type);
+         return check === undefined
+            ? []
+            : [{ column: c, kind, check, top: type.kind === "named", ref }];
+      });
    });
    if (watched.length === 0) {
       return { wrap: (sql) => sql, checks: [], findings: () => [] };
    }
-   const checks = watched.map(
-      (w, i) =>
-         `CASE WHEN coalesce(${w.check}, false) THEN ${
-            w.top
-               ? `CAST(${w.ref} AS VARCHAR)`
-               : `CAST(to_json(${w.ref}) AS VARCHAR)`
-         } END AS ${quoteIdentifier(checkOf(i), "duckdb")}`,
-   );
-   const watchedNames = new Set(watched.map((w) => w.column.name));
+   const narrowed = new Set(watched.map((w) => w.column.name));
+   const projection = described!
+      .map((c) => {
+         const q = quoteIdentifier(c.name, "duckdb");
+         // TRY_CAST: a value the type cannot hold reads NULL, and its check
+         // fails the build.
+         return narrowed.has(c.name) && c.duckdbType !== undefined
+            ? `TRY_CAST(__o.${q} AS ${c.duckdbType}) AS ${q}`
+            : `__o.${q}`;
+      })
+      .join(", ");
+   const checks = watched
+      .map(
+         (w, i) =>
+            `CASE WHEN coalesce(${w.check}, false) THEN ${
+               w.top
+                  ? `CAST(${w.ref} AS VARCHAR)`
+                  : `CAST(to_json(${w.ref}) AS VARCHAR)`
+            } END AS ${quoteIdentifier(checkOf(i), "duckdb")}`,
+      )
+      .join(", ");
    const label = planned.label ?? planned.queryName;
    const target = extractTargetFormOf(planned);
    return {
-      // Each watched column is read as the type the copy stores, so the
-      // staged text is to the microsecond; its check reads the original.
       wrap: (sql) =>
-         `SELECT ${described!
-            .map((c) => {
-               const q = quoteIdentifier(c.name, "duckdb");
-               return watchedNames.has(c.name) && c.duckdbType !== undefined
-                  ? `CAST(__o.${q} AS ${c.duckdbType}) AS ${q}`
-                  : `__o.${q}`;
-            })
-            .join(", ")}, ${checks.join(", ")} ${fromSubselect(sql, "__o")}`,
+         `SELECT ${projection}, ${checks} ${fromSubselect(sql, "__o")}`,
       checks: watched.map((_, i) => checkOf(i)),
       findings: (row) =>
          watched.flatMap((w, i): ExtractFinding[] => {
             const value = row[checkOf(i)];
             if (value === null || value === undefined) return [];
+            const cast = w.top ? w.kind.cast : undefined;
             return [
                {
                   code: "extract-precision-lost",
@@ -127,20 +177,20 @@ export function duckdbOriginRead(
                      ...target,
                      column: w.column.name,
                   },
-                  message: `${label}.${w.column.name} holds ${String(value)} on ${planned.originConnection}, a ${w.column.originType} with a digit past the microsecond; the extract stores timestamps to the microsecond`,
-                  why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+                  message: `${label}.${w.column.name} holds ${String(value)} on ${planned.originConnection}, a ${w.column.originType} ${w.kind.says}`,
+                  why: w.kind.why,
                   // No edit casts a member inside a list or a struct.
-                  fix: w.top
+                  fix: cast
                      ? [
                           {
                              requiresConfirmation: true,
-                             note: "truncates to the microsecond at the origin",
+                             note: cast.note,
                              edits: [
                                 {
                                    kind: "set_query_column",
                                    ...target,
                                    column: w.column.name,
-                                   expression: `${castHead(w.column.name)}::timestamp`,
+                                   expression: `${castHead(w.column.name)}::${cast.type}`,
                                 },
                              ],
                           },
