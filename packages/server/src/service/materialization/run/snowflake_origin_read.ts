@@ -32,7 +32,7 @@ import {
    extractTargetFormOf,
    type PlannedExtract,
 } from "../domain/extract_generation";
-import { fromSubselect } from "../subselect";
+import { fromSubselect, subselectFor } from "../subselect";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -108,12 +108,16 @@ export function snowflakeOriginRead(planned: PlannedExtract): SnowflakeRead {
    });
    const select = [...columns, ...checks, ...witnesses].join(", ");
    return {
-      wrap: (sql) =>
-         `SELECT ${select} FROM (\n${sql.replace(/[\s;]+$/, "")}\n) q`,
+      wrap: (sql) => {
+         const nested = subselectFor(planned.originDialect)(sql, "q");
+         return `${nested.with}SELECT ${select} ${nested.from}`;
+      },
       checks: timestamps.map((_, i) => checkOf(i)),
       witnesses: Object.fromEntries(
          timestamps.map((_, i) => [checkOf(i), witnessOf(i)]),
       ),
+      // Every other column passes through: the extract's own, the checks,
+      // the witnesses, and any column a build adds around the read.
       select: (relation) =>
          `SELECT * REPLACE (${timestamps
             .map(

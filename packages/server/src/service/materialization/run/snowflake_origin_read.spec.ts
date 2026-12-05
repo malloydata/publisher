@@ -16,6 +16,7 @@
  * against a real account.
  */
 
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { PlannedExtract } from "../domain/extract_generation";
@@ -65,7 +66,7 @@ describe("the Snowflake read's SQL", () => {
             `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_1", ` +
             `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, SYSTEM$TYPEOF(q."created_at") || ' ' || TO_VARCHAR(q."created_at", 'YYYY-MM-DD HH24:MI:SS.FF9'), NULL) AS "__publisher_sub_us_value_0", ` +
             `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, SYSTEM$TYPEOF(q."seen_at") || ' ' || TO_VARCHAR(q."seen_at", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM'), NULL) AS "__publisher_sub_us_value_1" ` +
-            `FROM (\n${planned().sql}\n) q`,
+            `FROM (\n${planned().sql}\n) AS q`,
       );
       expect(read.witnesses).toEqual({
          __publisher_sub_us_0: "__publisher_sub_us_value_0",
@@ -83,6 +84,33 @@ describe("the Snowflake read's SQL", () => {
       expect(read.wrap(p.sql)).toBe(p.sql);
       expect(read.checks).toEqual([]);
       expect(read.select).toBeUndefined();
+   });
+
+   it("rebuilds only the timestamps, passing every other column through: checks, witnesses and a column a build adds around the read", async () => {
+      const read = snowflakeOriginRead(planned());
+      const session = new DuckDBConnection("sf_select", ":memory:");
+      try {
+         const delivered = `SELECT 7::DECIMAL(38,0) AS "id", 0::DECIMAL(18,0) AS "created_at", 0::DECIMAL(18,0) AS "seen_at", 1::DECIMAL(1,0) AS "__publisher_sub_us_0", 1::DECIMAL(1,0) AS "__publisher_sub_us_1", NULL::VARCHAR AS "__publisher_sub_us_value_0", NULL::VARCHAR AS "__publisher_sub_us_value_1", COUNT(*) OVER () AS "__publisher_total"`;
+         const rows = (
+            await session.runSQL(
+               `SELECT COLUMNS(*)::VARCHAR FROM (${read.select!(delivered)})`,
+            )
+         ).rows;
+         expect(rows).toEqual([
+            {
+               id: "7",
+               created_at: "1970-01-01 00:00:00",
+               seen_at: "1970-01-01 00:00:00+00",
+               __publisher_sub_us_0: "1",
+               __publisher_sub_us_1: "1",
+               __publisher_sub_us_value_0: null,
+               __publisher_sub_us_value_1: null,
+               __publisher_total: "1",
+            },
+         ]);
+      } finally {
+         await session.close();
+      }
    });
 
    it("wraps a delta's bounded SQL as it wraps the plan's, so the bound compares the origin's timestamp", () => {
@@ -400,7 +428,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       const epoch = deltaSql.indexOf("DATE_PART(EPOCH_MICROSECOND");
       expect(inner).toBeGreaterThan(epoch);
       expect(bound).toBeGreaterThan(inner);
-      expect(deltaSql.lastIndexOf(") q")).toBeGreaterThan(bound);
+      expect(deltaSql.lastIndexOf(") AS q")).toBeGreaterThan(bound);
       expect(await stored(`${ADDRESS}__g1`)).toEqual([
          {
             id: "1",
