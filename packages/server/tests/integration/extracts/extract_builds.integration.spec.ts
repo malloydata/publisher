@@ -1426,8 +1426,8 @@ describe.skipIf(!url)("extract builds", () => {
             );
             await mssql.runSQL(
                "INSERT INTO dbo.orders VALUES " +
-                  "(1, 1234567890123456789012345678.0123456789, 922337203685477.5807, 9223372036854775807, 99999999999999999999999999999999999999, 0.1, '2026-01-01T00:00:00.123456', '2026-01-01T05:30:00.654321+05:30', '2026-01-01', N'Ünïcode '), " +
-                  "(2, -0.0000000001, -922337203685477.5808, -9223372036854775808, -90071992547409930000001, -1.5e300, '2026-01-02T23:59:59.999999', '2026-01-02T00:00:00-08:00', '0001-01-01', N'b')",
+                  "(1, 1234567890123456789012345678.0123456789, 922337203685477.5807, 9223372036854775807, 9223372036854775807, 0.1, '2026-01-01T00:00:00.123456', '2026-01-01T05:30:00.654321+05:30', '2026-01-01', N'Ünïcode '), " +
+                  "(2, -0.0000000001, -922337203685477.5808, -9223372036854775808, -9223372036854775808, -1.5e300, '2026-01-02T23:59:59.999999', '2026-01-02T00:00:00-08:00', '0001-01-01', N'b')",
             );
             const p = planned("mssql_orders", {
                originConnection: "mssql",
@@ -1455,7 +1455,7 @@ describe.skipIf(!url)("extract builds", () => {
                { name: "amount", type: "DECIMAL(38,10)" },
                { name: "fee", type: "DECIMAL(19,4)" },
                { name: "big", type: "BIGINT" },
-               { name: "wide", type: "DECIMAL(38,0)" },
+               { name: "wide", type: "BIGINT" },
                { name: "ratio", type: "DOUBLE" },
                { name: "at", type: "TIMESTAMP" },
                { name: "zoned", type: "TIMESTAMP WITH TIME ZONE" },
@@ -1473,10 +1473,7 @@ describe.skipIf(!url)("extract builds", () => {
                ],
                fee: ["922337203685477.5807", "-922337203685477.5808"],
                big: ["9223372036854775807", "-9223372036854775808"],
-               wide: [
-                  "99999999999999999999999999999999999999",
-                  "-90071992547409930000001",
-               ],
+               wide: ["9223372036854775807", "-9223372036854775808"],
                ratio: [0.1, -1.5e300],
                at: ["2026-01-01 00:00:00.123456", "2026-01-02 23:59:59.999999"],
                zoned: [
@@ -1521,6 +1518,25 @@ describe.skipIf(!url)("extract builds", () => {
                code: "extract-precision-lost",
                retryable: false,
             });
+            // A decimal(38,0) is stored as a BIGINT: a value past its range
+            // fails the build, named.
+            for (const [g, past] of [
+               [3, "9223372036854775808"],
+               [4, "99999999999999999999999999999999999999"],
+            ] as const) {
+               await mssql.runSQL(
+                  `DELETE FROM dbo.orders WHERE id >= 3; INSERT INTO dbo.orders (id, wide) VALUES (3, ${past})`,
+               );
+               const refused = await build(p, g);
+               expect(refused.entry).toBeUndefined();
+               expect(refused.failure).toMatchObject({
+                  code: "extract-precision-lost",
+                  retryable: false,
+               });
+               expect(refused.failure?.reason).toContain(
+                  `holds ${past} on mssql, a decimal(38,0) past the signed 64-bit range`,
+               );
+            }
          }),
    );
 
@@ -1544,16 +1560,12 @@ describe.skipIf(!url)("extract builds", () => {
                   name: "dec0",
                   type: "decimal(38,0)",
                   malloy: "number",
-                  seed: ["1", "90071992547409930000001"],
-                  // A double reads the mark as 90071992547409930000000.
-                  under: "90071992547409930000000",
-                  past: "99999999999999999999999999999999999999",
+                  seed: ["1", "9007199254740993"],
+                  // A double reads the mark as 9007199254740992.
+                  under: "9007199254740992",
+                  past: "9223372036854775807",
                   text: "wm::VARCHAR",
-                  expected: [
-                     "1",
-                     "90071992547409930000001",
-                     "99999999999999999999999999999999999999",
-                  ],
+                  expected: ["1", "9007199254740993", "9223372036854775807"],
                },
                {
                   name: "big",

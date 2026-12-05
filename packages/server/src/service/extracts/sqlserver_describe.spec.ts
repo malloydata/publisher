@@ -85,7 +85,7 @@ describe("SQL Server describe", () => {
          ["i", "INTEGER"],
          ["bi", "BIGINT"],
          ["d0", "BIGINT"],
-         ["d38", "DECIMAL(38,0)"],
+         ["d38", "BIGINT"],
          ["d", "DECIMAL(12,2)"],
          ["m", "DECIMAL(19,4)"],
          ["sm", "DECIMAL(10,4)"],

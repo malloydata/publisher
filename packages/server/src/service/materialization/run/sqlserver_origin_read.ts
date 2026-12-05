@@ -18,9 +18,13 @@
  * connector gives as 0 or 1) and a `float` or `real` (a double, exact as
  * JSON writes it) are read as they come.
  *
- * A `datetime2` or `datetimeoffset` may hold a 100-nanosecond digit, which
- * the copy cannot: a check column per such column is 0 on a row that does,
- * and the build fails `extract-precision-lost` before anything commits.
+ * Two kinds of value the copy cannot hold are checked: a `datetime2` or
+ * `datetimeoffset` with a 100-nanosecond digit, and a scale-0 `decimal`
+ * past 18 digits (stored as a BIGINT) outside the signed 64-bit range,
+ * which is read as NULL so the load never meets it. A check column per
+ * column and kind is 0 on a row that holds one, with a witness holding its
+ * text, and the build fails `extract-precision-lost` before anything
+ * commits.
  */
 
 import type { components } from "../../../api";
@@ -58,8 +62,45 @@ const RENDERED: Readonly<Record<string, string>> = {
    date: "CONVERT(nchar(10), {}, 23)",
 };
 
-/** The origin types that may hold a digit past the microsecond. */
-const SUB_MICROSECOND = new Set(["datetime2", "datetimeoffset"]);
+/** A value the copy cannot hold: which columns a kind checks, and how. */
+interface Narrowed {
+   /** Whether a column of this origin type (lower-cased) is checked. */
+   watches(originType: string): boolean;
+   /** A T-SQL predicate, true when value `e` cannot be held. */
+   lost(e: string): string;
+   /** The flagged value's text. */
+   text(e: string): string;
+   /** Whether the read stages NULL in place of a flagged value, which the copy's type would refuse. */
+   readonly nulled: boolean;
+   /** The finding's message after `<path> holds <value> on <conn>, a <origin type>`. */
+   readonly says: string;
+   readonly why: string;
+}
+
+const NARROWED: readonly Narrowed[] = [
+   {
+      // datetime2 and datetimeoffset keep 100 nanoseconds.
+      watches: (t) => /^(datetime2|datetimeoffset)\b/.test(t),
+      lost: (e) => `DATEPART(nanosecond, ${e}) % 1000 <> 0`,
+      text: (e) => `CONVERT(nvarchar(40), ${e}, 126)`,
+      nulled: false,
+      says: "with a digit past the microsecond; the extract stores timestamps to the microsecond",
+      why: "an extract must hold every value exactly, and a microsecond timestamp cannot hold a 100-nanosecond digit",
+   },
+   {
+      // A scale-0 decimal past 18 digits is stored as a BIGINT.
+      watches: (t) => {
+         const m = /^(?:decimal|numeric)\s*\(\s*(\d+)\s*,\s*0\s*\)$/.exec(t);
+         return m !== null && Number(m[1]) > 18;
+      },
+      lost: (e) =>
+         `(${e} > 9223372036854775807 OR ${e} < -9223372036854775808)`,
+      text: (e) => `CONVERT(nvarchar(64), ${e})`,
+      nulled: true,
+      says: "past the signed 64-bit range; the extract stores it as a BIGINT",
+      why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
+   },
+];
 
 /** The read of `planned` from a SQL Server origin (see the module comment). */
 export function sqlserverOriginRead(
@@ -72,27 +113,34 @@ export function sqlserverOriginRead(
    findings(row: Record<string, unknown>): ExtractFinding[];
 } {
    const originType = new Map(described.map((c) => [c.name, c.originType]));
+   const typeOf = (c: ExtractColumn) =>
+      (originType.get(c.name) ?? "").trim().toLowerCase();
    const column = (c: ExtractColumn) => `__o.${q(c.name)}`;
-   const timed = planned.columns.filter((c) =>
-      SUB_MICROSECOND.has(baseOf(originType.get(c.name))),
+   const watched = planned.columns.flatMap((c) =>
+      NARROWED.filter((k) => k.watches(typeOf(c))).map((kind) => ({
+         column: c,
+         kind,
+      })),
    );
    // By position, so a check never meets an output column's name.
-   const checkOf = (i: number) => `__publisher_subus_${i}`;
+   const checkOf = (i: number) => `__publisher_check_${i}`;
    const witnessOf = (i: number) => `__publisher_witness_${i}`;
-   const flagged = (c: ExtractColumn) =>
-      `DATEPART(nanosecond, ${column(c)}) % 1000 <> 0`;
    const select = [
       ...planned.columns.map((c) => {
          const base = baseOf(originType.get(c.name));
-         const value = Object.hasOwn(RENDERED, base)
+         const rendered = Object.hasOwn(RENDERED, base)
             ? RENDERED[base].replace("{}", () => column(c))
             : column(c);
+         const nulling = watched.find((w) => w.column === c && w.kind.nulled);
+         const value = nulling
+            ? `CASE WHEN NOT ${nulling.kind.lost(column(c))} THEN ${rendered} END`
+            : rendered;
          return `${value} AS ${q(c.name)}`;
       }),
       // Each check is 0 on a flagged row, its witness the value's text there.
-      ...timed.flatMap((c, i) => [
-         `CASE WHEN ${flagged(c)} THEN 0 ELSE 1 END AS ${q(checkOf(i))}`,
-         `CASE WHEN ${flagged(c)} THEN CONVERT(nvarchar(40), ${column(c)}, 126) END AS ${q(witnessOf(i))}`,
+      ...watched.flatMap((w, i) => [
+         `CASE WHEN ${w.kind.lost(column(w.column))} THEN 0 ELSE 1 END AS ${q(checkOf(i))}`,
+         `CASE WHEN ${w.kind.lost(column(w.column))} THEN ${w.kind.text(column(w.column))} END AS ${q(witnessOf(i))}`,
       ]),
    ].join(", ");
    const wrap = (sql: string) => {
@@ -102,12 +150,12 @@ export function sqlserverOriginRead(
    const label = planned.label ?? planned.queryName;
    return {
       wrap,
-      checks: timed.map((_, i) => checkOf(i)),
+      checks: watched.map((_, i) => checkOf(i)),
       witnesses: Object.fromEntries(
-         timed.map((_, i) => [checkOf(i), witnessOf(i)]),
+         watched.map((_, i) => [checkOf(i), witnessOf(i)]),
       ),
       findings: (row) =>
-         timed.flatMap((c, i): ExtractFinding[] =>
+         watched.flatMap((w, i): ExtractFinding[] =>
             // The least value of an empty read is NULL: no row, nothing lost.
             Number(row[checkOf(i)] ?? 1) !== 0
                ? []
@@ -120,8 +168,8 @@ export function sqlserverOriginRead(
                           line: planned.line,
                           ...extractTargetFormOf(planned),
                        },
-                       message: `${label}.${c.name} holds ${String(row[witnessOf(i)])} on ${planned.originConnection}, a ${originType.get(c.name)}, with a digit past the microsecond; the extract stores timestamps to the microsecond`,
-                       why: "an extract must hold every value exactly, and a microsecond timestamp cannot hold a 100-nanosecond digit",
+                       message: `${label}.${w.column.name} holds ${String(row[witnessOf(i)])} on ${planned.originConnection}, a ${originType.get(w.column.name)} ${w.kind.says}`,
+                       why: w.kind.why,
                        fix: [],
                     },
                  ],
