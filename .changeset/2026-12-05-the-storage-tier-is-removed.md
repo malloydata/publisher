@@ -35,7 +35,9 @@ backs managed DuckLake catalogs.
 - **Wire values removed:** the `storage` tier (on `RefusedSource.tier`, `MaterializationItem.tier`,
   the `/status` digest and the path report's server), `Package.storageServeBindings` and
   `PackageServingState.storageServeBindings` (and the `StorageServeBinding` schema), and
-  `PersistSourcePlan.joinedTerms` (a join to a given-scoped source is now refused, as `reads_given`).
+  `PersistSourcePlan.joinedTerms` (only a `storage=` table read it; a join to a given-scoped source
+  is still served from the database table, with the joined source's givens applied per caller at
+  read, as live applies them).
   An extract's refusal reports `RefusedSource.tier` `extract`.
 - **In the v1 API, `PersistedSource.destinationName` is removed**, with the `storage` value of the
   tier enums (the served answer's tier and `RefusedSource.tier`). A persisted source builds in its
