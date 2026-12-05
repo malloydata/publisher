@@ -84,7 +84,10 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
-import { extractBinderOf } from "./extracts/extract_binding";
+import {
+   ExtractRerootTextChangedError,
+   extractBinderOf,
+} from "./extracts/extract_binding";
 import { formatProblem, lastRunStatementText } from "./query_text";
 import {
    refinementRefused,
@@ -1036,6 +1039,10 @@ async function loadAppendBase(
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
+      // The saved file is not the text its extracts were bound from: the
+      // caller can act on that (reload), so it keeps its own 424 and message,
+      // which names the file package-relative.
+      if (thrown instanceof ExtractRerootTextChangedError) throw thrown;
       const error = await explainUnresolvedTables(
          thrown,
          (name) => runtime.connections.lookupConnection(name),
