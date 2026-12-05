@@ -129,6 +129,13 @@ export interface ExtractDeclaration {
     */
    gateReads?: string[];
    /**
+    * The sources whose gates and `where:` apply over a generated extract's
+    * copy: its target (or a view target's source) and every source in the
+    * package that reads it. The binder resolves what they read to columns
+    * from the compiled model.
+    */
+   gateReaders?: { modelPath: string; name: string }[];
+   /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
     */
@@ -140,6 +147,8 @@ export interface ExtractDeclaration {
       projects: { connection: string; table: string; project: string }[];
       /** A finding from the origin's state its bound generation outlasts. */
       originFinding?: { code: string; message: string; why?: string };
+      /** Outputs whose annotations (`#(doc)` and the like) its copy does not carry. */
+      annotationsDropped?: string[];
    };
    /**
     * Its freshness window, resolved most specific first: the tag's
@@ -673,6 +682,8 @@ interface FileStatements {
    modelWindow?: string;
    /** The access-gate routes its model-level (`##`) notes carry: every source it declares is gated. */
    modelGates: string[];
+   /** The texts of its model-level (`##`) notes on an access-gate route. */
+   modelGateTexts: string[];
    /** Each import: its resolved URL, and its selected names (local -> remote), if selective. */
    imports: { url: string; select?: Map<string, string> }[];
 }
@@ -896,6 +907,9 @@ function statementsOf(file: ParsedFile): FileStatements {
       flags,
       ...(modelWindow !== undefined ? { modelWindow } : {}),
       modelGates: gateRoutesOf(file, [], modelNotes),
+      modelGateTexts: modelNotes
+         .filter((n) => gateRoutesOf(file, [], [n]).length > 0)
+         .map((n) => n.text),
    };
 }
 
@@ -1723,6 +1737,7 @@ function gateReadsOf(
       }
    };
    const notes = [...def.blockNotes, ...def.notes];
+   for (const text of file.modelGateTexts) read(text.replace(/^##\S*\)/, ""));
    for (const route of [
       ...gateRoutesOf(file.file, [], notes),
       ...file.modelGates,
@@ -2750,14 +2765,28 @@ function declarationsOf(
    };
    for (const [d, target] of readTargetOf) {
       const names = new Set(d.gateReads ?? []);
+      const readers: { modelPath: string; name: string }[] = [];
       for (const file of files) {
          for (const def of file.definitions) {
-            if (def === target || def.kind === "view") continue;
+            if (def.kind === "view") continue;
+            if (def === target) {
+               if (def.kind === "source") {
+                  readers.push({
+                     modelPath: file.file.modelPath,
+                     name: def.name,
+                  });
+               }
+               continue;
+            }
             if (!reaches(def, file, target, new Set([def]))) continue;
             for (const n of gateReadsOf(file, def, false)) names.add(n);
+            if (def.kind === "source") {
+               readers.push({ modelPath: file.file.modelPath, name: def.name });
+            }
          }
       }
       d.gateReads = [...names].sort();
+      d.gateReaders = readers;
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a

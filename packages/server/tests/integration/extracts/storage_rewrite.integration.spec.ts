@@ -75,6 +75,20 @@ const STANDALONE = `#(materialize) storage="lake"
 source: kept is pg.table('public.standalone') -> { select: id, amount } extend {
   measure: n is count()
 }
+
+#(materialize) storage="lake"
+source: kept_base is pg.table('public.standalone') -> { select: id, amount }
+
+#(materialize) storage="lake"
+source: kept_over is kept_base extend { measure: m is count() }
+`;
+
+/** A rollup over a rewritten source: refused alone, as a rollup. */
+const ROLLED = `#(materialize) storage="lake"
+source: rolled is pg.table('public.amounts') -> { select: id, amount } extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
 `;
 
 /** A storage= destination with no managed connection over its catalog. */
@@ -223,6 +237,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["chained", CHAINED],
          ["orphaned", ORPHANED],
          ["standalone", STANDALONE],
+         ["rolled", ROLLED],
       ] as const) {
          const dir = tempDir(`storage-rewrite-${name}-`);
          cleanups.push(dir.cleanup);
@@ -599,6 +614,28 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const answer = await query("standalone", "run: kept -> { aggregate: n }");
       expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
       expect(answer.rows).toEqual([{ n: 2 }]);
+      const over = await query(
+         "standalone",
+         "run: kept_over -> { aggregate: m }",
+      );
+      expect([over.status, over.body.message ?? null]).toEqual([200, null]);
+      expect(over.rows).toEqual([{ m: 2 }]);
+   });
+
+   it("lists a rollup over a rewritten source as a refused rollup", async () => {
+      const plan = (await (
+         await fetch(`${api("rolled")}/build-plan`)
+      ).json()) as {
+         refusedSources?: Record<
+            string,
+            { reason: string; origin?: string; name: string }
+         >;
+      };
+      expect(
+         Object.values(plan.refusedSources ?? {})
+            .filter((r) => r.reason === "extract_reader_stored")
+            .map((r) => r.origin),
+      ).toEqual(["rollup"]);
    });
 
    it("keeps serving its bound generation across a restart when its origin cannot be described", async () => {
@@ -627,6 +664,15 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          null,
       ]);
       expect(standalone.rows).toEqual([{ n: 2 }]);
+      // A source over a head (itself rewritten): its file no longer
+      // compiles at the origin, which is the origin's state, so whether it
+      // converts is undecided, and its bound generation serves.
+      const over = await query(
+         "standalone",
+         "run: kept_over -> { aggregate: m }",
+      );
+      expect([over.status, over.body.message ?? null]).toEqual([200, null]);
+      expect(over.rows).toEqual([{ m: 2 }]);
       const answer = await query(
          "retired",
          "run: order_totals -> { aggregate: n }",

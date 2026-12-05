@@ -427,8 +427,14 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   itself, inherited through `a`'s own chain included. An `include` that leaves such a field out
   does not help: it names a field the copy does not have. A `primary_key` or `timezone:` counts
   only while `b` keeps it. A head of columns only converts. Whether a source converts is always
-  the compiler's answer, from its file compiled as written: a declaring file that does not compile
-  fails the load (`extract-invalid`, below), never decided from its text. A source rooted
+  the compiler's answer, from its file compiled as written, never decided from its text. A
+  declaring file that does not compile as written fails the load (`extract-invalid`, below),
+  unless what failed is a schema read at an origin (the origin is down, or no longer holds a table
+  the file reads, or a copy the file reads through `.table()` is not built yet): that is the
+  origin's state. The declaration is then undecided: a generation bound at its address keeps
+  serving, warned (the address covers its text and every definition it reads, so that generation
+  was built when it was decided), and with none the load fails with `extract-origin-unreachable`.
+  A source rooted
   on a table (`conn.table('x')`, extended or not, or a source over one at any depth) fails the
   load (`extract-not-query`, below). When `a` is itself a rewritten source, `b`'s extract reads
   `a`'s copy, a chained extract (above): its plan entry depends on `a`'s, its build echoes `a`'s
@@ -442,14 +448,25 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   (code `storage-rewritten`, severity `warn`): `<file>:<line>: [storage-rewritten] <source>'s
   storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`,
   followed, each part only when it applies, by the columns given `compare="exact"`, the ordering
-  that changed, and what was not applied (`freshness.fallback`, `#@ -persist` on a reader).
+  that changed, the outputs whose annotations (`#(doc)` and the like) the copy does not carry, and
+  what was not applied (`freshness.fallback`, `#@ -persist` on a reader).
+- **Classified outputs.** Any target, written as a query or not, whose extract query outputs a
+  field carrying a `#(classification)`, its own or one it inherits from the field it selects,
+  fails the load (`extract-invalid`): its copy holds columns only, so the class would be lost.
+- **A timezone over the copy.** A source built on the copy (the target's own extension, or a
+  reader) that sets `timezone:`, over a truncation the copy holds in the build's zone, is refused
+  at query time, as for any extract (`EXTRACT_TIMEZONE_REFUSED`, below).
 - **Failure scope.** A declaration the rewrite cannot convert **fails the whole package's load**,
   one `<file>:<line>: [<code>] <message>` line per declaration, each naming a fix that edits the
   source (a generated extract has no text of its own to edit). That covers a gate or a given the
-  extract would read; an access gate, or a given-reading `where:`, that reads a column given an
-  inferred `compare="exact"` (a deny-list term fails open over it), whether on the target (kept on
-  the re-root) or on any definition in the package that reads it, through any chain of names and
-  imports (a source built on it, a named query over one of those); two `storage=` declarations on
+  extract would read; a column given an inferred `compare="exact"` (a deny-list term fails open
+  over it) that an access gate or a `where:` reads, on the target (kept on the re-root), on any
+  source in the package that reads it through any chain of names and imports, or in a model-level
+  gate note of their files: the gates and `where:` terms of each such source are resolved through
+  its file compiled as written to every field they read and every field those are computed from
+  (a dimension, a rename, a join, a query stage), and a named query over one of them adds the
+  names its given-reading `where:` writes; when any of them cannot be resolved, every column the
+  rewrite would infer exact is refused; two `storage=` declarations on
   one definition (`#(materialize)` and `#@ persist`); one note over a statement that defines
   several; an unmappable
   column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
@@ -504,6 +521,12 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     `joins (j)`, `dimensions read through a join (d)`, `primary_key (id)`, `timezone (<zone>)`,
     `internal fields (f)`, `private fields (f)`, `classified fields (f)`, `access annotations
     (#(carries))`), then `and <N> more`.
+  - `extract-origin-unreachable`, for a declaration undecided at load, with no generation bound
+    at its address: `<origin>: <read error>: whether <q>'s storage="<dest>" converts could not be
+    decided at load`.
+  - `extract-invalid`, for a target whose copy would drop a field's class: `<q>'s storage="<dest>"
+    is retired, and its copy cannot carry the #(classification) of <fields>: a copy holds columns
+    only, so drop storage=`.
   - `extract-invalid`, for a declaring file that does not compile as written: `<q>'s
     storage="<dest>" is retired, and <file> does not compile as written (<the compile's first
     error>), so whether <q> is a query cannot be decided: fix the file, or drop storage=`; for two
@@ -517,7 +540,9 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     gate, or one on a source that reads it, reads <column>, which compares differently at
     the origin, or whose comparison could not be read: extracted, it compares exactly, so a
     deny-list term over it could fail open. Change <column>'s collation at the origin, keep the gate
-    off <column>, or drop storage= from <q>`.
+    off <column>, or drop storage= from <q>`; when the gates cannot be resolved, `<q>'s access
+    gates, or those of a source that reads it, cannot be resolved to the columns they read, and
+    <column> may be one of them, which compares differently at the origin, …` with the same rest.
   - Any other describe finding that refuses the extract: the finding's message, then `: change <q>'s
     own query, or drop storage= from it`.
   - `extract-reader-stored`, for a rollup on a rewritten source (refused alone, a warning, not a
