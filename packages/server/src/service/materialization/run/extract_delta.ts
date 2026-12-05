@@ -115,7 +115,8 @@ async function baseSnapshotOf(
 /**
  * The incremental commit, on a session holding the destination attached
  * under its own name: in one transaction, the head check, the mark, the
- * delta (`read`'s SQL bounded on the watermark, which `readDelta` turns into
+ * delta (`sql`, the query as planned, bounded on the watermark, then
+ * wrapped by `read`, which `readDelta` turns into
  * a SELECT this session runs), its merge keys, its apply, and the claim and
  * tag of its generation with this build's `nonce`.
  */
@@ -123,6 +124,7 @@ export async function commitDelta(
    order: ExtractBuildOrder,
    site: Site,
    session: IsolatedSessionConnection,
+   sql: string,
    read: ExtractOriginRead,
    readDelta: (deltaSQL: string) => Promise<string>,
    nonce: string,
@@ -161,14 +163,18 @@ export async function commitDelta(
             ? undefined
             : String(mark.mark);
       const originColumn = quoteIdentifier(incremental.watermark, dialect);
+      // Bounded on the query as planned, then read: a read that renders a
+      // column as text never meets the bound.
       const select = await readDelta(
-         extractDeltaSql(
-            read.sql,
-            originColumn,
-            text === undefined
-               ? undefined
-               : watermarkLiteralSql(kind, text, dialect, originType),
-            boundOf(kind, originColumn, dialect),
+         read.wrap(
+            extractDeltaSql(
+               sql,
+               originColumn,
+               text === undefined
+                  ? undefined
+                  : watermarkLiteralSql(kind, text, dialect, originType),
+               boundOf(kind, originColumn, dialect),
+            ),
          ),
       );
       const staged = quoteIdentifier(

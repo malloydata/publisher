@@ -137,6 +137,7 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { databricksNameParts } from "./databricks_names";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -574,13 +575,20 @@ function partsRequired(type: string | undefined): {
  * message), or undefined when it does. A file names itself only by URL or
  * absolute path.
  */
-function unqualifiedRead(
+export function unqualifiedRead(
    queryName: string,
    connection: string,
    path: string | undefined,
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | undefined {
+   // A Databricks table is never a package file, and its parts are split by
+   // its identifier rules (`` `my.cat`.s.t `` names three parts).
+   if (type === "databricks") {
+      return unlessQualified(queryName, connection, path, type, (p) =>
+         databricksNameParts(p),
+      );
+   }
    // A file read by URL is named by its URL, which the address hashes with
    // the query's text; the ETag a build reads is its provenance, never its
    // name, so a load needs no network request.
@@ -610,8 +618,25 @@ function unqualifiedRead(
       }
       return { file: relative.replace(/\\/g, "/") };
    }
+   return unlessQualified(queryName, connection, path, type, (p) =>
+      p.split("."),
+   );
+}
+
+/**
+ * The `extract-table-unqualified` refusal of `path` read as a table on a
+ * `type` connection, its parts split by `partsOf` (undefined: not a name at
+ * all, so it names no part); undefined when it names every part.
+ */
+function unlessQualified(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+   type: string | undefined,
+   partsOf: (path: string) => readonly string[] | undefined,
+): ExtractRefusal | undefined {
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
+   const named = path === undefined ? [] : (partsOf(path) ?? []);
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [

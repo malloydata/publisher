@@ -45,6 +45,9 @@ await build({
       "@malloydata/db-sqlserver",
       "@malloydata/db-trino",
       "@malloydata/db-databricks",
+      // The driver db-databricks installs: an extract's build reads a
+      // Databricks origin on a session of its own through it.
+      "@databricks/sql",
       "@google-cloud/storage",
       "@azure/identity",
       "@azure/storage-blob",

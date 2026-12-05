@@ -23,7 +23,9 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { DatabricksConnection } from "@malloydata/db-databricks";
 import { PostgresConnection } from "@malloydata/db-postgres";
+import type { Connection } from "@malloydata/malloy";
 import {
    afterAll,
    beforeAll,
@@ -48,6 +50,8 @@ import {
    type ExtractBuildContext,
 } from "../../../src/service/materialization/run/extract_build";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
+import { recordConnectionType } from "../../../src/service/connection_type";
+import { databricksExactSelect } from "../../../src/service/extracts/databricks_origin_read";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -1118,8 +1122,9 @@ describe.skipIf(!url)("extract builds", () => {
       const originReads: ExtractBuildContext["originReads"] = new Map([
          [
             "postgres",
-            (p: PlannedExtract) => ({
-               sql: `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${p.sql}) q`,
+            () => ({
+               wrap: (sql: string) =>
+                  `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${sql}) q`,
                checks: ["__check"],
                findings: (row: Record<string, unknown>) =>
                   row.__check ? [finding(String(row.__check))] : [],
@@ -1180,6 +1185,521 @@ describe.skipIf(!url)("extract builds", () => {
          ]),
       ).toEqual([{ n: "0" }]);
    });
+
+   it("builds from a DuckDB origin through the staged read, full and incremental, its checks failing a delta", async () => {
+      const dir = tempDir("extract-builds-duckdb-");
+      cleanups.push(dir.cleanup);
+      const duck = recordConnectionType(
+         new DuckDBConnection("duck", `${dir.dir}/origin.duckdb`),
+         "duckdb",
+      );
+      try {
+         await duck.runSQL(
+            "CREATE TABLE main.orders (id BIGINT, updated_at TIMESTAMP, amount DECIMAL(38,10), big BIGINT)",
+         );
+         await duck.runSQL(
+            "INSERT INTO main.orders VALUES (1, '2026-01-01', 1234567890123456789012345678.0123456789, 9007199254740993), (2, '2026-01-02', 2.2, -1)",
+         );
+         const p = planned("duck_orders", {
+            originConnection: "duck",
+            originDialect: "duckdb",
+            sql: `SELECT base."id" AS "id", base."updated_at" AS "updated_at", base."amount" AS "amount", base."big" AS "big" FROM main.orders AS base`,
+            columns: [
+               { name: "id", type: "number" },
+               { name: "updated_at", type: "timestamp" },
+               { name: "amount", type: "number" },
+               { name: "big", type: "number" },
+            ],
+            incremental: { watermark: "updated_at", mergeKey: "id" },
+         });
+         // A check column, as an origin's exact read adds one: id 4 fails.
+         const describedTypes: string[][] = [];
+         const originReads: ExtractBuildContext["originReads"] = new Map([
+            [
+               "duckdb",
+               (_planned: PlannedExtract, described) => {
+                  describedTypes.push(
+                     (described ?? []).map((c) => `${c.name} ${c.originType}`),
+                  );
+                  return {
+                     wrap: (sql: string) =>
+                        `SELECT q.*, CASE WHEN q."id" = 4 THEN 0 ELSE 1 END AS "__check" FROM (${sql}) q`,
+                     checks: ["__check"],
+                     findings: (row: Record<string, unknown>) =>
+                        Number(row.__check) === 0
+                           ? [
+                                {
+                                   code: "extract-precision-lost" as const,
+                                   severity: "error" as const,
+                                   location: {
+                                      file: "a.malloy",
+                                      queryName: "duck_orders_extract",
+                                   },
+                                   message: "id 4 cannot be held",
+                                   why: "an extract must hold every value exactly",
+                                   fix: [],
+                                },
+                             ]
+                           : [],
+                  };
+               },
+            ],
+         ]);
+         // A registered streamer, as an origin whose driver does not stream
+         // registers one: given the connection and its configuration.
+         const streamedWith: string[] = [];
+         const originStreams: ExtractBuildContext["originStreams"] = new Map([
+            [
+               "duckdb",
+               (connection, config, sql, signal) => {
+                  streamedWith.push(`${connection.name}/${config?.type}`);
+                  return duck.runSQLStream(sql, {
+                     rowLimit: Number.MAX_SAFE_INTEGER,
+                     ...(signal ? { abortSignal: signal } : {}),
+                  });
+               },
+            ],
+         ]);
+         const saved = context;
+         context = {
+            ...context,
+            environment: {
+               ...context.environment,
+               getApiConnection: (name) =>
+                  name === "duck"
+                     ? { name: "duck", type: "duckdb" }
+                     : saved.environment.getApiConnection(name),
+            },
+            originReads,
+            originStreams,
+            originConnection: async (name) => {
+               if (name !== "duck") throw new Error(`no connection ${name}`);
+               return duck;
+            },
+         };
+         try {
+            const g1 = await build(p, 1);
+            expect(g1.failure).toBeUndefined();
+            expect(g1.entry).toMatchObject({
+               physicalTableName: `${p.address}__g1`,
+               rowCount: 2,
+            });
+            // The read was given the origin's described types, and the
+            // streamer the connection and its configuration.
+            expect(describedTypes[0]).toEqual([
+               "id BIGINT",
+               "updated_at TIMESTAMP",
+               "amount DECIMAL(38,10)",
+               "big BIGINT",
+            ]);
+            expect(streamedWith).toEqual(["duck/duckdb"]);
+            expect(g1.entry.schema).toEqual([
+               { name: "id", type: "BIGINT" },
+               { name: "updated_at", type: "TIMESTAMP" },
+               { name: "amount", type: "DECIMAL(38,10)" },
+               { name: "big", type: "BIGINT" },
+            ]);
+            const exact = await lake([
+               `SELECT list(amount::VARCHAR ORDER BY id) AS a, list(big::VARCHAR ORDER BY id) AS b FROM credible.extracts.${p.address}__g1`,
+            ]);
+            expect(exact[0]).toEqual({
+               a: ["1234567890123456789012345678.0123456789", "2.0000000000"],
+               b: ["9007199254740993", "-1"],
+            });
+            // A delta: a changed row and a new one.
+            await duck.runSQL(
+               "UPDATE main.orders SET amount = 9.99, updated_at = '2026-01-05' WHERE id = 2",
+            );
+            await duck.runSQL(
+               "INSERT INTO main.orders VALUES (3, '2026-01-06', 3.3, 3)",
+            );
+            const g2 = await build(p, 2, g1.entry);
+            expect(g2.failure).toBeUndefined();
+            const snapshot = g2.entry.extract!.snapshot!;
+            const amounts = await lake([
+               `SELECT list(amount::VARCHAR ORDER BY id) AS a FROM credible.extracts.${p.address}__g1 AT (VERSION => ${snapshot})`,
+            ]);
+            expect(amounts[0].a).toEqual([
+               "1234567890123456789012345678.0123456789",
+               "9.9900000000",
+               "3.3000000000",
+            ]);
+            // A delta whose check fails commits nothing.
+            await duck.runSQL(
+               "INSERT INTO main.orders VALUES (4, '2026-01-07', 4.4, 4)",
+            );
+            const before = await snapshotCount();
+            const g3 = await build(p, 3, g2.entry);
+            expect(g3.entry).toBeUndefined();
+            expect(g3.failure).toMatchObject({
+               code: "extract-precision-lost",
+               retryable: false,
+            });
+            expect(await snapshotCount()).toBe(before);
+            // And a full generation that meets it writes no table.
+            const g4 = await build(p, 4);
+            expect(g4.failure?.code).toBe("extract-precision-lost");
+            expect(
+               await lake([
+                  `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g4'`,
+               ]),
+            ).toEqual([{ n: "0" }]);
+         } finally {
+            context = saved;
+         }
+      } finally {
+         await duck.close();
+      }
+   });
+
+   it("builds from a Databricks origin through its exact read, from the driver's recorded answers", async () => {
+      // DESCRIBE QUERY's answer and the rows the exact read's SQL returns,
+      // as the driver hands them over: every decimal, bigint and timestamp
+      // already text, written so at the origin.
+      const describeRows = [
+         { col_name: "id", data_type: "bigint", comment: null },
+         { col_name: "updated_at", data_type: "timestamp", comment: null },
+         { col_name: "amount", data_type: "decimal(38,10)", comment: null },
+         { col_name: "ratio", data_type: "double", comment: null },
+         { col_name: "tags", data_type: "array<bigint>", comment: null },
+         {
+            col_name: "info",
+            data_type: "struct<a:decimal(20,5),t:timestamp>",
+            comment: null,
+         },
+      ];
+      const rows = [
+         {
+            id: "9223372036854775807",
+            updated_at: "0001-01-01 00:00:00.000001",
+            amount: "1234567890123456789012345678.0123456789",
+            ratio: "NaN",
+            tags: ["9223372036854775807", "-9223372036854775808"],
+            info: {
+               a: "123456789012345.12345",
+               t: "2024-02-29 23:59:59.999999",
+            },
+         },
+         {
+            id: "2",
+            updated_at: "2026-01-02 00:00:00.000000",
+            amount: "-0.0000000001",
+            ratio: "1.0E-10",
+            tags: [],
+            info: null,
+         },
+      ];
+      const sent: string[] = [];
+      const dbx = recordConnectionType(
+         {
+            name: "dbx",
+            dialectName: "databricks",
+            async runSQL(sql: string) {
+               sent.push(sql);
+               return { rows: describeRows, totalRows: describeRows.length };
+            },
+         } as unknown as Connection,
+         "databricks",
+      );
+      const config: ApiConnection = {
+         name: "dbx",
+         type: "databricks",
+         databricksConnection: {
+            host: "adb-1.net",
+            path: "/sql/1.0/w",
+            token: "t",
+         },
+      };
+      const p = planned("dbx_orders", {
+         originConnection: "dbx",
+         originDialect: "databricks",
+         sql: "SELECT base.`id` AS `id`, base.`updated_at` AS `updated_at`, base.`amount` AS `amount`, base.`ratio` AS `ratio`, base.`tags` AS `tags`, base.`info` AS `info` FROM `main`.`sales`.`orders` AS base",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "updated_at", type: "timestamp" },
+            { name: "amount", type: "number" },
+            { name: "ratio", type: "number" },
+            { name: "tags", type: "array", elementType: "number" },
+            { name: "info", type: "record" },
+         ],
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      // A delta: row 2 changed, row 3 new.
+      const delta = [
+         {
+            ...rows[1],
+            amount: "9.9900000000",
+            updated_at: "2026-01-05 00:00:00.000000",
+         },
+         {
+            id: "3",
+            updated_at: "2026-01-06 12:34:56.654321",
+            amount: "3.3",
+            ratio: "-Infinity",
+            tags: ["3"],
+            info: { a: "-0.00001", t: null },
+         },
+      ];
+      const streamed: { sql: string; config?: string }[] = [];
+      const saved = context;
+      context = {
+         ...context,
+         environment: {
+            ...context.environment,
+            getApiConnection: (name) =>
+               name === "dbx"
+                  ? config
+                  : saved.environment.getApiConnection(name),
+         },
+         // Production's exact read; only the driver is recorded.
+         originStreams: new Map([
+            [
+               "databricks",
+               (_connection, c, sql) => {
+                  streamed.push({ sql, config: c?.type });
+                  const answer = streamed.length === 1 ? rows : delta;
+                  return (async function* () {
+                     yield* answer;
+                  })();
+               },
+            ],
+         ]),
+         originConnection: async (name) => {
+            if (name !== "dbx") throw new Error(`no connection ${name}`);
+            return dbx;
+         },
+      };
+      try {
+         const g1 = await build(p, 1);
+         expect(g1.failure).toBeUndefined();
+         expect(sent).toEqual([`DESCRIBE QUERY ${p.sql}\n`]);
+         expect(streamed).toEqual([
+            {
+               sql: databricksExactSelect(
+                  p.sql,
+                  describeRows.map((r) => ({
+                     name: r.col_name,
+                     originType: r.data_type,
+                  })),
+               ),
+               config: "databricks",
+            },
+         ]);
+         expect(g1.entry.schema).toEqual([
+            { name: "id", type: "BIGINT" },
+            { name: "updated_at", type: "TIMESTAMP" },
+            { name: "amount", type: "DECIMAL(38,10)" },
+            { name: "ratio", type: "DOUBLE" },
+            { name: "tags", type: "BIGINT[]" },
+            { name: "info", type: "STRUCT(a DECIMAL(20,5), t TIMESTAMP)" },
+         ]);
+         expect(
+            await lake([
+               `SELECT id::VARCHAR AS id, updated_at::VARCHAR AS updated_at, amount::VARCHAR AS amount, ratio::VARCHAR AS ratio, tags::VARCHAR AS tags, info::VARCHAR AS info FROM credible.extracts.${p.address}__g1 ORDER BY id DESC`,
+            ]),
+         ).toEqual([
+            {
+               id: "9223372036854775807",
+               updated_at: "0001-01-01 00:00:00.000001",
+               amount: "1234567890123456789012345678.0123456789",
+               ratio: "nan",
+               tags: "[9223372036854775807, -9223372036854775808]",
+               info: "{'a': 123456789012345.12345, 't': '2024-02-29 23:59:59.999999'}",
+            },
+            {
+               id: "2",
+               updated_at: "2026-01-02 00:00:00",
+               amount: "-0.0000000001",
+               ratio: "1e-10",
+               tags: "[]",
+               info: null,
+            },
+         ]);
+         // The delta is bounded on the origin's own timestamp, then read
+         // as text: the bound never compares a rendering.
+         const g2 = await build(p, 2, g1.entry);
+         expect(g2.failure).toBeUndefined();
+         const deltaSql = streamed[1].sql;
+         expect(
+            deltaSql.startsWith("SELECT CAST(__o.`id` AS STRING) AS `id`"),
+         ).toBe(true);
+         expect(deltaSql).toContain(
+            "`updated_at` >= TIMESTAMP '2026-01-02 00:00:00.000000'",
+         );
+         expect(deltaSql).not.toContain(
+            "date_format(__o.`updated_at`, 'yyyy-MM-dd HH:mm:ss.SSSSSS') >=",
+         );
+         expect(
+            await lake([
+               `SELECT list(id::VARCHAR ORDER BY id::HUGEINT) AS ids, list(amount::VARCHAR ORDER BY id::HUGEINT) AS amounts, list(ratio::VARCHAR ORDER BY id::HUGEINT) AS ratios, list(updated_at::VARCHAR ORDER BY id::HUGEINT) AS ats FROM credible.extracts.${p.address}__g1 AT (VERSION => ${g2.entry.extract!.snapshot})`,
+            ]),
+         ).toEqual([
+            {
+               ids: ["2", "3", "9223372036854775807"],
+               amounts: [
+                  "9.9900000000",
+                  "3.3000000000",
+                  "1234567890123456789012345678.0123456789",
+               ],
+               ratios: ["1e-10", "-inf", "nan"],
+               ats: [
+                  "2026-01-05 00:00:00",
+                  "2026-01-06 12:34:56.654321",
+                  "0001-01-01 00:00:00.000001",
+               ],
+            },
+         ]);
+      } finally {
+         context = saved;
+      }
+   });
+
+   const dbxEnv = {
+      host: process.env.DATABRICKS_TEST_HOST,
+      path: process.env.DATABRICKS_TEST_HTTP_PATH,
+      token: process.env.DATABRICKS_TEST_TOKEN,
+      catalog: process.env.DATABRICKS_TEST_CATALOG,
+      schema: process.env.DATABRICKS_TEST_SCHEMA,
+   };
+   const dbxLive = Object.values(dbxEnv).every(
+      (v) => v !== undefined && v !== "",
+   );
+
+   it.skipIf(!dbxLive)(
+      "builds from a live Databricks origin, full and incremental, exactly",
+      async () => {
+         // Every configured identifier and credential, kept out of what fails.
+         const redact = (text: string) =>
+            Object.entries(dbxEnv).reduce(
+               (out, [key, value]) =>
+                  value ? out.split(value).join(`<${key}>`) : out,
+               text,
+            );
+         const safe = async <T>(work: () => Promise<T>): Promise<T> => {
+            try {
+               return await work();
+            } catch (error) {
+               throw new Error(
+                  redact(
+                     error instanceof Error ? error.message : String(error),
+                  ),
+               );
+            }
+         };
+         const built = (r: Awaited<ReturnType<typeof build>>) => {
+            if (r.failure) throw new Error(redact(JSON.stringify(r.failure)));
+            return r.entry;
+         };
+         const q = (n: string) => `\`${n.replace(/`/g, "``")}\``;
+         const table = `${q(dbxEnv.catalog!)}.${q(dbxEnv.schema!)}.${q(`publisher_extract_probe_${token}_build`)}`;
+         const config: ApiConnection = {
+            name: "dbx",
+            type: "databricks",
+            databricksConnection: {
+               host: dbxEnv.host!,
+               path: dbxEnv.path!,
+               token: dbxEnv.token!,
+            },
+         };
+         const dbx = recordConnectionType(
+            new DatabricksConnection("dbx", {
+               host: dbxEnv.host!,
+               path: dbxEnv.path!,
+               token: dbxEnv.token!,
+            }),
+            "databricks",
+         );
+         const run = (sql: string) => safe(() => dbx.runSQL(sql));
+         const saved = context;
+         try {
+            await run(
+               `CREATE TABLE ${table} (id BIGINT, updated_at TIMESTAMP, amount DECIMAL(38,10), tags ARRAY<BIGINT>, info STRUCT<a: DECIMAL(20,5), t: TIMESTAMP>)`,
+            );
+            await run(
+               `INSERT INTO ${table} VALUES (9223372036854775807, TIMESTAMP'0001-01-01 00:00:00.000001', 1234567890123456789012345678.0123456789, ARRAY(9223372036854775807), named_struct('a', 123456789012345.12345, 't', TIMESTAMP'2024-02-29 23:59:59.999999')), (2, TIMESTAMP'2026-01-02 00:00:00', -0.0000000001, ARRAY(), NULL)`,
+            );
+            const p = planned("dbx_live", {
+               originConnection: "dbx",
+               originDialect: "databricks",
+               sql: `SELECT base.\`id\` AS \`id\`, base.\`updated_at\` AS \`updated_at\`, base.\`amount\` AS \`amount\`, base.\`tags\` AS \`tags\`, base.\`info\` AS \`info\` FROM ${table} AS base`,
+               columns: [
+                  { name: "id", type: "number" },
+                  { name: "updated_at", type: "timestamp" },
+                  { name: "amount", type: "number" },
+                  { name: "tags", type: "array", elementType: "number" },
+                  { name: "info", type: "record" },
+               ],
+               incremental: { watermark: "updated_at", mergeKey: "id" },
+            });
+            context = {
+               ...context,
+               environment: {
+                  ...context.environment,
+                  getApiConnection: (name) =>
+                     name === "dbx"
+                        ? config
+                        : saved.environment.getApiConnection(name),
+               },
+               originConnection: async (name) => {
+                  if (name !== "dbx") throw new Error(`no connection ${name}`);
+                  return dbx;
+               },
+            };
+            const g1 = built(await safe(() => build(p, 1)));
+            const values = async (snapshot?: number) =>
+               lake([
+                  `SELECT list(id::VARCHAR ORDER BY id) AS ids, list(updated_at::VARCHAR ORDER BY id) AS ats, list(amount::VARCHAR ORDER BY id) AS amounts, list(tags::VARCHAR ORDER BY id) AS tags, list(info::VARCHAR ORDER BY id) AS infos FROM credible.extracts.${p.address}__g1${snapshot !== undefined ? ` AT (VERSION => ${snapshot})` : ""}`,
+               ]);
+            expect(await values()).toEqual([
+               {
+                  ids: ["2", "9223372036854775807"],
+                  ats: ["2026-01-02 00:00:00", "0001-01-01 00:00:00.000001"],
+                  amounts: [
+                     "-0.0000000001",
+                     "1234567890123456789012345678.0123456789",
+                  ],
+                  tags: ["[]", "[9223372036854775807]"],
+                  infos: [
+                     null,
+                     "{'a': 123456789012345.12345, 't': '2024-02-29 23:59:59.999999'}",
+                  ],
+               },
+            ]);
+            await run(
+               `UPDATE ${table} SET amount = 9.99, updated_at = TIMESTAMP'2026-01-05 00:00:00' WHERE id = 2`,
+            );
+            await run(
+               `INSERT INTO ${table} VALUES (3, TIMESTAMP'2026-01-06 12:34:56.654321', 3.3, ARRAY(3), named_struct('a', -0.00001, 't', NULL))`,
+            );
+            const g2 = built(await safe(() => build(p, 2, g1)));
+            expect(await values(g2.extract!.snapshot!)).toEqual([
+               {
+                  ids: ["2", "3", "9223372036854775807"],
+                  ats: [
+                     "2026-01-05 00:00:00",
+                     "2026-01-06 12:34:56.654321",
+                     "0001-01-01 00:00:00.000001",
+                  ],
+                  amounts: [
+                     "9.9900000000",
+                     "3.3000000000",
+                     "1234567890123456789012345678.0123456789",
+                  ],
+                  tags: ["[]", "[3]", "[9223372036854775807]"],
+                  infos: [
+                     null,
+                     "{'a': -0.00001, 't': NULL}",
+                     "{'a': 123456789012345.12345, 't': '2024-02-29 23:59:59.999999'}",
+                  ],
+               },
+            ]);
+         } finally {
+            context = saved;
+            await run(`DROP TABLE IF EXISTS ${table}`).catch(() => undefined);
+            await dbx.close();
+         }
+      },
+   );
 
    it("refuses a chained build that would read a table that is not one of the package's extracts", async () => {
       const down = planned("leak", {

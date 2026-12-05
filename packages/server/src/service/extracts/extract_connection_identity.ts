@@ -62,6 +62,7 @@
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { toPublicConnection } from "../connection_public_view";
+import { databricksHostName, databricksSettingName } from "./databricks_names";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -441,13 +442,16 @@ function locatingFields(
       }
       case "databricks": {
          const d = config.databricksConnection;
+         // As Databricks resolves them, so two spellings of one dataset
+         // (`https://ADB-1.net/` and `adb-1.net`; `Sales` and `sales`)
+         // name one extract.
          const fields = {
-            host: d?.host,
-            catalog: d?.defaultCatalog,
-            schema: d?.defaultSchema,
+            host: databricksHostName(d?.host),
+            catalog: databricksSettingName(d?.defaultCatalog),
+            schema: databricksSettingName(d?.defaultSchema),
          };
          return (
-            requires({ host: d?.host }, "databricks", "set its host") ?? {
+            requires({ host: fields.host }, "databricks", "set its host") ?? {
                fields,
             }
          );
