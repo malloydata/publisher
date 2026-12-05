@@ -623,6 +623,10 @@ function unqualifiedRead(
    };
 }
 
+/** The `why` of `extract-origin-unsupported` for a DuckLake read outside a chain. */
+const DUCKLAKE_UNCHAINED =
+   "a DuckLake table that is not another extract's target has no generation a build reads it at, so its copy could change with no change to its table name";
+
 /** `d` with each URL `urls` maps written in its normalized form. */
 function withUrlsNormalized(
    d: ExtractDeclaration,
@@ -3093,6 +3097,29 @@ export class ExtractBinder {
                   why: found.unsupported,
                });
                break;
+            }
+         }
+         // A DuckLake catalog is an origin only as a chain: another extract's
+         // target, read through the connection the package extracts into.
+         if (refusals.length === 0) {
+            const extractedInto = new Set(
+               s.declarations.map((x) => x.connection),
+            );
+            const outside = [...configs].find(
+               ([c, config]) =>
+                  config?.config?.type === "ducklake" && !extractedInto.has(c),
+            );
+            const read = d.unchainedRead
+               ? `${d.unchainedRead.connection}.table('${d.unchainedRead.path}')`
+               : outside
+                 ? `${outside[0]}`
+                 : undefined;
+            if (read !== undefined) {
+               refusals.push({
+                  code: "extract-origin-unsupported",
+                  message: `${d.queryName} reads ${read}, a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
+                  why: DUCKLAKE_UNCHAINED,
+               });
             }
          }
          // A connection that cannot be looked up is an origin that cannot be

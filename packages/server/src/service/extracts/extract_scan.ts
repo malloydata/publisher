@@ -143,6 +143,12 @@ export interface ExtractDeclaration {
     */
    tableReads?: { connection: string; path?: string }[];
    /**
+    * The first `.table()` the query and its ancestors read on a connection
+    * the package extracts into that names none of its extracts' targets: a
+    * DuckLake read outside a chain, which refuses the extract.
+    */
+   unchainedRead?: { connection: string; path: string };
+   /**
     * A model that defines the query alone: the compiler flags of the files
     * it reads, its ancestors (each before what reads it), and the query.
     * Compiled before the package (the readers in its file need its table's
@@ -2037,6 +2043,21 @@ function declarationsOf(
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
+      const unchained = reads.find((r) => {
+         if (r.method !== "table" || !bound.has(r.connection)) return false;
+         const named = extractTargetTableOf(r.connection, r.path ?? "");
+         return !declarations.some(
+            (u) =>
+               u.connection === r.connection &&
+               u.target.toLowerCase() === named,
+         );
+      });
+      if (unchained) {
+         d.unchainedRead = {
+            connection: unchained.connection,
+            path: unchained.path ?? "",
+         };
+      }
    }
 
    // A stored table over an extract's reader (a #(materialize), a rollup, a

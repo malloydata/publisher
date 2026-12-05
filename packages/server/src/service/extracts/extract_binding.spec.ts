@@ -961,6 +961,33 @@ query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is
       ]);
    });
 
+   it("refuses an extract that reads a table of the managed database that is no extract's target: DuckLake only as a chain", async () => {
+      const binder = binderFor(
+         "unchained",
+         writePackage("unchained", {
+            "c.malloy": `#(extract) into="credible.up"
+query: up_extract is pg.table('main.src_orders') -> { select: id, name }
+#(extract) into="credible.loose"
+query: loose_extract is credible.table('customers') -> { select: * }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const loose = [...bound.addresses].find((a) => a.startsWith("loose__"));
+      expect(loose).toBe("loose__xrefused");
+      const error = await failureOf(
+         bound.runSQL(`SELECT * FROM credible.extracts.${loose}`),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
+         "(extract-origin-unsupported: loose_extract reads credible.table('customers'), a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package)",
+      );
+      // The chained read of a target is unchanged.
+      expect([...bound.addresses].find((a) => a.startsWith("up__"))).toMatch(
+         /^up__x[0-9a-f]{16}$/,
+      );
+   });
+
    it("re-roots a named query target with its outputs' notes and its final stage's ordering, keeping every line", async () => {
       const text = `#(extract) into="credible.ordered"
 query: ordered_extract is pg.table('main.src_orders') -> {
@@ -1799,6 +1826,12 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       expect(errorReason(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
          "(extract-origin-unreachable: pg could not describe q_extract: data/*.csv matches no file)",
+      );
+   });
+
+   it("refuses an extract read from a DuckLake connection it does not extract into", async () => {
+      expect(await errorFor("ducklake", "main.orders")).toContain(
+         "extract-origin-unsupported: q_extract reads src, a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
       );
    });
 
