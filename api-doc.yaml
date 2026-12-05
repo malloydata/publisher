@@ -14836,8 +14836,8 @@ components:
           type: array
           description: >-
             The authoritative column schema of the materialized table, captured
-            from the destination engine AFTER the build (a `DESCRIBE` of the
-            landed table), for an extract's entries only. The serve-time
+            AFTER the build (a `DESCRIBE` of the landed table), on an extract's
+            entry and on a database entry's full build alike. The serve-time
             virtual-source transform declares exactly this schema — the compiler
             does not type-check a virtual source's declared columns, so a wrong
             or pre-build-approximated schema would surface as a serve-time

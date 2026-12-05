@@ -53,7 +53,7 @@ The history is where cost lives. Each run records its trigger, timing, and per s
 
 Look across several runs, not one: the pattern over the recent history (how often it rebuilds, how long each source takes, what reuses) is the signal.
 
-- **How queries were routed.** `publisher_query_route_total{leg, outcome, reason}` on the metrics endpoint counts each serving leg the router considered: `used` when it answered, `skipped` with the reason, and `fallback` when its stored run failed and live answered, and each query response's `servedFrom` (`database` when a stored table answered) says it per query.
+- **How queries were routed.** `publisher_query_route_total{leg, outcome, reason}` on the metrics endpoint counts each serving leg the router considered: `used` when it answered, `skipped` with the reason, and `fallback` when its stored run failed and live answered, plus `leg="extract"` for a query that read an extract, and each query response's `servedFrom` (`database` when a stored table answered) says it per query.
 
 ## Step 3: Analyze and recommend
 

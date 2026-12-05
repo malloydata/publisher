@@ -18,7 +18,7 @@ verdicts at query and bind time, and the plan, through the host port's
 | `gate_reads_types.ts` | The shape of what an entry point's gates and row scope read, shared by the gate reads and the collation rule                                    | `gate_reads.ts`, `admission_lookup.ts`                         |
 | `stored_upstream.ts`  | Which stored upstream, by sourceID, a column a walk reached is read from                                                                        | `result_reads.ts`, `gate_reads.ts`                             |
 | `gate_reads.ts`       | What an entry point's row-level gates read, through the fields those are computed from, and those columns' stored types                         | the served copy, the rollup leg, the router, the serve verdict |
-| `result_reads.ts`     | Which strings a query's result orders, groups or compares for equality by, for the check that a `storage=` copy answers them as its source does | the admission shell                                            |
+| `result_reads.ts`     | Which strings a query's result orders, groups or compares for equality by, for the check that a stored copy answers them as its source does | the admission shell                                            |
 
 ## Dependency rule
 

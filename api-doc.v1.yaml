@@ -8689,11 +8689,12 @@ components:
       type: string
       enum:
         - view
+        - query
         - rollup
         - materialized
         - extract
         - live
-      description: "What kind of answer: `view`, a persisted view's table; `rollup`, a pre-aggregation; `materialized`, a
+      description: "What kind of answer: `view`, a persisted view's table; `query`, a persisted named query's table; `rollup`, a pre-aggregation; `materialized`, a
         materialized source's table; `extract`: the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse."
 
     QueryRequest:
