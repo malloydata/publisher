@@ -886,10 +886,7 @@ describe("the extracts contract", () => {
       const flat = (text: string | undefined) =>
          (text ?? "").replace(/\s+/g, " ");
       // `bytewise` as a describe's comparison kind is a different word.
-      const all = [
-         docs,
-         ...[v0, v1].map((x) => JSON.stringify(x)),
-      ];
+      const all = [docs, ...[v0, v1].map((x) => JSON.stringify(x))];
       for (const text of all) {
          expect(text).not.toContain("bytewise=");
          expect(text).not.toContain("add_bytewise");
