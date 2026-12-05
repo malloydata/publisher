@@ -14,6 +14,11 @@
 export interface ExtractRerooter {
    /** `text` of package file `modelPath`, as the package's compile reads it. */
    rerootedText(modelPath: string, text: string): Promise<string>;
+   /**
+    * The files the package's load bound, each with its text's digest, for a
+    * compile elsewhere to refuse any other text holding an extract note.
+    */
+   boundFiles?(): Promise<{ modelPath: string; sha256: string }[]>;
 }
 
 /** The binder of each package config that has one. */

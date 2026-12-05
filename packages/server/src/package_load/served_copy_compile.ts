@@ -21,7 +21,7 @@ import {
    type ModelMaterializer,
 } from "@malloydata/malloy";
 import { logger } from "../logger";
-import { extractBinderOf } from "../service/extracts/extract_binding";
+import { extractRerooterOf } from "../service/extracts/extract_rerooter";
 import { makeHydrationRuntime } from "../service/model_runtime";
 import type { GraftRuntime } from "../service/gate_classification";
 import type { PackageLoadPool } from "./package_load_pool";
@@ -70,7 +70,7 @@ export async function compileServedCopyOnWorker(
    | undefined
 > {
    // The worker refuses any extract note the package's load did not bind.
-   const extractBound = await extractBinderOf(args.config)?.boundFiles();
+   const extractBound = await extractRerooterOf(args.config)?.boundFiles?.();
    const pending = pool?.compileServedCopy({
       packagePath: args.packagePath,
       // The worker's schema cache is scoped by this: the package directory

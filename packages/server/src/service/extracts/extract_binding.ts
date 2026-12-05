@@ -128,7 +128,11 @@ import {
    type ExtractColumnPredictor,
    type ExtractNotice,
 } from "./extract_columns";
-import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
+import {
+   extractRerooterOf,
+   registerExtractRerooter,
+   type ExtractRerooter,
+} from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { identifier } from "../malloy_text";
 import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
@@ -3005,6 +3009,24 @@ export class ExtractBinder {
          this.boundFilesOf.set(scan, files);
       }
       return files;
+   }
+
+   /**
+    * This binder as a compile that serves its own copies of the package's
+    * files asks it (a served copy): text holding an extract note in a file
+    * the scan never read is refused ({@link ExtractUnboundError}), and every
+    * other text is read as it is.
+    */
+   unboundGuard(): ExtractRerooter {
+      return {
+         rerootedText: async (modelPath, text) => {
+            if (!declaresExtract(text)) return text;
+            const scan = await this.current().catch(() => undefined);
+            if (scan?.texts?.has(modelPath)) return text;
+            throw new ExtractUnboundError(modelPath);
+         },
+         boundFiles: () => this.boundFiles(),
+      };
    }
 
    /** Each scan's {@link boundFiles}, hashed once per scan. */
