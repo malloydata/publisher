@@ -505,4 +505,42 @@ describe("an extract's connection identity", () => {
       } as never);
       expect(found).toEqual({ missing: ["defaultProjectId"] });
    });
+
+   it("names a Trino origin by its coordinator's host and port and its catalog, never its scheme or userinfo", () => {
+      const trino = (t: Record<string, unknown>) =>
+         name({
+            name: "origin",
+            type: "trino",
+            trinoConnection: { catalog: "hive", schema: "sales", ...t },
+         } as ApiConnection);
+      const base = trino({ server: "http://trino-a.internal:8080" });
+      // Two clusters with the same catalog name are two datasets.
+      expect(trino({ server: "http://trino-b.internal:8080" })).not.toBe(base);
+      expect(trino({ server: "http://trino-a.internal:8081" })).not.toBe(base);
+      expect(
+         trino({ server: "http://trino-a.internal:8080", catalog: "iceberg" }),
+      ).not.toBe(base);
+      // One cluster, however its URL is spelled.
+      expect(trino({ server: "http://trino-a.internal", port: 8080 })).toBe(
+         base,
+      );
+      expect(
+         trino({ server: "https://TRINO-A.internal:8080/", port: 8080 }),
+      ).toBe(base);
+      expect(
+         trino({ server: `https://u:${SECRET}@trino-a.internal:8080?x=1` }),
+      ).toBe(base);
+      expect(
+         extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "trino",
+            trinoConnection: {
+               server: `https://u:${SECRET}@trino-a.internal`,
+               catalog: "hive",
+            },
+         } as ApiConnection),
+      ).toBe(
+         '["trino",{"server":"trino-a.internal","port":"443","catalog":"hive"}]',
+      );
+   });
 });

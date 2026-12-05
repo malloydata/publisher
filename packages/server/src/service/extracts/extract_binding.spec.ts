@@ -1732,6 +1732,27 @@ query: q_extract is src.table('${path}') -> { select: * }
       );
    });
 
+   it("reads a Trino path by Trino's identifier rules, and never as a file", async () => {
+      // A dot inside quotes is part of the name: two parts, not three.
+      expect(await errorFor("trino", '"my.schema".orders')).toContain(
+         `src.table('<catalog>."my.schema".orders')`,
+      );
+      // A name that looks like a file is still a table, named in full.
+      expect(await errorFor("trino", "hive.raw.orders.csv")).not.toContain(
+         "extract-",
+      );
+      expect(await errorFor("trino", "/data/orders.csv")).toContain(
+         "extract-table-unqualified",
+      );
+      // A malformed path names no part.
+      expect(await errorFor("trino", 'hive."raw.orders')).toContain(
+         "without naming its catalog and schema",
+      );
+      expect(await errorFor("trino", '"hive"."raw"."orders"')).not.toContain(
+         "extract-",
+      );
+   });
+
    it("names a package file by its path and content: an edit to the file moves the address", async () => {
       const addressFor = async (rows: string) => {
          const dir = writePackage(`files_${rows.length}`, {

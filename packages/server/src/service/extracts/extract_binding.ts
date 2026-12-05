@@ -137,6 +137,7 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { trinoNameParts } from "./trino_table_path";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,
@@ -581,6 +582,17 @@ function unqualifiedRead(
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | undefined {
+   // A Trino table is never a file, and its parts split by Trino's
+   // identifier rules: `"my.cat".s.t` names three parts, a malformed path none.
+   if (type === "trino") {
+      return namedInFull(
+         queryName,
+         connection,
+         path,
+         type,
+         trinoNameParts(path),
+      );
+   }
    // A file read by URL is named by its URL, which the address hashes with
    // the query's text; the ETag a build reads is its provenance, never its
    // name, so a load needs no network request.
@@ -610,8 +622,27 @@ function unqualifiedRead(
       }
       return { file: relative.replace(/\\/g, "/") };
    }
+   return namedInFull(
+      queryName,
+      connection,
+      path,
+      type,
+      path?.split(".") ?? [],
+   );
+}
+
+/**
+ * {@link unqualifiedRead}'s refusal of a table path whose parts are `named`
+ * when they are fewer than its dialect requires, or undefined.
+ */
+function namedInFull(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+   type: string | undefined,
+   named: readonly string[],
+): ExtractRefusal | undefined {
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [

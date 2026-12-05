@@ -1,0 +1,287 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A Trino extract's own session on the coordinator's REST protocol
+ * (`POST /v1/statement`, then each `nextUri`), for the describe and the
+ * build's read. It reaches the coordinator exactly as the connection's
+ * driver does: its settings are the connection's core entry
+ * (`dialects/trino.ts`, the one `@malloydata/db-trino` is built from), sent
+ * as `@trinodb/trino-js-client` sends them:
+ *
+ *  - the server URL with the port merged in when it names none;
+ *  - `X-Trino-User`, and basic authentication with the user and the
+ *    password (empty when none: the core entry carries a password only over
+ *    https);
+ *  - `X-Trino-Catalog` and `X-Trino-Schema`, the catalog and schema the
+ *    extract's identity hashes;
+ *  - `X-Trino-Extra-Credential` (a Peaka key).
+ *
+ * Those are the only authentication modes a Publisher Trino connection
+ * configures; none sets TLS options, session properties or extra headers,
+ * so a core entry that carries any is refused rather than half applied.
+ * TLS is verified as Node verifies it, as the driver's default agent does.
+ *
+ * What the driver's client cannot do, and this session does:
+ *
+ *  - **The session time zone** is pinned, `X-Trino-Time-Zone: UTC`, so no
+ *    value read depends on the coordinator's own zone.
+ *  - **Full time precision.** `X-Trino-Client-Capabilities:
+ *    PARAMETRIC_DATETIME`: without it Trino writes every `timestamp(p)` and
+ *    `time(p)` to the millisecond, as it does to the driver's client.
+ *  - **A prepared statement per request.** `PREPARE` answers the statement
+ *    the coordinator parsed in `X-Trino-Added-Prepare`, and the next request
+ *    sends it back in `X-Trino-Prepared-Statement`. Trino keeps a prepared
+ *    statement in the client's session, not the server's: the driver's
+ *    client resends every statement it ever prepared on every later request,
+ *    so a describe through it would grow the connection's headers without
+ *    bound. This session sends one only where it is used, and deallocates it.
+ *  - **Rows as they arrive,** never held, each request bounded by the
+ *    caller's signal; a statement abandoned mid-way is cancelled (`DELETE`
+ *    on its `nextUri`).
+ *
+ * The REST protocol takes exactly one statement per request: text that
+ * smuggles a second statement after a `;` fails to parse and runs nothing.
+ * It writes `bigint` as a JSON number, which reads exactly only to 2^53, so
+ * the build's read renders every value it cannot trust to JSON as text at
+ * the origin (trino_origin_read.ts).
+ */
+
+import type { components } from "../../api";
+import { TRINO } from "../dialects/trino";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/** The headers and base URL every request of one session sends. */
+export interface TrinoSession {
+   readonly base: URL;
+   readonly headers: Readonly<Record<string, string>>;
+}
+
+/** The core entry keys this session applies; any other is refused. */
+const APPLIED = new Set([
+   "is",
+   "server",
+   "port",
+   "catalog",
+   "schema",
+   "user",
+   "password",
+   "extraCredential",
+]);
+
+/**
+ * The session `config` (a `trino` connection) reaches its coordinator with,
+ * from its core entry; throws for a setting this session cannot apply.
+ */
+export function trinoSessionOf(config: ApiConnection): TrinoSession {
+   const entry = TRINO.coreEntry(
+      { ...config, name: config.name ?? "trino" },
+      "",
+   );
+   const unapplied = Object.keys(entry).filter(
+      (k) => !APPLIED.has(k) && entry[k] !== undefined,
+   );
+   if (unapplied.length > 0) {
+      throw new Error(
+         `an extract cannot apply this Trino connection's ${unapplied.join(", ")}`,
+      );
+   }
+   const str = (k: string) =>
+      typeof entry[k] === "string" ? (entry[k] as string) : undefined;
+   let base: URL;
+   try {
+      base = new URL(str("server") ?? "");
+   } catch {
+      throw new Error(
+         'Invalid Trino connection: expected "http://server:port" or "https://server:port".',
+      );
+   }
+   if (base.username !== "" || base.password !== "") {
+      throw new Error(
+         "an extract reads a Trino server whose URL carries a user and password; set user and password instead",
+      );
+   }
+   if (!base.port && typeof entry.port === "number") {
+      base.port = String(entry.port);
+   }
+   const user = str("user");
+   const headers: Record<string, string> = {
+      "X-Trino-Source": "malloy-publisher-extract",
+      "X-Trino-Time-Zone": "UTC",
+      // Without it Trino writes every timestamp and time to the millisecond.
+      "X-Trino-Client-Capabilities": "PARAMETRIC_DATETIME",
+      Authorization: `Basic ${Buffer.from(`${user ?? ""}:${str("password") ?? ""}`).toString("base64")}`,
+   };
+   if (user !== undefined) headers["X-Trino-User"] = user;
+   const catalog = str("catalog");
+   const schema = str("schema");
+   if (catalog !== undefined) headers["X-Trino-Catalog"] = catalog;
+   if (schema !== undefined) headers["X-Trino-Schema"] = schema;
+   const credential = entry.extraCredential as
+      | Record<string, string>
+      | undefined;
+   if (credential && Object.keys(credential).length > 0) {
+      headers["X-Trino-Extra-Credential"] = Object.entries(credential)
+         .map(([k, v]) => `${k}=${v}`)
+         .join(",");
+   }
+   return { base, headers };
+}
+
+/** One page of a statement's results: its columns, once known, and rows. */
+/**
+ * A type as the protocol describes a column's (`typeSignature`): a row's
+ * field names held as data, never read back out of the type's text, which
+ * writes a name with a space or a comma unquoted.
+ */
+export interface TrinoTypeSignature {
+   readonly rawType: string;
+   readonly arguments?: readonly {
+      readonly kind: string;
+      readonly value: unknown;
+   }[];
+}
+
+/** A result column as the protocol describes it. */
+export interface TrinoColumn {
+   readonly name: string;
+   readonly type: string;
+   readonly typeSignature?: TrinoTypeSignature;
+}
+
+export interface TrinoPage {
+   readonly columns?: readonly TrinoColumn[];
+   readonly rows: readonly (readonly unknown[])[];
+   /** `X-Trino-Added-Prepare`, when the statement was a `PREPARE`. */
+   readonly addedPrepare?: string;
+}
+
+interface StatementResponse {
+   readonly nextUri?: string;
+   readonly columns?: readonly TrinoColumn[];
+   readonly data?: readonly (readonly unknown[])[];
+   readonly error?: { readonly message?: string; readonly errorName?: string };
+}
+
+/**
+ * `text` parsed with every number kept as its source text (`bigint` past
+ * 2^53, a `double`'s shortest digits), which DuckDB reads back exactly into
+ * the described type. Throws on a runtime whose `JSON.parse` does not hand
+ * a reviver the source text (Node before 21), rather than reading a number
+ * as a double.
+ */
+export function exactJson(text: string): unknown {
+   return JSON.parse(
+      text,
+      function (_key, value: unknown, context?: { source?: string }) {
+         if (typeof value !== "number") return value;
+         if (context?.source === undefined) {
+            throw new Error(
+               "this runtime cannot read Trino's numbers exactly (JSON.parse source text needs Node 21 or Bun)",
+            );
+         }
+         return context.source;
+      },
+   );
+}
+
+/**
+ * Run `sql` as one statement, yielding its result pages as they arrive.
+ * `prepared` is an `X-Trino-Prepared-Statement` value; `signal` bounds every
+ * request. A statement left before its last page is cancelled. `fetchImpl`
+ * is a test seam.
+ */
+export async function* trinoPages(
+   session: TrinoSession,
+   sql: string,
+   options: {
+      prepared?: string;
+      signal?: AbortSignal;
+      fetchImpl?: typeof fetch;
+   } = {},
+): AsyncGenerator<TrinoPage> {
+   const fetchImpl = options.fetchImpl ?? fetch;
+   const headers = {
+      ...session.headers,
+      ...(options.prepared !== undefined
+         ? { "X-Trino-Prepared-Statement": options.prepared }
+         : {}),
+   };
+   const send = (url: string, method: string, body?: string) =>
+      fetchImpl(url, {
+         method,
+         headers,
+         redirect: "error",
+         ...(body !== undefined ? { body } : {}),
+         ...(options.signal ? { signal: options.signal } : {}),
+      });
+   let next: string | undefined;
+   let finished = false;
+   try {
+      let response = await send(
+         new URL("v1/statement", session.base).href,
+         "POST",
+         sql,
+      );
+      for (;;) {
+         if (!response.ok) throw new Error(`Trino answered ${response.status}`);
+         const addedPrepare =
+            response.headers.get("x-trino-added-prepare") ?? undefined;
+         const body = exactJson(await response.text()) as StatementResponse;
+         if (body.error) {
+            throw new Error(
+               body.error.message ?? body.error.errorName ?? "Trino failed",
+            );
+         }
+         next = body.nextUri;
+         yield {
+            ...(body.columns ? { columns: body.columns } : {}),
+            rows: body.data ?? [],
+            ...(addedPrepare !== undefined ? { addedPrepare } : {}),
+         };
+         if (next === undefined) break;
+         response = await send(next, "GET");
+      }
+      finished = true;
+   } finally {
+      if (!finished && next !== undefined) {
+         // Best effort, unbounded by the caller's signal, which may have fired.
+         void fetchImpl(next, {
+            method: "DELETE",
+            headers: session.headers,
+            redirect: "error",
+         }).catch(() => undefined);
+      }
+   }
+}
+
+/** What one statement answered, whole: for statements whose answer is small. */
+export interface TrinoResult {
+   readonly columns: readonly string[];
+   readonly rows: readonly (readonly unknown[])[];
+   readonly addedPrepare?: string;
+}
+
+/** {@link trinoPages}, collected. */
+export async function trinoQuery(
+   session: TrinoSession,
+   sql: string,
+   options: Parameters<typeof trinoPages>[2] = {},
+): Promise<TrinoResult> {
+   const columns: string[] = [];
+   const rows: (readonly unknown[])[] = [];
+   let addedPrepare: string | undefined;
+   for await (const page of trinoPages(session, sql, options)) {
+      if (columns.length === 0 && page.columns) {
+         columns.push(...page.columns.map((c) => c.name));
+      }
+      rows.push(...page.rows);
+      addedPrepare = page.addedPrepare ?? addedPrepare;
+   }
+   return {
+      columns,
+      rows,
+      ...(addedPrepare !== undefined ? { addedPrepare } : {}),
+   };
+}

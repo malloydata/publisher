@@ -18,7 +18,7 @@
  * | snowflake  | account, database, schema                                       |
  * | bigquery   | the data project: `defaultProjectId`, else the key's `project_id` |
  * | postgres   | host, port, database (a connection string's, its userinfo and query dropped) |
- * | trino      | server, port, catalog, schema                                   |
+ * | trino      | the coordinator's host and port, catalog, schema                |
  * | databricks | host, defaultCatalog, defaultSchema                             |
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
@@ -353,6 +353,35 @@ function urlsWithoutCredentials(value: unknown): unknown {
    return value;
 }
 
+/**
+ * A Trino coordinator as the cluster it names: the server URL's host,
+ * lower-cased, and the port it is reached on (the URL's, else the `port`
+ * setting, else the scheme's default, as the driver merges them). Its
+ * userinfo, scheme, path and query are dropped, so `http://Trino:8080` and
+ * `https://user:pass@trino:8080/` name one cluster. A server that is not a
+ * URL is kept as written, lower-cased.
+ */
+export function trinoCoordinator(
+   server: string | null | undefined,
+   port: number | null | undefined,
+): { server?: string; port?: string } {
+   const trimmed = server?.trim();
+   if (!trimmed) return {};
+   let url: URL;
+   try {
+      url = new URL(trimmed);
+   } catch {
+      return {
+         server: trimmed.toLowerCase(),
+         ...(port ? { port: String(port) } : {}),
+      };
+   }
+   const effective =
+      url.port ||
+      (port ? String(port) : url.protocol === "https:" ? "443" : "80");
+   return { server: url.hostname.toLowerCase(), port: effective };
+}
+
 /** The types already warned about, so an unknown one logs once. */
 const warned = new Set<string>();
 
@@ -417,14 +446,13 @@ function locatingFields(
       case "trino": {
          const t = config.trinoConnection;
          const fields = {
-            server: t?.server,
-            port: t?.port,
+            ...trinoCoordinator(t?.server, t?.port),
             catalog: t?.catalog,
             schema: t?.schema,
          };
          return (
             requires(
-               { server: t?.server, catalog: t?.catalog },
+               { server: fields.server, catalog: t?.catalog },
                "trino",
                "set its server and catalog",
             ) ?? {
