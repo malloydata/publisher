@@ -209,13 +209,9 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
          `SELECT * FROM (\n${body}\n) AS extract_describe LIMIT 0`,
       );
       expect(statements[0].describeOnly).toBe(true);
-      // Then only Publisher's own catalog reads: the table's collations, and
-      // its DDL default for the columns that name none.
-      expect(statements).toHaveLength(3);
+      // Then only Publisher's own catalog read: the table's collations.
+      expect(statements).toHaveLength(2);
       expect(statements[1].sql).toContain("INFORMATION_SCHEMA");
-      expect(statements[2].sql).toBe(
-         `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE "ANALYTICS"."PUBLIC"."CUSTOMERS"`,
-      );
       // Every statement is one statement only, whatever the session says,
       // and only a describe-only one carries the caller's text.
       for (const s of statements) {
@@ -225,11 +221,20 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       expect(typesOf(d)).toEqual({
          ID: "BIGINT",
          AMOUNT: "DECIMAL(12,2)",
-         NAME: "VARCHAR",
+         NAME: undefined,
          EMAIL: undefined,
          CREATED_AT: "TIMESTAMP",
       });
+      // NAME's catalog names no collation, so it is unknown until declared.
       expect(d.findings.map((f) => [f.code, f.location])).toEqual([
+         [
+            "extract-collation-unacknowledged",
+            {
+               file: "customers.malloy",
+               queryName: "projection",
+               column: "NAME",
+            },
+         ],
          [
             "extract-collation-unacknowledged",
             {
@@ -239,7 +244,7 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
             },
          ],
       ]);
-      expect(d.findings[0].fix.map((f) => f.edits[0])).toEqual([
+      expect(d.findings[1].fix.map((f) => f.edits[0])).toEqual([
          {
             kind: "set_column_compare",
             queryName: "projection",
@@ -249,11 +254,15 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
       ]);
    });
 
-   it("keeps a sum's fixed scale as Snowflake types it, and its group key's collation unknown", async () => {
-      const { d } = await describeRecorded("totals", [
-         { name: "NAME", type: "text", precision: 16777216 },
-         { name: "total", type: "fixed", precision: 38, scale: 2 },
-      ]);
+   it("keeps a sum's fixed scale as Snowflake types it, its group key declared exact", async () => {
+      const { d } = await describeRecorded(
+         "totals",
+         [
+            { name: "NAME", type: "text", precision: 16777216 },
+            { name: "total", type: "fixed", precision: 38, scale: 2 },
+         ],
+         ["NAME"],
+      );
       expect(typesOf(d)).toEqual({ NAME: "VARCHAR", total: "DECIMAL(38,2)" });
       expect(d.findings).toEqual([]);
    });
@@ -261,6 +270,7 @@ describe("describeExtractColumns on Snowflake (recorded)", () => {
    it('binds once the case-insensitive column is declared compare="exact"', async () => {
       const { d } = await describeRecorded("projection", PROJECTION_ROW_TYPE, [
          "EMAIL",
+         "NAME",
       ]);
       expect(d.findings).toEqual([]);
       expect(typesOf(d).EMAIL).toBe("VARCHAR");

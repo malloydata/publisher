@@ -18,12 +18,11 @@
  *    run instead.
  *  - **Collation** comes only from statements Publisher writes itself: a
  *    plain projection of a base table's column is read from
- *    `INFORMATION_SCHEMA.COLUMNS.COLLATION_NAME`, and, where that is NULL,
- *    from the table's effective `DEFAULT_DDL_COLLATION` (`SHOW PARAMETERS
- *    … IN TABLE`), which a column may have taken at its creation; one that
- *    cannot be read is unknown. Any other text column is
- *    unknown, with the reason, so it is declared `compare="exact"` (or the
- *    rewrite infers it).
+ *    `INFORMATION_SCHEMA.COLUMNS.COLLATION_NAME`. Where that is NULL the
+ *    column is unknown: it may have taken a `DEFAULT_DDL_COLLATION` when it
+ *    was created, which today's default does not say. Any other text column
+ *    is unknown too, with the reason, so it is declared `compare="exact"`
+ *    (or the rewrite infers it).
  *
  * Snowflake gives every `NUMBER` a fixed precision and scale, aggregates and
  * arithmetic included (`SUM` of `NUMBER(10,2)` is `NUMBER(38,2)`), so no
@@ -461,63 +460,19 @@ function run(
 
 /**
  * One base table's column collations, by column name (null: its catalog
- * names none), and how a column whose catalog names none compares; or why
- * they are unknown.
+ * names none); or why they are unknown.
  */
 type TableCollations =
-   | {
-        readonly columns: ReadonlyMap<string, string | null>;
-        /** How a column with no catalog collation compares, read once when one is needed. */
-        readonly unnamed: () => Promise<TextComparison>;
-     }
+   | { readonly columns: ReadonlyMap<string, string | null> }
    | { readonly unknown: string };
 
 /**
- * How a column of the table `fqn` whose `COLLATION_NAME` is NULL compares:
- * it may still have taken a collation from `DEFAULT_DDL_COLLATION`, set on
- * the account, the database, the schema or the table, so the table's
- * effective value is read (`SHOW PARAMETERS … IN TABLE`, Publisher's own
- * statement, its names quoted). Empty: byte-wise. Set: that collation.
- * Unreadable: unknown, never byte-wise.
+ * Why a column whose catalog names no collation is unknown: it may have
+ * taken a `DEFAULT_DDL_COLLATION` when it was created, and today's default,
+ * on the account, database, schema or table, does not say which.
  */
-async function unnamedComparison(
-   session: SnowflakeDescribeSession,
-   deadline: DescribeDeadline,
-   fqn: string,
-   tablePath: string,
-): Promise<TextComparison> {
-   let rows: Record<string, unknown>[];
-   try {
-      rows = (
-         await run(
-            session,
-            deadline,
-            `DEFAULT_DDL_COLLATION of ${tablePath}`,
-            `SHOW PARAMETERS LIKE 'DEFAULT_DDL_COLLATION' IN TABLE ${fqn}`,
-         )
-      ).rows;
-   } catch (err) {
-      if (err instanceof DescribeTimeoutError) throw err;
-      return {
-         kind: "unknown",
-         reason: `its catalog names no collation, and its table's DEFAULT_DDL_COLLATION could not be read: ${err instanceof Error ? err.message : String(err)}`,
-      };
-   }
-   const row = rows.find(
-      (r) =>
-         String(field(r, "key") ?? "").toUpperCase() ===
-         "DEFAULT_DDL_COLLATION",
-   );
-   const value = row ? field(row, "value") : undefined;
-   if (value === undefined || value === null) {
-      return {
-         kind: "unknown",
-         reason:
-            "its catalog names no collation, and its table's DEFAULT_DDL_COLLATION was not reported",
-      };
-   }
-   return snowflakeCollationComparison(String(value));
-}
+export const SNOWFLAKE_UNNAMED_COLLATION_UNKNOWN =
+   "its catalog names no collation for it, and one it may have taken from a DEFAULT_DDL_COLLATION when it was created cannot be read from the column";
 
 /**
  * The collation of each column of the table `tablePath` names, from its
@@ -569,15 +524,7 @@ async function tableCollations(
          c === null || c === undefined || String(c) === "" ? null : String(c),
       );
    }
-   const fqn = [named.database, named.schema, named.table]
-      .map((part) => quoteIdentifier(part.literal, "snowflake"))
-      .join(".");
-   let unnamed: Promise<TextComparison> | undefined;
-   return {
-      columns,
-      unnamed: () =>
-         (unnamed ??= unnamedComparison(session, deadline, fqn, tablePath)),
-   };
+   return { columns };
 }
 
 /**
@@ -615,8 +562,8 @@ export const SNOWFLAKE_COMPUTED_TEXT_UNKNOWN =
  * a {@link DescribeTimeoutError} when the describe outlasts `deadline`.
  *
  * A text column that is a plain projection of a table column is judged by
- * that column's `INFORMATION_SCHEMA` collation, or, when that names none,
- * by its table's effective `DEFAULT_DDL_COLLATION`; any other is unknown.
+ * that column's `INFORMATION_SCHEMA` collation; one that names none, and
+ * any other, is unknown.
  */
 export async function describeSnowflakeColumns(
    session: SnowflakeDescribeSession,
@@ -671,7 +618,10 @@ export async function describeSnowflakeColumns(
                       reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,
                    }
                  : named === null || named === undefined
-                   ? await found.unnamed()
+                   ? {
+                        kind: "unknown",
+                        reason: SNOWFLAKE_UNNAMED_COLLATION_UNKNOWN,
+                     }
                    : snowflakeCollationComparison(named);
          type = { ...type, text };
       }
