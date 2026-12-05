@@ -393,12 +393,9 @@ export async function listTablesForSchema(
       : withRecordMembers(tables, malloyConnection);
 }
 
-/**
- * Whether a connection reads its tables on the server it forwards to (the
- * `publisher` type), which reads a table path itself.
- */
+/** Whether a connection reads its tables on another server ({@link Introspector.forwardsTableReads}). */
 export function forwardsTableReads(connection: ApiConnection): boolean {
-   return introspectorFor(connection).tableStats !== undefined;
+   return introspectorFor(connection).forwardsTableReads === true;
 }
 
 /**
