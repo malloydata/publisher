@@ -58,13 +58,6 @@
           "mode": {
             "tier": "same"
           },
-          "overStored": {
-            "declarations": "source: stored is stored__mat extend {\n}\nsource: by_given is stored extend {\n  where: true\n}",
-            "flags": [
-              "##! experimental.givens"
-            ],
-            "parentBuildSourceName": "stored__mat"
-          },
           "path": [
             {
               "range": {
@@ -156,8 +149,7 @@
           }
         ],
         "persist": {
-          "name": "by_given_t",
-          "storage": "lake"
+          "name": "by_given_t"
         },
         "readTimeTerms": [
           {
@@ -358,13 +350,6 @@
           "mode": {
             "tier": "same"
           },
-          "overStored": {
-            "declarations": "source: stored is stored__mat extend {\n}\nsource: east is stored extend {\n  where: region = 'east'\n}",
-            "flags": [
-              "##! experimental.givens"
-            ],
-            "parentBuildSourceName": "stored__mat"
-          },
           "path": [
             {
               "range": {
@@ -437,8 +422,7 @@
           }
         ],
         "persist": {
-          "name": "east_t",
-          "storage": "lake"
+          "name": "east_t"
         },
         "sourceID": "east@<pkg>/m.malloy",
         "sourceName": "east",
@@ -504,13 +488,6 @@
           },
           "mode": {
             "tier": "same"
-          },
-          "overStored": {
-            "declarations": "source: east is east__mat extend {\n  where: region = 'east'\n}\nsource: east_big is east extend {\n  where: is_big\n}",
-            "flags": [
-              "##! experimental.givens"
-            ],
-            "parentBuildSourceName": "east__mat"
           },
           "path": [
             {
@@ -584,8 +561,7 @@
           }
         ],
         "persist": {
-          "name": "east_big_t",
-          "storage": "lake"
+          "name": "east_big_t"
         },
         "sourceID": "east_big@<pkg>/m.malloy",
         "sourceName": "east_big",
@@ -651,13 +627,6 @@
           },
           "mode": {
             "tier": "same"
-          },
-          "overStored": {
-            "declarations": "source: stored is stored__mat extend {\n}\nsource: renamed is stored extend {\n  rename: order_id is id\n  measure: id_total is order_id.sum()\n}",
-            "flags": [
-              "##! experimental.givens"
-            ],
-            "parentBuildSourceName": "stored__mat"
           },
           "path": [
             {
@@ -731,8 +700,7 @@
           }
         ],
         "persist": {
-          "name": "renamed_t",
-          "storage": "lake"
+          "name": "renamed_t"
         },
         "sourceID": "renamed@<pkg>/m.malloy",
         "sourceName": "renamed",
@@ -836,8 +804,7 @@
           }
         ],
         "persist": {
-          "name": "stored_t",
-          "storage": "lake"
+          "name": "stored_t"
         },
         "sourceID": "stored@<pkg>/m.malloy",
         "sourceName": "stored",
@@ -971,8 +938,7 @@
     "sources": {
       "by_given@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "by_given_t",
-          "storage": "lake"
+          "name": "by_given_t"
         },
         "columns": [
           {
@@ -1094,8 +1060,7 @@
       },
       "east@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "east_t",
-          "storage": "lake"
+          "name": "east_t"
         },
         "columns": [
           {
@@ -1154,8 +1119,7 @@
       },
       "east_big@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "east_big_t",
-          "storage": "lake"
+          "name": "east_big_t"
         },
         "columns": [
           {
@@ -1214,8 +1178,7 @@
       },
       "renamed@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "renamed_t",
-          "storage": "lake"
+          "name": "renamed_t"
         },
         "columns": [
           {
@@ -1274,8 +1237,7 @@
       },
       "stored@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "stored_t",
-          "storage": "lake"
+          "name": "stored_t"
         },
         "columns": [
           {

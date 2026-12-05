@@ -15,8 +15,8 @@
         "tier": "database"
       },
       {
-        "name": "orders__rollup__m_region__7877d8b1",
-        "tier": "storage"
+        "name": "orders__rollup__m_region__75e7c0f9",
+        "tier": "database"
       }
     ],
     "verdicts": [],
@@ -97,7 +97,7 @@
         },
         "warnings": []
       },
-      "query": "a database rollup",
+      "query": "a rollup by region",
       "servedBy": "rollup",
       "servedFrom": "database",
       "switch": "on"
@@ -172,14 +172,14 @@
           "mode": "local",
           "origin": "rollup",
           "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356",
-          "tableSql": "sha256:9b999279f04b1cce",
-          "tier": "storage"
+          "tableSql": "sha256:c467df169c9516c1",
+          "tier": "database"
         },
         "warnings": []
       },
-      "query": "a storage= rollup",
+      "query": "a rollup by region and month",
       "servedBy": "rollup",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -303,20 +303,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_missing_field",
-            "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
-            "grain": [
-              "m",
-              "region"
-            ],
-            "kind": "rollup",
-            "origin": "rollup",
-            "outcome": "skipped",
-            "reason": "MISSING_FIELD",
-            "sourceName": "orders",
-            "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356"
-          },
-          {
             "declineCode": "rollup_count_semantics",
             "detail": "the query source's primary key `id` was not checked unique and never NULL when the rollup of `lines` was built, so a row of it could be read once per row that shares it",
             "grain": [
@@ -355,6 +341,20 @@
             "reason": "MISSING_FIELD",
             "sourceName": "orders",
             "tableId": "8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc"
+          },
+          {
+            "declineCode": "rollup_missing_field",
+            "detail": "the query aggregates `lines.qty_total`, which the rollup does not store",
+            "grain": [
+              "m",
+              "region"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "MISSING_FIELD",
+            "sourceName": "orders",
+            "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356"
           }
         ],
         "notConsidered": [],
@@ -427,20 +427,6 @@
       "path": {
         "considered": [
           {
-            "declineCode": "rollup_grain_too_coarse",
-            "detail": "the query reads `id`, which the rollup's grain does not keep",
-            "grain": [
-              "m",
-              "region"
-            ],
-            "kind": "rollup",
-            "origin": "rollup",
-            "outcome": "skipped",
-            "reason": "GRAIN_TOO_COARSE",
-            "sourceName": "orders",
-            "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356"
-          },
-          {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `lines.line_n`, which the rollup does not store",
             "grain": [
@@ -479,6 +465,20 @@
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
             "tableId": "8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc"
+          },
+          {
+            "declineCode": "rollup_grain_too_coarse",
+            "detail": "the query reads `id`, which the rollup's grain does not keep",
+            "grain": [
+              "m",
+              "region"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
+            "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356"
           }
         ],
         "notConsidered": [],
@@ -548,6 +548,19 @@
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "grain": [
+              "region"
+            ],
+            "kind": "rollup",
+            "origin": "rollup",
+            "outcome": "skipped",
+            "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
+            "tableId": "8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc"
+          },
+          {
+            "declineCode": "rollup_grain_too_coarse",
+            "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
               "m",
               "region"
             ],
@@ -557,19 +570,6 @@
             "reason": "GRAIN_TOO_COARSE",
             "sourceName": "orders",
             "tableId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356"
-          },
-          {
-            "declineCode": "rollup_grain_too_coarse",
-            "detail": "the query reads `status`, which the rollup's grain does not keep",
-            "grain": [
-              "region"
-            ],
-            "kind": "rollup",
-            "origin": "rollup",
-            "outcome": "skipped",
-            "reason": "GRAIN_TOO_COARSE",
-            "sourceName": "orders",
-            "tableId": "8ee590c7caa5a8e27b612492f2abec261baa65e65ea067328c7af3a037c1effc"
           }
         ],
         "notConsidered": [],

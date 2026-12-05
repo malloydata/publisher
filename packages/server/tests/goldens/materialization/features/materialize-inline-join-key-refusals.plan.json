@@ -9,7 +9,7 @@
           "name": "customers_shipped",
           "reason": "inline_unsupported",
           "sourceID": "customers_shipped@<pkg>/m.malloy",
-          "tier": "storage"
+          "tier": "database"
         },
         "route": "materialize",
         "subject": "customers_shipped",
@@ -23,7 +23,7 @@
           "name": "orders_by_amount",
           "reason": "inline_unsupported",
           "sourceID": "orders_by_amount@<pkg>/m.malloy",
-          "tier": "storage"
+          "tier": "database"
         },
         "route": "materialize",
         "subject": "orders_by_amount",
@@ -138,8 +138,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "orders_by_cast",
-          "storage": "lake"
+          "name": "orders_by_cast"
         },
         "sourceID": "orders_by_cast@<pkg>/m.malloy",
         "sourceName": "orders_by_cast",
@@ -309,8 +308,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "orders_by_int",
-          "storage": "lake"
+          "name": "orders_by_int"
         },
         "sourceID": "orders_by_int@<pkg>/m.malloy",
         "sourceName": "orders_by_int",
@@ -453,7 +451,7 @@
         "origin": "materialize",
         "reason": "inline_unsupported",
         "sourceID": "customers_shipped@<pkg>/m.malloy",
-        "tier": "storage"
+        "tier": "database"
       },
       "orders_by_amount@<pkg>/m.malloy": {
         "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
@@ -462,14 +460,13 @@
         "origin": "materialize",
         "reason": "inline_unsupported",
         "sourceID": "orders_by_amount@<pkg>/m.malloy",
-        "tier": "storage"
+        "tier": "database"
       }
     },
     "sources": {
       "orders_by_cast@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_by_cast",
-          "storage": "lake"
+          "name": "orders_by_cast"
         },
         "columns": [
           {
@@ -548,8 +545,7 @@
       },
       "orders_by_int@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_by_int",
-          "storage": "lake"
+          "name": "orders_by_int"
         },
         "columns": [
           {
