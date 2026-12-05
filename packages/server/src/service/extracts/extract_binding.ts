@@ -2859,6 +2859,11 @@ export class ExtractBinder {
                : { missing: ["a configuration (it does not resolve)"] };
             if ("unsupported" in found) {
                continue;
+            } else if ("unread" in found) {
+               refusals.push({
+                  code: "extract-connection-identity-incomplete",
+                  message: `${d.queryName} reads ${c}, whose setupSQL does not say which dataset it reaches: ${found.unread.join("; ")}`,
+               });
             } else if ("missing" in found) {
                const fields = found.missing.join(", ");
                refusals.push({

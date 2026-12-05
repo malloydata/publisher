@@ -173,7 +173,7 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
       expect(ran).toBeGreaterThan(cases.length / 2);
    });
 
-   it("keeps the identity of ordinary commented setupSQL", async () => {
+   it("keeps the identity of ordinary commented setupSQL", () => {
       for (const [setupSQL, datasets] of [
          [
             "-- set up the warehouse\nATTACH 'wh.db' AS wh (READ_ONLY);\nUSE wh",
@@ -193,28 +193,40 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
             ["attach wh.db as wh", "use wh"],
          ],
          [
-            "ATTACH 'wh.db' AS wh;\nCOMMENT ON TABLE wh.orders IS 'one row per order; use order_id';\nUSE wh",
-            ["attach wh.db as wh", "use wh"],
-         ],
-         [
-            "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT * FROM read_csv('x.csv', delim=';', header=true)",
-            ["attach wh.db as wh"],
-         ],
-         [
-            "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT 'a; set b' AS note",
-            ["attach wh.db as wh"],
-         ],
-         ["INSTALL httpfs;\nLOAD httpfs;\n-- settings\nSET threads=4", []],
-         [
             "SET threads = 4; -- tune; set memory too\nSET memory_limit='2GB'",
             [],
          ],
-         ["SELECT 1; -- (set later)", []],
       ] as const) {
          expect(setupSqlDatasets(setupSQL)).toEqual({
             datasets: [...datasets],
             unread: [],
          });
+      }
+   });
+
+   it("refuses ordinary setupSQL that runs any other statement, naming it, never for a word in a comment or string", () => {
+      for (const [setupSQL, unread] of [
+         [
+            "ATTACH 'wh.db' AS wh;\nCOMMENT ON TABLE wh.orders IS 'one row per order; use order_id';\nUSE wh",
+            ["setupSQL runs COMMENT, which an extract's identity cannot read"],
+         ],
+         [
+            "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT * FROM read_csv('x.csv', delim=';', header=true)",
+            ["setupSQL runs CREATE, which an extract's identity cannot read"],
+         ],
+         [
+            "INSTALL httpfs;\nLOAD httpfs;\n-- settings\nSET threads=4",
+            [
+               "setupSQL runs INSTALL, which an extract's identity cannot read",
+               "setupSQL runs LOAD, which an extract's identity cannot read",
+            ],
+         ],
+         [
+            "SELECT 1; -- (set later)",
+            ["setupSQL runs SELECT, which an extract's identity cannot read"],
+         ],
+      ] as const) {
+         expect(setupSqlDatasets(setupSQL).unread).toEqual([...unread]);
       }
    });
 

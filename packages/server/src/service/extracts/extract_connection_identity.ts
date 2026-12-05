@@ -72,12 +72,14 @@ import {
 type ApiConnection = components["schemas"]["Connection"];
 
 /**
- * A connection's identity; or the fields it lacks to have one; or, for a
- * kind no configuration gives one (MotherDuck), why it cannot be an origin.
+ * A connection's identity; or the fields it lacks to have one; or what in a
+ * DuckDB connection's `setupSQL` keeps it from having one; or, for a kind no
+ * configuration gives one (MotherDuck), why it cannot be an origin.
  */
 export type ConnectionIdentity =
    | { identity: string }
    | { missing: string[] }
+   | { unread: string[] }
    | { unsupported: string };
 
 /**
@@ -226,12 +228,13 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * Statements are read as DuckDB runs them: split where Malloy splits
  * `setupSQL`, then by the lexer the DuckDB lockdown reads SQL with, and each
  * classified by its first word. Comments and strings never start one.
- * `setupSQL` holding a character DuckDB reads as whitespace in one place and
- * as part of a word in another is not read at all.
  *
- * `unread` names what leaves the connection with no identity: such a
- * character, a setting that may change what a name reads, or an `ATTACH`,
- * `USE`, `SET`, `RESET` or `PRAGMA` it cannot read.
+ * `unread` says, one message each, what leaves the connection with no
+ * identity: a character DuckDB reads as whitespace in one place and as part
+ * of a word in another (then nothing else is read), a setting that may
+ * change what a name reads, an `ATTACH` or `USE` it cannot read, or any
+ * other statement (`CREATE`, `INSTALL`, `LOAD`, `CALL`…), which may change
+ * what a name reads in a way identity cannot see.
  */
 export function setupSqlDatasets(
    setupSQL: string | undefined,
@@ -248,7 +251,7 @@ export function setupSqlDatasets(
       return {
          datasets: [],
          unread: [
-            `U+${code}, which DuckDB reads as whitespace in some places and not in others`,
+            `setupSQL holds U+${code}, which DuckDB reads as whitespace in some places and not in others`,
          ],
       };
    }
@@ -263,13 +266,6 @@ export function setupSqlDatasets(
    }
    return { datasets, unread };
 }
-
-/**
- * The first words of the statements, other than `ATTACH`, `USE`, `SET`,
- * `RESET` and `PRAGMA`, that identity reads past; undefined reads past
- * every one.
- */
-const READ_PAST: ReadonlySet<string> | undefined = undefined;
 
 /** Words that may stand between `ATTACH` and its target. */
 const ATTACH_MODIFIERS = new Set([
@@ -290,7 +286,11 @@ function readStatement(
    const word = (i: number) =>
       tokens[i]?.kind === "word" ? tokens[i].value : undefined;
    const verb = word(0) ?? "";
-   const cannot = { unread: `${verb.toUpperCase()} it cannot read` };
+   const cannot = {
+      unread: verb
+         ? `setupSQL runs ${verb.toUpperCase()}, which an extract's identity cannot read`
+         : "setupSQL runs a statement an extract's identity cannot read",
+   };
    switch (verb) {
       case "set":
       case "reset":
@@ -304,7 +304,7 @@ function readStatement(
          if (!name) return cannot;
          return DATA_NEUTRAL_SETTINGS.has(name.name)
             ? {}
-            : { unread: `${verb.toUpperCase()} ${name.name}` };
+            : { unread: `setupSQL without ${verb.toUpperCase()} ${name.name}` };
       }
       case "attach": {
          let i = 1;
@@ -329,7 +329,7 @@ function readStatement(
          return { dataset: `use ${name.name}` };
       }
       default:
-         return READ_PAST === undefined || READ_PAST.has(verb) ? {} : cannot;
+         return cannot;
    }
 }
 
@@ -450,7 +450,11 @@ function requires(
 function locatingFields(
    config: ApiConnection,
    localRoot: string | undefined,
-): { fields: unknown } | { missing: string[] } | { unsupported: string } {
+):
+   | { fields: unknown }
+   | { missing: string[] }
+   | { unread: string[] }
+   | { unsupported: string } {
    switch (config.type) {
       case "postgres": {
          const fields = postgresIdentity(config.postgresConnection);
@@ -580,9 +584,7 @@ function locatingFields(
             localRoot,
          );
          if (setup.unread.length > 0) {
-            return {
-               missing: setup.unread.map((what) => `setupSQL without ${what}`),
-            };
+            return { unread: setup.unread };
          }
          return {
             fields: {
@@ -648,6 +650,7 @@ export function connectionIdentityOf(
    if (!config) return { identity: JSON.stringify(["unconfigured", name]) };
    const located = locatingFields(config, localRoot);
    if ("missing" in located) return { missing: located.missing };
+   if ("unread" in located) return { unread: located.unread };
    if ("unsupported" in located) return { unsupported: located.unsupported };
    return {
       identity: JSON.stringify([config.type ?? "unknown", located.fields]),
@@ -664,6 +667,8 @@ export function extractConnectionIdentity(
    if ("missing" in found) {
       throw new Error(`${name} lacks ${found.missing.join(", ")}`);
    }
+   if ("unread" in found)
+      throw new Error(`${name}: ${found.unread.join("; ")}`);
    if ("unsupported" in found) throw new Error(`${name}: ${found.unsupported}`);
    return found.identity;
 }

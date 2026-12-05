@@ -1896,6 +1896,38 @@ query: q_extract is md_orders extend { join_one: b is bq.table('p.s.sales') on t
       );
    });
 
+   it("says what in a DuckDB connection's setupSQL leaves it with no identity", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "unread-setup",
+            packagePath: writePackage("unread-setup", {
+               "q.malloy": `#(extract) into="credible.q" freshness.window="1h"
+query: q_extract is dk.table('lake.main.orders') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) =>
+            n === "credible"
+               ? managed
+               : (recordConnectionType(answersNothing("dk"), "duckdb", {
+                    config: {
+                       name: "dk",
+                       type: "duckdb",
+                       duckdbConnection: {
+                          setupSQL:
+                             "ATTACH 'lake.db' AS lake;\nCREATE VIEW lake.main.orders AS SELECT 1 AS n",
+                       },
+                    },
+                 }) as Connection),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
+      expect(errors.t).toContain(
+         "extract-connection-identity-incomplete: q_extract reads dk, whose setupSQL does not say which dataset it reaches: setupSQL runs CREATE, which an extract's identity cannot read",
+      );
+   });
+
    it("says which fields an incomplete identity lacks, with the contract's wording", async () => {
       const binder = new ExtractBinder(
          {

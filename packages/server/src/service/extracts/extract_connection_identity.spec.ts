@@ -132,7 +132,9 @@ const CONFIGS: Record<string, ApiConnection> = {
    duckdb: {
       name: "origin",
       type: "duckdb",
-      duckdbConnection: { setupSQL: `CREATE SECRET (KEY_ID '${SECRET}')` },
+      duckdbConnection: {
+         setupSQL: `ATTACH 'postgres://user-${SECRET}:${SECRET}@db.internal:5432/sales' AS pg (TYPE postgres)`,
+      },
    },
 } as never;
 
@@ -402,10 +404,10 @@ describe("an extract's connection identity", () => {
             duckdbConnection: { setupSQL },
          } as ApiConnection);
       const a = duck(
-         `CREATE SECRET s (TYPE s3, KEY_ID '${SECRET}', SECRET '${SECRET}'); ATTACH 's3://bucket/a.duckdb' AS lake; USE lake`,
+         `SET threads=4; ATTACH 'postgres://u:${SECRET}@h/a' AS lake; USE lake`,
       );
       const b = duck(
-         "CREATE SECRET s (TYPE s3, KEY_ID 'k2', SECRET 's2'); ATTACH 's3://bucket/b.duckdb' AS lake; USE lake",
+         "SET threads=4; ATTACH 'postgres://u:p2@h/b' AS lake; USE lake",
       );
       expect(a).not.toContain(SECRET);
       expect(a).not.toBe(b);
@@ -487,7 +489,7 @@ describe("an extract's connection identity", () => {
          `SET file_search_path='/x'; SET s3_secret_access_key='${SECRET}'`,
       );
       expect(searched).toEqual({
-         missing: [
+         unread: [
             "setupSQL without SET file_search_path",
             "setupSQL without SET s3_secret_access_key",
          ],
@@ -602,7 +604,7 @@ const SETUP_CASES: {
    {
       setupSQL: "SET file_search_path='/x'; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      unread: ["SET file_search_path"],
+      unread: ["setupSQL without SET file_search_path"],
    },
    {
       setupSQL: "/* setup; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
@@ -623,19 +625,19 @@ const SETUP_CASES: {
       setupSQL:
          "CREATE MACRO m() AS E'it\\'s; ATTACH ''x.duckdb'' AS x'; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["setupSQL runs CREATE, which an extract's identity cannot read"],
    },
    {
       setupSQL:
          "CREATE MACRO m() AS $$x; ATTACH 'x.duckdb' AS x$$; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["setupSQL runs CREATE, which an extract's identity cannot read"],
    },
    {
       setupSQL:
          "CREATE MACRO m() AS $body$x; SET file_search_path='/x'$body$; ATTACH 'a.duckdb' AS a",
       datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      unread: ["setupSQL runs CREATE, which an extract's identity cannot read"],
    },
    {
       setupSQL: "-- c\rATTACH 'a.duckdb' AS a",
@@ -670,7 +672,7 @@ describe("pinned extract addresses", () => {
       mysql: "orders__xd6e55d207e3c6a2e",
       databricks: "orders__x7d2dad5c25bda952",
       sqlserver: "orders__x7ad76293fd78b054",
-      duckdb: "orders__xb8d22c8aa1815a3b",
+      duckdb: "orders__x846c62222a953274",
       unconfigured: "orders__xa854edf108f7bc82",
       ducklake: "orders__xc78b0c8d90a7dfe4",
       publisher: "orders__x50fd542592fad2c2",
@@ -709,9 +711,9 @@ describe("pinned extract addresses", () => {
          "/* lake */ ATTACH 'a.duckdb' AS a",
          "/* outer /* nested */ still */ ATTACH 'a.duckdb' AS a",
          "ATTACH 'a.duckdb' /* the lake */ AS a",
-         "SELECT E'it\\'s'; ATTACH 'a.duckdb' AS a",
-         "SELECT $q$it's$q$; ATTACH 'a.duckdb' AS a",
-         "SELECT 1;/* set */ATTACH 'a.duckdb' AS a",
+         "SET memory_limit=E'1\\'; ATTACH x'; ATTACH 'a.duckdb' AS a",
+         "SET memory_limit=$q$1'; ATTACH x$q$; ATTACH 'a.duckdb' AS a",
+         "SET threads=1;/* set */ATTACH 'a.duckdb' AS a",
          "-- set up the lake\nATTACH 'a.duckdb' AS a",
          "-- c\rATTACH 'a.duckdb' AS a",
          'ATTACH "a.duckdb" AS "A"',
@@ -733,7 +735,7 @@ describe("pinned extract addresses", () => {
       ]) {
          expect(
             duck(`ATTACH 'a.duckdb' AS a; SELECT 1 AS x${c}y`),
-         ).toHaveProperty("missing");
+         ).toHaveProperty("unread");
       }
    });
 
@@ -765,12 +767,38 @@ describe("pinned extract addresses", () => {
             ].join(";\n"),
          ).unread,
       ).toEqual([
-         "ATTACH it cannot read",
-         "ATTACH it cannot read",
-         "USE it cannot read",
-         "SET variable",
-         "RESET file_search_path",
-         "PRAGMA enable_external_access",
+         "setupSQL runs ATTACH, which an extract's identity cannot read",
+         "setupSQL runs ATTACH, which an extract's identity cannot read",
+         "setupSQL runs USE, which an extract's identity cannot read",
+         "setupSQL without SET variable",
+         "setupSQL without RESET file_search_path",
+         "setupSQL without PRAGMA enable_external_access",
       ]);
+   });
+
+   it("refuses any statement other than SET, RESET, PRAGMA, ATTACH and USE, naming its verb", () => {
+      for (const [setupSQL, verb] of [
+         [
+            "CREATE VIEW orders AS SELECT * FROM read_parquet('/elsewhere/*.parquet')",
+            "CREATE",
+         ],
+         ["CREATE TABLE orders AS SELECT 42 AS n", "CREATE"],
+         ["CREATE SECRET s (TYPE s3, KEY_ID 'k', SECRET 'z')", "CREATE"],
+         ["INSTALL httpfs", "INSTALL"],
+         ["LOAD httpfs", "LOAD"],
+         ["CALL load_aws_credentials()", "CALL"],
+         ["SELECT 1", "SELECT"],
+      ]) {
+         expect(duck(`ATTACH 'a.duckdb' AS a;\n${setupSQL}`)).toEqual({
+            unread: [
+               `setupSQL runs ${verb}, which an extract's identity cannot read`,
+            ],
+         });
+      }
+      expect(duck("(SELECT 1)")).toEqual({
+         unread: [
+            "setupSQL runs a statement an extract's identity cannot read",
+         ],
+      });
    });
 });
