@@ -161,14 +161,23 @@ export function duckdbOriginRead(
    if (watched.length === 0) {
       return { wrap: (sql) => sql, checks: [], findings: () => [] };
    }
-   const narrowed = new Set(watched.map((w) => w.column.name));
+   // Each narrowed column's flags, ORed: a flagged row reads NULL there.
+   const flagsOf = new Map<string, string[]>();
+   for (const w of watched) {
+      flagsOf.set(w.column.name, [
+         ...(flagsOf.get(w.column.name) ?? []),
+         `coalesce(${w.check}, false)`,
+      ]);
+   }
    const projection = described!
       .map((c) => {
          const q = quoteIdentifier(c.name, STORAGE_DIALECT);
-         // TRY_CAST: a value the type cannot hold reads NULL, and its check
-         // fails the build.
-         return narrowed.has(c.name) && c.duckdbType !== undefined
-            ? `TRY_CAST(__o.${q} AS ${c.duckdbType}) AS ${q}`
+         const flags = flagsOf.get(c.name);
+         // A flagged row's value is never staged (an infinite date would
+         // not even read back): it reads NULL, and its check fails the
+         // build. TRY_CAST, for a value the type cannot hold all the same.
+         return flags && c.duckdbType !== undefined
+            ? `CASE WHEN ${flags.join(" OR ")} THEN NULL ELSE TRY_CAST(__o.${q} AS ${c.duckdbType}) END AS ${q}`
             : `__o.${q}`;
       })
       .join(", ");

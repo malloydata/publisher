@@ -392,3 +392,31 @@ describe("a staged incremental build", () => {
       expect(events.indexOf("read")).toBeLessThan(events.indexOf("begin"));
    });
 });
+
+describe("a staged build of a DuckDB origin, with its exact read", () => {
+   it("fails an infinite date as extract-precision-lost, never as the staged file's read error", async () => {
+      await duck.runSQL("CREATE TABLE days (id INTEGER, d DATE)");
+      await duck.runSQL(
+         "INSERT INTO days VALUES (1, '2026-01-01'), (2, 'infinity')",
+      );
+      const p = {
+         ...planned("days", "date"),
+         incremental: undefined,
+         sql: "SELECT id, d FROM days",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "d", type: "date" },
+         ],
+      };
+      const failed = await build(p, 1, {
+         ...context([]),
+         originReads: undefined,
+      });
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason:
+            "days.d holds infinity on duck, a DATE that is infinite; the extract stores finite dates and timestamps",
+         retryable: false,
+      });
+   });
+});
