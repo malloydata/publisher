@@ -83,10 +83,12 @@ import {
 import type { components } from "../../api";
 import {
    BadRequestError,
+   ConnectionNotFoundError,
    ExtractSqlRefusedError,
    ExtractUnavailableError,
    type ExtractUnavailableReason,
    ModelCompilationError,
+   UnconfiguredConnectionError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -2336,6 +2338,15 @@ export class ExtractRerootTextChangedError extends ModelCompilationError {
    }
 }
 
+/** Whether a connection lookup failed because no connection has that name. */
+function isUnknownConnection(error: unknown): boolean {
+   return (
+      error instanceof UnconfiguredConnectionError ||
+      error instanceof ConnectionNotFoundError ||
+      (error instanceof Error && /No connection named/.test(error.message))
+   );
+}
+
 /** The extract binder of package config `config`, when its package has one. */
 export function extractBinderOf(
    config: MalloyConfig | object | undefined,
@@ -2673,7 +2684,13 @@ export class ExtractBinder {
            problem: "extract-into-invalid" | "extract-destination-unconfigured";
         }
    > {
-      const managed = await this.base(name).catch(() => undefined);
+      // Only a name the environment does not have is miswritten: a lookup
+      // that failed (a catalog being replaced, a transient database error)
+      // fails the load as itself, retryable as it is.
+      const managed = await this.base(name).catch((error: unknown) => {
+         if (isUnknownConnection(error)) return undefined;
+         throw error;
+      });
       if (!managed || !isManagedConnection(managed)) {
          return {
             ...(managed ? { managed } : {}),

@@ -24,13 +24,16 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { classifyToolError } from "../../mcp/handler_utils";
+import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
+   DuckLakeCatalogUnavailableError,
    ExtractUnavailableError,
    errorReason,
    internalErrorToHttpError,
+   UnconfiguredConnectionError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -125,7 +128,7 @@ function binderFor(name: string, dir: string): ExtractBinder {
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg") return origin;
-         throw new Error(`no connection ${n}`);
+         throw new UnconfiguredConnectionError(n ?? "");
       },
    );
 }
@@ -664,6 +667,26 @@ query: o_extract is pg.table('main.src_orders') -> { select: id }
       expect(String((error as Error).message)).toContain(
          `m.malloy:2: [extract-into-invalid] #(extract) on o_extract: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"`,
       );
+   });
+
+   it("fails the load as the lookup's own retryable refusal when the managed connection cannot be looked up now", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "catalogdown",
+            packagePath: writePackage("catalogdown", { "m.malloy": SALES }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") throw new DuckLakeCatalogUnavailableError(n);
+            return origin;
+         },
+      );
+      const error = await failureOf(binder.scan());
+      expect(error).toBeInstanceOf(DuckLakeCatalogUnavailableError);
+      expect(isTransientDatabaseError(error)).toBe(true);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(503);
    });
 
    it("fails, rather than waits, when an extract query reads its own target", async () => {
