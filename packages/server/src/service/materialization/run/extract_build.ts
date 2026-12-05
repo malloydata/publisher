@@ -75,6 +75,7 @@ import {
    type ExtractOriginReads,
 } from "./extract_origin_read";
 import { buildStagedGeneration } from "./extract_staged_build";
+import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import {
    buildSourceIntoStorage,
    createTableAndDescribe,
@@ -112,6 +113,8 @@ export interface ExtractBuildContext {
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
+   /** Test seam for the staged origins' row streamers. */
+   originStreams?: ReadonlyMap<string, OriginRowStream>;
    /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
@@ -277,6 +280,21 @@ function upstreamsOf(
    });
 }
 
+/**
+ * Connection `name`'s configuration, or undefined when the environment does
+ * not configure it (a package's DuckDB sandbox).
+ */
+function configuredConnection(
+   context: ExtractBuildContext,
+   name: string,
+): ReturnType<BuildEnvironment["getApiConnection"]> | undefined {
+   try {
+      return context.environment.getApiConnection(name);
+   } catch {
+      return undefined;
+   }
+}
+
 /** A generation read from the extract query's origin. */
 async function buildFromOrigin(
    order: ExtractBuildOrder,
@@ -290,10 +308,25 @@ async function buildFromOrigin(
    );
    const staged = connectionTypeOf(connection);
    if (connection && staged && STAGED_ORIGINS.has(staged)) {
-      return buildStagedGeneration(order, site, connection, staged, nonce, {
-         ...(context.signal ? { signal: context.signal } : {}),
-         ...(context.originReads ? { originReads: context.originReads } : {}),
-      });
+      return buildStagedGeneration(
+         order,
+         site,
+         {
+            connection,
+            config: configuredConnection(context, planned.originConnection),
+         },
+         staged,
+         nonce,
+         {
+            ...(context.signal ? { signal: context.signal } : {}),
+            ...(context.originReads
+               ? { originReads: context.originReads }
+               : {}),
+            ...(context.originStreams
+               ? { originStreams: context.originStreams }
+               : {}),
+         },
+      );
    }
    const origin = context.environment.getApiConnection(
       planned.originConnection,

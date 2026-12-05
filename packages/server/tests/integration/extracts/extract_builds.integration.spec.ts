@@ -1209,35 +1209,64 @@ describe.skipIf(!url)("extract builds", () => {
             incremental: { watermark: "updated_at", mergeKey: "id" },
          });
          // A check column, as an origin's exact read adds one: id 4 fails.
+         const describedTypes: string[][] = [];
          const originReads: ExtractBuildContext["originReads"] = new Map([
             [
                "duckdb",
-               (planned: PlannedExtract) => ({
-                  sql: `SELECT q.*, CASE WHEN q."id" = 4 THEN 0 ELSE 1 END AS "__check" FROM (${planned.sql}) q`,
-                  checks: ["__check"],
-                  findings: (row: Record<string, unknown>) =>
-                     Number(row.__check) === 0
-                        ? [
-                             {
-                                code: "extract-precision-lost" as const,
-                                severity: "error" as const,
-                                location: {
-                                   file: "a.malloy",
-                                   queryName: "duck_orders_extract",
+               (planned: PlannedExtract, described) => {
+                  describedTypes.push(
+                     (described ?? []).map((c) => `${c.name} ${c.originType}`),
+                  );
+                  return {
+                     sql: `SELECT q.*, CASE WHEN q."id" = 4 THEN 0 ELSE 1 END AS "__check" FROM (${planned.sql}) q`,
+                     checks: ["__check"],
+                     findings: (row: Record<string, unknown>) =>
+                        Number(row.__check) === 0
+                           ? [
+                                {
+                                   code: "extract-precision-lost" as const,
+                                   severity: "error" as const,
+                                   location: {
+                                      file: "a.malloy",
+                                      queryName: "duck_orders_extract",
+                                   },
+                                   message: "id 4 cannot be held",
+                                   why: "an extract must hold every value exactly",
+                                   fix: [],
                                 },
-                                message: "id 4 cannot be held",
-                                why: "an extract must hold every value exactly",
-                                fix: [],
-                             },
-                          ]
-                        : [],
-               }),
+                             ]
+                           : [],
+                  };
+               },
+            ],
+         ]);
+         // A registered streamer, as an origin whose driver does not stream
+         // registers one: given the connection and its configuration.
+         const streamedWith: string[] = [];
+         const originStreams: ExtractBuildContext["originStreams"] = new Map([
+            [
+               "duckdb",
+               (connection, config, sql, signal) => {
+                  streamedWith.push(`${connection.name}/${config?.type}`);
+                  return duck.runSQLStream(sql, {
+                     rowLimit: Number.MAX_SAFE_INTEGER,
+                     ...(signal ? { abortSignal: signal } : {}),
+                  });
+               },
             ],
          ]);
          const saved = context;
          context = {
             ...context,
+            environment: {
+               ...context.environment,
+               getApiConnection: (name) =>
+                  name === "duck"
+                     ? { name: "duck", type: "duckdb" }
+                     : saved.environment.getApiConnection(name),
+            },
             originReads,
+            originStreams,
             originConnection: async (name) => {
                if (name !== "duck") throw new Error(`no connection ${name}`);
                return duck;
@@ -1250,6 +1279,15 @@ describe.skipIf(!url)("extract builds", () => {
                physicalTableName: `${p.address}__g1`,
                rowCount: 2,
             });
+            // The read was given the origin's described types, and the
+            // streamer the connection and its configuration.
+            expect(describedTypes[0]).toEqual([
+               "id BIGINT",
+               "updated_at TIMESTAMP",
+               "amount DECIMAL(38,10)",
+               "big HUGEINT",
+            ]);
+            expect(streamedWith).toEqual(["duck/duckdb"]);
             expect(g1.entry.schema).toEqual([
                { name: "id", type: "BIGINT" },
                { name: "updated_at", type: "TIMESTAMP" },
