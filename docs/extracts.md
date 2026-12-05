@@ -677,6 +677,11 @@ query-shaped source.
 The plan entry's `sourceEntityId` is the extract's `address`, so each manifest entry and each
 `failures` entry of an extract is keyed by its address.
 
+Each planned extract is a node of its origin connection's build graph, and its `dependsOn` names
+the sources whose tables it reads. Within that graph it sits in a level after every level holding
+one of them, so a chained extract over an extract on the same connection follows it; an upstream in
+another graph is named in `dependsOn` alone.
+
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
 `freshness.windowSeconds`): a signal that a refresh is due, never a refusal. It is optional and
 resolved as a stored table's is, the most specific layer winning: the tag's `freshness.window=`,

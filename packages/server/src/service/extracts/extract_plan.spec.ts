@@ -220,6 +220,42 @@ describe("a package's extracts in its build plan", () => {
       ]);
    });
 
+   it("levels a chain within one graph: each extract one level after the extracts of that graph it reads", () => {
+      const onLake = { originConnection: "credible", originDialect: "duckdb" };
+      const plan = withExtractPlan(EMPTY, [
+         planned("c", { ...onLake, upstreams: ["credible.b"] }),
+         planned("b", { ...onLake, upstreams: ["credible.a"] }),
+         planned("a"),
+         planned("side", onLake),
+      ]);
+      expect(plan.graphs).toEqual([
+         {
+            connectionName: "pg",
+            nodes: [
+               [{ sourceID: "s@a.malloy" }, { sourceID: "a_extract@a.malloy" }],
+            ],
+         },
+         {
+            connectionName: "credible",
+            nodes: [
+               [
+                  {
+                     sourceID: "b_extract@a.malloy",
+                     dependsOn: ["a_extract@a.malloy"],
+                  },
+                  { sourceID: "side_extract@a.malloy" },
+               ],
+               [
+                  {
+                     sourceID: "c_extract@a.malloy",
+                     dependsOn: ["b_extract@a.malloy"],
+                  },
+               ],
+            ],
+         },
+      ]);
+   });
+
    it("orders a chain upstream first, whatever order it is declared in", () => {
       const order = extractsInBuildOrder([
          { target: "c.c", upstreams: ["c.b"] },

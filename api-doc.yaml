@@ -13381,9 +13381,12 @@ components:
         nodes:
           type: array
           description:
-            A single level holding every persist source of the graph, in build
-            order. Each node's `dependsOn` names every source on every table it
-            reads, so the edges are complete without walking anything.
+            The graph's sources in build order, as levels. Every persist source
+            is in the first level, in build order. An extract is in a level after
+            every level holding a source of this graph it reads, so a chained
+            extract follows its upstream. Each node's `dependsOn` names every
+            source on every table it reads, in this graph or another, so the
+            edges are complete without walking anything.
           items:
             type: array
             items:
