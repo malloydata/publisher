@@ -396,7 +396,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
 
    it("refuses a dialect with no describe", async () => {
       const d = await describeExtractColumns(
-         { name: "tr", dialectName: "trino" } as unknown as Connection,
+         { name: "pr", dialectName: "presto" } as unknown as Connection,
          { sql: "SELECT 1", columns: [] },
          { target: { queryName: "q" } },
       );
