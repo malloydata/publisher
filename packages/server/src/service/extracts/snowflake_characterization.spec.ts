@@ -125,7 +125,7 @@ describe("the catalog reads a projection makes, by table path (characterization)
    );
 });
 
-describe("a projected column's name is matched exactly against the catalog (characterization)", () => {
+describe("a projected column's name is matched by Snowflake's identifier rules against the catalog (characterization)", () => {
    it("finds a lower-case (quoted) column under its own spelling", async () => {
       const { text } = await describeOne("A.B.T", "name", {
          name: "en-ci",
@@ -136,20 +136,34 @@ describe("a projected column's name is matched exactly against the catalog (char
       });
    });
 
-   it("does not fold a lower-case column onto an upper-case one: Snowflake keeps quoted names exact", async () => {
+   it("prefers the column spelled as written over its upper-cased twin", async () => {
+      const { text } = await describeOne("A.B.T", "name", {
+         name: null,
+         NAME: "en-ci",
+      });
+      expect(text).toEqual({ kind: "bytewise" });
+   });
+
+   it("finds a bare lower-case name under the upper case Snowflake stores it in", async () => {
       const { text } = await describeOne("A.B.T", "name", { NAME: "en-ci" });
-      expect(text).toEqual({
+      expect(text).toMatchObject({ kind: "equality" });
+   });
+
+   it("keeps a double-quoted name exact", async () => {
+      expect(
+         (await describeOne("A.B.T", '"Name"', { Name: null })).text,
+      ).toEqual({ kind: "bytewise" });
+      expect(
+         (await describeOne("A.B.T", '"Name"', { NAME: null })).text,
+      ).toEqual({
          kind: "unknown",
-         reason: "its column name is not in its table's INFORMATION_SCHEMA",
+         reason: `its column "Name" is not in its table's INFORMATION_SCHEMA`,
       });
    });
 
-   it("finds a mixed-case column only under the same case", async () => {
-      expect((await describeOne("A.B.T", "Name", { Name: null })).text).toEqual(
-         { kind: "bytewise" },
-      );
+   it("leaves a name unknown when several columns equal it ignoring case", async () => {
       expect(
-         (await describeOne("A.B.T", "Name", { NAME: null })).text,
+         (await describeOne("A.B.T", "name", { Name: null, nAME: null })).text,
       ).toMatchObject({ kind: "unknown" });
    });
 });

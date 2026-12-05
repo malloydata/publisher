@@ -63,7 +63,7 @@ import {
    type SnowflakeStatementResult,
    withSnowflakeSession,
 } from "./snowflake_session";
-import { snowflakeTablePath } from "./snowflake_table_path";
+import { snowflakeNameParts, snowflakeTablePath } from "./snowflake_table_path";
 
 export type {
    SnowflakeDescribeSession,
@@ -579,6 +579,29 @@ async function tableCollations(
    };
 }
 
+/**
+ * The name the catalog stores `column` under, among `names` (a table's
+ * `INFORMATION_SCHEMA` column names), by Snowflake's identifier rules: the
+ * name as written; else, when it reads as one identifier, a double-quoted
+ * one unquoted (exact) and a bare one upper-cased; else, for a name that is
+ * not double-quoted, the one name equal to it ignoring case. Undefined when
+ * none matches, or several do ignoring case.
+ */
+export function catalogColumnName(
+   names: Iterable<string>,
+   column: string,
+): string | undefined {
+   const all = [...names];
+   if (all.includes(column)) return column;
+   const parts = snowflakeNameParts(column);
+   if (parts?.length === 1 && all.includes(parts[0].literal)) {
+      return parts[0].literal;
+   }
+   if (parts?.length === 1 && parts[0].quoted) return undefined;
+   const folded = all.filter((n) => n.toUpperCase() === column.toUpperCase());
+   return folded.length === 1 ? folded[0] : undefined;
+}
+
 /** Why a text column that is not a plain projection is unknown. */
 export const SNOWFLAKE_COMPUTED_TEXT_UNKNOWN =
    "its collation is read only from its table's catalog, and the column is not a plain projection of a table column";
@@ -630,14 +653,18 @@ export async function describeSnowflakeColumns(
             tables.set(projection.tablePath, read);
          }
          const found = await read;
-         const named =
+         const column =
             "unknown" in found
                ? undefined
-               : found.columns.get(projection.column);
+               : catalogColumnName(found.columns.keys(), projection.column);
+         const named =
+            "unknown" in found || column === undefined
+               ? undefined
+               : found.columns.get(column);
          const text: TextComparison =
             "unknown" in found
                ? { kind: "unknown", reason: found.unknown }
-               : !found.columns.has(projection.column)
+               : column === undefined
                  ? {
                       kind: "unknown",
                       reason: `its column ${projection.column} is not in its table's INFORMATION_SCHEMA`,

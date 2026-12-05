@@ -19,6 +19,7 @@ import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape
 import { DescribeDeadline, DescribeTimeoutError } from "./describe_timeout";
 import { judgeExtractColumns } from "./extract_types";
 import {
+   catalogColumnName,
    describeSnowflakeColumns,
    parseSnowflakeType,
    SNOWFLAKE_COMPUTED_TEXT_UNKNOWN,
@@ -552,6 +553,53 @@ describe("describeSnowflakeColumns", () => {
       expect(reads).toHaveLength(1);
       // A bare name as Snowflake stores it, a quoted one as written.
       expect(reads[0].binds).toEqual(["PUBLIC", "Customers"]);
+   });
+
+   it("finds a lower-case or quoted projection column under the name the catalog stores", async () => {
+      const session = recorded({
+         rowType: [
+            col("email", "text", 10),
+            col("nick", "text", 10),
+            col("Tag", "text", 10),
+         ],
+         // EMAIL was created bare; "nick" and "Tag" were created quoted.
+         catalog: baseTable({ EMAIL: "en-ci", nick: "de", Tag: null }),
+      });
+      const cols = await describeSnowflakeColumns(
+         session,
+         SQL,
+         new Map([
+            projection("email", "email"),
+            projection("nick", '"nick"'),
+            projection("Tag", '"Tag"'),
+         ]),
+         deadline(),
+      );
+      const text = (name: string) => {
+         const t = cols.find((c) => c.name === name)?.type;
+         return t?.kind === "scalar" ? t.text : undefined;
+      };
+      expect(text("email")).toEqual(snowflakeCollationComparison("en-ci"));
+      expect(text("nick")).toEqual(snowflakeCollationComparison("de"));
+      // No catalog collation: the table's DEFAULT_DDL_COLLATION decides.
+      expect(text("Tag")).toEqual({ kind: "bytewise" });
+   });
+
+   it("reads a projection column by Snowflake's identifier rules", () => {
+      const names = ["ID", "id", "Mixed", "ONLY_UPPER", "Ab", "aB"];
+      // As written first: a stored lower-case name is never folded away.
+      expect(catalogColumnName(names, "id")).toBe("id");
+      expect(catalogColumnName(names, "ID")).toBe("ID");
+      expect(catalogColumnName(names, '"Mixed"')).toBe("Mixed");
+      // A bare name is stored upper-cased.
+      expect(catalogColumnName(names, "only_upper")).toBe("ONLY_UPPER");
+      // Else the one name equal ignoring case.
+      expect(catalogColumnName(names, "mixed")).toBe("Mixed");
+      // A quoted name is exact: another case is another column.
+      expect(catalogColumnName(names, '"only_upper"')).toBeUndefined();
+      // Several equal ignoring case, none upper-cased: none, as for no match.
+      expect(catalogColumnName(names, "ab")).toBeUndefined();
+      expect(catalogColumnName(names, "missing")).toBeUndefined();
    });
 
    it("leaves a view's column, a table not named in full, and a failed catalog read unknown", async () => {
