@@ -3160,8 +3160,11 @@ const EXTRACT_TABLE = /__x(?:[0-9a-f]{16}|refused)"?$/i;
  * schema, which a later successful read moves, so it is neither built nor
  * served: it answers live, no run builds it, and a host's instruction for it
  * is refused, until a reload or a plan refresh reads the catalog and plans it
- * at its address. A reading of what the catalog holds (`no_catalog`,
- * `not_found`, `ambiguous`) is a stable fold and refuses nothing.
+ * at its address. A table that is an extract's address is never read, since
+ * no build writes it (a reader reads the extract's bound generation): a
+ * source over it is never built, and is answered from the extract it reads.
+ * A reading of what the catalog holds (`no_catalog`, `not_found`,
+ * `ambiguous`) is a stable fold and refuses nothing.
  */
 function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
    compiled: T,
@@ -3182,20 +3185,27 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
+      const overExtract = unread.some((t) => EXTRACT_TABLE.test(t.table));
       const finding = notBuiltFinding(
          compiled,
          sourceID,
          "upstream_unread",
-         `the columns of ${tables}, which its build reads, could not be ` +
-            "read from the warehouse's catalog, so its table's address is " +
-            "not known; it is planned once a reload, or a plan refresh, " +
-            "reads them",
+         overExtract
+            ? `its build reads ${tables}, an extract's address, which no ` +
+                 "build writes (a reader reads the extract's bound " +
+                 "generation), so its table is never built: read it " +
+                 "without storing it, or store over the extract query's " +
+                 "own source"
+            : `the columns of ${tables}, which its build reads, could not ` +
+                 "be read from the warehouse's catalog, so its table's " +
+                 "address is not known; it is planned once a reload, or a " +
+                 "plan refresh, reads them",
       );
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
       // "live" would mislead: say what answers it instead.
       findings.push(
-         unread.some((t) => EXTRACT_TABLE.test(t.table))
+         overExtract
             ? {
                  ...finding,
                  message: finding.message.replace(
