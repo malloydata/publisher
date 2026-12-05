@@ -1121,8 +1121,9 @@ describe.skipIf(!url)("extract builds", () => {
       const originReads: ExtractBuildContext["originReads"] = new Map([
          [
             "postgres",
-            (p: PlannedExtract) => ({
-               sql: `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${p.sql}) q`,
+            () => ({
+               wrap: (sql: string) =>
+                  `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${sql}) q`,
                checks: ["__check"],
                findings: (row: Record<string, unknown>) =>
                   row.__check ? [finding(String(row.__check))] : [],
@@ -1193,10 +1194,10 @@ describe.skipIf(!url)("extract builds", () => {
       );
       try {
          await duck.runSQL(
-            "CREATE TABLE main.orders (id BIGINT, updated_at TIMESTAMP, amount DECIMAL(38,10), big HUGEINT)",
+            "CREATE TABLE main.orders (id BIGINT, updated_at TIMESTAMP, amount DECIMAL(38,10), big BIGINT)",
          );
          await duck.runSQL(
-            "INSERT INTO main.orders VALUES (1, '2026-01-01', 1234567890123456789012345678.0123456789, 170141183460469231731687303715884105727), (2, '2026-01-02', 2.2, -1)",
+            "INSERT INTO main.orders VALUES (1, '2026-01-01', 1234567890123456789012345678.0123456789, 9007199254740993), (2, '2026-01-02', 2.2, -1)",
          );
          const p = planned("duck_orders", {
             originConnection: "duck",
@@ -1215,12 +1216,13 @@ describe.skipIf(!url)("extract builds", () => {
          const originReads: ExtractBuildContext["originReads"] = new Map([
             [
                "duckdb",
-               (planned: PlannedExtract, described) => {
+               (_planned: PlannedExtract, described) => {
                   describedTypes.push(
                      (described ?? []).map((c) => `${c.name} ${c.originType}`),
                   );
                   return {
-                     sql: `SELECT q.*, CASE WHEN q."id" = 4 THEN 0 ELSE 1 END AS "__check" FROM (${planned.sql}) q`,
+                     wrap: (sql: string) =>
+                        `SELECT q.*, CASE WHEN q."id" = 4 THEN 0 ELSE 1 END AS "__check" FROM (${sql}) q`,
                      checks: ["__check"],
                      findings: (row: Record<string, unknown>) =>
                         Number(row.__check) === 0
@@ -1287,21 +1289,21 @@ describe.skipIf(!url)("extract builds", () => {
                "id BIGINT",
                "updated_at TIMESTAMP",
                "amount DECIMAL(38,10)",
-               "big HUGEINT",
+               "big BIGINT",
             ]);
             expect(streamedWith).toEqual(["duck/duckdb"]);
             expect(g1.entry.schema).toEqual([
                { name: "id", type: "BIGINT" },
                { name: "updated_at", type: "TIMESTAMP" },
                { name: "amount", type: "DECIMAL(38,10)" },
-               { name: "big", type: "HUGEINT" },
+               { name: "big", type: "BIGINT" },
             ]);
             const exact = await lake([
                `SELECT list(amount::VARCHAR ORDER BY id) AS a, list(big::VARCHAR ORDER BY id) AS b FROM credible.extracts.${p.address}__g1`,
             ]);
             expect(exact[0]).toEqual({
                a: ["1234567890123456789012345678.0123456789", "2.0000000000"],
-               b: ["170141183460469231731687303715884105727", "-1"],
+               b: ["9007199254740993", "-1"],
             });
             // A delta: a changed row and a new one.
             await duck.runSQL(

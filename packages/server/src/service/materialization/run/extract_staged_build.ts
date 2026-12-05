@@ -112,13 +112,14 @@ export async function buildStagedGeneration(
                order,
                site,
                session,
+               planned.sql,
                read,
                async (deltaSQL) => (await stage(deltaSQL)).select,
                nonce,
             ),
          );
       }
-      const { select } = await stage(read.sql);
+      const { select } = await stage(read.wrap(planned.sql));
       return await onSession((session) =>
          writeFull(order, site, session, select, read, nonce),
       );

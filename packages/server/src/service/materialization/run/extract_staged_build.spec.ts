@@ -1,0 +1,168 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The staged build over a DuckLake destination on local files, a real
+ * DuckDB origin, and an origin read that renders every column as text, as
+ * an exact-text origin's read does: an incremental delta's watermark bound
+ * is applied to the query as planned, then read, so a decimal, a bigint or
+ * a timestamp watermark is compared as its own type, never as text ('10' <
+ * '9' as text).
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import { recordConnectionType } from "../../connection_type";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { checkExtractInstructions } from "../domain/extract_instructions";
+import type { ManifestEntry } from "../domain/types";
+import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+
+let lake: FileLake;
+let duck: DuckDBConnection;
+
+beforeEach(async () => {
+   lake = await fileLake();
+   duck = recordConnectionType(
+      new DuckDBConnection("duck", ":memory:"),
+      "duckdb",
+   );
+});
+
+afterEach(async () => {
+   lake.restore();
+   await duck.close();
+});
+
+/** Every column as its text, as an exact-text origin's read renders it. */
+const asText = (columns: readonly string[]) => (sql: string) =>
+   `SELECT ${columns.map((c) => `CAST(__t."${c}" AS VARCHAR) AS "${c}"`).join(", ")} FROM (${sql}) AS __t`;
+
+function context(columns: readonly string[]): ExtractBuildContext {
+   return {
+      environment: {
+         getApiConnection: () => ({ name: "duck", type: "duckdb" }) as never,
+         getStorageDestination: () => lake.destination,
+         getEnvironmentPath: () => lake.environmentPath,
+      },
+      managedSchemas: async () => new Set(["main"]),
+      originConnection: async () => duck,
+      originReads: new Map([
+         [
+            "duckdb",
+            () => ({ wrap: asText(columns), checks: [], findings: () => [] }),
+         ],
+      ]),
+   };
+}
+
+function planned(name: string, type: string): PlannedExtract {
+   const address = `${name}__x0123456789abcdef`;
+   return {
+      sourceEntityId: address,
+      sourceID: `${name}@a.malloy`,
+      target: `credible.${name}`,
+      connection: "credible",
+      address,
+      queryName: name,
+      modelPath: "a.malloy",
+      line: 0,
+      destination: { name: "lake", schema: "main" },
+      originConnection: "duck",
+      originDialect: "duckdb",
+      sql: `SELECT id, w FROM ${name}`,
+      columns: [
+         { name: "id", type: "number" },
+         { name: "w", type },
+      ],
+      upstreams: [],
+      upstreamAddresses: {},
+      exactCompare: [],
+      incremental: { watermark: "w", mergeKey: "id" },
+   };
+}
+
+async function build(
+   p: PlannedExtract,
+   generation: number,
+   ctx: ExtractBuildContext,
+   base?: ManifestEntry,
+) {
+   const checked = checkExtractInstructions(
+      [
+         {
+            sourceEntityId: p.sourceEntityId,
+            materializedTableId: `m-${generation}`,
+            physicalTableName: base
+               ? base.physicalTableName
+               : `${p.address}__g${generation}`,
+            destination: "lake",
+            extract: {
+               generation,
+               ...(base
+                  ? {
+                       mode: "incremental" as const,
+                       base: {
+                          generation: base.extract!.generation,
+                          entry: base,
+                       },
+                    }
+                  : {}),
+            },
+         },
+      ],
+      [p],
+   );
+   expect(checked.problems).toEqual([]);
+   const result = await buildExtracts(checked.extracts, ctx);
+   return {
+      entry: result.entries[p.sourceEntityId],
+      failure: result.failures[p.sourceEntityId],
+   };
+}
+
+describe("a staged incremental build under a text-rendering read", () => {
+   for (const { name, type, malloy, before, after } of [
+      {
+         name: "dec",
+         type: "DECIMAL(10,2)",
+         malloy: "number",
+         before: ["9.50"],
+         after: ["9.75", "10.25"],
+      },
+      {
+         name: "big",
+         type: "BIGINT",
+         malloy: "number",
+         before: ["9"],
+         after: ["9", "10"],
+      },
+      {
+         name: "ts",
+         type: "TIMESTAMP",
+         malloy: "timestamp",
+         before: ["2026-01-09 00:00:00"],
+         after: ["2026-01-09 12:00:00", "2026-01-10 00:00:00"],
+      },
+   ]) {
+      it(`bounds a ${type} watermark as its own type, then reads the delta as text`, async () => {
+         await duck.runSQL(`CREATE TABLE ${name} (id INTEGER, w ${type})`);
+         await duck.runSQL(`INSERT INTO ${name} VALUES (1, '${before[0]}')`);
+         const p = planned(name, malloy);
+         const ctx = context(["id", "w"]);
+         const g1 = await build(p, 1, ctx);
+         expect(g1.failure).toBeUndefined();
+         // A changed row at the mark and a new one past it: as text, the
+         // new one sorts below the mark and would be missed.
+         await duck.runSQL(`UPDATE ${name} SET w = '${after[0]}' WHERE id = 1`);
+         await duck.runSQL(`INSERT INTO ${name} VALUES (2, '${after[1]}')`);
+         const g2 = await build(p, 2, ctx, g1.entry);
+         expect(g2.failure).toBeUndefined();
+         const rows = await lake.query(
+            `SELECT list(CAST(w AS VARCHAR) ORDER BY id) AS w, typeof(any_value(w)) AS t FROM lake.main.${p.address}__g1 AT (VERSION => ${g2.entry.extract!.snapshot})`,
+         );
+         expect(rows[0]).toEqual({ w: after, t: type });
+      });
+   }
+});

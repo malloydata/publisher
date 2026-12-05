@@ -342,7 +342,7 @@ async function buildFromOrigin(
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,
       sourceConnection: origin,
-      buildSQL: read.sql,
+      buildSQL: read.wrap(planned.sql),
       physicalTableName: order.table,
       environmentPath: site.environmentPath,
       ...(context.signal ? { signal: context.signal } : {}),
@@ -358,6 +358,7 @@ async function buildFromOrigin(
                   order,
                   site,
                   session,
+                  planned.sql,
                   read,
                   (deltaSQL) =>
                      (context.deps?.read ?? issuePassthroughRead)(
@@ -502,7 +503,8 @@ async function buildChained(
                order,
                site,
                session,
-               plainRead(sql),
+               sql,
+               plainRead(),
                async (d) => d,
                nonce,
             );
