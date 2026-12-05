@@ -1492,7 +1492,7 @@ describe("IsolatedSessionConnection", () => {
             process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? "2",
          );
          expect(await setting("secret_directory")).toContain(
-            "no-persistent-secrets",
+            "instance-secrets",
          );
       } finally {
          await dispose();

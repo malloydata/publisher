@@ -81,6 +81,7 @@ import {
    preloadExcel,
    recordInstancePin,
    relativeReadEntries,
+   removeInstanceSecretDirectory,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
 
@@ -171,6 +172,20 @@ const openFiles = new Map<string, OpenFile>();
 const fileOf = new WeakMap<DuckDBActiveInstance, [string, OpenFile]>();
 /** The instance each connection's last open registered or joined, as read when its init settled. */
 const registeredOn = new WeakMap<object, DuckDBActiveInstance>();
+/** The connections whose db-duckdb init is running right now (it builds its instance options synchronously). */
+const opening = new WeakSet<object>();
+/**
+ * The secret directory a connection's own open created
+ * ({@link openTimeLockdownOptions}), held until its init settles.
+ */
+const openedSecretDirectory = new WeakMap<object, string>();
+/**
+ * The secret directory each instance opened with, by its shared instance (or,
+ * in shareable mode, by the connection that owns its instance): removed when
+ * that instance closes, so a secret written there goes with it (a process
+ * exit leaves it, and nothing reads it again).
+ */
+const secretDirectoryOf = new WeakMap<object, string>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
@@ -440,8 +455,8 @@ export function installDuckDBInstanceSharing(): void {
    // (config.ts, getDuckDBThreads). The shareable-mode `:memory:` primary
    // passes through here too.
    // Every instance also opens under the open-time lockdown
-   // (duckdb_lockdown.ts): the host's persistent secrets never read, and
-   // none writable.
+   // (duckdb_lockdown.ts): the host's persistent secrets never read, and an
+   // unrestricted instance's own secret directory, which no other reads.
    proto.buildInstanceOptions = function (
       this: DuckDBConnectionInternals,
       opts?: unknown,
@@ -449,9 +464,18 @@ export function installDuckDBInstanceSharing(): void {
       const restricted =
          this.normalized.lockConfiguration === true ||
          (this.normalized.securityPolicy ?? "none") !== "none";
+      // Only an open gets a secret directory of its own. Any other call reads
+      // the options without opening anything, and gets them with persistent
+      // secrets off, so an open that ever bypassed init stays closed to them.
+      const lockdown = openTimeLockdownOptions(
+         restricted || !opening.has(this),
+      );
+      if (lockdown.secret_directory !== undefined) {
+         openedSecretDirectory.set(this, lockdown.secret_directory);
+      }
       return {
          ...withThreadCap(buildInstanceOptions.call(this, opts)),
-         ...openTimeLockdownOptions(restricted),
+         ...lockdown,
       };
    };
 
@@ -463,11 +487,19 @@ export function installDuckDBInstanceSharing(): void {
    const initThenPreload = function (
       this: DuckDBConnectionInternals,
    ): Promise<void> {
-      return init.call(this).then(async () => {
+      opening.add(this);
+      let initialized: Promise<void>;
+      try {
+         initialized = init.call(this);
+      } finally {
+         opening.delete(this);
+      }
+      return initialized.then(async () => {
          // Read before the awaits below: a joiner can kill the instance meanwhile, dropping its share key.
          const registered = DuckDBConnection.activeDBs[this.shareKey];
          if (registered) registeredOn.set(this, registered);
          else registeredOn.delete(this);
+         keepSecretDirectory(this, registered);
          const restricted =
             this.normalized.lockConfiguration === true ||
             (this.normalized.securityPolicy ?? "none") !== "none";
@@ -767,7 +799,13 @@ export function installDuckDBInstanceSharing(): void {
                );
          void connecting.then(closeLater, closeLater);
       }
-      return close.call(this);
+      return close.call(this).then(() => {
+         // Shareable mode: the instance this connection owned is closed.
+         const dir = secretDirectoryOf.get(this);
+         if (dir === undefined) return;
+         secretDirectoryOf.delete(this);
+         removeInstanceSecretDirectory(dir);
+      });
    };
 
    proto.detachInstance = function (this: DuckDBConnectionInternals): void {
@@ -1089,6 +1127,34 @@ function dropAliases(activeDB: DuckDBActiveInstance): void {
       if (record.databases.size > 0) countAttachmentOwner(owner, -1);
    }
    attachmentsOn.delete(activeDB);
+   const dir = secretDirectoryOf.get(activeDB);
+   if (dir !== undefined) {
+      secretDirectoryOf.delete(activeDB);
+      removeInstanceSecretDirectory(dir);
+   }
+}
+
+/**
+ * Give the secret directory `connection`'s open created to the instance it
+ * opened (`registered`), or to the connection itself when it owns its
+ * instance (shareable mode), so the directory goes when the instance closes.
+ * An open that left no instance of its own removes it at once.
+ */
+function keepSecretDirectory(
+   connection: DuckDBConnectionInternals,
+   registered: DuckDBActiveInstance | undefined,
+): void {
+   const dir = openedSecretDirectory.get(connection);
+   if (dir === undefined) return;
+   openedSecretDirectory.delete(connection);
+   const handle = connection.connection;
+   if (handle && connection.normalized.effectiveShareable) {
+      secretDirectoryOf.set(connection, dir);
+   } else if (handle && registered?.connections.includes(handle as never)) {
+      secretDirectoryOf.set(registered, dir);
+   } else {
+      removeInstanceSecretDirectory(dir);
+   }
 }
 
 /** Close an instance nothing holds any more, and forget it. */
