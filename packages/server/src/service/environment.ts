@@ -3577,6 +3577,20 @@ export class Environment {
                ? this.fetchManifestEntriesWithTimeout(version.manifestPath)
                : undefined;
          manifest?.catch(() => undefined);
+         // With no manifest, the generations this server's own runs bound,
+         // read before the compile, so a bound generation outlasts an origin
+         // that cannot be described (a standalone restart).
+         const stored =
+            manifest || version.hostOwned
+               ? undefined
+               : this.versionOwnership(versionPath).then((scope) =>
+                    this.storeExtractEntries(packageName, {
+                       versionId: version.versionId,
+                       ...(scope === "version"
+                          ? { owned: version.versionId }
+                          : {}),
+                    }),
+                 );
          const loaded = await Package.create(
             this.environmentName,
             packageName,
@@ -3595,7 +3609,9 @@ export class Environment {
                              () => [],
                           ),
                        }
-                     : {}),
+                     : stored
+                       ? { entriesAtLoad: stored }
+                       : {}),
                },
                database: manifest?.then(
                   (fetched) => fetched.tableNameManifest,
@@ -4384,6 +4400,7 @@ export class Environment {
                         extracts: {
                            ...this.extractEnvironment(),
                            entriesAtLoad: this.extractEntriesAtLoad(
+                              packageName,
                               packagePath,
                               existingPackage,
                            ),
@@ -5911,6 +5928,7 @@ export class Environment {
     * fails, which its bind reports.
     */
    private async extractEntriesAtLoad(
+      packageName: string,
       packagePath: string,
       existing: Package | undefined,
    ): Promise<readonly ManifestEntry[]> {
@@ -5933,7 +5951,13 @@ export class Environment {
       } catch {
          return [];
       }
-      if (typeof location !== "string" || location === "") return [];
+      if (typeof location !== "string" || location === "") {
+         // The generations this server's own runs bound, where an
+         // unversioned package restores its bindings from them.
+         return this.restoreUnversionedFromLocalStore
+            ? this.storeExtractEntries(packageName, {})
+            : [];
+      }
       try {
          return extractEntriesOf(
             (await this.fetchManifestEntriesWithTimeout(location))
@@ -5941,6 +5965,46 @@ export class Environment {
          );
       } catch {
          return [];
+      }
+   }
+
+   /**
+    * The extract entries this server's run store has bound for `reader`,
+    * read before a compile; none when there is no store, under simulation,
+    * or when the read fails, which the bind after the compile reports.
+    */
+   private async storeExtractEntries(
+      packageName: string,
+      reader: ServingReader,
+   ): Promise<readonly ManifestEntry[]> {
+      if (!this.storageBindingResolver || simulationActive()) return [];
+      try {
+         return extractEntriesOf(
+            await this.storageBindingResolver(packageName, reader),
+         );
+      } catch {
+         return [];
+      }
+   }
+
+   /** The materialization `scope` a version's publisher.json declares, if any. */
+   private async versionOwnership(
+      versionPath: string,
+   ): Promise<string | undefined> {
+      try {
+         const scope = (
+            JSON.parse(
+               await readPackageURL(
+                  versionPath,
+                  pathToFileURL(
+                     safeJoinUnderRoot(versionPath, "publisher.json"),
+                  ),
+               ),
+            ) as { scope?: unknown }
+         ).scope;
+         return typeof scope === "string" ? scope : undefined;
+      } catch {
+         return undefined;
       }
    }
 

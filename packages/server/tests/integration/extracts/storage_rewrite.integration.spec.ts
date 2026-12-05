@@ -70,6 +70,13 @@ source: step_two is step_one extend { dimension: twice is id * 2 }
 source: step_three is step_two extend { measure: n is count() }
 `;
 
+/** A storage= source a standalone run builds and binds, with no host manifest. */
+const STANDALONE = `#(materialize) storage="lake"
+source: kept is pg.table('public.standalone') -> { select: id, amount } extend {
+  measure: n is count()
+}
+`;
+
 /** A storage= destination with no managed connection over its catalog. */
 const ORPHANED = `#(materialize) storage="elsewhere"
 source: orders is pg.table('public.orders') -> { select: id }
@@ -194,6 +201,9 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       await origin.runSQL(
          "CREATE TABLE public.amounts AS SELECT id, amount FROM public.orders",
       );
+      await origin.runSQL(
+         "CREATE TABLE public.standalone AS SELECT id, amount FROM public.orders",
+      );
       const data = tempDir("storage-rewrite-data-");
       cleanups.push(data.cleanup);
       dataPath = data.dir + "/";
@@ -212,6 +222,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["retired", RETIRED],
          ["chained", CHAINED],
          ["orphaned", ORPHANED],
+         ["standalone", STANDALONE],
       ] as const) {
          const dir = tempDir(`storage-rewrite-${name}-`);
          cleanups.push(dir.cleanup);
@@ -579,18 +590,43 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       ]);
    });
 
+   it("builds and serves a standalone run's generation, with no host manifest", async () => {
+      const built = await run("standalone", {});
+      expect([built.status, built.error ?? null]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      const answer = await query("standalone", "run: kept -> { aggregate: n }");
+      expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
+      expect(answer.rows).toEqual([{ n: 2 }]);
+   });
+
    it("keeps serving its bound generation across a restart when its origin cannot be described", async () => {
       // The built extract's origin table is gone: its query no longer
       // compiles or describes at its origin, which a bound generation
       // outlasts. (`orders` reads another table, which is still there.)
       await origin.runSQL("ALTER TABLE public.orders RENAME TO orders_gone");
+      // A standalone run's generation, bound from this server's own run
+      // store, outlasts its origin too.
+      await origin.runSQL(
+         "ALTER TABLE public.standalone RENAME TO standalone_gone",
+      );
       await server.stop();
       server = await spawnServer(spawnOptions);
       await server.waitUntilServing(150_000);
       const errors = (await status()).loadErrors ?? [];
       expect(
-         errors.filter((e) => JSON.stringify(e).includes("retired")),
+         errors.filter((e) => /retired|standalone/.test(JSON.stringify(e))),
       ).toEqual([]);
+      const standalone = await query(
+         "standalone",
+         "run: kept -> { aggregate: n }",
+      );
+      expect([standalone.status, standalone.body.message ?? null]).toEqual([
+         200,
+         null,
+      ]);
+      expect(standalone.rows).toEqual([{ n: 2 }]);
       const answer = await query(
          "retired",
          "run: order_totals -> { aggregate: n }",
