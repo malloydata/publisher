@@ -309,13 +309,13 @@ export const BIND_OUTCOMES = [
 export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
- * `delete`, a caller deleted a storage destination's table; `reclaim`,
- * Publisher dropped a table on its own (a failed run's tables, a table a
- * readable name replaced, an archived or deleted version's tables);
- * `caller`, a caller dropped a package's materialized database table
- * (`drop-materialized-table`), after Publisher's checks passed.
+ * `reclaim`, Publisher dropped a table on its own (a failed run's tables, a
+ * table a readable name replaced, an archived or deleted version's tables);
+ * `caller`, a caller dropped a package's materialized table
+ * (`drop-materialized-table`, or `drop-storage-materialized-table` for an
+ * extract's generation), after Publisher's checks passed.
  */
-export const DROP_OCCASIONS = ["delete", "reclaim", "caller"] as const;
+export const DROP_OCCASIONS = ["reclaim", "caller"] as const;
 export type DropOccasion = (typeof DROP_OCCASIONS)[number];
 
 /**
@@ -483,12 +483,11 @@ const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
    "Physical tables dropped. Labels: outcome ('success'|'failure'), tier " +
       "('database'; 'extract' for a table in a storage destination: an " +
-      "extract's generation, or a table an older release recorded there), occasion ('delete' when a caller deleted a " +
-      "storage destination's table, since a run's delete is record-only; " +
-      "'reclaim' when Publisher dropped it on its own: " +
+      "extract's generation, or a table an older release recorded there), " +
+      "occasion ('reclaim' when Publisher dropped it on its own: " +
       "a table a readable name replaced, an archived " +
       "or deleted version's tables; 'caller' when a caller dropped a " +
-      "package's materialized database table through " +
+      "package's materialized table through " +
       "DELETE .../materializedTables/{tableName}).",
 );
 const scheduledFireCounter = lazyCounter(

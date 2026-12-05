@@ -305,7 +305,7 @@ describe("materialization_metrics", () => {
    });
 
    it("counts drop-table outcomes by tier and occasion, and connection-digest skips", async () => {
-      recordDropTables("success", "extract", "delete");
+      recordDropTables("success", "extract", "caller");
       recordDropTables("failure", "database", "reclaim");
       recordConnectionDigestSkipped();
 
@@ -318,10 +318,10 @@ describe("materialization_metrics", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_drop_tables_total",
-            { outcome: "success", tier: "extract", occasion: "delete" },
+            { outcome: "success", tier: "extract", occasion: "caller" },
          ),
       ).toBe(1);
-      expect(DROP_OCCASIONS).toEqual(["delete", "reclaim", "caller"]);
+      expect(DROP_OCCASIONS).toEqual(["reclaim", "caller"]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_connection_digest_skipped_total",

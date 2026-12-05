@@ -385,9 +385,6 @@ describe("table drop telemetry", () => {
             occasion: "reclaim",
          }),
       ).toBe(1);
-      expect(
-         await harness.collectCounter(DROP_COUNTER, { occasion: "delete" }),
-      ).toBe(0);
    });
 
    it("tags the retiring drops as ops work", async () => {

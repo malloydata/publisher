@@ -12,7 +12,7 @@ import { parse } from "yaml";
  * manifest entry's `extract`, `/status` extracts, the finding codes, the path
  * report's `extract` kind and the `EXTRACT_*` 409 body. Both specs declare it
  * with the same components, bar each spec's own names for a table and its
- * destination (and v1's `tableId`), each marked as not yet emitted; and
+ * destination (and v1's `tableId`), and no longer marked as in development; and
  * docs/extracts.md words every finding code with its class.
  */
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -45,7 +45,7 @@ const docs = readFileSync(
    "utf8",
 ).replace(/\r\n/g, "\n");
 
-const NOT_EMITTED = "In development; not yet emitted by any release.";
+const IN_DEVELOPMENT = /in development|not yet emitted|not yet served/i;
 const ADDRESS = "^[a-z0-9_]+__x[0-9a-f]{16}$";
 const ref = (name: string) => `#/components/schemas/${name}`;
 const keys = (schema: Schema) => Object.keys(schema.properties ?? {}).sort();
@@ -112,12 +112,20 @@ describe("the extracts contract", () => {
       const destination = name === "v0" ? "destination" : "destinationName";
       const tableId = name === "v1" ? ["tableId"] : [];
 
-      it(`${name}: every extract component says it is not yet emitted`, () => {
-         for (const component of SHARED.filter(
-            (c) => c !== "ExtractFix" && c !== "ExtractEdit",
-         )) {
-            expect(schemas[component].description).toContain(NOT_EMITTED);
+      it(`${name}: no extract component, nor anything else, is marked in development`, () => {
+         for (const component of SHARED) {
+            expect(schemas[component].description ?? "").not.toMatch(
+               IN_DEVELOPMENT,
+            );
          }
+         const text = readFileSync(
+            resolve(
+               REPO_ROOT,
+               name === "v0" ? "api-doc.yaml" : "api-doc.v1.yaml",
+            ),
+            "utf8",
+         );
+         expect(text).not.toMatch(IN_DEVELOPMENT);
       });
 
       it(`${name}: the plan entry carries extract and neverLive, both optional`, () => {
@@ -1267,7 +1275,7 @@ describe("the extracts contract", () => {
          "`table-ownership-unverified` (who holds it could not be read), or `contract_capture_failed`",
       );
       expect(v0Code).toContain(
-         "`extract-precision-lost` (in development: an extract's build met a timestamp",
+         "`extract-precision-lost` (an extract's build met a timestamp",
       );
       expect(v0Code).toContain(
          "It is not `retryable`: a rebuild fails the same way until the origin's data or the model changes.",
@@ -1579,8 +1587,8 @@ describe("the extracts contract", () => {
       );
       const v0Code = flat(propertyOf(v0.SourceFailure, "code")?.description);
       for (const code of [
-         "`extract-merge-key-invalid` (in development",
-         "`extract-generation-unconfirmed` (in development",
+         "`extract-merge-key-invalid` (",
+         "`extract-generation-unconfirmed` (",
       ]) {
          expect(v0Code).toContain(code);
       }
@@ -1598,7 +1606,7 @@ describe("the extracts contract", () => {
          ]?.delete;
       expect(drop?.operationId).toBe("drop-storage-materialized-table");
       expect(flat(drop?.description)).toContain(
-         "**In development; not yet served by any release.**",
+         "The guarded drop of one table a run of this package built in a storage destination",
       );
       expect(flat(drop?.description)).toContain(
          "through a bound manifest that names an extract generation on it (any generation on that table counts: an incremental generation shares its base's table)",
@@ -2262,10 +2270,10 @@ describe("the extracts contract", () => {
       expect(
          flat(propertyOf(v1.SourceFailure, "reason")?.description),
       ).toContain(
-         "`EXTRACT_BUILD_CONFLICT` (in development: a concurrent build of the address committed first, so nothing was written; retryable",
+         "`EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable",
       );
       expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
-         "`extract-build-conflict` (in development: a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`)",
+         "`extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`)",
       );
       // 3, 4: bytewise string watermarks; the message names the type.
       expect(d).toContain(
