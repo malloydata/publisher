@@ -19,7 +19,6 @@
  */
 
 import { contractKeyName } from "./column_contract";
-import type { StringReads } from "./string_reads";
 import type { UpstreamColumn } from "./upstream_schemas";
 import type { TableKind as StoredTableKind } from "./vocabulary";
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
@@ -118,8 +117,6 @@ export interface PersistedViewPlan {
    buildSourceID: string;
    /** The author's `#@` lines on the view, verbatim, trimmed. */
    persistLines: string[];
-   /** The `storage=` destination, when the view declares one. */
-   storage?: string;
    /** The declaring file's URL. */
    declaringURL: string;
 }
@@ -148,8 +145,6 @@ export interface PersistedQueryPlan {
    buildSourceID: string;
    /** The author's `#@` lines on the query, verbatim, trimmed. */
    persistLines: string[];
-   /** The `storage=` destination, when the query declares one. */
-   storage?: string;
    /** The declaring file's URL. */
    declaringURL: string;
 }
@@ -475,20 +470,6 @@ export interface MaterializePlan {
  */
 export interface ChainMode {
    /**
-    * Where the parent's table is, seen from the extension's build:
-    *  - `same`: one tier (both database, or both one `storage=` destination);
-    *  - `storage_over_database`: a `storage=` extension of a database parent,
-    *    whose warehouse build reads the parent's table and is copied in;
-    *  - `across_destinations`: a `storage=` extension of a parent in another
-    *    destination, attached read-only in the extension's build session.
-    */
-   tier: "same" | "storage_over_database" | "across_destinations";
-   /**
-    * With `across_destinations`: the `storage=` destination the parent's
-    * table is in, which the build attaches read-only beside its own.
-    */
-   parentDestination?: string;
-   /**
     * Set when the parent is a pair table (an inlined join_many, or several
     * inlined paths): the build re-roots the parent on its join put back
     * (text/pair_reroot.ts), so the extension reads one row per parent. The
@@ -538,8 +519,6 @@ export interface StoredParent {
    sourceID: string;
    /** The parent's name in its declaring file; display only. */
    sourceName: string;
-   /** The storage destination its table is in; absent on the database tier. */
-   storage?: string;
    /**
     * Its stored columns, each by the dimension it stores and the column it
     * stores it as, and whether the source computes it. A joined source's
@@ -610,24 +589,14 @@ export interface MaterializeParent {
    /**
     * The declarations from just below the parent to the extension's own,
     * root first, each an `extend` or a rename of the one before, in the
-    * parent's file, a file between or the extension's: what a `storage=`
-    * build carries over the parent's stored table.
+    * parent's file, a file between or the extension's.
     */
    path: TermUse[];
    /**
-    * For a `storage=` pair, set with the build copy: the text the extension's
-    * build compiles in its destination over the parent's stored table
-    * ({@link extensionOverStoredModel}). Absent until the build copy is
-    * written; absent for a database pair, whose build reads the parent's
-    * build source in its own warehouse.
-    */
-   overStored?: StoredChain;
-   /**
     * Set when the parent is a `#@ persist` source, which the persist leg
-    * plans: how its table is re-rooted in the extension's `storage=` build
-    * (`overStored`). No build copy is written for such an extension: a
-    * build in the parent's warehouse reads the parent's table through
-    * Malloy's build manifest, as any build over a `#@ persist` source does.
+    * plans. No build copy is written for such an extension: a build in the
+    * parent's warehouse reads the parent's table through Malloy's build
+    * manifest, as any build over a `#@ persist` source does.
     */
    persistParent?: PersistRerootParent;
    /**
@@ -667,24 +636,6 @@ export interface MaterializeParent {
        */
       via?: string[];
    };
-}
-
-/**
- * What a `storage=` extension table's build compiles in its destination
- *: no source but the parent's stored table, so the build reads the
- * destination alone, never the warehouse.
- */
-export interface StoredChain {
-   /** The parent's generated build source, which the declarations re-root on. */
-   parentBuildSourceName: string;
-   /** The author file's `##!` flags, which its declarations may need. */
-   flags: string[];
-   /**
-    * `source:` statements, root first: the parent re-rooted on
-    * {@link parentBuildSourceName}, then each declaration on
-    * {@link MaterializeParent.path}, as the extension's build copy writes them.
-    */
-   declarations: string;
 }
 
 /** One stored partial of a measure. */
@@ -826,7 +777,7 @@ export interface RollupVariantPlan extends RollupPlan {
    /**
     * The uniqueness check of the grain's one dimension:
     * set when the grain is one dimension of the base and the companion
-    * compiled the check, for a database and a `storage=` rollup alike. A run builds it only
+    * compiled the check. A run builds it only
     * when a join_one in the package is keyed on that dimension (see
     * {@link joinOneKeysOf}); the join-to-rollup branch reads its outcome.
     */
@@ -1005,22 +956,6 @@ interface TablePlanFacts {
     */
    columnOrigins?: ReadonlyMap<string, UpstreamColumn>;
    /**
-    * The declared primary key a build checks for a repeated or NULL value
-    * over this table, when it is stored in a destination and read beside a
-    * `storage=` rollup through a join_many keyed on it (the join-to-rollup
-    * leg in a destination). Absent: no such leg, so no check.
-    */
-   storedKeyCheck?: string;
-   /**
-    * A `storage=` table built over its upstreams' stored tables in its
-    * destination (a chained source, a view or query there, a rollup over
-    * its base's table): the strings that build compares, read at plan, which
-    * each upstream's recorded contract must compare as live does
-    * (`string_reads.ts`). A `refused` one is refused at plan; otherwise the
-    * build judges them against the contracts of the tables it reads.
-    */
-   stringReads?: StringReads;
-   /**
     * Why the plan found this table cannot be built over its upstreams'
     * tables, as it must be (a downstream is never built by recomputing its
     * upstreams from raw): it is refused at plan as `upstream_table_unusable`
@@ -1060,15 +995,6 @@ export type TablePlan = TablePlanFacts &
             * its upstreams' tables, which a run reads (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
-           /**
-            * A `storage=` persisted view or named query over upstreams stored
-            * in its own destination: the text it builds from there, each
-            * upstream re-rooted on a stand-in of its table, compiled and
-            * proven to build the planned table at plan time
-            * (plan/storage_over_stored.ts). A run builds it from this text
-            * over the upstreams' real tables, or not at all.
-            */
-           storedInDestination?: StoredInDestination;
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;
@@ -1088,22 +1014,6 @@ export type TablePlan = TablePlanFacts &
             * base's table (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
-           /**
-            * For a `storage=` rollup over a base stored in the same
-            * destination: the base, and the rollup's own generated build
-            * file, which a run compiles there over the base re-rooted on its
-            * table when its manifest holds that table (instructed_build.ts,
-            * storage_build_strategy.ts).
-            */
-           storedBase?: {
-              baseSourceID: string;
-              /**
-               * The planned source whose table the base reads, when the
-               * base only inherits its `#@ persist` and so has no plan entry.
-               */
-              tableSourceID?: string;
-              companion: { url: string; text: string };
-           };
         }
    );
 
@@ -1115,40 +1025,6 @@ export type TablePlan = TablePlanFacts &
  * and `baseBuildSource` is that build source as the same compile holds it:
  * the table the rollup reads, which a run checks is the base's table.
  */
-/**
- * The text a `storage=` view or named query builds from in its destination,
- * over its upstreams' stored tables there, as the plan proved it
- * (plan/storage_over_stored.ts). Plain data.
- */
-export interface StoredInDestination {
-   /** Every file the build compiles, by URL. */
-   files: readonly (readonly [string, string])[];
-   /** The generated build file, which declares {@link downstreamName}. */
-   entry: string;
-   downstreamName: string;
-   /** The connection the re-rooted upstreams read the destination by. */
-   connection: string;
-   /** Where each re-rooted upstream's declaration lies in `files`. */
-   rerootedSpans: readonly { url: string; start: number; end: number }[];
-   /**
-    * Each upstream it reads: its author sourceID, the virtual handle its
-    * table is read by, and the stored columns the proof stood in for it.
-    * A run builds only over a table whose recorded columns read as these.
-    */
-   upstreams: readonly {
-      sourceID: string;
-      handle: string;
-      columns: readonly { name: string; type: string }[];
-      /**
-       * For a pair table (re-rooted with its join put back,
-       * text/pair_reroot.ts): the contract keys of the leaf key checks the
-       * build relies on, as {@link OverStoredBase.pairLeafKeys}. A run
-       * refuses unless the upstream's table records each as passed.
-       */
-      pairLeafKeys?: readonly string[];
-   }[];
-}
-
 export interface OverStoredBase {
    source: PersistSource;
    baseBuildSource?: PersistSource;

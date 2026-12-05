@@ -907,8 +907,6 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
  * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
  * it on re-addresses every `storage=` table once, so it is a scheduled rollout.
  */
-export const getPersistAddressIncludesDestination = (): boolean =>
-   settings.get("persist.addressIncludesDestination");
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from

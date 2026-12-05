@@ -1148,15 +1148,6 @@ export function ducklakeStoresAsDouble(storedType: string): boolean {
 }
 
 /**
- * Whether a stored column of this type holds a 128-bit integer anywhere,
- * a list's element or a struct's field included: each such leaf DuckLake
- * holds as a DOUBLE too.
- */
-export function holdsDucklakeDouble(storedType: string): boolean {
-   return /\b(HUGEINT|INT128|UHUGEINT)\b/i.test(storedType);
-}
-
-/**
  * The Malloy basic type a DuckDB column type (as reported by `DESCRIBE`) maps
  * onto, or `undefined` for a type with no faithful mapping: a collection
  * (`array`) or anything unrecognized (nested, struct, enum, blob). Pure; see
@@ -1484,7 +1475,7 @@ export function previewNativeSchema(
    sources: Readonly<Record<string, { dialect?: string }>>,
 ): Binding {
    const dialect = sources[binding.sourceIDs?.[0] ?? ""]?.dialect;
-   if (binding.tier !== "database" || !dialect) return binding;
+   if (!dialect) return binding;
    let type: string;
    try {
       type = getDialect(dialect).malloyTypeToSQLType({
@@ -1543,38 +1534,4 @@ export function canonicalStoredSchema<C extends { name: string }>(
    return schema.map((c) =>
       renamed.has(c.name) ? { ...c, name: renamed.get(c.name)! } : c,
    );
-}
-
-/**
- * Whether a stored column's native type reads as the Malloy type the plan's
- * stand-in declared it as. A `storage=` build casts a string, boolean or
- * date to its declared type and keeps a number's warehouse type
- * ({@link castToDeclaredTypes}), so a number stood in as BIGINT or DOUBLE may be
- * stored as any integer, float or decimal type: every numeric type matches
- * every other (a Malloy `bigint` stood in as a DOUBLE and stored as the
- * warehouse's BIGINT among them), compared by class, never by spelling.
- */
-export function sameStoredTypeClass(stored: string, standIn: string): boolean {
-   const a = storedClass(stored);
-   const b = storedClass(standIn);
-   return a === b || (NUMERIC_CLASSES.has(a) && NUMERIC_CLASSES.has(b));
-}
-
-const NUMERIC_CLASSES = new Set(["integer", "float", "decimal"]);
-
-/** A native type's class, case, spacing and parameters aside. */
-function storedClass(nativeType: string): string {
-   const spelled = nativeType.replace(/\s+/g, " ").trim().toUpperCase();
-   const base = spelled.replace(/\(.*\)/, "").trim();
-   if (/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)/.test(base)) return "string";
-   if (base === "BOOLEAN" || base === "BOOL") return "boolean";
-   if (base === "DATE") return "date";
-   if (isZonedTimestamp(base)) return "timestamptz";
-   if (base.startsWith("TIMESTAMP")) return "timestamp";
-   if (/^U?(TINYINT|SMALLINT|INTEGER|INT|BIGINT|HUGEINT)$/.test(base)) {
-      return "integer";
-   }
-   if (/^(FLOAT|REAL|DOUBLE)/.test(base)) return "float";
-   if (base === "DECIMAL" || base === "NUMERIC") return "decimal";
-   return spelled;
 }

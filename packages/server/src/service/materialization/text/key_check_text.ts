@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The text of every key check: one Malloy writer for the five checks that
- * compile through the model, and the SQL of a stored table's check, which
- * runs on a destination's own session. Each writes the predicate its kind's
+ * The text of every key check: one Malloy writer for the checks that
+ * compile through the model. Each writes the predicate its kind's
  * NULL rule (`domain/key_check.ts`) says: a query returns a row exactly when
  * the check fails.
  *
@@ -41,12 +40,12 @@ export function keyCheckPipeline(
    keyColumn: string | readonly string[],
 ): string;
 export function keyCheckPipeline(
-   kind: Exclude<KeyCheckKind, "stored_key">,
+   kind: KeyCheckKind,
    source: string,
    keyColumn: string,
 ): string;
 export function keyCheckPipeline(
-   kind: Exclude<KeyCheckKind, "stored_key">,
+   kind: KeyCheckKind,
    source: string,
    keyColumns: string | readonly string[],
 ): string {
@@ -120,19 +119,4 @@ function tupleCheckPipeline(
   having: ${counted} > 1
   limit: 1
 }`;
-}
-
-/**
- * The SQL of a stored table's key check, over `quotedTable` (a DuckDB path,
- * as the destination's session reads it): one row when a value of
- * `keyColumn` repeats or, by the `stored_key` rule, is NULL.
- */
-export function storedKeyCheckSql(
-   quotedTable: string,
-   keyColumn: string,
-): string {
-   const k = `"${keyColumn.replace(/"/g, '""')}"`;
-   const nulls =
-      KEY_RULES.stored_key.nullKey === "fails" ? ` OR ${k} IS NULL` : "";
-   return `SELECT ${k} FROM ${quotedTable} GROUP BY ${k} HAVING COUNT(*) > 1${nulls} LIMIT 1`;
 }

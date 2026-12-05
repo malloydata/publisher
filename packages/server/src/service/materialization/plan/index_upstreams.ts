@@ -19,8 +19,7 @@
  *   cross-check that each one's ID could be computed at all.
  * - The declared reach: every sourceID the indexed source reaches by its edges
  *   ({@link reachableSourceIDs}): the tables only Publisher reads
- *   (`#(materialize)`, `storage=`, which the served copy re-roots, joins
- *   included), and every rollup over any of them.
+ *   (`#(materialize)`, which the served copy re-roots, joins included), and every rollup over any of them.
  *
  * The first two give build IDs, matched to planned sources as the bind matches
  * them (an address, or the compiler key it is filed under); one that matches

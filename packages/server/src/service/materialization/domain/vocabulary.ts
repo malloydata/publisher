@@ -24,8 +24,8 @@ export const TABLE_KINDS = [
 ] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
 
-/** Where a stored table lives: the source's own warehouse, or a `storage=` destination. */
-export const TIERS = ["database", "storage"] as const;
+/** Where a stored table lives: the source's own warehouse. */
+export const TIERS = ["database"] as const;
 export type Tier = (typeof TIERS)[number];
 
 /** The legs a query is routed over, in the router's order. */

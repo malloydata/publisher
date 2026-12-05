@@ -348,39 +348,6 @@ export function parseContract(raw: unknown): ColumnContract | undefined {
    };
 }
 
-/**
- * Why {@link parseContract} reads no contract from `raw`, naming the check
- * it failed: absent, text that is not JSON, not an object, or without a
- * numeric `v` (naming what `v` is instead). Undefined when it reads one.
- */
-export function contractDefect(raw: unknown): string | undefined {
-   if (raw === undefined || raw === null) return "it is absent";
-   let value = raw;
-   if (typeof value === "string") {
-      try {
-         value = JSON.parse(value);
-      } catch {
-         return "it is text that does not parse as JSON";
-      }
-   }
-   if (!isRecord(value)) {
-      return `it is ${Array.isArray(value) ? "an array" : `a ${typeof value}`}, not an object`;
-   }
-   if (typeof value.v !== "number") {
-      if (value.v === undefined) return "it has no version (`v`)";
-      const what =
-         value.v === null
-            ? "null"
-            : Array.isArray(value.v)
-              ? "an array"
-              : typeof value.v === "object"
-                ? "an object"
-                : `a ${typeof value.v}`;
-      return `its version (\`v\`) is ${what}, not a number`;
-   }
-   return undefined;
-}
-
 /** A column's `compareFrom` and `unreadUpstreams`, as {@link parseContract} reads them. */
 function parsedCompareFrom(
    c: Record<string, unknown>,
@@ -485,17 +452,6 @@ export function dialectReadsCollations(dialect: unknown): boolean | undefined {
       collation === "column" ||
       collation === "dataset"
    );
-}
-
-/**
- * The upstreams (`sourceEntityId`) the unread verdict of column `name`
- * inherited when its table stacked on others ({@link ContractColumn.unreadUpstreams}).
- */
-export function unreadUpstreamsOf(
-   contract: ColumnContract,
-   name: string,
-): readonly string[] {
-   return columnNamed(contract.columns, name)?.unreadUpstreams ?? [];
 }
 
 /**

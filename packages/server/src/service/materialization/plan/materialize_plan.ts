@@ -15,7 +15,7 @@
  * answers, and returns plans and refusals.
  */
 
-import { refusalKey, tierOf } from "./refusal_key";
+import { refusalKey } from "./refusal_key";
 import { freshnessValueProblem } from "../../annotation_reader";
 import { createHash } from "crypto";
 import {
@@ -227,7 +227,7 @@ export interface MaterializeRefusal {
 /** A refusal's reason, and the tier the table would have been built in. */
 interface TierRefusal {
    reason: RefusedReason;
-   tier: "database" | "storage";
+   tier: "database";
 }
 
 /** The Malloy atomic types a stored column can hold. */
@@ -293,7 +293,7 @@ function retiredKeyRefusal(
 /**
  * The declaration's key outside the route's closed set, as a malformed
  * refusal, or undefined. A misspelt key must never fall back to a default
- * (a misspelt `storage=` would build into the source's own warehouse), so
+ * (a misspelt `name=` would build the table under a defaulted name), so
  * the source is not built, and the publish is refused.
  */
 function unknownKeyRefusal(
@@ -1778,7 +1778,7 @@ export function planModelMaterialize(
                   : {
                        refused: {
                           reason: planned.outcome.refused,
-                          tier: declaredTier(def, ctx.contents),
+                          tier: "database",
                        },
                     },
          });
@@ -1823,24 +1823,6 @@ class Declined {
       readonly reason: string,
       readonly outcome: { malformed: string } | { refused: RefusedReason },
    ) {}
-}
-
-/** Where a declaration that is not planned would have built its table. */
-function declaredTier(
-   def: SourceDefLike,
-   contents: Record<string, unknown>,
-): "database" | "storage" {
-   try {
-      const declaration = readMaterializeDeclaration(def, contents);
-      const placed = declaration ? placementOf(declaration.tag) : undefined;
-      return tierOf(
-         placed && !("refused" in placed) && placed.placement.tier === "storage"
-            ? placed.placement.destination
-            : undefined,
-      );
-   } catch {
-      return "database";
-   }
 }
 
 /** One stage of planning a source: its value, or why the source is not planned. */
@@ -2416,9 +2398,6 @@ function placedPersistOf(
          malformed: MATERIALIZE_INVALID_CODE,
       });
    }
-   if (placed.placement.tier === "storage") {
-      persist.storage = placed.placement.destination;
-   }
    // Without `name=`, the source's own name (made plain when it is not, see
    // materializeTableName) is only a placeholder: the self-instructed run
    // replaces it with the readable `<package>__<file>__<source>__p<8 hex>`
@@ -2435,7 +2414,6 @@ function placedPersistOf(
    // table built into the source's own warehouse: without one the build
    // would fail on BigQuery's own error, so the source is not built.
    if (
-      persist.storage === undefined &&
       capabilitiesOf(def.dialect).needsQualifiedTable &&
       !persist.name?.includes(".")
    ) {
@@ -2536,20 +2514,17 @@ function pairLayoutOf(
          windowFields: args.windowFields,
       });
       // A pair table's delta replaces whole parents in DuckDB only
-      // (pairDeltaStatements): the target of every `storage=` table, and of a
-      // database one in a DuckDB warehouse. A database one anywhere else is
-      // rebuilt in full every refresh, which the package says.
+      // (pairDeltaStatements). One in any other warehouse is rebuilt in full
+      // every refresh, which the package says.
       if (
          "watermark" in incremental &&
-         persist.storage === undefined &&
          !capabilitiesOf(def.dialect).pairDelta
       ) {
          incremental = {
             fullRefresh:
                `its table is in its source's warehouse (dialect ` +
-               `${String(def.dialect)}), and a pair table's delta is applied only in DuckDB ` +
-               `(a \`storage=\` destination, or a DuckDB warehouse); declare ` +
-               `storage= to refresh it incrementally`,
+               `${String(def.dialect)}), and a pair table's delta is applied ` +
+               `only in a DuckDB warehouse`,
          };
       }
       if ("watermark" in incremental) {
@@ -2749,7 +2724,7 @@ function chainExtensionTables(
          outcome: {
             refused: {
                reason: "inherited_where_with_given",
-               tier: tierOf(plan.persist.storage),
+               tier: "database",
             },
          },
       });
@@ -2825,9 +2800,6 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
    return {
       sourceID: plan.sourceID,
       sourceName: plan.sourceName,
-      ...(plan.persist.storage !== undefined
-         ? { storage: plan.persist.storage }
-         : {}),
       columns: plan.columns.map((c) => ({
          dimension: c.dimension,
          column: c.column,
@@ -2901,12 +2873,10 @@ export function persistParentOf(
    }));
    const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
    const mergeKey = declared.merge_key?.trim() || undefined;
-   const storage = declared.storage?.trim() || undefined;
    return {
       stored: {
          sourceID: source.sourceID,
          sourceName: at.name,
-         ...(storage !== undefined ? { storage } : {}),
          columns,
          ...(incremental
             ? {
@@ -2931,41 +2901,24 @@ export function persistParentOf(
 
 /**
  * {@link ChainVerdict} for one extension and its stored parent. Linked
- * today: a pair on one tier (both database, whose build reads the parent's
- * table in its own warehouse, or one storage destination, whose build reads
- * the parent's table there, see `overStored`), or a `storage=` extension of
- * a database parent or of a parent in another destination, an incremental
- * side as {@link chainIncremental} coordinates it, and the parent with no
- * given-reading `where:` and no current-time `where:` its build leaves out.
- * A pair-table parent (an inlined join_many, a path, or blocks) links with
- * `pair`: the build reads it back one row per parent (text/pair_reroot.ts),
- * relying on its leaf key checks; it stays refused with an incremental side,
- * as does a `storage=` extension of several inlined paths. Every other pair
- * is refused, each with why.
+ * today: a pair whose build reads the parent's table in its own warehouse,
+ * an incremental side as {@link chainIncremental} coordinates it, and the
+ * parent with no given-reading `where:` and no current-time `where:` its
+ * build leaves out. A pair-table parent (an inlined join_many, a path, or
+ * blocks) links with `pair`: the build reads it back one row per parent
+ * (text/pair_reroot.ts), relying on its leaf key checks; it stays refused
+ * with an incremental side. Every other pair is refused, each with why.
  */
 export function chainVerdict(
    plan: MaterializePlan,
    parent: StoredParent,
 ): ChainVerdict {
-   const tiers = chainTiers(plan, parent);
-   if ("refuse" in tiers) return tiers;
    const incrementalMode = chainIncremental(plan, parent);
    if ("refuse" in incrementalMode) return incrementalMode;
-   // A table of several inlined paths unions its blocks with a `conn.sql`
-   // on the source connection, which a build in a destination over the
-   // parent's stored table cannot run.
-   if (plan.pairBlocks && plan.persist.storage !== undefined) {
-      return {
-         refuse:
-            "and a storage= table of several inlined paths is not built over " +
-            "another table in its destination",
-      };
-   }
    const terms = parentTermsLeftOut(plan, parent);
    if ("refuse" in terms) return terms;
    return {
       link: {
-         ...tiers.link,
          ...(incrementalMode.incremental
             ? { incremental: incrementalMode.incremental }
             : {}),
@@ -3031,12 +2984,6 @@ function isIncremental(p: MaterializePlan): boolean {
  *    so a range of the extension's cannot be told which rows of the parent's
  *    moved: it is rebuilt in full over the parent's table whenever that
  *    table changed, and the package warns.
- * The same on every tier the chain links (`ChainMode.tier`): a `storage=`
- * extension of a database parent computes its delta in the warehouse over
- * the parent's table and applies it in its destination, as any `storage=`
- * table does; one of a parent in its own or another destination runs its
- * delta in the destination session over the parent's table, attached
- * read-only when it is another destination's.
  */
 function chainIncremental(
    plan: MaterializePlan,
@@ -3100,38 +3047,6 @@ function sameStoredColumn(
 }
 
 /**
- * Where the parent's table is, seen from the extension's build, or why the
- * extension cannot read it there:
- *
- *  - one tier: the build reads the parent's table where both are;
- *  - a `storage=` extension of a database parent: its build runs in the
- *    warehouse over the parent's table, as any `storage=` build reads a
- *    database upstream, and is copied into its destination;
- *  - a `storage=` extension of a parent in another destination: its build
- *    runs in its own destination's session with the parent's destination
- *    attached read-only, both DuckDB;
- *  - a database extension of a `storage=` parent: refused, since a warehouse
- *    cannot read a destination and nothing copies a stored table back.
- */
-function chainTiers(plan: MaterializePlan, parent: StoredParent): ChainVerdict {
-   const own = plan.persist.storage;
-   const theirs = parent.storage;
-   if (own === theirs) return { link: { tier: "same" } };
-   if (theirs === undefined) return { link: { tier: "storage_over_database" } };
-   if (own !== undefined) {
-      return {
-         link: { tier: "across_destinations", parentDestination: theirs },
-      };
-   }
-   return {
-      refuse:
-         `whose table is in storage destination '${theirs}', which a ` +
-         `database build cannot read (declare the extension with ` +
-         `storage=, or its parent without it)`,
-   };
-}
-
-/**
  * The refusal of an extension table `plan` that cannot be built over its
  * parent's table (`parentName`, when known), as `upstream_table_unusable`
  * with `why`: it answers live and is never built over the raw chain.
@@ -3151,7 +3066,7 @@ export function extensionRefusal(
       outcome: {
          refused: {
             reason: UPSTREAM_TABLE_UNUSABLE_REASON,
-            tier: tierOf(plan.persist.storage),
+            tier: "database",
          },
       },
    };
