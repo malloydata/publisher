@@ -19,7 +19,12 @@ import type { ServingReader } from "../versions/materialization_scope";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import type { ColumnContract } from "./domain/column_contract";
-import type { PlannedExtract } from "./domain/extract_generation";
+import type { ExtractDescription } from "../extracts/extract_types";
+import type {
+   extractTargetFormOf,
+   PlannedExtract,
+} from "./domain/extract_generation";
+
 import type { KeptTable, LateRows } from "./domain/types";
 import type {
    IncrementalCheckFinding,
@@ -106,6 +111,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * a standalone run builds. Absent, or empty, it declares none.
     */
    getExtractPlan?(): readonly PlannedExtract[];
+   /**
+    * How an extract's origin describes its query now: a staged build's
+    * column types (run/extract_staged_build.ts). Absent, no origin with no
+    * passthrough is built.
+    */
+   describeExtractOrigin?: OriginDescribe;
    /**
     * Resolves once the plan reflects the current connections (a connection
     * edit re-derives it).
@@ -388,3 +399,20 @@ export interface MaterializationHost {
    /** The environments in memory, without loading any. */
    getLoadedEnvironments(): MaterializationEnvironment[];
 }
+
+/**
+ * How an origin describes an extract query's columns now
+ * (extracts/describe_extract.ts `describeExtractColumns`): what a staged
+ * build reads its column types from (run/extract_staged_build.ts). The
+ * package supplies it, since the describe reads the materialization
+ * facade.
+ */
+export type OriginDescribe = (
+   connection: MalloyConnection,
+   sql: string,
+   options: {
+      file: string;
+      target: ReturnType<typeof extractTargetFormOf>;
+      exactCompare: readonly string[];
+   },
+) => Promise<ExtractDescription>;

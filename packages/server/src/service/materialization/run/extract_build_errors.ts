@@ -38,7 +38,8 @@ export class ExtractReseedError extends ExtractBuildRefusedError {
       readonly reason:
          | "head_mismatch"
          | "base_snapshot_missing"
-         | "merge_key_invalid",
+         | "merge_key_invalid"
+         | "shape_mismatch",
       override readonly code?: string,
    ) {
       super(message);

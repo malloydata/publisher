@@ -19,10 +19,11 @@
  *    integer of at least 18 digits fails the build, not retryable (it does
  *    not match the schema of its read): its value would not be the
  *    microseconds sent.
- *  - **Sub-microsecond digits.** One check column per timestamp, computed
- *    in Snowflake: its type and its value to the nanosecond when the value
- *    has a digit past the microsecond, else NULL. A non-NULL check fails the
- *    build with `extract-precision-lost`, before it commits.
+ *  - **Sub-microsecond digits.** One integer check per timestamp, computed
+ *    in Snowflake: 0 on a row whose value has a digit past the microsecond,
+ *    else 1; and its witness, that value's type and its text to the
+ *    nanosecond on such a row, else NULL. A flagged row fails the build with
+ *    `extract-precision-lost`, before it commits.
  */
 
 import type { components } from "../../../api";
@@ -37,11 +38,11 @@ type ExtractFinding = components["schemas"]["ExtractFinding"];
 
 /** The read, as extract_origin_read.ts's `ExtractOriginRead` takes it. */
 interface SnowflakeRead {
-   readonly sql: string;
+   wrap(sql: string): string;
    readonly checks: readonly string[];
+   readonly witnesses?: Readonly<Record<string, string>>;
    findings(row: Record<string, unknown>): ExtractFinding[];
    select?(relation: string): string;
-   bounded(bound: (sql: string) => string): SnowflakeRead;
 }
 
 /** A double-quoted identifier, as Snowflake and DuckDB both write one. */
@@ -61,6 +62,8 @@ function isTimestamp(type: string): boolean {
 
 /** The check column of the `i`th timestamp: by position, never by its name. */
 const checkOf = (i: number) => `__publisher_sub_us_${i}`;
+/** The witness of the `i`th timestamp's check: its type and value on a flagged row. */
+const witnessOf = (i: number) => `__publisher_sub_us_value_${i}`;
 
 /**
  * The DuckDB expression that rebuilds `column` from its microseconds, or
@@ -79,63 +82,71 @@ function rebuilt(column: string, type: string, label: string): string {
 /** `planned`'s read from a Snowflake origin. */
 export function snowflakeOriginRead(planned: PlannedExtract): SnowflakeRead {
    const timestamps = planned.columns.filter((c) => isTimestamp(c.type));
-   const bounded = (bound: (sql: string) => string) =>
-      snowflakeOriginRead({ ...planned, sql: bound(planned.sql) });
    if (timestamps.length === 0) {
-      return { sql: planned.sql, checks: [], findings: () => [], bounded };
+      return { wrap: (sql) => sql, checks: [], findings: () => [] };
    }
    const label = planned.label ?? planned.queryName;
-   const body = planned.sql.replace(/[\s;]+$/, "");
    const q = (name: string) => `q.${quoted(name)}`;
    const columns = planned.columns.map((c) =>
       isTimestamp(c.type)
          ? `DATE_PART(EPOCH_MICROSECOND, ${q(c.name)})::NUMBER(18,0) AS ${quoted(c.name)}`
          : q(c.name),
    );
+   const finer = (name: string) =>
+      `MOD(DATE_PART(NANOSECOND, ${q(name)}), 1000) <> 0`;
+   const checks = timestamps.map(
+      (c, i) => `IFF(${finer(c.name)}, 0, 1) AS ${quoted(checkOf(i))}`,
+   );
    // The value as text to the nanosecond, with its offset for a TZ; an NTZ
    // and an LTZ (UTC, as the session is pinned) as their wall clock.
-   const checks = timestamps.map((c, i) => {
+   const witnesses = timestamps.map((c, i) => {
       const format =
          c.type === "timestamptz"
             ? "YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM"
             : "YYYY-MM-DD HH24:MI:SS.FF9";
-      return `IFF(MOD(DATE_PART(NANOSECOND, ${q(c.name)}), 1000) <> 0, SYSTEM$TYPEOF(${q(c.name)}) || ' ' || TO_VARCHAR(${q(c.name)}, '${format}'), NULL) AS ${quoted(checkOf(i))}`;
+      return `IFF(${finer(c.name)}, SYSTEM$TYPEOF(${q(c.name)}) || ' ' || TO_VARCHAR(${q(c.name)}, '${format}'), NULL) AS ${quoted(witnessOf(i))}`;
    });
-   const sql = `SELECT ${[...columns, ...checks].join(", ")} FROM (\n${body}\n) q`;
+   const select = [...columns, ...checks, ...witnesses].join(", ");
    return {
-      sql,
+      wrap: (sql) =>
+         `SELECT ${select} FROM (\n${sql.replace(/[\s;]+$/, "")}\n) q`,
       checks: timestamps.map((_, i) => checkOf(i)),
+      witnesses: Object.fromEntries(
+         timestamps.map((_, i) => [checkOf(i), witnessOf(i)]),
+      ),
       select: (relation) =>
          `SELECT * REPLACE (${timestamps
             .map(
                (c) => `${rebuilt(c.name, c.type, label)} AS ${quoted(c.name)}`,
             )
             .join(", ")}) ${fromSubselect(relation, "__snowflake")}`,
-      bounded,
       findings: (row) =>
          timestamps.flatMap((c, i) => {
             const v = row[checkOf(i)];
-            if (v === null || v === undefined) return [];
-            return [subMicrosecondFinding(planned, label, c, String(v))];
+            if (v === null || v === undefined || Number(v) !== 0) return [];
+            const witness = row[witnessOf(i)];
+            return [
+               subMicrosecondFinding(planned, label, c, String(witness ?? "")),
+            ];
          }),
    };
 }
 
 /**
- * The `extract-precision-lost` finding for `column`, from its check's text:
+ * The `extract-precision-lost` finding for `column`, from its witness's text:
  * `SYSTEM$TYPEOF`'s type (`TIMESTAMP_NTZ(9)[SB16]`), a space, the value.
  */
 function subMicrosecondFinding(
    planned: PlannedExtract,
    label: string,
    column: { name: string; type: string },
-   check: string,
+   witness: string,
 ): ExtractFinding {
-   const m = /^(\S+) (.*)$/s.exec(check);
+   const m = /^(\S+) (.*)$/s.exec(witness);
    const fallback =
       column.type === "timestamptz" ? "TIMESTAMP_TZ" : "TIMESTAMP_NTZ";
    const originType = m ? m[1].replace(/\[[^\]]*\]$/, "") : fallback;
-   const value = m ? m[2] : check;
+   const value = m ? m[2] : witness;
    // The type's name before its precision: `TIMESTAMP_NTZ(9)` is `TIMESTAMP_NTZ`.
    const base = originType.replace(/\(.*$/, "").trim().toUpperCase();
    const kind =

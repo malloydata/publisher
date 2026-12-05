@@ -57,14 +57,20 @@ function planned(over: Partial<PlannedExtract> = {}): PlannedExtract {
 describe("the Snowflake read's SQL", () => {
    it("sends each timestamp as its microseconds, in place, with a sub-microsecond check per timestamp", () => {
       const read = snowflakeOriginRead(planned());
-      expect(read.sql).toBe(
+      expect(read.wrap(planned().sql)).toBe(
          `SELECT q."id", ` +
             `DATE_PART(EPOCH_MICROSECOND, q."created_at")::NUMBER(18,0) AS "created_at", ` +
             `DATE_PART(EPOCH_MICROSECOND, q."seen_at")::NUMBER(18,0) AS "seen_at", ` +
-            `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, SYSTEM$TYPEOF(q."created_at") || ' ' || TO_VARCHAR(q."created_at", 'YYYY-MM-DD HH24:MI:SS.FF9'), NULL) AS "__publisher_sub_us_0", ` +
-            `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, SYSTEM$TYPEOF(q."seen_at") || ' ' || TO_VARCHAR(q."seen_at", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM'), NULL) AS "__publisher_sub_us_1" ` +
+            `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_0", ` +
+            `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, 0, 1) AS "__publisher_sub_us_1", ` +
+            `IFF(MOD(DATE_PART(NANOSECOND, q."created_at"), 1000) <> 0, SYSTEM$TYPEOF(q."created_at") || ' ' || TO_VARCHAR(q."created_at", 'YYYY-MM-DD HH24:MI:SS.FF9'), NULL) AS "__publisher_sub_us_value_0", ` +
+            `IFF(MOD(DATE_PART(NANOSECOND, q."seen_at"), 1000) <> 0, SYSTEM$TYPEOF(q."seen_at") || ' ' || TO_VARCHAR(q."seen_at", 'YYYY-MM-DD HH24:MI:SS.FF9 TZH:TZM'), NULL) AS "__publisher_sub_us_value_1" ` +
             `FROM (\n${planned().sql}\n) q`,
       );
+      expect(read.witnesses).toEqual({
+         __publisher_sub_us_0: "__publisher_sub_us_value_0",
+         __publisher_sub_us_1: "__publisher_sub_us_value_1",
+      });
       expect(read.checks).toEqual([
          "__publisher_sub_us_0",
          "__publisher_sub_us_1",
@@ -74,28 +80,27 @@ describe("the Snowflake read's SQL", () => {
    it("is the extract's SQL as it is when it has no timestamp, and is production's read for snowflake", () => {
       const p = planned({ columns: [{ name: "id", type: "number" }] });
       const read = originReadFor("snowflake", p);
-      expect(read.sql).toBe(p.sql);
+      expect(read.wrap(p.sql)).toBe(p.sql);
       expect(read.checks).toEqual([]);
       expect(read.select).toBeUndefined();
    });
 
-   it("bounds a delta on the extract's own SQL, before a timestamp becomes an integer", () => {
+   it("wraps a delta's bounded SQL as it wraps the plan's, so the bound compares the origin's timestamp", () => {
       const read = snowflakeOriginRead(planned());
-      const delta = read.bounded!(
-         (sql) => `SELECT * FROM (${sql}) d WHERE d."created_at" > X`,
+      const bounded = `SELECT * FROM (${planned().sql}) d WHERE d."created_at" > X`;
+      expect(read.wrap(bounded)).toBe(
+         read.wrap(planned().sql).replace(planned().sql, bounded),
       );
-      expect(delta.sql).toContain(
-         `FROM (\nSELECT * FROM (${planned().sql}) d WHERE d."created_at" > X\n) q`,
-      );
-      expect(delta.checks).toEqual(read.checks);
    });
 
-   it("reads a check's type and value into extract-precision-lost, fixed by a cast of that kind to microseconds", () => {
+   it("reads a flagged check's witness, its type and value, into extract-precision-lost, fixed by a cast of that kind to microseconds", () => {
       const read = snowflakeOriginRead(planned());
       const findings = read.findings({
-         __publisher_sub_us_0:
+         __publisher_sub_us_0: 0,
+         __publisher_sub_us_value_0:
             "TIMESTAMP_LTZ(9)[SB16] 2026-01-01 00:00:00.000000001",
-         __publisher_sub_us_1: null,
+         __publisher_sub_us_1: 1,
+         __publisher_sub_us_value_1: null,
       });
       expect(findings).toEqual([
          {
@@ -135,7 +140,10 @@ describe("the Snowflake read's SQL", () => {
       ] as const;
       expect(
          kinds.map(([v, i]) => {
-            const [f] = read.findings({ [`__publisher_sub_us_${i}`]: v });
+            const [f] = read.findings({
+               [`__publisher_sub_us_${i}`]: 0,
+               [`__publisher_sub_us_value_${i}`]: v,
+            });
             return f.fix[0].edits[0].expression;
          }),
       ).toEqual([
@@ -163,7 +171,9 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       types = ["DECIMAL(38,0)", "DECIMAL(18,0)", "DECIMAL(18,0)"],
    ) =>
       `SELECT CAST(id AS ${types[0]}) AS "id", CAST(c AS ${types[1]}) AS "created_at", CAST(s AS ${types[2]}) AS "seen_at", ` +
-      `CAST(k0 AS VARCHAR) AS "__publisher_sub_us_0", CAST(k1 AS VARCHAR) AS "__publisher_sub_us_1" ` +
+      `CAST(CASE WHEN k0 IS NULL THEN 1 ELSE 0 END AS DECIMAL(1,0)) AS "__publisher_sub_us_0", ` +
+      `CAST(CASE WHEN k1 IS NULL THEN 1 ELSE 0 END AS DECIMAL(1,0)) AS "__publisher_sub_us_1", ` +
+      `CAST(k0 AS VARCHAR) AS "__publisher_sub_us_value_0", CAST(k1 AS VARCHAR) AS "__publisher_sub_us_value_1" ` +
       `FROM (VALUES ${rows}) t(id, c, s, k0, k1)`;
 
    /** The build's Snowflake origin: each read records its SQL and answers `answer`. */
@@ -262,7 +272,9 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          context(() => delivered(rows), sent),
       );
       expect(built.failure).toBeUndefined();
-      expect(sent).toEqual([snowflakeOriginRead(planned()).sql]);
+      expect(sent).toEqual([
+         snowflakeOriginRead(planned()).wrap(planned().sql),
+      ]);
       const table = `${ADDRESS}__g1`;
       expect(await stored(table)).toEqual([
          {
