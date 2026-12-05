@@ -21,6 +21,7 @@
  */
 
 import { BuildCancelledError } from "../domain/build_cancelled";
+import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
@@ -1011,9 +1012,15 @@ export async function applyDeltaScript(
 ): Promise<void> {
    try {
       if (abortSignal?.aborted) throw new BuildCancelledError();
-      await runner(
-         deltaScript(statements),
-         abortSignal ? { abortSignal } : undefined,
+      const script = deltaScript(statements);
+      // Several statements in one call (a transaction around the DML):
+      // admitted past a locked DuckDB instance's one-statement rule for this
+      // exact text only (duckdb_lockdown.ts), as a full build's swap is; no
+      // effect on any other connection. Its SELECT is the source's compiled
+      // query, the one the full build's CTAS ran through the whole gate,
+      // bounded to a range; the load held its author SQL to one SELECT.
+      await runAsInternalStatement(script, () =>
+         runner(script, abortSignal ? { abortSignal } : undefined),
       );
    } catch (err) {
       if (statements.length > 1) {
