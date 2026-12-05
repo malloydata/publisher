@@ -1000,6 +1000,10 @@ function statementsOfText(
    }
 }
 
+/** An `import "…"` statement's quoted path (also matched in a comment or a string, which costs a read). */
+const IMPORT_STRING =
+   /\bimport\s+(?:\{[^}]*\}\s*from\s+)?("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/gi;
+
 /** A notebook's code cells, each as text; a notebook that does not parse, whole. */
 function notebookCells(text: string, file: string): string[] {
    try {
@@ -1064,11 +1068,18 @@ export async function scanExtracts(
       }
       return parsed.get(abs) ?? undefined;
    };
-   /** The package files `statements` imports; one outside it, its compile refuses. */
-   const importsOf = (statements: FileStatements | undefined): string[] =>
-      (statements?.imports ?? []).flatMap((imported) => {
+   /**
+    * The package files `text` (at `url`) imports, read from its plain
+    * quoted `import` strings, never parsed: a plan of what its compile
+    * reads, which the package's reader checks whatever this misses
+    * (`boundExtractFiles`). One outside the package, its compile refuses.
+    */
+   const importsIn = (url: string, text: string): string[] =>
+      [...text.matchAll(IMPORT_STRING)].flatMap(([, quoted]) => {
          try {
-            const importPath = path.resolve(fileURLToPath(imported.url));
+            const importPath = path.resolve(
+               fileURLToPath(new URL(stringValue(quoted), url)),
+            );
             return importPath.startsWith(root + path.sep) ? [importPath] : [];
          } catch {
             return [];
@@ -1076,14 +1087,14 @@ export async function scanExtracts(
       });
    // Every file a compile can read: each model, and each file a model or a
    // notebook's code cell imports (whatever its name, a dot directory's
-   // too), and theirs. A file with no `import` in it is not parsed for one.
+   // too), and theirs.
    const reached = new Set<string>();
    const reach = async (abs: string): Promise<void> => {
       if (reached.has(abs)) return;
       reached.add(abs);
       const text = await read(abs);
-      if (text === undefined || !/import/i.test(text)) return;
-      for (const imported of importsOf(statementsAt(abs, text))) {
+      if (text === undefined) return;
+      for (const imported of importsIn(pathToFileURL(abs).toString(), text)) {
          await reach(imported);
       }
    };
@@ -1106,17 +1117,12 @@ export async function scanExtracts(
          });
       }
       for (const cell of cells) {
-         if (!/import/i.test(cell)) continue;
-         for (const imported of importsOf(
-            statementsOfText(url, modelPath, cell),
-         )) {
-            await reach(imported);
-         }
+         for (const imported of importsIn(url, cell)) await reach(imported);
       }
    }
-   // Most packages declare none, and pay one read per file and a parse of
-   // each that imports. One that does is parsed whole: a refinement of an
-   // extract query may be in any importer.
+   // Most packages declare none, and pay one read per file. One that does
+   // is parsed whole: a refinement of an extract query may be in any
+   // importer.
    const declares = [...reached].some((abs) => {
       const text = texts.get(abs);
       return text !== undefined && declaresExtract(text);
