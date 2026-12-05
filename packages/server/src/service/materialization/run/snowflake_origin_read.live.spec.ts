@@ -168,6 +168,7 @@ query: exact is t -> {
    select: ID, BIG, N18, I, N10, AMOUNT, \`name\`, NTZ, LTZ, TZ, NTZ6
 }
 query: sub_us is t -> { where: ID = 100; select: ID, NTZ }
+query: big_over is t -> { where: ID = 101; select: ID, BIG }
 query: sub_us_fixed is t -> { where: ID = 100; select: ID, NTZ is NTZ::"TIMESTAMP_NTZ(6)" }
 source: inc is sf.table('${fqnOf(INC)}')
 query: inc_ntz is inc -> { select: ID, NTZ, LTZ, TZ }
@@ -199,7 +200,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                         `'0001-01-01 00:00:00'::TIMESTAMP_NTZ(6)`,
                      ),
                      row(
-                        `2, ${"9".repeat(38)}, 123456789012345678, 9007199254740993, 1234567890, 2.20, 'b'`,
+                        `2, 9223372036854775807, 123456789012345678, 9007199254740993, 1234567890, 2.20, 'b'`,
                         ntz("9999-12-31 23:59:59.999999"),
                         ltz("9999-12-31 23:59:59.999999 +00:00"),
                         tz("9999-12-31 23:59:59.999999 +05:00"),
@@ -241,6 +242,13 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                         ntz("2026-01-01 00:00:00"),
                         ltz("2026-01-01 00:00:00 +00:00"),
                         tz("2026-01-01 00:00:00 -03:30"),
+                        "NULL",
+                     ),
+                     row(
+                        `101, 9223372036854775808, 1, 1, 1, 1.10, 'y'`,
+                        "NULL",
+                        "NULL",
+                        "NULL",
                         "NULL",
                      ),
                      row(
@@ -441,10 +449,10 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                d.columns.map((c) => [c.name, [c.originType, c.duckdbType]]),
             );
             expect(Object.fromEntries(described)).toEqual({
-               ID: "DECIMAL(38,0)",
-               BIG: "DECIMAL(38,0)",
+               ID: "BIGINT",
+               BIG: "BIGINT",
                N18: "BIGINT",
-               I: "DECIMAL(38,0)",
+               I: "BIGINT",
                N10: "BIGINT",
                AMOUNT: "DECIMAL(12,2)",
                name: "VARCHAR",
@@ -518,7 +526,7 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                ntz6: year1,
             });
             expect(byId.get("2")).toMatchObject({
-               big: "9".repeat(38),
+               big: "9223372036854775807",
                n18: "123456789012345678",
                i: "9007199254740993",
                n10: "1234567890",
@@ -581,7 +589,9 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
                      { value: String(v), js: typeof v },
                   ]),
                );
+               expect(String(malloyRow?.BIG)).toBe("9223372036854775807");
                expect(String(malloyRow?.N18)).toBe("123456789012345678");
+               expect(String(malloyRow?.I)).toBe("9007199254740993");
                expect(String(malloyRow?.N10)).toBe("1234567890");
             } finally {
                await q.close();
@@ -619,6 +629,29 @@ query: inc_tz is inc -> { select: ID, NTZ, LTZ, TZ }
             ).toEqual([{ ntz: us(2026, 1, 1) }]);
          }),
          600_000,
+      );
+
+      it(
+         "refuses an integer outside the signed 64-bit range with extract-precision-lost, writing nothing",
+         recorded("bigint-range", async () => {
+            const p = await planned("big_over", [
+               { name: "ID", type: "number" },
+               { name: "BIG", type: "number" },
+            ]);
+            const failed = await build(p, 1);
+            expect(failed.failure).toMatchObject({
+               code: "extract-precision-lost",
+               retryable: false,
+               reason:
+                  "big_over.BIG holds 9223372036854775808 on sf, a NUMBER(38,0) outside the signed 64-bit range; the extract stores integers as BIGINT",
+            });
+            expect(
+               await lake.query(
+                  `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${p.address}__g1'`,
+               ),
+            ).toEqual([{ n: "0" }]);
+         }),
+         300_000,
       );
 
       it(
