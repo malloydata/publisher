@@ -37,6 +37,10 @@ backs managed DuckLake catalogs.
   `PackageServingState.storageServeBindings` (and the `StorageServeBinding` schema), and
   `PersistSourcePlan.joinedTerms` (a join to a given-scoped source is now refused, as `reads_given`).
   An extract's refusal reports `RefusedSource.tier` `extract`.
+- **In the v1 API, `PersistedSource.destinationName` is removed**, with the `storage` value of the
+  tier enums (the served answer's tier and `RefusedSource.tier`). A persisted source builds in its
+  own connection, so there is no destination to report. `TableAddress.destinationName` stays, and
+  now names only an extract's table.
 - **The `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` setting** (`persist.addressIncludesDestination`)
   is retired: it is ignored, with a startup warning.
 
