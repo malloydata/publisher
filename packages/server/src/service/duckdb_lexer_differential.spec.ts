@@ -206,7 +206,7 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
          ],
          ["INSTALL httpfs;\nLOAD httpfs;\n-- settings\nSET threads=4", []],
          [
-            "CREATE SECRET lake (TYPE s3, KEY_ID 'AKIA', SECRET 'x', REGION 'us-east-1');\nINSTALL httpfs;\nLOAD httpfs;\nATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY);\nUSE lake",
+            "CREATE SECRET lake (TYPE s3, KEY_ID 'AKIA', SECRET 'x', SCOPE 's3://bucket');\nINSTALL httpfs;\nLOAD httpfs;\nATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY);\nUSE lake",
             ["attach s3://bucket/lake.duckdb as lake", "use lake"],
          ],
       ] as const) {

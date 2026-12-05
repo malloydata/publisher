@@ -23,7 +23,7 @@
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
  * | ducklake   | the data path (bucketUrl), metadataSchema, the catalog database's host, port and name |
- * | duckdb     | its name; each attachment's target, from its config and from every `ATTACH` in its `setupSQL` (credentials dropped); and the database a `USE` selects |
+ * | duckdb     | its name; each attachment's target, from its config and from every `ATTACH` in its `setupSQL` (credentials dropped, with its type and data path); and the database a `USE` selects |
  * | publisher  | the remote connection's URI, credentials dropped                |
  * | other      | the whole configuration, every secret field and URL credential dropped (logged once) |
  *
@@ -44,10 +44,10 @@
  *
  * Left out too: compute and billing (a Snowflake warehouse, a Databricks
  * HTTP path, a BigQuery billing project and location, limits), which decide
- * what a query costs, never which rows it reads; and, but for DuckDB's
- * `ATTACH` and `USE`, `setupSQL`, which can carry a secret
- * (`CREATE SECRET … KEY_ID …`) and sets session state, not which dataset a
- * fully named table is.
+ * what a query costs, never which rows it reads; and a DuckDB
+ * connection's `setupSQL` beyond what {@link setupSqlDatasets} reads from
+ * it, since a secret's credentials never say which dataset a fully named
+ * table is.
  *
  * Refused, with the field to set, rather than guessed: a connection whose
  * identity would not tell one dataset from another (BigQuery with neither a
@@ -221,9 +221,9 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
 
 /**
  * The statements of DuckDB `setupSQL` that decide which database a fully
- * named table is: each `ATTACH` (its target, credentials dropped, and the
- * alias it attaches under) and each `USE`, in order. Read by statement, not
- * by value: a `CREATE SECRET` and its key never enter it.
+ * named table is: each `ATTACH` (its target, credentials dropped, its
+ * alias, and its type and data path when given) and each `USE`, in order.
+ * Read by statement, not by value: a secret's credentials never enter it.
  *
  * Statements are read as DuckDB runs them: split where Malloy splits
  * `setupSQL`, then by the lexer the DuckDB lockdown reads SQL with, and each
@@ -232,12 +232,13 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * `unread` says, one message each, what leaves the connection with no
  * identity: a character DuckDB reads as whitespace in one place and as part
  * of a word in another (then nothing else is read), a setting that may
- * change what a name reads, an `ATTACH` or `USE` it cannot read, or any
- * other statement (a `CREATE` other than a secret's, `CALL`…), which may
- * change what a name reads in a way identity cannot see. `INSTALL` and
- * `LOAD` of an extension by name and `CREATE SECRET` are read past: they
- * decide how data is reached, never which, and a secret's contents are a
- * credential, which never enters the address.
+ * change what a name reads, an `ATTACH` or `USE` it cannot read, a secret
+ * that can change which data a name reaches, or any other statement (a
+ * `CREATE` of anything but a secret, `CALL`…), which may change what a name
+ * reads in a way identity cannot see. `INSTALL`, `FORCE INSTALL` and `LOAD`
+ * of an extension by name are read past, and so is a secret whose every
+ * parameter is a credential: credentials never change which data a name
+ * reaches.
  */
 export function setupSqlDatasets(
    setupSQL: string | undefined,
@@ -321,61 +322,283 @@ function readStatement(
             alias = word(i + 1)!;
             i += 2;
          }
-         if (i < tokens.length && !isPunct(tokens[i], "(")) return cannot;
-         return {
-            dataset: `attach ${localPath(withoutCredentials(target), localRoot)} as ${alias}`,
-         };
+         const options = parenthesized(tokens, i, sql);
+         if (!options) return cannot;
+         return readAttach(target, alias, options, localRoot);
       }
       case "use": {
          const name = dottedName(tokens, 1);
          if (!name || name.end !== tokens.length) return cannot;
          return { dataset: `use ${name.name}` };
       }
+      case "force":
+         return word(1) === "install" && isExtensionByName(tokens.slice(1), sql)
+            ? {}
+            : cannot;
       case "install":
-      case "load": {
-         // An extension by its name; `INSTALL` from a named repository.
-         const named = tokens[1]?.kind === "word";
-         const rest =
-            tokens.length === 2 ||
-            (verb === "install" &&
-               word(2) === "from" &&
-               word(3) !== undefined &&
-               tokens.length === 4);
-         return named && rest ? {} : cannot;
-      }
+      case "load":
+         return isExtensionByName(tokens, sql) ? {} : cannot;
       case "create":
-         return isCreateSecret(tokens) ? {} : cannot;
+         return readCreateSecret(tokens, sql) ?? cannot;
       default:
          return cannot;
    }
 }
 
 /**
- * Whether `tokens` are a `CREATE [OR REPLACE] [PERSISTENT | TEMPORARY]
- * SECRET [IF NOT EXISTS] [name] [IN storage] (…)` and nothing after, the
- * only form DuckDB accepts.
+ * Whether `tokens` (`INSTALL …` or `LOAD …`) name an extension by its bare
+ * name, never by a path or URL (a string or quoted name); `INSTALL` may name
+ * the repository it comes from, by name.
  */
-function isCreateSecret(tokens: Token[]): boolean {
+function isExtensionByName(tokens: Token[], sql: string): boolean {
+   const bare = (t: Token | undefined) =>
+      t?.kind === "word" && sql[t.start] !== '"';
+   if (!bare(tokens[1])) return false;
+   if (tokens.length === 2) return true;
+   return (
+      tokens[0].value === "install" &&
+      tokens.length === 4 &&
+      tokens[2].value === "from" &&
+      bare(tokens[2]) &&
+      bare(tokens[3])
+   );
+}
+
+/**
+ * The `key value` entries of a parenthesized list at token `i` that runs to
+ * the end of `tokens` (an `ATTACH`'s options, a secret's parameters), keys
+ * lower case, each value the text of its one literal or word, or undefined
+ * when it has none or more than one token; an empty map when `i` is the
+ * end. Undefined when `tokens` from `i` are anything else.
+ */
+function parenthesized(
+   tokens: Token[],
+   i: number,
+   sql: string,
+): Map<string, string | undefined> | undefined {
+   const entries = new Map<string, string | undefined>();
+   if (i === tokens.length) return entries;
+   if (!isPunct(tokens[i], "(") || !isPunct(tokens.at(-1), ")")) {
+      return undefined;
+   }
+   let depth = 0;
+   let entry: Token[] = [];
+   const close = () => {
+      if (entry.length === 0) return true;
+      if (entry[0].kind !== "word") return false;
+      const value =
+         entry.length === 2
+            ? (literalText(entry[1], sql) ?? entry[1].value)
+            : undefined;
+      entries.set(entry[0].value, value);
+      entry = [];
+      return true;
+   };
+   for (let k = i; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (isPunct(t, "(")) depth++;
+      if (isPunct(t, ")")) depth--;
+      if (depth === 0 && k !== tokens.length - 1) return undefined;
+      if (depth === 1 && (isPunct(t, ",") || (k === i && isPunct(t, "(")))) {
+         if (!close()) return undefined;
+      } else if (k !== tokens.length - 1) {
+         entry.push(t);
+      }
+   }
+   return close() ? entries : undefined;
+}
+
+/** `ATTACH` options read past, or entered into the address. */
+const ATTACH_OPTIONS = new Set(["read_only", "type", "data_path"]);
+
+/** Database types read from a file, whose target is its path. */
+const FILE_TYPES = new Set(["duckdb", "sqlite"]);
+
+/** Database types read from a server, whose target must name its host and database. */
+const SERVER_TYPES = new Set(["postgres", "mysql"]);
+
+/**
+ * An `ATTACH` of `target` under `alias` with `options`, as identity names
+ * it: the target (a file's path, or a server's host, port and database;
+ * credentials dropped), the alias, and the type and data path when given.
+ * Any other option, a server target that does not name its host and
+ * database, a MotherDuck target or a type of any other kind leaves the
+ * connection with no identity.
+ */
+function readAttach(
+   target: string,
+   alias: string,
+   options: Map<string, string | undefined>,
+   localRoot: string | undefined,
+): { dataset: string } | { unread: string } {
+   for (const key of options.keys()) {
+      if (!ATTACH_OPTIONS.has(key)) {
+         return {
+            unread: `setupSQL attaches with ${key.toUpperCase()}, which an extract's identity cannot read`,
+         };
+      }
+   }
+   if (/^(md|motherduck):/i.test(target)) {
+      return {
+         unread: `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`,
+      };
+   }
+   const lake = /^ducklake:/i.exec(target)?.[0] ?? "";
+   const inner = target.slice(lake.length);
+   const prefix = /^(postgres|mysql|sqlite|duckdb):(?!\/\/)/i.exec(inner);
+   const type = (options.get("type") ?? prefix?.[1] ?? "duckdb").toLowerCase();
+   const location = inner.slice(prefix?.[0].length ?? 0);
+   let named: string | undefined;
+   if (SERVER_TYPES.has(type)) {
+      named = serverTarget(type, location);
+      if (named === undefined) {
+         return {
+            unread: `setupSQL attaches a ${type} database without naming its host and database`,
+         };
+      }
+   } else if (FILE_TYPES.has(type)) {
+      named = localPath(withoutCredentials(location), localRoot);
+   } else {
+      return {
+         unread: `setupSQL attaches a ${type} database, which an extract's identity cannot read`,
+      };
+   }
+   const dataPath = options.get("data_path");
+   const extras = [
+      ...(options.has("type") ? [`type ${type}`] : []),
+      ...(dataPath !== undefined
+         ? [`data_path ${localPath(withoutCredentials(dataPath), localRoot)}`]
+         : []),
+   ];
+   return {
+      dataset: `attach ${lake}${prefix?.[0] ?? ""}${named} as ${alias}${extras.length ? ` (${extras.join(", ")})` : ""}`,
+   };
+}
+
+/** Connection-string keys a server target may carry, by type: where it points, and credentials. */
+const SERVER_KEYS: Record<string, ReadonlySet<string>> = {
+   postgres: new Set([
+      "host",
+      "hostaddr",
+      "port",
+      "dbname",
+      "user",
+      "password",
+      "sslmode",
+      "connect_timeout",
+      "application_name",
+   ]),
+   mysql: new Set([
+      "host",
+      "port",
+      "database",
+      "db",
+      "user",
+      "passwd",
+      "password",
+   ]),
+};
+
+/**
+ * A server database's target as identity names it, `host=… port=…
+ * dbname=…` (or a URI with its credentials and parameters dropped);
+ * undefined when it does not name both its host and its database, or
+ * carries a key that may point it elsewhere (a service, a socket, a
+ * parameter of a URI other than `sslmode`), which a default secret or the
+ * environment would fill in.
+ */
+function serverTarget(type: string, location: string): string | undefined {
+   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location)) {
+      let url: URL;
+      try {
+         url = new URL(location);
+      } catch {
+         return undefined;
+      }
+      const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
+      if (!url.hostname || !database) return undefined;
+      for (const key of url.searchParams.keys()) {
+         if (key !== "sslmode") return undefined;
+      }
+      return `${url.protocol}//${url.hostname}${url.port ? `:${url.port}` : ""}/${database}`;
+   }
+   const fields: Record<string, string> = {};
+   const pairs = /(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)\s*/gy;
+   let read = 0;
+   for (const m of location.trim().matchAll(pairs)) {
+      read += m[0].length;
+      const key = m[1].toLowerCase();
+      if (!SERVER_KEYS[type].has(key)) return undefined;
+      fields[key] = m[2].replace(/^'|'$/g, "");
+   }
+   if (read !== location.trim().length) return undefined;
+   const host = fields.host ?? fields.hostaddr;
+   const database = fields.dbname ?? fields.database ?? fields.db;
+   if (!host || !database) return undefined;
+   return `host=${host} port=${fields.port ?? ""} dbname=${database}`;
+}
+
+/** A secret's parameters that are a credential, or say which paths it serves: never where data is. */
+const CREDENTIAL_PARAMETERS = new Set([
+   "type",
+   "provider",
+   "chain",
+   "key_id",
+   "secret",
+   "session_token",
+   "token",
+   "bearer_token",
+   "password",
+   "user",
+   "scope",
+]);
+
+/**
+ * A `CREATE [OR REPLACE] [TEMPORARY] SECRET [IF NOT EXISTS] [name] [IN
+ * memory] (…)`, the only form DuckDB accepts, read past when every
+ * parameter is a credential; refused, naming it, for a parameter that can
+ * change which data a name reaches (`ENDPOINT`, `REGION`, `HOST`…), or for
+ * a persistent secret or one kept outside memory, which outlives the
+ * connection. Undefined when `tokens` are any other `CREATE`.
+ */
+function readCreateSecret(
+   tokens: Token[],
+   sql: string,
+): { unread: string } | Record<string, never> | undefined {
    const word = (i: number) =>
       tokens[i]?.kind === "word" ? tokens[i].value : undefined;
    let i = 1;
    if (word(i) === "or" && word(i + 1) === "replace") i += 2;
-   if (word(i) === "persistent" || word(i) === "temporary") i++;
-   if (word(i) !== "secret") return false;
+   const persistent = word(i) === "persistent";
+   if (persistent || word(i) === "temporary") i++;
+   if (word(i) !== "secret") return undefined;
    i++;
    if (word(i) === "if" && word(i + 1) === "not" && word(i + 2) === "exists") {
       i += 3;
    }
    if (word(i) !== undefined && word(i) !== "in") i++;
-   if (word(i) === "in" && word(i + 1) !== undefined) i += 2;
-   if (!isPunct(tokens[i], "(")) return false;
-   let depth = 0;
-   for (let k = i; k < tokens.length; k++) {
-      if (isPunct(tokens[k], "(")) depth++;
-      if (isPunct(tokens[k], ")")) depth--;
-      if (depth === 0) return k === tokens.length - 1;
+   let storage = "memory";
+   if (word(i) === "in" && word(i + 1) !== undefined) {
+      storage = word(i + 1)!;
+      i += 2;
    }
-   return false;
+   const parameters = parenthesized(tokens, i, sql);
+   if (!parameters || parameters.size === 0 || i === tokens.length) {
+      return undefined;
+   }
+   if (persistent || storage !== "memory") {
+      return {
+         unread: `setupSQL creates a secret kept outside the connection (${persistent ? "PERSISTENT" : `IN ${storage}`}), which an extract's identity cannot read`,
+      };
+   }
+   for (const key of parameters.keys()) {
+      if (!CREDENTIAL_PARAMETERS.has(key)) {
+         return {
+            unread: `setupSQL creates a secret with ${key.toUpperCase()}, which can change which data a name reaches`,
+         };
+      }
+   }
+   return {};
 }
 
 function isPunct(token: Token | undefined, value: string): boolean {

@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
 import {
+   MOTHERDUCK_UNSUPPORTED,
    connectionIdentityOf,
    extractConnectionIdentity,
    setupSqlDatasets,
@@ -417,7 +418,7 @@ describe("an extract's connection identity", () => {
             `ATTACH 'postgres://u:${SECRET}@h:5432/db?sslmode=require' AS pg (TYPE postgres)`,
          ),
       ).toEqual({
-         datasets: ["attach postgres://h:5432/db as pg"],
+         datasets: ["attach postgres://h:5432/db as pg (type postgres)"],
          unread: [],
       });
    });
@@ -777,10 +778,12 @@ describe("pinned extract addresses", () => {
    it("reads past INSTALL, LOAD and CREATE SECRET; a secret's contents never enter the address", () => {
       const s3 = (keyId: string, secret: string) =>
          [
-            `CREATE OR REPLACE PERSISTENT SECRET lake_s3 (TYPE s3, KEY_ID '${keyId}', SECRET '${secret}', REGION 'us-east-1', SCOPE 's3://bucket')`,
+            `CREATE OR REPLACE SECRET lake_s3 (TYPE s3, KEY_ID '${keyId}', SECRET '${secret}', SCOPE 's3://bucket')`,
             "INSTALL httpfs",
             "LOAD httpfs",
             "INSTALL ducklake FROM core",
+            "FORCE INSTALL httpfs",
+            "FORCE INSTALL httpfs FROM community",
             "CREATE TEMPORARY SECRET IF NOT EXISTS IN memory (TYPE http, BEARER_TOKEN 't')",
             "ATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY)",
          ].join(";\n");
@@ -798,6 +801,124 @@ describe("pinned extract addresses", () => {
       expect(JSON.stringify(duck(s3("AKIA1", SECRET)))).not.toContain(SECRET);
    });
 
+   it("refuses a secret with a parameter that can change which data a name reaches, naming it", () => {
+      const endpoint = (port: number) =>
+         `CREATE SECRET lake (TYPE s3, KEY_ID 'k', SECRET 's', ENDPOINT '127.0.0.1:${port}', URL_STYLE 'path', USE_SSL false);\nLOAD httpfs;\nATTACH 's3://bucket/lake.duckdb' AS lake (READ_ONLY)`;
+      expect(duck(endpoint(9001))).toEqual({
+         unread: [
+            "setupSQL creates a secret with ENDPOINT, which can change which data a name reaches",
+         ],
+      });
+      for (const parameter of [
+         "REGION 'eu-west-1'",
+         "ENDPOINT 'minio:9000'",
+         "URL_STYLE 'path'",
+         "USE_SSL false",
+         "ACCOUNT_ID 'acct'",
+         "ACCOUNT_NAME 'acct'",
+         "CONNECTION_STRING 'AccountName=a'",
+         "HOST 'db'",
+         "PORT 5432",
+         "DATABASE 'sales'",
+         "HTTP_PROXY 'proxy:3128'",
+         "EXTRA_HTTP_HEADERS MAP {'a': 'b'}",
+      ]) {
+         const key = parameter.split(" ")[0];
+         expect(
+            duck(`CREATE SECRET s (TYPE s3, KEY_ID 'k', ${parameter})`),
+         ).toEqual({
+            unread: [
+               `setupSQL creates a secret with ${key}, which can change which data a name reaches`,
+            ],
+         });
+      }
+      expect(duck("CREATE PERSISTENT SECRET s (TYPE s3, KEY_ID 'k')")).toEqual({
+         unread: [
+            "setupSQL creates a secret kept outside the connection (PERSISTENT), which an extract's identity cannot read",
+         ],
+      });
+      expect(duck("CREATE SECRET s IN local (TYPE s3, KEY_ID 'k')")).toEqual({
+         unread: [
+            "setupSQL creates a secret kept outside the connection (IN local), which an extract's identity cannot read",
+         ],
+      });
+      expect(duck("CREATE SECRET s IN memory (TYPE s3, KEY_ID 'k')")).toEqual(
+         duck("SET threads=4"),
+      );
+   });
+
+   it("reads an ATTACH's type and data path into the address, and refuses any other option, a server it cannot name, and MotherDuck", () => {
+      expect(
+         setupSqlDatasets(
+            [
+               "ATTACH 'host=db.internal port=5433 dbname=sales user=u password=p' AS pg (TYPE postgres, READ_ONLY)",
+               "ATTACH 'postgres:dbname=sales host=db.internal' AS pg2",
+               "ATTACH 'host=my.internal database=shop user=u passwd=p' AS my (TYPE mysql)",
+               "ATTACH 'ducklake:lake.ducklake' AS lake (DATA_PATH 's3://bucket/data/')",
+               "ATTACH 'ducklake:postgres:dbname=cat host=pg.internal' AS lake2 (DATA_PATH 's3://b/d/')",
+            ].join(";\n"),
+         ),
+      ).toEqual({
+         datasets: [
+            "attach host=db.internal port=5433 dbname=sales as pg (type postgres)",
+            "attach postgres:host=db.internal port= dbname=sales as pg2",
+            "attach host=my.internal port= dbname=shop as my (type mysql)",
+            "attach ducklake:lake.ducklake as lake (data_path s3://bucket/data/)",
+            "attach ducklake:postgres:host=pg.internal port= dbname=cat as lake2 (data_path s3://b/d/)",
+         ],
+         unread: [],
+      });
+      expect(
+         duck("ATTACH 'ducklake:lake.ducklake' AS lake (DATA_PATH 's3://a/')"),
+      ).not.toEqual(
+         duck("ATTACH 'ducklake:lake.ducklake' AS lake (DATA_PATH 's3://b/')"),
+      );
+      for (const [setupSQL, why] of [
+         [
+            "ATTACH 'dbname=sales' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database without naming its host and database",
+         ],
+         [
+            "ATTACH '' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database without naming its host and database",
+         ],
+         [
+            "ATTACH 'host=h dbname=d service=s' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database without naming its host and database",
+         ],
+         [
+            "ATTACH 'postgres://h/d?options=-csearch_path%3Dx' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database without naming its host and database",
+         ],
+         [
+            "ATTACH 'host=h dbname=d' AS pg (TYPE postgres, SECRET pg_secret)",
+            "setupSQL attaches with SECRET, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'ducklake:l.ducklake' AS l (DATA_PATH 's3://b/', SECRET s)",
+            "setupSQL attaches with SECRET, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'a.duckdb' AS a (BLOCK_SIZE 16384)",
+            "setupSQL attaches with BLOCK_SIZE, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'h' AS s (TYPE sqlserver)",
+            "setupSQL attaches a sqlserver database, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'md:sales' AS md",
+            `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`,
+         ],
+         [
+            "ATTACH 'motherduck:sales' AS md",
+            `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`,
+         ],
+      ]) {
+         expect(duck(setupSQL)).toEqual({ unread: [why] });
+      }
+   });
+
    it("refuses any statement other than SET, RESET, PRAGMA, ATTACH and USE, naming its verb", () => {
       for (const [setupSQL, verb] of [
          [
@@ -811,7 +932,10 @@ describe("pinned extract addresses", () => {
          ["INSTALL '/x/ext.duckdb_extension'", "INSTALL"],
          ["INSTALL httpfs FROM 'https://example.com/ext'", "INSTALL"],
          ["LOAD '/x/ext.duckdb_extension'", "LOAD"],
-         ["FORCE INSTALL httpfs", "FORCE"],
+         ["FORCE INSTALL httpfs FROM 'https://example.com/ext'", "FORCE"],
+         ["FORCE INSTALL '/x/ext.duckdb_extension'", "FORCE"],
+         ['LOAD "/x/ext.duckdb_extension"', "LOAD"],
+         ['INSTALL "/x/ext.duckdb_extension"', "INSTALL"],
          ["CALL load_aws_credentials()", "CALL"],
          ["SELECT 1", "SELECT"],
       ]) {
