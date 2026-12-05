@@ -69,6 +69,7 @@ export function sqlserverOriginRead(
 ): {
    wrap(sql: string): string;
    checks: string[];
+   witnesses: Record<string, string>;
    findings(row: Record<string, unknown>): ExtractFinding[];
 } {
    const originType = new Map(described.map((c) => [c.name, c.originType]));
@@ -78,6 +79,9 @@ export function sqlserverOriginRead(
    );
    // By position, so a check never meets an output column's name.
    const checkOf = (i: number) => `__publisher_subus_${i}`;
+   const witnessOf = (i: number) => `__publisher_witness_${i}`;
+   const flagged = (c: ExtractColumn) =>
+      `DATEPART(nanosecond, ${column(c)}) % 1000 <> 0`;
    const select = [
       ...planned.columns.map((c) => {
          const base = baseOf(originType.get(c.name));
@@ -86,10 +90,11 @@ export function sqlserverOriginRead(
             : column(c);
          return `${value} AS ${q(c.name)}`;
       }),
-      ...timed.map(
-         (c, i) =>
-            `CASE WHEN DATEPART(nanosecond, ${column(c)}) % 1000 <> 0 THEN 0 ELSE 1 END AS ${q(checkOf(i))}`,
-      ),
+      // Each check is 0 on a flagged row, its witness the value's text there.
+      ...timed.flatMap((c, i) => [
+         `CASE WHEN ${flagged(c)} THEN 0 ELSE 1 END AS ${q(checkOf(i))}`,
+         `CASE WHEN ${flagged(c)} THEN CONVERT(nvarchar(40), ${column(c)}, 126) END AS ${q(witnessOf(i))}`,
+      ]),
    ].join(", ");
    const wrap = (sql: string) => {
       const sub = sqlserverSubselect(sql, "__o");
@@ -99,26 +104,28 @@ export function sqlserverOriginRead(
    return {
       wrap,
       checks: timed.map((_, i) => checkOf(i)),
+      witnesses: Object.fromEntries(
+         timed.map((_, i) => [checkOf(i), witnessOf(i)]),
+      ),
       findings: (row) =>
-         timed
-            // min() of an empty read is NULL: no row, nothing lost.
-            .filter((_, i) => {
-               const v = row[checkOf(i)];
-               return v !== null && v !== undefined && Number(v) === 0;
-            })
-            .map(
-               (c): ExtractFinding => ({
-                  code: "extract-precision-lost",
-                  severity: "error",
-                  location: {
-                     file: planned.modelPath,
-                     line: planned.line,
-                     ...extractTargetFormOf(planned),
-                  },
-                  message: `${label}.${c.name} holds a value with a digit past the microsecond on ${planned.originConnection}; the extract stores timestamps to the microsecond`,
-                  why: "an extract must hold every value exactly, and a microsecond timestamp cannot hold a 100-nanosecond digit",
-                  fix: [],
-               }),
-            ),
+         timed.flatMap((c, i): ExtractFinding[] =>
+            // The least value of an empty read is NULL: no row, nothing lost.
+            Number(row[checkOf(i)] ?? 1) !== 0
+               ? []
+               : [
+                    {
+                       code: "extract-precision-lost",
+                       severity: "error",
+                       location: {
+                          file: planned.modelPath,
+                          line: planned.line,
+                          ...extractTargetFormOf(planned),
+                       },
+                       message: `${label}.${c.name} holds ${String(row[witnessOf(i)])} on ${planned.originConnection}, a ${originType.get(c.name)}, with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+                       why: "an extract must hold every value exactly, and a microsecond timestamp cannot hold a 100-nanosecond digit",
+                       fix: [],
+                    },
+                 ],
+         ),
    };
 }

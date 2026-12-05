@@ -47,12 +47,8 @@ import {
    type DescribeDeadline,
    DescribeTimeoutError,
 } from "./describe_timeout";
-import {
-   type DuckdbType,
-   duckdbOriginType,
-   parseDuckdbType,
-   TO_VARCHAR,
-} from "./duckdb_describe";
+import { duckdbOriginType, TO_VARCHAR } from "./duckdb_describe";
+import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
 import {
    type CastFamily,
    castHead,

@@ -46,6 +46,7 @@ import {
 } from "./extract_catalog";
 import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
+   addedColumns,
    originReadFor,
    refuseOnFindings,
    type ExtractOriginRead,
@@ -57,9 +58,6 @@ import {
    lockDownDestinationSession,
    withDestinationSession,
 } from "./materialization_build_session";
-
-/** The DuckDB type a check column is staged as: its text, whatever the origin wrote. */
-const CHECK_TYPE = "VARCHAR";
 
 /** `order`'s generation, read from `origin` (connection type `type`) and staged. */
 export async function buildStagedGeneration(
@@ -81,7 +79,11 @@ export async function buildStagedGeneration(
    const read = originReadFor(type, planned, options.originReads, described);
    const columns = [
       ...described.map((c) => ({ name: c.name, type: c.duckdbType! })),
-      ...read.checks.map((name) => ({ name, type: CHECK_TYPE })),
+      ...read.checks.map((name) => ({ name, type: "BIGINT" })),
+      ...Object.values(read.witnesses ?? {}).map((name) => ({
+         name,
+         type: "VARCHAR",
+      })),
    ];
    const staging = await stagingDirectory();
    const stage = (sql: string) =>
@@ -139,16 +141,16 @@ async function writeFull(
    nonce: string,
 ): Promise<GenerationWritten> {
    const target = quoted(site.destinationName, site.schema, order.table);
-   const checks = new Set(read.checks);
+   const checks = new Set(addedColumns(read));
    const state = { claimed: false, committed: false };
    const schema = await createTableAndDescribe(session, target, select, {
       writeOnce: true,
       beforeCommit: async () => {
          // In the transaction: a finding rolls the table back.
          await refuseOnFindings(session, target, read);
-         for (const check of read.checks) {
+         for (const added of addedColumns(read)) {
             await session.runSQL(
-               `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(check, STORAGE_DIALECT)}`,
+               `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(added, STORAGE_DIALECT)}`,
             );
          }
          await claimGeneration(
@@ -197,6 +199,17 @@ async function describedColumns(
       target: extractTargetFormOf(planned),
       exactCompare: planned.columns.map((c) => c.name),
    });
+   // The copy's columns are named case-insensitively, as DuckDB names them.
+   const seen = new Map<string, string>();
+   for (const c of described.columns) {
+      const other = seen.get(c.name.toLowerCase());
+      if (other !== undefined) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${other === c.name ? `${c.name} twice` : `${other} and ${c.name}`}, which the copy cannot hold as two columns: DuckDB names columns case-insensitively. Give each output a name of its own`,
+         );
+      }
+      seen.set(c.name.toLowerCase(), c.name);
+   }
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {
       if (c.duckdbType === undefined) {

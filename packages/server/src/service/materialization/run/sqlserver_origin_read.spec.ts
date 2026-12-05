@@ -53,22 +53,29 @@ describe("sqlserverOriginRead", () => {
       expect(read.wrap(planned.sql)).toBe(
          `SELECT __o."id" AS "id", CONVERT(nvarchar(64), __o."amount") AS "amount", CONVERT(nvarchar(64), __o."fee", 2) AS "fee", CONVERT(nvarchar(64), __o."big") AS "big", __o."ratio" AS "ratio", CONVERT(nvarchar(40), __o."at", 126) AS "at", CONVERT(nvarchar(40), __o."legacy_at", 126) AS "legacy_at", CONVERT(nvarchar(40), __o."zoned", 126) AS "zoned", CONVERT(nchar(10), __o."day", 23) AS "day", __o."name" AS "name", ` +
             `CASE WHEN DATEPART(nanosecond, __o."at") % 1000 <> 0 THEN 0 ELSE 1 END AS "__publisher_subus_0", ` +
-            `CASE WHEN DATEPART(nanosecond, __o."zoned") % 1000 <> 0 THEN 0 ELSE 1 END AS "__publisher_subus_1" FROM (\nSELECT 1\n) AS __o`,
+            `CASE WHEN DATEPART(nanosecond, __o."at") % 1000 <> 0 THEN CONVERT(nvarchar(40), __o."at", 126) END AS "__publisher_witness_0", ` +
+            `CASE WHEN DATEPART(nanosecond, __o."zoned") % 1000 <> 0 THEN 0 ELSE 1 END AS "__publisher_subus_1", ` +
+            `CASE WHEN DATEPART(nanosecond, __o."zoned") % 1000 <> 0 THEN CONVERT(nvarchar(40), __o."zoned", 126) END AS "__publisher_witness_1" FROM (\nSELECT 1\n) AS __o`,
       );
       expect(read.checks).toEqual([
          "__publisher_subus_0",
          "__publisher_subus_1",
       ]);
+      expect(read.witnesses).toEqual({
+         __publisher_subus_0: "__publisher_witness_0",
+         __publisher_subus_1: "__publisher_witness_1",
+      });
    });
 
    it("fails the build on a column holding a digit past the microsecond", () => {
       const read = sqlserverOriginRead(planned, described);
       expect(
-         read.findings({ __publisher_subus_0: "1", __publisher_subus_1: null }),
+         read.findings({ __publisher_subus_0: 1, __publisher_subus_1: null }),
       ).toEqual([]);
       const [finding, ...rest] = read.findings({
-         __publisher_subus_0: "1",
-         __publisher_subus_1: "0",
+         __publisher_subus_0: 1,
+         __publisher_subus_1: 0,
+         __publisher_witness_1: "2026-01-02T00:00:00.0000001+00:00",
       });
       expect(rest).toEqual([]);
       expect(finding).toMatchObject({
@@ -76,7 +83,7 @@ describe("sqlserverOriginRead", () => {
          severity: "error",
          location: { file: "a.malloy", line: 3, queryName: "orders_extract" },
          message:
-            "orders_extract.zoned holds a value with a digit past the microsecond on mssql; the extract stores timestamps to the microsecond",
+            "orders_extract.zoned holds 2026-01-02T00:00:00.0000001+00:00 on mssql, a datetimeoffset(7), with a digit past the microsecond; the extract stores timestamps to the microsecond",
          fix: [],
       });
    });

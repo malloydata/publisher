@@ -14,8 +14,8 @@
  * 2^53 as its text, a timestamp as its text, a double as a JS number (whose
  * JSON is the shortest text that reads back the same double). A JS
  * `bigint` is written as its text, and a non-finite number as `"NaN"`,
- * `"Infinity"` or `"-Infinity"`, which JSON cannot hold and DuckDB reads as
- * the same double. Each origin that registers a staged read is
+ * `"Infinity"` or `"-Infinity"` and a negative zero as `"-0.0"`, which JSON
+ * cannot hold and DuckDB reads as the same double. Each origin that registers a staged read is
  * characterized against its driver.
  *
  * Rows are written as they arrive, with the file's backpressure, so a large
@@ -46,6 +46,8 @@ export interface StagedColumn {
 /** A value as its JSON form: exact text where JSON's own would lose it. */
 function jsonValue(_key: string, value: unknown): unknown {
    if (typeof value === "bigint") return value.toString();
+   // JSON writes -0 as 0; DuckDB reads "-0.0" as the negative zero.
+   if (Object.is(value, -0)) return "-0.0";
    if (typeof value === "number" && !Number.isFinite(value)) {
       return Number.isNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity";
    }
@@ -53,25 +55,44 @@ function jsonValue(_key: string, value: unknown): unknown {
 }
 
 /**
- * Write `rows`, `columns`' values only (a missing one as NULL), to `file` as
- * newline-delimited JSON, as they arrive. Returns how many it wrote.
+ * Write `rows`, `columns`' values only, to `file` as newline-delimited JSON,
+ * as they arrive. Returns how many it wrote. Only a value the row holds as
+ * null or undefined is NULL: a row that lacks a column's key fails, since
+ * the copy would hold a NULL the origin never had. Keys are read as the
+ * row's own (a column named `__proto__`, `constructor` or `toString` is
+ * never read from a prototype).
  */
 export async function stageRows(
    rows: AsyncIterable<Record<string, unknown>>,
    columns: readonly StagedColumn[],
    file: string,
    signal?: AbortSignal,
+   statfs: (dir: string) => Promise<fs.StatsFs> = fsp.statfs,
 ): Promise<number> {
    const out = fs.createWriteStream(file, { encoding: "utf8", flags: "wx" });
    const failed = new Promise<never>((_, reject) => out.once("error", reject));
    failed.catch(() => undefined);
    let n = 0;
+   let unchecked = 0;
    try {
       for await (const row of rows) {
          if (signal?.aborted) throw new Error("the build was cancelled");
-         const picked: Record<string, unknown> = {};
-         for (const c of columns) picked[c.name] = row[c.name] ?? null;
-         if (!out.write(`${JSON.stringify(picked, jsonValue)}\n`)) {
+         const picked: Record<string, unknown> = Object.create(null);
+         for (const c of columns) {
+            if (!Object.hasOwn(row, c.name)) {
+               throw new Error(
+                  `row ${n + 1} of the origin's read has no value for ${c.name}`,
+               );
+            }
+            picked[c.name] = row[c.name] ?? null;
+         }
+         const line = `${JSON.stringify(picked, jsonValue)}\n`;
+         unchecked += line.length;
+         if (unchecked >= SPACE_CHECK_BYTES) {
+            unchecked = 0;
+            await assertStagingSpace(path.dirname(file), statfs);
+         }
+         if (!out.write(line)) {
             await Promise.race([
                new Promise<void>((r) => out.once("drain", () => r())),
                failed,
@@ -79,6 +100,8 @@ export async function stageRows(
          }
          n++;
       }
+      // A stream cut short by the abort ends quietly, as if it were whole.
+      if (signal?.aborted) throw new Error("the build was cancelled");
    } finally {
       await Promise.race([
          new Promise<void>((resolve, reject) =>
@@ -156,6 +179,35 @@ export function originRowStream(
    );
 }
 
+/** How many staged bytes are written between checks of the disk's free space. */
+export const SPACE_CHECK_BYTES = 64 * 1024 ** 2;
+
+/** The free space a stage leaves on its disk: 1 GiB, or 5% of the disk if more. */
+const SPACE_FLOOR_BYTES = 1024 ** 3;
+const SPACE_FLOOR_SHARE = 0.05;
+
+/**
+ * Throws when `dir`'s disk has less free space than the floor: a stage
+ * that would fill the disk fails its build, rather than the server's other
+ * writes.
+ */
+export async function assertStagingSpace(
+   dir: string,
+   statfs: (dir: string) => Promise<fs.StatsFs> = fsp.statfs,
+): Promise<void> {
+   const s = await statfs(dir);
+   const free = Number(s.bavail) * Number(s.bsize);
+   const floor = Math.max(
+      SPACE_FLOOR_BYTES,
+      Number(s.blocks) * Number(s.bsize) * SPACE_FLOOR_SHARE,
+   );
+   if (free < floor) {
+      throw new Error(
+         `staging the origin's rows would leave its disk under ${Math.round(floor / 1024 ** 2)} MiB free: the read stops here`,
+      );
+   }
+}
+
 /** A directory a build stages its reads in, and how it is removed. */
 export interface StagingDirectory {
    readonly dir: string;
@@ -164,8 +216,12 @@ export interface StagingDirectory {
 
 /** A new staging directory, readable by this process alone. */
 export async function stagingDirectory(): Promise<StagingDirectory> {
+   // Named as a build session's working directory (`malloy-build-<pid>-`),
+   // beside them, so the startup sweep of an earlier process's directories
+   // (materialization_build_session.ts `removeStaleBuildDirs`) removes a
+   // stage a killed build left behind.
    const dir = await fsp.mkdtemp(
-      path.join(os.tmpdir(), "publisher-extract-stage-"),
+      path.join(os.tmpdir(), `malloy-build-${process.pid}-stage-`),
    );
    return {
       dir,
@@ -202,5 +258,29 @@ export async function stageOriginRead(
       file,
       signal,
    );
+   // A stream that ends early ends as if it were whole: the origin counts
+   // the same read again, and a different count fails the build. On DuckDB
+   // the count is a second statement on the same connection, not one
+   // snapshot with the stream, so a write between them fails it too, and a
+   // retry reads again.
+   const counted = await origin.connection.runSQL(
+      `SELECT count(*) AS n FROM (${sql}) AS __publisher_count`,
+   );
+   const n = Number((counted.rows[0] as { n?: unknown } | undefined)?.n);
+   if (n !== rows) {
+      throw new OriginChangedDuringReadError(origin.connection.name, rows, n);
+   }
    return { select: stagedSelect(file, columns), rows };
+}
+
+/**
+ * A staged read whose row count the origin does not count again: the read
+ * ended early, or the origin changed during it. Retryable.
+ */
+export class OriginChangedDuringReadError extends Error {
+   constructor(connection: string, streamed: number, counted: number) {
+      super(
+         `${connection} streamed ${streamed} rows of the read but counts ${Number.isFinite(counted) ? counted : "none"}: the origin changed during the read, or the read ended early, so nothing is written. Build again`,
+      );
+   }
 }
