@@ -27,6 +27,7 @@ import {
    type ExtractDescribedColumn,
 } from "../../extracts/extract_types";
 import { parseTrinoType, type TrinoType } from "../../extracts/trino_describe";
+import { TRINO } from "../../dialects/trino";
 import { quoteIdentifier } from "../../quoting";
 import {
    extractTargetFormOf,
@@ -43,7 +44,7 @@ export interface TrinoOriginRead {
    findings(row: Record<string, unknown>): ExtractFinding[];
 }
 
-const q = (name: string) => quoteIdentifier(name, "trino");
+const q = (name: string) => quoteIdentifier(name, TRINO.type);
 
 /** Whether `t` is a time type that may hold a digit past the microsecond. */
 function finer(t: TrinoType): boolean {
