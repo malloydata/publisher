@@ -10125,11 +10125,19 @@ components:
             exactly that many rows is a complete answer.
         servedFrom:
           type: ["string", "null"]
-          enum: [storage, database, live_fallback, null]
+          enum: [storage, database, extract, live_fallback, null]
           description: >-
-            Which tier answered this query, when a materialized table did.
+            Which tier answered this query, when a materialized table or an
+            extract did.
 
             `storage` is retained, no longer produced.
+
+            `extract` — the query's run read an extract's generation (a table
+            in a managed DuckLake catalog that replaces its origin and never
+            answers live). The answer's data age is each extract's
+            `path.servedBy.extracts[].dataAsOf`. A query that read a database
+            table beside an extract also reports `extract`; `path.servedBy`
+            lists both.
 
             `database` — served from a materialized table in the source's own
             database (`colocated` in releases before this one): a database `#@ persist` table Malloy substituted, a
@@ -10147,10 +10155,11 @@ components:
             `publisher_query_route_total` the same event is the answering leg's
             `outcome="fallback", reason="READ_FAILED"`.
 
-            Null means no materialized table answered: the query was served
-            live. `path`, the path report, says why each table that could have
-            answered did not, and `path.servedBy.tier` names the same tier this
-            field does. The server also logs a
+            Null means no materialized table and no extract answered: the
+            query was served live. `path`, the path report, says why each table
+            that could have answered did not, and `path.servedBy.tier` names
+            the same tier this field does for `database` (with `extract`,
+            `path.servedBy.kind` is `extract`). The server also logs a
             `served copy cannot answer this query` line at DEBUG, carrying the
             error that declined the query and its decline code.
 
@@ -10353,7 +10362,10 @@ components:
           description: >-
             In development; not yet emitted by any release. With `kind: extract`, each extract the query read: its
             target, the table and generation, and that generation's
-            `dataAsOf`. Absent otherwise.
+            `dataAsOf`. Absent otherwise. When a database table answered
+            beside the extracts, `tableId`, `origin`, `tier`, `via` and
+            `tableSql` name that table too; `dataAsOf` is left out, since each
+            extract carries its own.
           items:
             $ref: "#/components/schemas/QueryPathExtract"
         origin:

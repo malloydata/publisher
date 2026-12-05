@@ -443,9 +443,11 @@ interface QueryContext {
 /**
  * `servedBy`, unless the query read extracts: then it was answered by them,
  * their tables the only answer its readers get (docs/extracts.md, "The path
- * report"), and the report is theirs alone. No stored table's fields carry
- * over, whether one answered beside them or an attempt at one fell back
- * live; how a mixed answer reports both is not settled yet.
+ * report"), and the report is `kind: extract` with each one listed. A
+ * database table that answered beside them (a mixed answer) is listed too, by
+ * its `tableId`, `origin`, `tier` and how it was read; its `dataAsOf` is left
+ * out, since each extract carries its own. A stored attempt that fell back
+ * live is not a table that answered, so nothing of it carries over.
  */
 export function servedByExtracts(
    servedBy: ApiQueryPath["servedBy"],
@@ -453,9 +455,20 @@ export function servedByExtracts(
    mode: QueryContext["mode"],
 ): ApiQueryPath["servedBy"] {
    if (!extractReads || extractReads.length === 0) return servedBy;
+   const table =
+      servedBy.kind !== "live" && servedBy.measuredOn !== "live"
+         ? {
+              ...(servedBy.tableId ? { tableId: servedBy.tableId } : {}),
+              ...(servedBy.origin ? { origin: servedBy.origin } : {}),
+              ...(servedBy.tier ? { tier: servedBy.tier } : {}),
+              ...(servedBy.via ? { via: servedBy.via } : {}),
+              ...(servedBy.tableSql ? { tableSql: servedBy.tableSql } : {}),
+           }
+         : {};
    return {
       kind: "extract",
       extracts: [...extractReads],
+      ...table,
       ...(mode ? { mode } : {}),
    };
 }
@@ -1569,20 +1582,22 @@ export class ModelServing {
       // Emitted with this size just before report() returns, once nothing left
       // can fail the answer; runQuery's finally covers every earlier throw.
       const servedBytes = responseBytes(serializedResult);
+      const readExtracts = (ran.extractReads?.length ?? 0) > 0;
+      const servedFrom = servedFromOf(answer, readExtracts);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
          queryName,
          sourceName,
          status: "success",
          connection: queryResults.connectionName,
-         servedFrom: servedFromOf(answer),
+         servedFrom,
          mode: ctx.mode,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
       // The query's span (`publisher.query`, model.ts) under the same names.
       trace.getActiveSpan()?.setAttributes(
          querySpanAttributes({
-            servedFrom: servedFromOf(answer),
+            servedFrom,
             mode: ctx.mode,
             measuredOn: ran.measuredOn,
          }),
@@ -1622,6 +1637,7 @@ export class ModelServing {
          recordVariantRouting(
             answer.considered,
             answer.leg !== "live" && answer.runFailed,
+            readExtracts,
          );
       }
       const path = await queryPathFor(
@@ -1647,7 +1663,6 @@ export class ModelServing {
             ctx.mode,
          );
       }
-      const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
       if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";
       audit.executionTimeMs = Math.round(executionTime);

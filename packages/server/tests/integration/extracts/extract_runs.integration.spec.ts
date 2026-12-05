@@ -559,6 +559,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "run: orders -> { aggregate: n, total }",
       );
       expect(answered.rows).toEqual([{ n: 3, total: 9.1 }]);
+      // Never live: the result says an extract answered.
+      expect(answered.body.servedFrom).toBe("extract");
       // The path report names the generation that answered, at its snapshot.
       expect(
          (answered.body.path as { servedBy?: unknown } | undefined)?.servedBy,

@@ -646,6 +646,24 @@ describe("the query pipeline over a fake leg list", () => {
       ).toBe("database");
       expect(servedFromOf(routed("view", { virtualMap }))).toBe("database");
    });
+
+   it("is extract whenever the run read an extract: alone, beside a database table, or after a stored run fell back", () => {
+      expect(servedFromOf(LIVE_ANSWER, true)).toBe("extract");
+      expect(
+         servedFromOf({ ...LIVE_ANSWER, databaseRead: new Set(["a"]) }, true),
+      ).toBe("extract");
+      const served: Answer = {
+         leg: "served",
+         considered: [],
+         answer: answer({ tablesRead: [binding("orders")] }),
+         pastEntryPointGate: false,
+         runFailed: true,
+         databaseRead: new Set(),
+      };
+      expect(servedFromOf(served)).toBe("live_fallback");
+      expect(servedFromOf(served, true)).toBe("extract");
+      expect(servedFromOf(LIVE_ANSWER, false)).toBeUndefined();
+   });
 });
 
 describe("the path report of a query that read extracts", () => {
@@ -657,7 +675,7 @@ describe("the path report of a query that read extracts", () => {
       snapshot: 7,
    } as never;
 
-   it("is the extract report alone beside a stored table that answered: none of the table's fields", () => {
+   it("lists the database table that answered beside the extracts, without its dataAsOf or what it was measured on", () => {
       expect(
          servedByExtracts(
             {
@@ -673,7 +691,16 @@ describe("the path report of a query that read extracts", () => {
             [read],
             "published",
          ),
-      ).toEqual({ kind: "extract", extracts: [read], mode: "published" });
+      ).toEqual({
+         kind: "extract",
+         extracts: [read],
+         tableId: "database:credible.main.kept",
+         tier: "database",
+         origin: "materialize",
+         via: "served_copy",
+         tableSql: "SELECT * FROM kept",
+         mode: "published",
+      });
    });
 
    it("is the extract report alone when a stored attempt fell back live", () => {

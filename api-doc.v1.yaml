@@ -8664,7 +8664,9 @@ components:
           description: >-
             In development; not yet emitted by any release. With `kind: extract`, each extract the query read: its
             target, the table and generation, and that generation's
-            `dataAsOf`. Absent otherwise.
+            `dataAsOf`, which is the answer's data age. Absent otherwise. When a database table answered
+            beside the extracts, `tableId` and `tier` name that table too;
+            `dataAsOf` is left out, since each extract carries its own.
           items:
             $ref: "#/components/schemas/QueryPathExtract"
         tableId:

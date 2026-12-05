@@ -4,7 +4,7 @@
 import type { components } from "../api";
 
 type ApiQueryPath = components["schemas"]["QueryPath"];
-/** REST's `QueryResult.servedFrom`: `database`, `storage`, `live_fallback` or null. */
+/** REST's `QueryResult.servedFrom`: `database`, `extract`, `live_fallback` or null. */
 type ServedFrom = components["schemas"]["QueryResult"]["servedFrom"];
 
 type SkipReason = components["schemas"]["SkipReason"];

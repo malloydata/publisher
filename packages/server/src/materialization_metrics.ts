@@ -239,7 +239,8 @@ type ManifestBindOutcome = "success" | "failure" | "timeout" | "unchanged";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
- * names them (`served` is the served copy), and `live`.
+ * names them (`served` is the served copy), `live`, and `extract`, a query
+ * whose run read an extract's generation (never live).
  */
 export const ROUTE_LEGS = [
    "view",
@@ -247,6 +248,7 @@ export const ROUTE_LEGS = [
    "rollup",
    "served",
    "live",
+   "extract",
 ] as const;
 type RouteLeg = (typeof ROUTE_LEGS)[number];
 /**
@@ -509,8 +511,9 @@ const schedulerFireSkippedCounter = lazyCounter(
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
    "The router's decision on each leg it considered for a query, counted once " +
-      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'; " +
-      "'query' is a persisted named query), " +
+      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'|'extract'; " +
+      "'query' is a persisted named query, 'extract' a query whose run read " +
+      "an extract, counted 'used' in place of 'live'), " +
       "outcome ('used'|'skipped'|'fallback': a chosen leg whose run failed and " +
       "was answered live|'denied': a chosen leg whose answer governance " +
       "refused, so the query was refused), reason ('NONE' when used or " +

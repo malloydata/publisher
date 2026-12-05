@@ -107,9 +107,9 @@ export class QueryController {
                queryRowLimit: rowLimit,
                queryRowLimitSource: rowLimitSource,
                queryCorrelationId,
-               // The tier that answered (`servedFromOf`): `storage`, `database`
-               // (a database `#@ persist` hit included), `live_fallback`, or
-               // `null` for a live answer. See the field's description in
+               // The tier that answered (`servedFromOf`): `database` (a
+               // database `#@ persist` hit included), `extract`,
+               // `live_fallback`, or `null` for a live answer. See the field's description in
                // `api-doc.yaml`.
                servedFrom,
                // What answered and why, every tier included (D1). A compact

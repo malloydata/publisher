@@ -566,6 +566,7 @@ describe("the routing and bind label vocabularies", () => {
          "rollup",
          "served",
          "live",
+         "extract",
       ]);
       expect([...ROUTE_OUTCOMES]).toEqual([
          "used",
