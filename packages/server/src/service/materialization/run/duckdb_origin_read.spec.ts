@@ -39,9 +39,12 @@ const planned: PlannedExtract = {
 
 describe("a DuckDB origin's exact read", () => {
    let duck: DuckDBConnection;
+   let dir: string;
 
    beforeAll(async () => {
-      duck = new DuckDBConnection("duck", ":memory:");
+      // A file of its own: in-memory instances are shared in a process.
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "duckdb-origin-read-"));
+      duck = new DuckDBConnection("duck", path.join(dir, "origin.duckdb"));
       await duck.runSQL(`CREATE TABLE t (
          id INTEGER, tsn TIMESTAMP_NS, tsns TIMESTAMP_NS[], tsa TIMESTAMP_NS[2],
          rec STRUCT("when" TIMESTAMP_NS, n INTEGER), ts TIMESTAMP)`);
@@ -52,6 +55,7 @@ describe("a DuckDB origin's exact read", () => {
 
    afterAll(async () => {
       await duck.close();
+      fs.rmSync(dir, { recursive: true, force: true });
    });
 
    async function readOf() {
@@ -267,7 +271,7 @@ describe("a DuckDB origin's exact read", () => {
 
    it("pins DuckLake writing a HUGEINT to Parquet as a double: why no extract column is one", async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ducklake-hugeint-"));
-      const lake = new DuckDBConnection("lake", ":memory:");
+      const lake = new DuckDBConnection("lake", path.join(dir, "lake.duckdb"));
       try {
          await lake.runSQL("INSTALL ducklake; LOAD ducklake;");
          await lake.runSQL(
