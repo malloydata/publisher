@@ -94,6 +94,7 @@ import { isReportEligiblePath } from "./report";
 import {
    docNotesAboveArtifact,
    isNotebookReaderError,
+   isOneTileQuery,
    parseNotebookText,
    readNotebookCells,
    type NotebookReaderError,
@@ -2893,6 +2894,21 @@ export class Model {
       const read = readNotebookCells(parse, modelDef, text);
       if (read.error) return refuse(read.error);
       const layout = this.readNotebookLayout();
+      // A tile is one query expression: anything more would compile, as part
+      // of the tile, outside what the report's model declares.
+      const extra = layout?.tiles?.find(
+         (tile) => tile.kind !== "text" && !isOneTileQuery(tile.query),
+      );
+      if (extra && extra.kind !== "text") {
+         const line =
+            text
+               .split("\n")
+               .findIndex((l) => /^\s*##\|?\s*artifact\b/.test(l)) + 1 || 1;
+         return refuse({
+            line,
+            message: `Line ${line}: the tile \`${extra.query.split("\n")[0].trim()}\` holds more than one query expression (an import, another statement or a definition), so the notebook is not shown. Fix: make the tile one \`source -> view\` expression or a query's name, and put anything else in the report file itself.`,
+         });
+      }
       // A linear report's prose and queries are its tiles, in tile order; the
       // file's own cells are only its definitions (`report.ts`).
       const cells: RunnableNotebookCell[] = read.cells
