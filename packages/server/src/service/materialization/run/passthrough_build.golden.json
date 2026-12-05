@@ -167,6 +167,8 @@
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET TIMEZONE = ''UTC''', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET WEEK_START = 7', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = ''AUTO''', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET DATE_INPUT_FORMAT = ''AUTO''', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''WEEK_START'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"Data Eng\",\"Team\":\"x\",\"job\":\"nightly\"}''', 'h''q')",
@@ -207,6 +209,8 @@
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET TIMEZONE = ''UTC''', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET WEEK_START = 7', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = ''AUTO''', 'h''q')",
+      "SELECT * FROM snowflake_query('ALTER SESSION SET DATE_INPUT_FORMAT = ''AUTO''', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION UNSET QUERY_TAG', 'h''q')"
     ]

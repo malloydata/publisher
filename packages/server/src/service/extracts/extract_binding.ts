@@ -165,6 +165,7 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
@@ -646,20 +647,33 @@ function unqualifiedRead(
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | { url: string } | undefined {
+   // A Snowflake table is never a file or a URL, and its parts are split by
+   // its identifier rules: `"my.db".orders` names two parts, not three, and
+   // a quoted part may hold a `/`.
+   const snowflake = type === "snowflake";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
    });
    // A `file://` URL is an absolute path; any other URL names its file by
    // itself (extract_url_identity.ts).
-   if (path !== undefined && /^file:\/\//i.test(path)) return outside();
-   if (path !== undefined && URL_SCHEME.test(path)) return { url: path };
+   if (!snowflake && path !== undefined && /^file:\/\//i.test(path)) {
+      return outside();
+   }
+   if (!snowflake && path !== undefined && URL_SCHEME.test(path)) {
+      return { url: path };
+   }
    // An absolute local path is the server's, never the package's: the same
    // path can hold other data on another server, or tomorrow.
-   if (path !== undefined && /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)) {
+   if (
+      !snowflake &&
+      path !== undefined &&
+      /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)
+   ) {
       return outside();
    }
    if (
+      !snowflake &&
       path !== undefined &&
       (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
@@ -674,12 +688,23 @@ function unqualifiedRead(
       return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
+   // A Snowflake path that is not a well-formed name names no table: it is
+   // refused as such (an empty part, a character a bare name cannot hold),
+   // never split on its dots.
    const named =
       path === undefined
          ? []
-         : type === "sqlserver"
-           ? (sqlserverTableParts(path) ?? [])
-           : path.split(".");
+         : snowflake
+           ? snowflakeNameParts(path)
+           : type === "sqlserver"
+             ? (sqlserverTableParts(path) ?? [])
+             : path.split(".");
+   if (named === undefined) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection}, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as ${connection}.table('"DATABASE"."SCHEMA"."TABLE"')`,
+      };
+   }
    // A four-part SQL Server name reads through a linked server, another
    // server the connection's identity does not cover.
    if (type === "sqlserver" && named.length > parts) {

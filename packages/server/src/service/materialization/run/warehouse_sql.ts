@@ -145,8 +145,8 @@ function doubledQuoteString(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** A column of a result row, whatever case the driver reports it in. */
-function field(row: Record<string, unknown>, key: string): unknown {
+/** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
+export function field(row: Record<string, unknown>, key: string): unknown {
    if (key in row) return row[key];
    const k = Object.keys(row).find((x) => x.toLowerCase() === key);
    return k === undefined ? undefined : row[k];

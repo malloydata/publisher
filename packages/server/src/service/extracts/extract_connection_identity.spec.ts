@@ -563,3 +563,115 @@ describe("an extract's connection identity", () => {
       expect(found).toEqual({ missing: ["defaultProjectId"] });
    });
 });
+
+describe("Snowflake dataset identity", () => {
+   const sf = (snowflakeConnection: Record<string, unknown>) =>
+      name({
+         name: "origin",
+         type: "snowflake",
+         snowflakeConnection: {
+            username: "u",
+            password: SECRET,
+            warehouse: "WH",
+            ...snowflakeConnection,
+         },
+      } as ApiConnection);
+
+   it("is the account, database and schema as Snowflake resolves them", () => {
+      const base = sf({
+         account: "acme-xy",
+         database: "SALES",
+         schema: "PUBLIC",
+      });
+      // A bare name is case-insensitive; the account may be a host name.
+      expect(
+         sf({
+            account: "https://ACME-XY.snowflakecomputing.com/",
+            database: "sales",
+            schema: "public",
+         }),
+      ).toBe(base);
+      expect(
+         sf({
+            account: "acme-xy.privatelink",
+            database: "Sales",
+            schema: "Public",
+         }),
+      ).toBe(base);
+      // A quoted name is exact.
+      expect(
+         sf({ account: "acme-xy", database: '"sales"', schema: "PUBLIC" }),
+      ).not.toBe(base);
+      expect(
+         sf({ account: "acme-xy", database: '"SALES"', schema: "PUBLIC" }),
+      ).toBe(base);
+      // Another account, database or schema is another dataset.
+      expect(
+         sf({ account: "acme-zz", database: "SALES", schema: "PUBLIC" }),
+      ).not.toBe(base);
+      expect(
+         sf({ account: "acme-xy", database: "SALES", schema: "RAW" }),
+      ).not.toBe(base);
+      expect(sf({ account: "acme-xy", database: "SALES" })).not.toBe(base);
+   });
+
+   it("keeps no userinfo from an account written as a URL", () => {
+      for (const account of [
+         `https://u:${SECRET}@ACME-XY.snowflakecomputing.com`,
+         `https://u:${SECRET}@acme-xy.snowflakecomputing.com/console?x=${SECRET}`,
+         `u:${SECRET}@acme-xy`,
+      ]) {
+         const identity = extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "snowflake",
+            snowflakeConnection: { account, database: "SALES" },
+         } as ApiConnection);
+         expect(identity).not.toContain(SECRET);
+         expect(identity).toBe(
+            JSON.stringify([
+               "snowflake",
+               { account: "acme-xy", database: "SALES" },
+            ]),
+         );
+      }
+   });
+
+   it("keeps a setting that is not one identifier apart from any name, a quoted one spelled like it included", () => {
+      const raw = sf({ account: "acme-xy", database: "my-db" });
+      expect(raw).not.toBe(sf({ account: "acme-xy", database: '"raw:my-db"' }));
+      expect(raw).not.toBe(sf({ account: "acme-xy", database: '"my-db"' }));
+      expect(raw).toBe(sf({ account: "acme-xy", database: " my-db " }));
+   });
+
+   it("never holds the principal, the warehouse or a credential", () => {
+      const identity = extractConnectionIdentity("origin", {
+         name: "origin",
+         type: "snowflake",
+         snowflakeConnection: {
+            account: "acme-xy",
+            database: "SALES",
+            username: `user-${SECRET}`,
+            role: `role-${SECRET}`,
+            warehouse: `wh-${SECRET}`,
+            privateKey: SECRET,
+         },
+      } as ApiConnection);
+      expect(identity).not.toContain(SECRET);
+      expect(identity).toBe(
+         JSON.stringify([
+            "snowflake",
+            { account: "acme-xy", database: "SALES" },
+         ]),
+      );
+   });
+
+   it("still needs an account and a database: an unqualified .sql() name would resolve in the user's default", () => {
+      expect(
+         connectionIdentityOf("origin", {
+            name: "origin",
+            type: "snowflake",
+            snowflakeConnection: { account: " ", database: "  " },
+         } as ApiConnection),
+      ).toEqual({ missing: ["account", "database"] });
+   });
+});
