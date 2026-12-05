@@ -316,6 +316,9 @@ export class ManifestCommitter {
                ...boundSchemaOf(entry.schema),
                ...boundNativeSchemaOf(entry.nativeSchema),
                ...freshnessFactsOf(entry),
+               // An incremental delta's late-row check, which the package
+               // warning names (`persist-incremental-late-rows`).
+               ...(entry.lateRows ? { lateRows: entry.lateRows } : {}),
                ...(entry.contract !== undefined
                   ? { contract: entry.contract }
                   : {}),
