@@ -966,7 +966,7 @@ describe("the extracts contract", () => {
          '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)`'s refusals still refuse that extract alone",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",

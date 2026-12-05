@@ -20,7 +20,10 @@ import * as path from "path";
 import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
-import { gateReadsOfSource } from "../materialization/reads/gate_reads";
+import {
+   gateReadsOfSource,
+   queryFilterReadsOfQuery,
+} from "../materialization/reads/gate_reads";
 import type { describeExtractColumns } from "./describe_extract";
 import {
    ExtractBinder,
@@ -72,6 +75,11 @@ const env = (
    environmentName: "e",
    snapshotsChanging,
    gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
+   queryFilterReads: (runnable) =>
+      queryFilterReadsOfQuery(runnable, new Set(), {
+         fromStage: 0,
+         namedMeasures: true,
+      }),
    destinations: () => [lakeConfig as never],
    connections: () => connections as never,
    describe,
@@ -381,7 +389,7 @@ describe("a rewritten storage= declaration, bound", () => {
       );
    });
 
-   it("fails the load for a finding of the origin's state, unless a generation is bound at its address", async () => {
+   it("fails the load for a finding of the origin's state, unless a generation is bound at its address; refuses an unreachable origin's extract alone", async () => {
       const unreachable = describing({
          findings: [
             {
@@ -396,11 +404,43 @@ describe("a rewritten storage= declaration, bound", () => {
       });
       expect(
          await loadError(
-            binderFor({ "m.malloy": ORDERS }, { describe: unreachable }).scan(),
+            binderFor(
+               { "m.malloy": ORDERS },
+               {
+                  describe: describing({
+                     findings: [
+                        {
+                           code: "extract-origin-incompatible",
+                           severity: "error",
+                           location: {},
+                           message: "pg could not describe orders: no table",
+                           why: "why",
+                           fix: [],
+                        },
+                     ],
+                  }),
+               },
+            ).scan(),
          ),
       ).toContain(
-         "m.malloy:2: [extract-origin-unreachable] pg could not describe orders: down",
+         "m.malloy:2: [extract-origin-incompatible] pg could not describe orders: no table",
       );
+      // An unreachable origin never fails the load: with nothing bound, the
+      // extract is refused alone.
+      const alone = binderFor(
+         { "m.malloy": ORDERS },
+         { describe: unreachable },
+      );
+      const aloneScan = await alone.scan();
+      const verdicts = (
+         (await alone.lookup("credible", aloneScan)) as ExtractBoundConnection
+      ).loadVerdicts([]);
+      expect(
+         verdicts.map((v) => [
+            v.declaration.rewrite?.originFinding?.code,
+            v.generationBound,
+         ]),
+      ).toEqual([["extract-origin-unreachable", false]]);
       // The same package, with its generation bound: it keeps serving.
       const dir = packageDir({ "m.malloy": ORDERS });
       const healthy = binderFor(dir);
@@ -588,6 +628,25 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
             2,
          ],
          [
+            "a named query's where: through a dimension of a source built on it",
+            `##! experimental.givens
+given: T :: string is 'a'
+#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
+
+source: g is orders extend { dimension: t is tenant }
+query: q is g -> { where: t != $T; select: id }
+`,
+            4,
+         ],
+         [
+            "a gate in a notebook cell, which the scan does not read",
+            `#(materialize) storage="lake"
+source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
+`,
+            2,
+         ],
+         [
             "a gate on a source two imports away",
             `#(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
@@ -596,6 +655,13 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
          ],
       ] as const) {
          const files: Record<string, string> = { "m.malloy": text };
+         if (label.includes("notebook")) {
+            files["n.malloynb"] = `>>>malloy
+import "m.malloy"
+#(access_filter) t != 'blocked'
+source: nb is orders extend { dimension: t is tenant }
+`;
+         }
          if (label.includes("two imports")) {
             files["r1.malloy"] = `import "m.malloy"
 source: mid is orders extend { }
@@ -619,28 +685,50 @@ query: mine is mid -> { where: tenant = $T; select: id }
          expect([label, message]).toEqual([
             label,
             expect.stringContaining(
-               `m.malloy:${line}: [extract-collation-unacknowledged] orders's access gate, or one on a source that reads it, reads tenant`,
+               label.includes("notebook")
+                  ? `m.malloy:${line}: [extract-collation-unacknowledged] orders's access gates, or those of a source that reads it, cannot be resolved to the columns they read, and tenant may be one of them`
+                  : `m.malloy:${line}: [extract-collation-unacknowledged] orders's access gate, or one on a source that reads it, reads tenant`,
             ),
          ]);
       }
    });
 
-   it("fails on the origin's state, never the author's, when a source over a head cannot be compiled because its origin cannot be read", async () => {
-      const message = await loadError(
-         binderFor(
-            {
-               "m.malloy": `source: activity is pg.table('main.src_orders_r') -> { select: id, tenant }
+   it("refuses a source over a head alone, on the origin's state, never the author's, when its origin cannot be reached", async () => {
+      const binder = binderFor(
+         {
+            "m.malloy": `source: activity is pg.table('main.src_orders_r') -> { select: id, tenant }
 
 #(materialize) storage="lake"
 source: report is activity extend { }
 `,
-            },
-            { originDown: true },
-         ).scan(),
+         },
+         { originDown: true },
       );
-      expect(message).toContain("m.malloy:4: [extract-origin-unreachable]");
-      expect(message).toContain("ECONNREFUSED");
-      expect(message).not.toContain("does not compile");
+      const scan = await binder.scan();
+      const finding = scan.declarations[0].rewrite?.originFinding;
+      expect(finding?.code).toBe("extract-origin-unreachable");
+      expect(finding?.message).toContain("ECONNREFUSED");
+      expect(finding?.message).not.toContain("does not compile");
+      expect(
+         ((await binder.lookup("credible", scan)) as ExtractBoundConnection)
+            .loadVerdicts([])
+            .map((v) => v.generationBound),
+      ).toEqual([false]);
+   });
+
+   it("fails the load when a head reads a table its origin does not hold, and reports an author's error beside it", async () => {
+      const message = await loadError(
+         binderFor({
+            "m.malloy": `source: activity is pg.table('main.src_typo') -> { select: id, tenant }
+
+#(materialize) storage="lake"
+source: report is activity extend { dimension: oops is no_such_field }
+`,
+         }).scan(),
+      );
+      expect(message).toContain("m.malloy:4: [extract-origin-incompatible]");
+      expect(message).toContain("src_typo");
+      expect(message).toContain("no_such_field");
    });
 
    it("keeps serving a bound generation of a source over a head, on a restart after its origin lost the table it reads", async () => {
@@ -668,7 +756,7 @@ source: report is activity extend { }
       const target = `credible.${table("m.malloy", "report")}`;
       await before.runSQL("DROP TABLE src_gone");
       expect(await loadError(binderFor(dir, { pg: fresh() }).scan())).toContain(
-         "m.malloy:4: [extract-origin-unreachable]",
+         "m.malloy:4: [extract-origin-incompatible]",
       );
       const restarted = binderFor(dir, {
          pg: fresh(),
@@ -683,7 +771,7 @@ source: report is activity extend { }
       });
       const scan = await restarted.scan();
       expect(scan.declarations[0].rewrite?.originFinding?.code).toBe(
-         "extract-origin-unreachable",
+         "extract-origin-incompatible",
       );
       expect([
          ...(
@@ -708,6 +796,46 @@ query: report is patients -> { select: id, full_name }
             "report",
          ],
          [
+            "a rename of the classified field",
+            `source: patients is pg.table('main.src_orders_r') -> { select: id, name, tenant } extend {
+  #(classification) "phi.direct_identifier"
+  dimension: full_name is name
+}
+
+#@ persist storage="lake"
+query: report is patients -> { select: id, nm is full_name }
+`,
+            7,
+            "report",
+         ],
+         [
+            "a classified field read through a join, renamed",
+            `source: patients is pg.table('main.src_orders_r') -> { select: id, name, tenant } extend {
+  #(classification) "phi.direct_identifier"
+  dimension: full_name is name
+}
+source: visits is pg.table('main.src_orders_r') -> { select: id } extend { join_one: p is patients on id = p.id }
+
+#@ persist storage="lake"
+query: report is visits -> { select: id, nm is p.full_name }
+`,
+            8,
+            "report",
+         ],
+         [
+            "an expression over the classified field",
+            `source: patients is pg.table('main.src_orders_r') -> { select: id, name, tenant } extend {
+  #(classification) "phi.direct_identifier"
+  dimension: full_name is name
+}
+
+#@ persist storage="lake"
+query: report is patients -> { select: id, up is upper(full_name) }
+`,
+            7,
+            "report",
+         ],
+         [
             "a source written as a query",
             `source: patients is pg.table('main.src_orders_r') -> { select: id, name, tenant } extend {
   #(classification) "phi.direct_identifier"
@@ -727,9 +855,75 @@ source: report is patients -> { select: * } extend { dimension: twice is id * 2 
          expect([label, message]).toEqual([
             label,
             expect.stringContaining(
-               `m.malloy:${line}: [extract-invalid] ${name}'s storage="lake" is retired, and its copy cannot carry the #(classification) of full_name: a copy holds columns only, so drop storage=`,
+               `m.malloy:${line}: [extract-invalid] ${name}'s storage="lake" is retired, and its copy cannot carry the #(classification) of ${label.includes("join") ? "p.full_name" : "full_name"}: a copy holds columns only, so drop storage=`,
             ),
          ]);
+      }
+   });
+
+   it("refuses alone, whatever generation is bound, a target whose reads gain a #(classification) while its query cannot be compiled", async () => {
+      const fresh = () =>
+         new DuckDBConnection("pg", path.join(tmp, "pg.duckdb"));
+      const before = fresh();
+      await before.runSQL(
+         "CREATE OR REPLACE TABLE src_gone4 AS SELECT 1::BIGINT AS id, 'a' AS name",
+      );
+      const text = (
+         note: string,
+      ) => `source: patients is pg.table('main.src_gone4') -> { select: id, name } extend {
+  ${note}
+  dimension: full_name is name
+}
+
+#@ persist storage="lake"
+query: report is patients -> { select: id, full_name }
+`;
+      const dir = packageDir({ "m.malloy": text("") });
+      const healthy = binderFor(dir, { pg: before });
+      const address = [
+         ...(
+            (await healthy.lookup(
+               "credible",
+               await healthy.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      const target = `credible.${table("m.malloy", "report")}`;
+      await before.runSQL("DROP TABLE src_gone4");
+      const entries: ExtractManifestEntry[] = [
+         {
+            physicalTableName: `${address}__g1`,
+            storageDestinationName: "lake",
+            dataAsOf: new Date().toISOString(),
+            extract: { target, address, generation: 1, snapshot: 1 },
+         },
+      ];
+      // Unchanged: its bound generation keeps serving.
+      const unchanged = binderFor(dir, { pg: fresh(), entriesAtLoad: entries });
+      const kept = await unchanged.scan();
+      expect(kept.declarations[0].rewrite?.refused).toBeUndefined();
+      fs.writeFileSync(
+         path.join(dir, "m.malloy"),
+         text(`#(classification) "phi.direct_identifier"`),
+      );
+      for (const originDown of [false, true]) {
+         const restarted = binderFor(dir, {
+            pg: fresh(),
+            originDown,
+            entriesAtLoad: entries,
+         });
+         const scan = await restarted.scan();
+         const bound = (await restarted.lookup(
+            "credible",
+            scan,
+         )) as ExtractBoundConnection;
+         expect([originDown, [...bound.addresses]]).toEqual([
+            originDown,
+            [`${target.split(".")[1]}__xrefused`],
+         ]);
+         expect(scan.declarations[0].rewrite?.refused?.message).toContain(
+            "carries a #(classification) or #(carries) note",
+         );
       }
    });
 
@@ -788,7 +982,7 @@ source: report is activity extend { dimension: twice is id * 2 }
          }).scan(),
       );
       expect(message).toContain(
-         "m.malloy:11: [extract-origin-unreachable] credible: ",
+         "m.malloy:11: [extract-origin-incompatible] credible: ",
       );
       expect(message).toContain(
          `whether report's storage="lake" converts could not be decided at load`,
