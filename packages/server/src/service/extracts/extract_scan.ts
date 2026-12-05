@@ -869,6 +869,25 @@ function extractTag(
 // The scan.
 // ---------------------------------------------------------------------------
 
+/**
+ * `text`'s statements, or undefined when it does not parse into them (a
+ * malformed import, say): it declares and imports nothing here, and its
+ * compile reports why.
+ */
+function statementsOfText(
+   url: string,
+   modelPath: string,
+   text: string,
+): FileStatements | undefined {
+   const file = parseFile(url, modelPath, text);
+   if (!file) return undefined;
+   try {
+      return statementsOf(file);
+   } catch {
+      return undefined;
+   }
+}
+
 /** A notebook's code cells, each as text; a notebook that does not parse, whole. */
 function notebookCells(text: string, file: string): string[] {
    try {
@@ -922,12 +941,14 @@ export async function scanExtracts(
    const parsed = new Map<string, FileStatements | null>();
    const statementsAt = (abs: string, text: string) => {
       if (!parsed.has(abs)) {
-         const file = parseFile(
-            pathToFileURL(abs).toString(),
-            path.relative(root, abs).replace(/\\/g, "/"),
-            text,
+         parsed.set(
+            abs,
+            statementsOfText(
+               pathToFileURL(abs).toString(),
+               path.relative(root, abs).replace(/\\/g, "/"),
+               text,
+            ) ?? null,
          );
-         parsed.set(abs, file ? statementsOf(file) : null);
       }
       return parsed.get(abs) ?? undefined;
    };
@@ -974,9 +995,8 @@ export async function scanExtracts(
       }
       for (const cell of cells) {
          if (!/import/i.test(cell)) continue;
-         const parsedCell = parseFile(url, modelPath, cell);
          for (const imported of importsOf(
-            parsedCell ? statementsOf(parsedCell) : undefined,
+            statementsOfText(url, modelPath, cell),
          )) {
             await reach(imported);
          }

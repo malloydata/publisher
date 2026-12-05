@@ -120,4 +120,32 @@ describe("a package whose extract declarations cannot be bound", () => {
          "imports must stay inside the package",
       );
    });
+
+   for (const line of [
+      "import i.malloy",
+      'import "i.malloy',
+      "import",
+      "import `i.txt`",
+   ]) {
+      it(`fails a model with the malformed import ${JSON.stringify(line)} as Malloy's syntax error, not a retryable 503`, async () => {
+         const refused = await env
+            .installPackage("pkg", async (stagingPath) =>
+               writePackageFiles(stagingPath, {
+                  "m.malloy": `${line}\nsource: t is duckdb.sql("SELECT 1 AS a")\n`,
+                  "i.malloy": `source: u is duckdb.sql("SELECT 1 AS a")\n`,
+               }),
+            )
+            .then(
+               () => undefined,
+               (error: unknown) => error,
+            );
+         const answer = internalErrorToHttpError(refused as Error, {
+            log: false,
+         });
+         expect([line, answer.status]).not.toEqual([line, 503]);
+         expect(answer.status).toBeLessThan(500);
+         expect(answer.json.message).toContain("m.malloy");
+         expect(answer.json.message).toContain("unexpected");
+      });
+   }
 });
