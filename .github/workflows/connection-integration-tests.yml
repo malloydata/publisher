@@ -519,25 +519,25 @@ jobs:
         run: scripts/ci-install-with-retry.sh bun install
 
       # The materialization specs that skip unless a Postgres is reachable:
-      # DuckLake destinations on a Postgres catalog, a Postgres warehouse's
-      # native column types, cross-package tables, the v1 cutover and its
-      # leftover views, the rebind and stale-chain races, and the Postgres
-      # tiers of the database served-copy specs (a database table altered
-      # after its build among them, and a stored time truncation, which is not
-      # drift), rollup conformance on a Postgres origin, built in Postgres
-      # and in a DuckLake destination, an incremental delta reading rows that
-      # land late, a Postgres `real` served from both tiers as live writes
-      # it, and a storage= copy's string order and groups under the source
-      # column's collation (en_US, ICU, nondeterministic, C), including a stored
-      # source queried through a model that imports it, and the Postgres
-      # row of the capability table observed on this server (its conformance
-      # spec, the probes test_helpers/dialect_evidence.ts names).
+      # a Postgres warehouse's native column types and big integers,
+      # cross-package tables, the v1 cutover and its leftover views, the
+      # rebind and stale-chain races, the Postgres tiers of the database
+      # served-copy specs (a table altered after its build, a stored time
+      # truncation, which is not drift, type drift and every table shape),
+      # rollup conformance on a Postgres origin, incremental deltas (rows that
+      # land late, merge_key guards), a Postgres `real` served as live writes
+      # it, a managed DuckLake connection's builds and drops on a Postgres
+      # catalog, the storage= rewrite to extracts, a Postgres gate's string
+      # capability, and the Postgres row of the capability table observed on
+      # this server (its conformance spec, the probes
+      # test_helpers/dialect_evidence.ts names). A path that names no file is
+      # silently a filter that matches nothing, so keep each one real.
       - name: Run Postgres-gated materialization tests
         env:
           PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 200000 --max-workers=1 ./src/service/materialization/run/v1_cutover_postgres.spec.ts ./src/service/materialization/run/case_variant_renames_postgres.spec.ts ./tests/component/materialization_key_check_rebind.component.spec.ts ./tests/component/materialization_stale_chain.component.spec.ts ./tests/integration/materialization/cross_package_tables.integration.spec.ts ./tests/integration/materialization/simulation_through_proxy.integration.spec.ts ./tests/integration/materialization/storage_postgres_native_types.integration.spec.ts ./tests/integration/materialization/storage_postgres_decimal_precision.integration.spec.ts ./tests/integration/materialization/storage_sandbox_source.integration.spec.ts ./tests/integration/materialization/storage_ducklake_postgres_bigint.integration.spec.ts ./src/service/materialization/run/database_served_copy.spec.ts ./tests/component/r4/database_storage_parity.component.spec.ts ./tests/component/r4/served_big_integers.component.spec.ts ./tests/component/r4/served_copy_database.component.spec.ts ./tests/component/r4/served_copy_pair_counts.component.spec.ts ./tests/component/r4/materialize_storage_type_drift.component.spec.ts ./tests/component/database_table_alter_at_bind.component.spec.ts ./tests/component/database_truncation_types.component.spec.ts ./tests/component/materialization_rollup_over_incremental_base.component.spec.ts ./tests/component/database_table_drift_substituted.component.spec.ts ./tests/component/database_table_drift_value_loss.component.spec.ts ./tests/component/r4/rollup_postgres_parity.component.spec.ts ./tests/component/materialization_incremental_late_rows.component.spec.ts ./tests/component/r4/served_float4.component.spec.ts ./tests/component/r4/storage_string_order_collation.component.spec.ts ./tests/component/r4/ducklake_lost_catalog_serve.component.spec.ts ./tests/component/r4/colocated_postgres_types.component.spec.ts ./tests/component/r4/served_copy_imported_postgres.component.spec.ts ./tests/component/r4/federation_alias_collision_postgres.component.spec.ts ./src/service/materialization/run/federation_alias_postgres.spec.ts ./tests/conformance/postgres.conformance.spec.ts ./src/service/materialization/serve/source_capability.spec.ts ./src/service/materialization/run/container_created_after_load_postgres.spec.ts
+          bun test --timeout 200000 --max-workers=1 ./src/service/materialization/run/v1_cutover_postgres.spec.ts ./src/service/materialization/run/case_variant_renames_postgres.spec.ts ./tests/component/materialization_key_check_rebind.component.spec.ts ./tests/component/materialization_stale_chain.component.spec.ts ./tests/integration/materialization/cross_package_tables.integration.spec.ts ./tests/integration/materialization/simulation_through_proxy.integration.spec.ts ./tests/integration/materialization/storage_ducklake_postgres_bigint.integration.spec.ts ./src/service/materialization/run/database_served_copy.spec.ts ./tests/component/r4/served_big_integers.component.spec.ts ./tests/component/r4/served_copy_database.component.spec.ts ./tests/component/r4/served_copy_pair_counts.component.spec.ts ./tests/component/database_table_alter_at_bind.component.spec.ts ./tests/component/database_truncation_types.component.spec.ts ./tests/component/materialization_rollup_over_incremental_base.component.spec.ts ./tests/component/database_table_drift_substituted.component.spec.ts ./tests/component/database_table_drift_value_loss.component.spec.ts ./tests/component/r4/rollup_postgres_parity.component.spec.ts ./tests/component/materialization_incremental_late_rows.component.spec.ts ./tests/component/r4/served_float4.component.spec.ts ./tests/component/r4/colocated_postgres_types.component.spec.ts ./tests/component/r4/served_copy_imported_postgres.component.spec.ts ./src/service/materialization/run/federation_alias_postgres.spec.ts ./tests/conformance/postgres.conformance.spec.ts ./src/service/materialization/serve/source_capability.spec.ts ./src/service/materialization/run/container_created_after_load_postgres.spec.ts ./tests/component/r4/database_table_shapes.component.spec.ts ./tests/component/r4/materialize_type_drift.component.spec.ts ./tests/integration/materialization/managed_ducklake_drop.integration.spec.ts ./tests/integration/materialization/managed_ducklake_database_build.integration.spec.ts ./tests/integration/extracts/storage_rewrite.integration.spec.ts ./src/service/materialization/serve/collation/collation_lookup.spec.ts ./tests/component/materialization_incremental_merge_guards.component.spec.ts
 
   # The one result for the whole suite, under the name the single job had.
   # A part that failed or was cancelled fails it; parts skipped on a fork PR
