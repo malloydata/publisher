@@ -280,9 +280,7 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
       expect(await columnTypes(table)).toEqual([
          {
             column_name: "id",
-            data_type: expect.stringMatching(
-               /^(DECIMAL\(38,0\)|HUGEINT|BIGINT)$/,
-            ),
+            data_type: "DECIMAL(38,0)",
          },
          { column_name: "created_at", data_type: "TIMESTAMP" },
          { column_name: "seen_at", data_type: "TIMESTAMP WITH TIME ZONE" },
@@ -292,6 +290,27 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          "created_at",
          "seen_at",
       ]);
+   });
+
+   it("copies a NUMBER(38,0) exactly past 2^53 and at its maximum, stored as DECIMAL(38,0)", async () => {
+      const max = "9".repeat(38);
+      const rows = `(9007199254740993, 0, 0, NULL, NULL), (${max}, 0, 0, NULL, NULL), (-${max}, 0, 0, NULL, NULL)`;
+      const built = await build(
+         planned(),
+         1,
+         context(() => delivered(rows), []),
+      );
+      expect(built.failure).toBeUndefined();
+      const table = `${ADDRESS}__g1`;
+      expect((await stored(table)).map((r) => r.id)).toEqual([
+         `-${max}`,
+         "9007199254740993",
+         max,
+      ]);
+      expect((await columnTypes(table))[0]).toEqual({
+         column_name: "id",
+         data_type: "DECIMAL(38,0)",
+      });
    });
 
    it("fails extract-precision-lost on a value past the microsecond, writing nothing", async () => {

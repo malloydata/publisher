@@ -227,8 +227,9 @@ Origin rules the type mapping and the collation reads carry:
   any nanosecond type) maps all the same, and a build that meets a value with a digit past the
   microsecond fails with `extract-precision-lost`. Snowflake `TIMESTAMP_LTZ` is stored as a UTC
   `TIMESTAMP`, so its Malloy type stays `timestamp`.
-- **Snowflake integers.** `NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `HUGEINT`
-  when it is at most 38, so its Malloy type stays `bigint`.
+- **Snowflake integers.** `NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to
+  `DECIMAL(p,0)` when it is 19 to 38: DuckLake (on DuckDB 1.5.5) stores a `HUGEINT` as a Parquet
+  DOUBLE, which loses every digit past 2^53 and cannot hold the type's maximum.
 - **Collations are never kept.** DuckLake stores no collation, so the copy always compares exactly.
   An origin column that compares otherwise (a DuckDB column collated `NOCASE` or `NOACCENT`
   included) is handled like any origin's: a hand-written extract declares `compare="exact"` on it,

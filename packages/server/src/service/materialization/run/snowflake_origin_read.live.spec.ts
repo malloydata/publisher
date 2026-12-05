@@ -3,7 +3,8 @@
 
 /**
  * A Snowflake extract against a real account, describe to build: one
- * scratch table compiled through Malloy, described
+ * scratch table (its NUMBER(38,0) past 2^53 and at its maximum, its
+ * timestamps at years 1 and 9999) compiled through Malloy, described
  * (`describeExtractColumns`), and built through DuckDB's `snowflake`
  * passthrough into a DuckLake destination on local files
  * (`buildExtracts`), its stored values and types compared with what the
@@ -133,7 +134,7 @@ describe.skipIf(!LIVE)(
 source: t is sf.table('${fqn}')
 query: exact is t -> {
    where: ID < 100
-   select: ID, AMOUNT, \`name\`, NTZ, LTZ, TZ, NTZ6
+   select: ID, BIG, AMOUNT, \`name\`, NTZ, LTZ, TZ, NTZ6
 }
 query: sub_us is t -> { select: ID, NTZ }
 `;
@@ -141,14 +142,14 @@ query: sub_us is t -> { select: ID, NTZ }
       beforeAll(
          recorded("setup: create and fill the scratch table", async () => {
             await sf!.runSQL(
-               `CREATE TABLE ${fqn} (ID NUMBER(38,0), AMOUNT NUMBER(12,2), "name" VARCHAR COLLATE 'en-ci', NTZ TIMESTAMP_NTZ(9), LTZ TIMESTAMP_LTZ(9), TZ TIMESTAMP_TZ(9), NTZ6 TIMESTAMP_NTZ(6))`,
+               `CREATE TABLE ${fqn} (ID NUMBER(38,0), BIG NUMBER(38,0), AMOUNT NUMBER(12,2), "name" VARCHAR COLLATE 'en-ci', NTZ TIMESTAMP_NTZ(9), LTZ TIMESTAMP_LTZ(9), TZ TIMESTAMP_TZ(9), NTZ6 TIMESTAMP_NTZ(6))`,
             );
             await sf!.runSQL(
                `INSERT INTO ${fqn} SELECT * FROM VALUES ` +
-                  `(1, 1.10, 'a', '0001-01-01 00:00:00'::TIMESTAMP_NTZ(9), '0001-01-01 00:00:00 +00:00'::TIMESTAMP_LTZ(9), '0001-01-01 00:00:00 +00:00'::TIMESTAMP_TZ(9), '0001-01-01 00:00:00'::TIMESTAMP_NTZ(6)), ` +
-                  `(2, 2.20, 'b', '9999-12-31 23:59:59.999999'::TIMESTAMP_NTZ(9), '9999-12-31 23:59:59.999999 +00:00'::TIMESTAMP_LTZ(9), '9999-12-31 23:59:59.999999 +05:00'::TIMESTAMP_TZ(9), '2026-06-01 12:34:56.123456'::TIMESTAMP_NTZ(6)), ` +
-                  `(3, NULL, NULL, NULL, NULL, NULL, NULL), ` +
-                  `(100, 0, 'z', '2026-01-01 00:00:00.000000001'::TIMESTAMP_NTZ(9), NULL, NULL, NULL)`,
+                  `(1, 9007199254740993, 1.10, 'a', '0001-01-01 00:00:00'::TIMESTAMP_NTZ(9), '0001-01-01 00:00:00 +00:00'::TIMESTAMP_LTZ(9), '0001-01-01 00:00:00 +00:00'::TIMESTAMP_TZ(9), '0001-01-01 00:00:00'::TIMESTAMP_NTZ(6)), ` +
+                  `(2, ${"9".repeat(38)}, 2.20, 'b', '9999-12-31 23:59:59.999999'::TIMESTAMP_NTZ(9), '9999-12-31 23:59:59.999999 +00:00'::TIMESTAMP_LTZ(9), '9999-12-31 23:59:59.999999 +05:00'::TIMESTAMP_TZ(9), '2026-06-01 12:34:56.123456'::TIMESTAMP_NTZ(6)), ` +
+                  `(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL), ` +
+                  `(100, 0, 0, 'z', '2026-01-01 00:00:00.000000001'::TIMESTAMP_NTZ(9), NULL, NULL, NULL)`,
             );
             lake = await fileLake();
          }),
@@ -200,6 +201,7 @@ query: sub_us is t -> { select: ID, NTZ }
 
       const EXACT_COLUMNS: PlannedExtract["columns"] = [
          { name: "ID", type: "number" },
+         { name: "BIG", type: "number" },
          { name: "AMOUNT", type: "number" },
          { name: "name", type: "string" },
          { name: "NTZ", type: "timestamp" },
@@ -272,7 +274,8 @@ query: sub_us is t -> { select: ID, NTZ }
             );
             for (const c of d.columns) described.set(c.name, c.duckdbType);
             expect(Object.fromEntries(described)).toEqual({
-               ID: "HUGEINT",
+               ID: "DECIMAL(38,0)",
+               BIG: "DECIMAL(38,0)",
                AMOUNT: "DECIMAL(12,2)",
                name: "VARCHAR",
                NTZ: "TIMESTAMP",
@@ -299,13 +302,15 @@ query: sub_us is t -> { select: ID, NTZ }
             expect(built.failure).toBeUndefined();
             const table = `${p.address}__g1`;
             const rows = await lake.query(
-               `SELECT ID::VARCHAR AS id, AMOUNT::VARCHAR AS amount, "name", epoch_us(NTZ)::VARCHAR AS ntz, epoch_us(LTZ)::VARCHAR AS ltz, epoch_us(TZ)::VARCHAR AS tz, epoch_us(NTZ6)::VARCHAR AS ntz6 FROM lake.main.${table} ORDER BY ID`,
+               `SELECT ID::VARCHAR AS id, BIG::VARCHAR AS big, AMOUNT::VARCHAR AS amount, "name", epoch_us(NTZ)::VARCHAR AS ntz, epoch_us(LTZ)::VARCHAR AS ltz, epoch_us(TZ)::VARCHAR AS tz, epoch_us(NTZ6)::VARCHAR AS ntz6 FROM lake.main.${table} ORDER BY ID`,
             );
             const year1 = us(1, 1, 1).toString();
             const last = "253402300799999999";
             expect(rows).toEqual([
                {
                   id: "1",
+                  // Past 2^53: a DOUBLE would round it.
+                  big: "9007199254740993",
                   amount: "1.10",
                   name: "a",
                   ntz: year1,
@@ -315,6 +320,7 @@ query: sub_us is t -> { select: ID, NTZ }
                },
                {
                   id: "2",
+                  big: "9".repeat(38),
                   amount: "2.20",
                   name: "b",
                   ntz: last,
@@ -325,6 +331,7 @@ query: sub_us is t -> { select: ID, NTZ }
                },
                {
                   id: "3",
+                  big: null,
                   amount: null,
                   name: null,
                   ntz: null,

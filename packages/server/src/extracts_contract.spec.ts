@@ -1446,7 +1446,7 @@ describe("the extracts contract", () => {
       );
       // Snowflake integers, and the collation example by axis.
       expect(d).toContain(
-         "`NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `HUGEINT` when it is at most 38, so its Malloy type stays `bigint`.",
+         "`NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `DECIMAL(p,0)` when it is 19 to 38: DuckLake (on DuckDB 1.5.5) stores a `HUGEINT` as a Parquet DOUBLE, which loses every digit past 2^53 and cannot hold the type's maximum.",
       );
       const collation = flat(
          docs
