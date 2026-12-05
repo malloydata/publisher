@@ -93,6 +93,16 @@ query: duck_named_extract is duck_orders_extract -> { select: id }
 
 source: totals is credible.table('duck_totals') extend { measure: n is count() }
 source: named is credible.table('duck_named') extend { measure: n is count() }
+
+source: orders_src is duckdb.table('data/orders.csv') extend {
+  #(extract) into="credible.duck_view"
+  view: by_id is { group_by: id; aggregate: total is amount.sum() }
+}
+
+#(extract) into="credible.duck_view_down" freshness.window="1h"
+query: duck_view_down_extract is orders_src -> by_id -> { select: id, total }
+
+source: view_down is credible.table('duck_view_down') extend { measure: n is count() }
 `;
 
 interface Run {
@@ -712,6 +722,13 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
          expect(byTarget[target].connectionName).toBe("credible");
       }
+      // A view target called by name in its own file: the package loads as
+      // served, and the extract chains to the view's copy.
+      const view = byTarget["credible.duck_view"];
+      expect(byTarget["credible.duck_view_down"].extract.upstreams).toEqual([
+         { target: "credible.duck_view", generation: view.extract.generation },
+      ]);
+      expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);
       await until(
          async () =>
             (
@@ -745,5 +762,14 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             )
          ).rows,
       ).toEqual([{ n: 3 }]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: view_down -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 2 }]);
    });
 });

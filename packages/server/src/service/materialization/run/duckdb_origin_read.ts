@@ -8,8 +8,9 @@
  *
  * - a `TIMESTAMP_NS` is stored as `TIMESTAMP`: timestamps map to
  *   microseconds, so a digit past the microsecond is lost;
- * - a `HUGEINT` or `UHUGEINT` is stored as `DECIMAL(38,0)` (DuckLake writes
- *   neither exactly), so a value of more than 38 digits is lost;
+ * - a `HUGEINT` or `UHUGEINT` is stored as `BIGINT` (DuckLake writes neither
+ *   exactly, and Malloy reads a `DECIMAL(38,0)` as a float), so a value
+ *   outside BIGINT's range is lost;
  * - an infinite date or timestamp, which a build cannot stage.
  *
  * Each such column is read as the type the copy stores (`TRY_CAST`: a value
@@ -33,8 +34,9 @@ import { subselectFor } from "../subselect";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
-/** The largest magnitude a DECIMAL(38,0) holds. */
-const DECIMAL_38_MAX = "99999999999999999999999999999999999999";
+/** BIGINT's range. */
+const BIGINT_MAX = "9223372036854775807";
+const BIGINT_MIN = "-9223372036854775808";
 
 /** The DuckDB types that can hold an infinite value. */
 const INFINITE = new Set([
@@ -73,12 +75,12 @@ const NARROWED: readonly Narrowed[] = [
    {
       lost: (e, name) =>
          name === "HUGEINT"
-            ? `(${e} > ${DECIMAL_38_MAX}::HUGEINT OR ${e} < -${DECIMAL_38_MAX}::HUGEINT)`
+            ? `(${e} > ${BIGINT_MAX}::HUGEINT OR ${e} < (${BIGINT_MIN})::HUGEINT)`
             : name === "UHUGEINT"
-              ? `(${e} > ${DECIMAL_38_MAX}::UHUGEINT)`
+              ? `(${e} > ${BIGINT_MAX}::UHUGEINT)`
               : undefined,
-      says: "with more than 38 digits; the extract stores it as a DECIMAL(38,0)",
-      why: "an extract must hold every value exactly, and a DECIMAL(38,0) holds 38 digits",
+      says: "past the signed 64-bit range; the extract stores it as a BIGINT",
+      why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
    },
    {
       lost: (e, name) => (INFINITE.has(name) ? `isinf(${e})` : undefined),

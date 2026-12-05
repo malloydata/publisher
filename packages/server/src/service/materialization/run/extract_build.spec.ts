@@ -201,6 +201,24 @@ describe("what an extract build reports", () => {
       expect(looked).toEqual([]);
    });
 
+   it("refuses a passthrough output named like a column its read adds, not retryable", async () => {
+      const p = planned({
+         columns: [
+            { name: "id", type: "number" },
+            { name: "__publisher_sub_us_0", type: "number" },
+         ],
+      });
+      const failed = await build(
+         p,
+         1,
+         context(() => ROWS),
+      );
+      expect(failed.failure).toMatchObject({ retryable: false });
+      expect(failed.failure?.reason).toContain(
+         "its query outputs __publisher_sub_us_0, a name the build's read reserves for the columns it adds (__publisher_…): give the output another name",
+      );
+   });
+
    it("refuses an origin no extract build reads", async () => {
       const ctx = context(() => ROWS, {
          environment: {

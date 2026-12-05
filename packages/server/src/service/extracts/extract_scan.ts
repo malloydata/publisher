@@ -2314,6 +2314,30 @@ function viewCallPattern(source: string, view: string): RegExp {
    );
 }
 
+/** One ancestor's place in a declaration's compile text, for a chain's re-root. */
+interface ChainEntry {
+   index: number;
+   file: ParsedFile;
+   statements: FileStatements;
+   def: Definition;
+   /** The connections its own definition names. */
+   connections: string[];
+}
+
+/** `name` as a whole token of canonical text, as written or backquoted. */
+function nameTokenPattern(name: string): RegExp {
+   const plain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+   return new RegExp(`(^|[^\\w\`])(?:${plain}|\`${plain}\`)(?=$|[^\\w\`])`);
+}
+
+/** `extract-refined`'s message for an upstream whose copied part the parse does not place. */
+function unplacedMessage(
+   d: ExtractDeclaration,
+   upstream: ExtractDeclaration,
+): string {
+   return `${d.queryName} reads ${upstream.queryName}, an extract's target, whose copied part cannot be placed in its text, so it would read ${upstream.queryName} from its origin: read the extract through ${upstream.connection}.table('${upstream.target}')`;
+}
+
 function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
@@ -2356,10 +2380,11 @@ function declarationsOf(
       {
          flags: string[];
          ordered: string[];
-         entryOf: Map<
-            string,
-            { index: number; file: ParsedFile; def: Definition }
-         >;
+         entryOf: Map<string, ChainEntry>;
+         /** The declaring file, whose scope its query's names resolve in. */
+         statements: FileStatements;
+         /** The connections its own query names. */
+         ownConnections: string[];
       }
    >();
    /**
@@ -2477,10 +2502,7 @@ function declarationsOf(
          // Each ancestor's definition, after those it reads.
          const ordered: string[] = [];
          /** Each ancestor's entry in `ordered`, by its definition: a chained upstream's is re-rooted below. */
-         const entryOf = new Map<
-            string,
-            { index: number; file: ParsedFile; def: Definition }
-         >();
+         const entryOf = new Map<string, ChainEntry>();
          const flags = new Set(file.flags);
          const visit = (names: Iterable<string>, from: FileStatements) => {
             const visible = scopeOf(from, byUrl);
@@ -2510,7 +2532,9 @@ function declarationsOf(
                   entryOf.set(id, {
                      index: ordered.length,
                      file: found.file.file,
+                     statements: found.file,
                      def: found.def,
+                     connections: [...refs.connections],
                   });
                   ordered.push(`${found.def.kind}: ${text}`);
                }
@@ -2631,7 +2655,13 @@ function declarationsOf(
          };
          declarations.push(declaration);
          readsOf.set(declaration, reads);
-         compiledOf.set(declaration, { flags: [...flags], ordered, entryOf });
+         compiledOf.set(declaration, {
+            flags: [...flags],
+            ordered,
+            entryOf,
+            statements: file,
+            ownConnections: own.flatMap((r) => [...r.connections]),
+         });
          const what = callerDependent ?? perCaller;
          if (what) callerWhatOf.set(declaration, what);
       }
@@ -2702,38 +2732,73 @@ function declarationsOf(
    // .table(): its compile reads the upstream's copy, never the upstream's
    // query from its origin. Each such ancestor's text is re-rooted on its
    // copy (its extension kept), which the binding then names by address.
+   /** A view target's source definition, in the view target's own file. */
+   const viewSourceOf = (u: ExtractDeclaration): Definition | undefined =>
+      files
+         .find((f) => f.file.modelPath === u.modelPath)
+         ?.definitions.find(
+            (x) => x.kind === "source" && x.name === u.sourceName,
+         );
    for (const d of declarations) {
       const compiled = compiledOf.get(d)!;
+      const lines = [...compiled.ordered];
       let chained = false;
+      let unplaced: ExtractDeclaration | undefined;
       /** The connections of the copies it reads, as a .table() chain names them. */
       const copiedFrom = new Set<string>();
       for (const [id, entry] of compiled.entryOf) {
          const upstream = targetOfDef.get(id);
          if (!upstream || upstream === d) continue;
          const text = rerootedText(entry.file, entry.def, upstream);
-         if (text === undefined) continue;
-         compiled.ordered[entry.index] = `${entry.def.kind}: ${text}`;
+         // Never compiled from the upstream's origin: refused instead.
+         if (text === undefined) {
+            unplaced = upstream;
+            break;
+         }
+         lines[entry.index] = `${entry.def.kind}: ${text}`;
          copiedFrom.add(upstream.connection);
          chained = true;
       }
-      // A view target, called by name (`s -> v`), reads its copy through
-      // the query its readers are re-rooted on.
+      if (unplaced) {
+         findings.push({
+            code: "extract-refined",
+            modelPath: d.modelPath,
+            line: d.at.line,
+            message: unplacedMessage(d, unplaced),
+         });
+         continue;
+      }
+      // A view target, called by name (`s -> v`) where `s` resolves, in the
+      // calling file's scope, to the view target's own source, reads its
+      // copy through the query its readers are re-rooted on.
       // malloy-text: the author's own definition, re-emitted token for token
       let query = `query: ${d.queryText}`;
       const generated: string[] = [];
       for (const u of declarations) {
          if (u === d || u.targetKind !== "view" || !u.generatedQuery) continue;
-         const call = viewCallPattern(u.sourceName!, u.viewName!);
-         const calls = (text: string) => new RegExp(call.source).test(text);
-         if (!calls(query) && !compiled.ordered.some(calls)) continue;
-         const replace = (text: string) =>
-            text.replace(
-               call,
-               (_m, before: string, after: string) =>
-                  `${before}${identifier(u.generatedQuery!)}${after}`,
-            );
-         query = replace(query);
-         compiled.ordered = compiled.ordered.map(replace);
+         const sourceDef = viewSourceOf(u);
+         if (!sourceDef) continue;
+         let used = false;
+         const rewrite = (text: string, statements: FileStatements) => {
+            let out = text;
+            for (const [name, found] of scopeOf(statements, byUrl)) {
+               if (found.def !== sourceDef) continue;
+               const call = viewCallPattern(name, u.viewName!);
+               if (!new RegExp(call.source).test(out)) continue;
+               used = true;
+               out = out.replace(
+                  call,
+                  (_m, before: string, after: string) =>
+                     `${before}${identifier(u.generatedQuery!)}${after}`,
+               );
+            }
+            return out;
+         };
+         query = rewrite(query, compiled.statements);
+         for (const entry of compiled.entryOf.values()) {
+            lines[entry.index] = rewrite(lines[entry.index], entry.statements);
+         }
+         if (!used) continue;
          // malloy-text: the upstream's own connection and target, each an identifier (extract-into-invalid)
          generated.push(
             `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
@@ -2741,17 +2806,70 @@ function declarationsOf(
          copiedFrom.add(u.connection);
          chained = true;
       }
-      if (chained) {
-         d.readsConnections = [
-            ...new Set([...d.readsConnections, ...copiedFrom]),
-         ].sort();
-         d.compileText = [
-            ...compiled.flags,
-            ...generated,
-            ...compiled.ordered,
-            query,
-         ].join("\n");
+      if (!chained) continue;
+      // Only the ancestors the re-rooted text still names: an upstream's
+      // origin, read only by the part now read from its copy, is no longer
+      // read, so its schema, identity and reachability are not this
+      // extract's.
+      const idAt = new Map(
+         [...compiled.entryOf].map(([id, e]) => [e.index, id] as const),
+      );
+      // The other lines are a selective import's renames (`source: b2 is
+      // base`): each kept when its new name is read, and then what it names.
+      const renameAt = new Map<number, string>();
+      lines.forEach((line, i) => {
+         if (idAt.has(i)) return;
+         const renamed = /^\w+: (\S+) is /.exec(line)?.[1];
+         if (renamed) renameAt.set(i, renamed.replace(/^`|`$/g, ""));
+      });
+      const kept = new Set<string>();
+      const keptRenames = new Set<number>();
+      const keptText = [query, ...generated];
+      const read = (name: string) => {
+         const named = nameTokenPattern(name);
+         return keptText.some((t) => named.test(t));
+      };
+      for (let grew = true; grew; ) {
+         grew = false;
+         for (const [id, entry] of compiled.entryOf) {
+            if (kept.has(id) || !read(entry.def.name)) continue;
+            kept.add(id);
+            keptText.push(lines[entry.index]);
+            grew = true;
+         }
+         for (const [i, renamed] of renameAt) {
+            if (keptRenames.has(i) || !read(renamed)) continue;
+            keptRenames.add(i);
+            keptText.push(lines[i]);
+            grew = true;
+         }
       }
+      d.compileText = [
+         ...compiled.flags,
+         ...generated,
+         ...lines.filter((_, i) => {
+            const id = idAt.get(i);
+            if (id !== undefined) return kept.has(id);
+            return !renameAt.has(i) || keptRenames.has(i);
+         }),
+         query,
+      ].join("\n");
+      d.ancestors = d.ancestors.filter((a) =>
+         kept.has(`${a.modelPath}\u0000${a.name}`),
+      );
+      d.readsConnections = [
+         ...new Set([
+            ...compiled.ownConnections,
+            // A re-rooted ancestor names only what its kept text names.
+            ...[...kept].flatMap((id) => {
+               const entry = compiled.entryOf.get(id)!;
+               return entry.connections.filter((c) =>
+                  nameTokenPattern(c).test(lines[entry.index]),
+               );
+            }),
+            ...copiedFrom,
+         ]),
+      ].sort();
    }
    const tableTarget = (r: SourceRead) => {
       if (r.method !== "table" || !bound.has(r.connection)) return undefined;
@@ -2888,6 +3006,18 @@ function declarationsOf(
          for (const def of file.definitions) {
             // The source's own text holds its views, each read on its own.
             if (def === sourceDef) continue;
+            // An extract's own query (a named query, a query-shaped source's
+            // query part) is re-rooted on its copy, and its build reads a
+            // view call at its head through its compile text: that head
+            // takes no rewrite, which would edit text the re-root replaces.
+            // Any other use of the view in it is refused as anywhere else.
+            const ownExtract = declarations.some(
+               (x) =>
+                  x.reroot &&
+                  x.targetKind !== "view" &&
+                  x.modelPath === file.file.modelPath &&
+                  x.queryName === def.name,
+            );
             if (
                def.kind === "view" &&
                def.parent === d.sourceName &&
@@ -2918,6 +3048,7 @@ function declarationsOf(
                   file.file.symbol(tokens[i - 1]) === "ARROW" &&
                   tokens[i - 2].tokenIndex === def.exprStart &&
                   scope.get(nameOf(tokens[i - 2]))?.def === sourceDef;
+               if (head && ownExtract) continue;
                if (head && sees) {
                   const edits = headRewrites.get(file.file.modelPath) ?? [];
                   edits.push({

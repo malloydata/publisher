@@ -165,6 +165,7 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -673,7 +674,20 @@ function unqualifiedRead(
       return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
+   const named =
+      path === undefined
+         ? []
+         : type === "sqlserver"
+           ? (sqlserverTableParts(path) ?? [])
+           : path.split(".");
+   // A four-part SQL Server name reads through a linked server, another
+   // server the connection's identity does not cover.
+   if (type === "sqlserver" && named.length > parts) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection} through the linked server ${named[0]}: an extract's table name hashes the dataset ${connection} reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('${named.slice(1).join(".")}')`,
+      };
+   }
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [
@@ -3702,15 +3716,15 @@ export class ExtractBinder {
                   config?.config?.type === "ducklake" && !extractedInto.has(c),
             );
             const read = d.unchainedRead
-               ? // malloy-text: the connection and table path as the author wrote the read, re-emitted
-                 `${d.unchainedRead.connection}.table('${d.unchainedRead.path}')`
+               ? // malloy-text: a refusal's message, naming the read as its author wrote it
+                 `${d.unchainedRead.connection}.table('${d.unchainedRead.path}'), a managed destination catalog`
                : outside
-                 ? `${outside[0]}`
+                 ? `${outside[0]}, a DuckLake catalog`
                  : undefined;
             if (read !== undefined) {
                refusals.push({
                   code: "extract-origin-unsupported",
-                  message: `${d.queryName} reads ${read}, a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
+                  message: `${d.queryName} reads ${read}, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
                   why: DUCKLAKE_UNCHAINED,
                });
             }

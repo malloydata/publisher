@@ -43,6 +43,28 @@ export interface StagedColumn {
    readonly type: string;
 }
 
+/** Whether every string in `value`, at any depth, is well-formed Unicode. */
+function wellFormed(value: unknown): boolean {
+   if (typeof value === "string") return value.isWellFormed();
+   if (Array.isArray(value)) return value.every(wellFormed);
+   if (value !== null && typeof value === "object") {
+      return Object.values(value).every(wellFormed);
+   }
+   return true;
+}
+
+/**
+ * A staged value holding text that is not well-formed Unicode (a lone
+ * surrogate, as an NVARCHAR can): no copy can hold it, so no retry builds it.
+ */
+export class StagedValueNotUnicodeError extends Error {
+   constructor(row: number, column: string) {
+      super(
+         `row ${row} of the origin's read holds text in ${column} that is not valid Unicode (a lone surrogate), which the copy cannot hold: fix the value at the origin, or leave ${column} out of the query`,
+      );
+   }
+}
+
 /** A value as its JSON form: exact text where JSON's own would lose it. */
 function jsonValue(_key: string, value: unknown): unknown {
    if (typeof value === "bigint") return value.toString();
@@ -85,6 +107,9 @@ export async function stageRows(
                );
             }
             picked[c.name] = row[c.name] ?? null;
+            if (!wellFormed(picked[c.name])) {
+               throw new StagedValueNotUnicodeError(n + 1, c.name);
+            }
          }
          const line = `${JSON.stringify(picked, jsonValue)}\n`;
          unchecked += line.length;

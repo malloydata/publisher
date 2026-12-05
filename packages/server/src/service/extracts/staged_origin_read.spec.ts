@@ -253,6 +253,35 @@ describe("an extract's staged origin read", () => {
       }
    });
 
+   it("refuses text that is not valid Unicode, at the top or nested, naming its row and column", async () => {
+      const staging = await stagingDirectory();
+      try {
+         for (const [value, file] of [
+            ["a\uD800b", "top.ndjson"],
+            [["ok", "\uDC00"], "nested.ndjson"],
+         ] as const) {
+            async function* rows() {
+               yield { id: 1, x: "fine" };
+               yield { id: 2, x: value };
+            }
+            await expect(
+               stageRows(
+                  rows(),
+                  [
+                     { name: "id", type: "INTEGER" },
+                     { name: "x", type: "VARCHAR" },
+                  ],
+                  path.join(staging.dir, file),
+               ),
+            ).rejects.toThrow(
+               "row 2 of the origin's read holds text in x that is not valid Unicode (a lone surrogate), which the copy cannot hold",
+            );
+         }
+      } finally {
+         await staging.remove();
+      }
+   });
+
    it("loads an empty read as an empty table of the described types", async () => {
       const staging = await stagingDirectory();
       try {

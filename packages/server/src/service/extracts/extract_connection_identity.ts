@@ -471,11 +471,15 @@ function locatingFields(
       }
       case "sqlserver": {
          const s = config.sqlserverConnection;
+         // As @malloydata/db-sqlserver's driverConfig reads them: `server`
+         // may be `host,port`, whose port is dialed when `port` is unset,
+         // and 1433 when neither names one.
+         const [host, hostPort] = (s?.server ?? "").split(",", 2);
          const fields = {
-            server: s?.server,
+            server: host,
             ...(s?.instanceName
                ? { instance: s.instanceName }
-               : { port: s?.port }),
+               : { port: s?.port ?? (hostPort ? Number(hostPort) : 1433) }),
             database: s?.database,
          };
          return (
