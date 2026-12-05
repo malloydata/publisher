@@ -961,7 +961,7 @@ query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is
       ]);
    });
 
-   it("chains an extract that reads an upstream's target by name to the upstream's copy, never its origin", async () => {
+   it("chains an extract that reads an upstream's target by name, a view target included, to the upstream's copy, never its origin", async () => {
       const binder = binderFor(
          "byname",
          writePackage("byname", {
@@ -972,10 +972,16 @@ source: up_s is pg.table('main.src_orders') -> { select: id, name } extend {
   measure: n is count()
 }
 source: up_s_more is up_s extend { dimension: k is id + 1 }
+source: viewed is pg.table('main.src_orders') extend {
+  #(extract) into="credible.up_v"
+  view: by_name is { group_by: name; aggregate: n is count() }
+}
 #(extract) into="credible.down_q"
 query: down_q is up_q -> { select: id }
 #(extract) into="credible.down_s"
 query: down_s is up_s_more -> { group_by: k; aggregate: n }
+#(extract) into="credible.down_v"
+query: down_v is viewed -> by_name -> { select: name }
 `,
          }),
       );
@@ -986,6 +992,7 @@ query: down_s is up_s_more -> { group_by: k; aggregate: n }
       for (const [down, up] of [
          [of("credible.down_q"), upQ],
          [of("credible.down_s"), upS],
+         [of("credible.down_v"), of("credible.up_v")],
       ] as const) {
          expect(down.refusal).toBeUndefined();
          expect(down.upstreams).toEqual([up.target]);

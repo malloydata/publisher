@@ -1771,6 +1771,22 @@ function rerootedText(
    return placed ? out.join(" ") : undefined;
 }
 
+/**
+ * A call of view `view` on source `source` in canonical text (code tokens
+ * one space apart), either name as written or backquoted: the text before
+ * and after it are groups 1 and 2.
+ */
+function viewCallPattern(source: string, view: string): RegExp {
+   const name = (n: string) => {
+      const plain = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return `(?:${plain}|\`${plain}\`)`;
+   };
+   return new RegExp(
+      `(^|[\\s(])${name(source)} -> ${name(view)}(?=$|[\\s)])()`,
+      "g",
+   );
+}
+
 function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
@@ -2153,12 +2169,36 @@ function declarationsOf(
          compiled.ordered[entry.index] = `${entry.def.kind}: ${text}`;
          chained = true;
       }
+      // A view target, called by name (`s -> v`), reads its copy through
+      // the query its readers are re-rooted on.
+      let query = `query: ${d.queryText}`;
+      const generated: string[] = [];
+      for (const u of declarations) {
+         if (u === d || u.targetKind !== "view" || !u.generatedQuery) continue;
+         const call = viewCallPattern(u.sourceName!, u.viewName!);
+         const calls = (text: string) => new RegExp(call.source).test(text);
+         if (!calls(query) && !compiled.ordered.some(calls)) continue;
+         const replace = (text: string) =>
+            text.replace(
+               call,
+               (_m, before: string, after: string) =>
+                  `${before}${identifier(u.generatedQuery!)}${after}`,
+            );
+         query = replace(query);
+         compiled.ordered = compiled.ordered.map(replace);
+         // malloy-text: the upstream's own connection and target, each an identifier (extract-into-invalid)
+         generated.push(
+            `query: ${identifier(u.generatedQuery)} is ${u.connection}.table('${u.target}') -> { select: * }`,
+         );
+         chained = true;
+      }
       if (chained) {
          d.compileText = [
             // malloy-text: the author's own flags and definitions, re-emitted token for token, an upstream extract's target read from its copy
             ...compiled.flags,
+            ...generated,
             ...compiled.ordered,
-            `query: ${d.queryText}`,
+            query,
          ].join("\n");
       }
    }

@@ -175,7 +175,8 @@ differently from live.`
 fail the load. Both are `extract-refined`.
 
 **Chained extracts.** An extract may read another extract of its own package, through the
-upstream's target by name (`query: d is up -> { … }`, a source built on a query-shaped target) or
+upstream's target by name (`query: d is up -> { … }`, a view target's call `s -> v`, a source built
+on a query-shaped target) or
 through its table (`<connection>.table('<name>')`): either way it is built from the upstream's copy,
 never from the upstream's origin, with `extract.upstreams` and the upstream generation's
 `dataAsOf`, and is not a stored table over a reader, so `extract-reader-stored` does not apply to it.
