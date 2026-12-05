@@ -115,6 +115,12 @@ query: r_q is pg.table('public.orders') -> {
   aggregate: n is count()
 }
 query: r_one is r_q + { where: account_id = 1 }
+
+source: r_base is pg.table('public.orders') extend {
+  #(extract) into="credible.r_by_acct"
+  view: r_by_acct is { group_by: account_id; aggregate: n is count() }
+}
+query: r_view_one is r_base -> r_by_acct + { where: account_id = 1 }
 `;
 const REFINED_BAD = `#(extract) into="credible.b_q"
 query: b_q is pg.table('public.orders') -> {
@@ -123,6 +129,20 @@ query: b_q is pg.table('public.orders') -> {
 }
 query: b_alias is b_q
 query: b_big is b_alias + { where: n > 1 }
+`;
+const REFINED_VIEW_WHERE = `source: vb is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #(extract) into="credible.vb_by_acct"
+  view: vb_by_acct is { group_by: account_id; aggregate: total }
+}
+query: x is vb -> vb_by_acct + { where: total > 100 }
+`;
+const REFINED_VIEW_AGG = `source: va is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #(extract) into="credible.va_by_acct"
+  view: va_by_acct is { group_by: account_id; aggregate: total }
+}
+query: y2 is va -> va_by_acct + { aggregate: c2 is count() }
 `;
 
 const REPORT = `##| artifact { layout=grid title="Surfaces"
@@ -366,6 +386,8 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
       for (const [name, text] of [
          ["refined_ok", REFINED_OK],
          ["refined_bad", REFINED_BAD],
+         ["refined_view_where", REFINED_VIEW_WHERE],
+         ["refined_view_agg", REFINED_VIEW_AGG],
       ] as const) {
          const d = tempDir(`extract-surf-${name}-`);
          cleanups.push(d.cleanup);
@@ -833,6 +855,17 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          const errors = status.loadErrors ?? [];
          expect(errors.map((e) => e.package)).not.toContain("refined_ok");
          const bad = errors.find((e) => e.package === "refined_bad");
+         const viewWhere = errors.find(
+            (e) => e.package === "refined_view_where",
+         );
+         expect(viewWhere?.message).toContain(
+            "m.malloy:6: [extract-refined] x refines credible.vb_by_acct, an extract's target, and does not compile against its stored copy: its where: names total, which vb.vb_by_acct does not output as a plain projection of a source field of that name",
+         );
+         const viewAgg = errors.find((e) => e.package === "refined_view_agg");
+         expect(viewAgg?.message).toContain(
+            "m.malloy:6: [extract-refined] y2 refines credible.va_by_acct, an extract's target, and does not compile against its stored copy: ",
+         );
+         expect(viewAgg?.message ?? "").not.toContain("__publisher");
          expect(bad?.message).toContain(
             "m.malloy:7: [extract-refined] b_big refines credible.b_q, an extract's target, and does not compile against its stored copy: its where: names n, which b_q does not output as a plain projection of a source field of that name",
          );

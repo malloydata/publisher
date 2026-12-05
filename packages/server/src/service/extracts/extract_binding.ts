@@ -2581,33 +2581,40 @@ export class ExtractBinder {
    }
 
    /**
-    * Fail the load for a model-level refinement of a named query target
-    * whose `where:` names an output that is not a plain projection of a
-    * same-named source field (`extract-refined`), as a query's call is
-    * refused at run time; one whose refinement cannot be read, or whose
-    * target's shape could not be, fails closed.
+    * Fail the load for a model-level refinement of a named query or view
+    * target that its copy cannot answer (`extract-refined`), as a query's
+    * call is refused at run time: a `where:` on an output that is not a
+    * plain projection of a same-named source field, or a refinement that
+    * does not compile against the copy's outputs. A refinement whose text
+    * cannot be read, or whose target's shape could not be, fails closed.
+    * Its message names the target, never a generated query.
     */
-   private assertModelRefinements(scan: ExtractScan): void {
+   private async assertModelRefinements(scan: ExtractScan): Promise<void> {
       const shapes = this.shapes.get(scan);
       const findings: ExtractFinding[] = [];
       for (const r of scan.modelRefinements ?? []) {
          const d = r.declaration;
-         const target = `${d.connection}.${d.target}`;
+         const label = targetLabel(d);
+         const later = `filter in a later stage (${d.targetKind === "view" ? `${d.sourceName} -> ${d.viewName}` : d.queryName} -> { where: … }) instead`;
          const shape = shapes?.get(d);
          let needs: string | undefined;
          if (r.wheres === "unreadable") {
-            needs = `its refinement is not a { … } block whose where: can be read; refine ${d.queryName} in a block, or filter in a later stage (${d.queryName} -> { where: … })`;
+            needs = `its refinement is not a { … } block whose where: can be read; refine ${label} in a block, or ${later}`;
          } else if (!shape) {
-            const first = r.wheres[0];
-            needs = first
-               ? `its where: on ${first.join(".")} cannot be checked against ${d.queryName}'s outputs, which could not be read; filter in a later stage (${d.queryName} -> { where: … }) instead`
-               : undefined;
+            needs = `its refinement cannot be checked against ${label}'s outputs, which could not be read; ${later}`;
          } else {
             const bad = r.wheres.find(
                (p) => p.length !== 1 || !shape.whereable.has(p[0]),
             );
             if (bad) {
-               needs = `its where: names ${bad.join(".")}, which ${d.queryName} does not output as a plain projection of a source field of that name, so it would filter the stored output where live filters ${shape.head}'s rows; filter in a later stage (${d.queryName} -> { where: … }) instead`;
+               needs = `its where: names ${bad.join(".")}, which ${label} does not output as a plain projection of a source field of that name, so it would filter the stored output where live filters ${shape.head}'s rows; ${later}`;
+            } else {
+               needs = await this.refinementCompileProblem(
+                  scan,
+                  d,
+                  shape,
+                  r.refinements,
+               );
             }
          }
          if (needs === undefined) continue;
@@ -2615,10 +2622,51 @@ export class ExtractBinder {
             code: "extract-refined",
             modelPath: r.modelPath,
             line: r.line,
-            message: `${r.name} refines ${target}, an extract's target, and does not compile against its stored copy: ${needs}`,
+            message: `${r.name} refines ${d.connection}.${d.target}, an extract's target, and does not compile against its stored copy: ${needs}`,
          });
       }
       if (findings.length > 0) throw new ExtractDeclarationError(findings);
+   }
+
+   /**
+    * Why `refinements` (each as the author wrote it, innermost first) do
+    * not compile against `d`'s copy, whose outputs `shape` names, in the
+    * target's names; undefined when they do.
+    */
+   private async refinementCompileProblem(
+      scan: ExtractScan,
+      d: ExtractDeclaration,
+      shape: ExtractQueryShape,
+      refinements: readonly string[],
+   ): Promise<string | undefined> {
+      const copy = "__publisher_extract_check_copy";
+      const refined = "__publisher_extract_check";
+      const text = [
+         // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid), and its outputs by quoted name
+         `query: ${copy} is ${d.connection}.table('${d.target}') -> { select: ${shape.outputs.map((o) => identifier(o)).join(", ")} }`,
+         // malloy-text: the author's own refinements, as written
+         `query: ${refined} is ${copy}${refinements.map((t) => ` + ${t}`).join("")}`,
+      ].join("\n");
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("a refinement check compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      try {
+         await runtime.loadModel(text).getModel();
+         return undefined;
+      } catch (error) {
+         const problem = (
+            error as { problems?: { message?: string; severity?: string }[] }
+         ).problems?.find((p) => p.severity === "error")?.message;
+         return (problem ?? "its refinement does not compile")
+            .replaceAll(refined, targetLabel(d))
+            .replaceAll(copy, targetLabel(d))
+            .trim();
+      }
    }
 
    /** The served scan, or a running what-if's. */
@@ -3256,7 +3304,7 @@ export class ExtractBinder {
       // What each copy holds, for the checks a query's call of a target is
       // held to and the load's warnings.
       await this.readShapes(scan);
-      this.assertModelRefinements(scan);
+      await this.assertModelRefinements(scan);
       // A named query's re-root carries its output's notes and ordering.
       const carried = new Map<object, string>();
       for (const d of scan.declarations) {

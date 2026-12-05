@@ -219,6 +219,11 @@ export interface ExtractModelRefinement {
     * name, say), which the binder refuses rather than guess.
     */
    wheres: string[][] | "unreadable";
+   /**
+    * Each refinement's text, as the author wrote it, innermost first: what
+    * the binder compiles against the copy's outputs.
+    */
+   refinements: string[];
 }
 
 export interface ExtractScan {
@@ -588,6 +593,42 @@ function headRefinementsOf(
          if (seg) sinceArrow.push(seg);
       }
       node = inner[0];
+   }
+   return undefined;
+}
+
+/**
+ * A head call of a view refined in place (`s -> v + { … } + { … }`), from
+ * the parse tree: its source's name, its view's, and each refinement,
+ * innermost first; undefined for any other expression, a later stage
+ * after the call (`s -> v -> { … }`) included.
+ */
+function viewRefinementsOf(
+   file: ParsedFile,
+   expr: ParseNode | undefined,
+): { source: string; view: string; segs: ParseNode[] } | undefined {
+   if (!expr || !call(expr, "ARROW")) return undefined;
+   const head = callList(expr, "sqExpr");
+   if (head.length !== 1) return undefined;
+   const id = call<ParseNode>(head[0], "id");
+   if (!id || callList(head[0], "sqExpr").length > 0) return undefined;
+   const segs: ParseNode[] = [];
+   let node = call<ParseNode>(expr, "segExpr");
+   for (let depth = 0; node && depth < 64; depth++) {
+      const parts = callList(node, "segExpr");
+      if (call(node, "PLUS") && parts.length === 2) {
+         segs.unshift(parts[1]);
+         node = parts[0];
+         continue;
+      }
+      if (segs.length === 0) return undefined;
+      const names = callList(call<ParseNode>(node, "fieldPath"), "fieldName");
+      if (names.length !== 1) return undefined;
+      return {
+         source: idName(file, id),
+         view: idName(file, call(names[0], "id")),
+         segs,
+      };
    }
    return undefined;
 }
@@ -2184,12 +2225,15 @@ function declarationsOf(
          if (!own || own.length === 0) continue;
          // Follow the head through queries that are aliases or refinements of another.
          const wheres: string[][] = [];
+         const texts: string[] = [];
          let unreadable = false;
          const add = (f: ParsedFile, segs: ParseNode[]) => {
+            // Outermost first, as a chain reads them down to its head.
             for (const seg of segs) {
                const read = refinementWheres(f, seg);
                if (read === "unreadable") unreadable = true;
                else wheres.push(...read);
+               texts.unshift(textOf(f, seg));
             }
          };
          add(file.file, own);
@@ -2235,6 +2279,45 @@ function declarationsOf(
             name: def.name,
             declaration: target,
             wheres: unreadable ? "unreadable" : wheres,
+            refinements: texts,
+         });
+      }
+   }
+   // A model-level head call of a view target refined in place (`query: x
+   // is s -> v + { … }`), which the re-root answers from its copy: held to
+   // the same rule.
+   for (const file of files) {
+      const scope = scopeOf(file, byUrl);
+      for (const def of file.definitions) {
+         if (def.kind !== "query") continue;
+         const call_ = viewRefinementsOf(
+            file.file,
+            call<ParseNode>(def.node, "sqExpr"),
+         );
+         if (!call_) continue;
+         const source = scope.get(call_.source);
+         const target = declarations.find(
+            (d) =>
+               d.targetKind === "view" &&
+               d.viewName === call_.view &&
+               d.sourceName === source?.def.name &&
+               d.modelPath === source?.file.file.modelPath,
+         );
+         if (!target) continue;
+         const wheres: string[][] = [];
+         let unreadable = false;
+         for (const seg of call_.segs) {
+            const read = refinementWheres(file.file, seg);
+            if (read === "unreadable") unreadable = true;
+            else wheres.push(...read);
+         }
+         modelRefinements.push({
+            modelPath: file.file.modelPath,
+            line: (def.node.start?.line ?? 1) - 1,
+            name: def.name,
+            declaration: target,
+            wheres: unreadable ? "unreadable" : wheres,
+            refinements: call_.segs.map((seg) => textOf(file.file, seg)),
          });
       }
    }

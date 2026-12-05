@@ -1171,6 +1171,10 @@ query: q is pg.table('public.orders') -> {
             target: r.declaration.queryName,
             wheres: r.wheres,
          })),
+         texts: (scan.modelRefinements ?? []).map((r) => [
+            r.name,
+            r.refinements,
+         ]),
       };
    };
 
@@ -1197,6 +1201,41 @@ query: r5 is staged + { where: n > 1 }
             wheres: [["accounts", "region"], ["account_id"]],
          },
          { name: "r4", target: "q", wheres: [["account_id"]] },
+      ]);
+   });
+
+   it("keeps each refinement's text as written, innermost first", async () => {
+      const read = await refinementsOf({
+         "m.malloy": `${Q}
+query: alias is q + { limit: 9 }
+query: r is alias + { where: n > 1 } + { order_by: n }
+`,
+      });
+      expect(read.texts).toEqual([
+         ["alias", ["{ limit: 9 }"]],
+         // A chain of blocks on one head is one refinement, as Malloy parses it.
+         ["r", ["{ limit: 9 }", "{ where: n > 1 } + { order_by: n }"]],
+      ]);
+   });
+
+   it("reads a head call of a view target refined in place, and nothing after a later stage", async () => {
+      const read = await refinementsOf({
+         "m.malloy": `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id; aggregate: n is count() }
+}
+query: x is base -> by_acct + { where: n > 100 } + { limit: 3 }
+query: y is base -> by_acct + { aggregate: c2 is count() }
+query: z is base -> by_acct -> { where: n > 1; select: * }
+`,
+      });
+      expect(read.refinements).toEqual([
+         { name: "x", target: "base.by_acct", wheres: [["n"]] },
+         { name: "y", target: "base.by_acct", wheres: [] },
+      ]);
+      expect(read.texts).toEqual([
+         ["x", ["{ where: n > 100 }", "{ limit: 3 }"]],
+         ["y", ["{ aggregate: c2 is count() }"]],
       ]);
    });
 
