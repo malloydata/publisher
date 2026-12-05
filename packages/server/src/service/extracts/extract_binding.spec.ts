@@ -1916,7 +1916,7 @@ query: q_extract is dk.table('lake.main.orders') -> { select: * }
                        type: "duckdb",
                        duckdbConnection: {
                           setupSQL:
-                             "ATTACH 'lake.db' AS lake;\nCREATE VIEW lake.main.orders AS SELECT 1 AS n",
+                             "ATTACH '/srv/lake.db' AS lake;\nCREATE VIEW lake.main.orders AS SELECT 1 AS n",
                        },
                     },
                  }) as Connection),

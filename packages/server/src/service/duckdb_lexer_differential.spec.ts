@@ -184,21 +184,24 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
    it("keeps the identity of ordinary commented setupSQL", () => {
       for (const [setupSQL, datasets] of [
          [
-            "-- set up the warehouse\nATTACH 'wh.db' AS wh (READ_ONLY);\nUSE wh",
-            ["attach wh.db as wh", "use wh"],
+            "-- set up the warehouse\nATTACH '/srv/wh.db' AS wh (READ_ONLY);\nUSE wh",
+            ["attach /srv/wh.db as wh", "use wh"],
          ],
          [
-            "-- Use the lake catalog\nATTACH 'lake.db' AS lake",
-            ["attach lake.db as lake"],
+            "-- Use the lake catalog\nATTACH '/srv/lake.db' AS lake",
+            ["attach /srv/lake.db as lake"],
          ],
          [
-            "/* attach the shared catalog */\nATTACH 'cat.db' AS cat",
-            ["attach cat.db as cat"],
+            "/* attach the shared catalog */\nATTACH '/srv/cat.db' AS cat",
+            ["attach /srv/cat.db as cat"],
          ],
-         ["-- Attach: warehouse\nATTACH 'wh.db' AS wh", ["attach wh.db as wh"]],
          [
-            "ATTACH 'wh.db' AS wh; -- read only; use wh for all tables\nUSE wh",
-            ["attach wh.db as wh", "use wh"],
+            "-- Attach: warehouse\nATTACH '/srv/wh.db' AS wh",
+            ["attach /srv/wh.db as wh"],
+         ],
+         [
+            "ATTACH '/srv/wh.db' AS wh; -- read only; use wh for all tables\nUSE wh",
+            ["attach /srv/wh.db as wh", "use wh"],
          ],
          [
             "SET threads = 4; -- tune; set memory too\nSET memory_limit='2GB'",
@@ -220,11 +223,11 @@ describe("an extract's identity reads every statement DuckDB's setup runs", () =
    it("refuses ordinary setupSQL that runs any other statement, naming it, never for a word in a comment or string", () => {
       for (const [setupSQL, unread] of [
          [
-            "ATTACH 'wh.db' AS wh;\nCOMMENT ON TABLE wh.orders IS 'one row per order; use order_id';\nUSE wh",
+            "ATTACH '/srv/wh.db' AS wh;\nCOMMENT ON TABLE wh.orders IS 'one row per order; use order_id';\nUSE wh",
             ["setupSQL runs COMMENT, which an extract's identity cannot read"],
          ],
          [
-            "ATTACH 'wh.db' AS wh;\nCREATE VIEW v AS SELECT * FROM read_csv('x.csv', delim=';', header=true)",
+            "ATTACH '/srv/wh.db' AS wh;\nCREATE VIEW v AS SELECT * FROM read_csv('x.csv', delim=';', header=true)",
             ["setupSQL runs CREATE, which an extract's identity cannot read"],
          ],
          [

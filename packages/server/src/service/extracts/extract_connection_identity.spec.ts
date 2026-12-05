@@ -410,15 +410,15 @@ describe("an extract's connection identity", () => {
       );
       expect(a).not.toContain(SECRET);
       expect(a).not.toBe(b);
-      expect(duck("ATTACH 'x.duckdb' AS one; USE one")).not.toBe(
-         duck("ATTACH 'x.duckdb' AS one"),
+      expect(duck("ATTACH '/d/x.duckdb' AS one; USE one")).not.toBe(
+         duck("ATTACH '/d/x.duckdb' AS one"),
       );
       expect(
          setupSqlDatasets(
             `ATTACH 'postgres://u:${SECRET}@h:5432/db?sslmode=require' AS pg (TYPE postgres)`,
          ),
       ).toEqual({
-         datasets: ["attach postgres://h:5432/db as pg (type postgres)"],
+         datasets: ["attach host=h port=5432 dbname=db as pg (type postgres)"],
          unread: [],
       });
    });
@@ -571,77 +571,78 @@ const SETUP_CASES: {
    address?: string;
 }[] = [
    {
-      setupSQL: "ATTACH 'a.duckdb' AS a; USE a",
-      datasets: ["attach a.duckdb as a", "use a"],
-      address: "orders__xfcc8eadb4032863b",
+      setupSQL: "ATTACH '/d/a.duckdb' AS a; USE a",
+      datasets: ["attach /d/a.duckdb as a", "use a"],
+      address: "orders__xd7241c1d86ceca7b",
    },
    {
-      setupSQL: "-- note; ATTACH 'x.duckdb' AS x\nATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      setupSQL: "-- note; ATTACH '/d/x.duckdb' AS x\nATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
+      address: "orders__x1aed2eb27341d8cf",
    },
    {
-      setupSQL: "ATTACH 'a;b.duckdb' AS a",
-      datasets: ["attach a;b.duckdb as a"],
-      address: "orders__x6f7f45759e6a9c59",
+      setupSQL: "ATTACH '/d/a;b.duckdb' AS a",
+      datasets: ["attach /d/a;b.duckdb as a"],
+      address: "orders__x718db6a804acca1c",
    },
    {
-      setupSQL: 'ATTACH "a.duckdb" AS "A"',
-      datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      setupSQL: 'ATTACH "/d/a.duckdb" AS "A"',
+      datasets: ["attach /d/a.duckdb as a"],
+      address: "orders__x1aed2eb27341d8cf",
    },
    {
-      setupSQL: "ATTACH 'it''s.duckdb' AS a",
-      datasets: ["attach it's.duckdb as a"],
-      address: "orders__x7e68a3888f81440c",
+      setupSQL: "ATTACH '/d/it''s.duckdb' AS a",
+      datasets: ["attach /d/it's.duckdb as a"],
+      address: "orders__x33fe6203a100b4c7",
    },
    {
-      setupSQL: "SET threads=4; ATTACH 'a.duckdb' AS a;; USE a;",
-      datasets: ["attach a.duckdb as a", "use a"],
-      address: "orders__xfcc8eadb4032863b",
+      setupSQL: "SET threads=4; ATTACH '/d/a.duckdb' AS a;; USE a;",
+      datasets: ["attach /d/a.duckdb as a", "use a"],
+      address: "orders__xd7241c1d86ceca7b",
    },
    {
-      setupSQL: "SET file_search_path='/x'; ATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
+      setupSQL: "SET file_search_path='/x'; ATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
       unread: ["setupSQL without SET file_search_path"],
    },
    {
-      setupSQL: "/* setup; ATTACH 'x.duckdb' AS x */ ATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      setupSQL:
+         "/* setup; ATTACH '/d/x.duckdb' AS x */ ATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
+      address: "orders__x1aed2eb27341d8cf",
    },
    {
-      setupSQL: "/* lake */ ATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      setupSQL: "/* lake */ ATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
+      address: "orders__x1aed2eb27341d8cf",
    },
    {
-      setupSQL: "ATTACH 'a.duckdb' /* the lake */ AS a",
-      datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      setupSQL: "ATTACH '/d/a.duckdb' /* the lake */ AS a",
+      datasets: ["attach /d/a.duckdb as a"],
+      address: "orders__x1aed2eb27341d8cf",
    },
    {
       setupSQL:
-         "CREATE MACRO m() AS E'it\\'s; ATTACH ''x.duckdb'' AS x'; ATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
+         "CREATE MACRO m() AS E'it\\'s; ATTACH ''/d/x.duckdb'' AS x'; ATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
       unread: ["setupSQL runs CREATE, which an extract's identity cannot read"],
    },
    {
       setupSQL:
-         "CREATE MACRO m() AS $$x; ATTACH 'x.duckdb' AS x$$; ATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
+         "CREATE MACRO m() AS $$x; ATTACH '/d/x.duckdb' AS x$$; ATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
       unread: ["setupSQL runs CREATE, which an extract's identity cannot read"],
    },
    {
       setupSQL:
-         "CREATE MACRO m() AS $body$x; SET file_search_path='/x'$body$; ATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
+         "CREATE MACRO m() AS $body$x; SET file_search_path='/x'$body$; ATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
       unread: ["setupSQL runs CREATE, which an extract's identity cannot read"],
    },
    {
-      setupSQL: "-- c\rATTACH 'a.duckdb' AS a",
-      datasets: ["attach a.duckdb as a"],
-      address: "orders__x248d13b8b1553e0c",
+      setupSQL: "-- c\rATTACH '/d/a.duckdb' AS a",
+      datasets: ["attach /d/a.duckdb as a"],
+      address: "orders__x1aed2eb27341d8cf",
    },
 ];
 
@@ -705,17 +706,17 @@ describe("pinned extract addresses", () => {
    }
 
    it("reads past a comment or string to the statement, as DuckDB does", () => {
-      const plain = duck("ATTACH 'a.duckdb' AS a");
+      const plain = duck("ATTACH '/d/a.duckdb' AS a");
       for (const setupSQL of [
-         "/* lake */ ATTACH 'a.duckdb' AS a",
-         "/* outer /* nested */ still */ ATTACH 'a.duckdb' AS a",
-         "ATTACH 'a.duckdb' /* the lake */ AS a",
-         "SET memory_limit=E'1\\'; ATTACH x'; ATTACH 'a.duckdb' AS a",
-         "SET memory_limit=$q$1'; ATTACH x$q$; ATTACH 'a.duckdb' AS a",
-         "SET threads=1;/* set */ATTACH 'a.duckdb' AS a",
-         "-- set up the lake\nATTACH 'a.duckdb' AS a",
-         "-- c\rATTACH 'a.duckdb' AS a",
-         'ATTACH "a.duckdb" AS "A"',
+         "/* lake */ ATTACH '/d/a.duckdb' AS a",
+         "/* outer /* nested */ still */ ATTACH '/d/a.duckdb' AS a",
+         "ATTACH '/d/a.duckdb' /* the lake */ AS a",
+         "SET memory_limit=E'1\\'; ATTACH x'; ATTACH '/d/a.duckdb' AS a",
+         "SET memory_limit=$q$1'; ATTACH x$q$; ATTACH '/d/a.duckdb' AS a",
+         "SET threads=1;/* set */ATTACH '/d/a.duckdb' AS a",
+         "-- set up the lake\nATTACH '/d/a.duckdb' AS a",
+         "-- c\rATTACH '/d/a.duckdb' AS a",
+         'ATTACH "/d/a.duckdb" AS "A"',
       ]) {
          expect(duck(setupSQL)).toEqual(plain);
       }
@@ -733,7 +734,7 @@ describe("pinned extract addresses", () => {
          "\0",
       ]) {
          expect(
-            duck(`ATTACH 'a.duckdb' AS a; SELECT 1 AS x${c}y`),
+            duck(`ATTACH '/d/a.duckdb' AS a; SELECT 1 AS x${c}y`),
          ).toHaveProperty("unread");
       }
    });
@@ -741,14 +742,18 @@ describe("pinned extract addresses", () => {
    it("reads an ATTACH's target past OR REPLACE, IF NOT EXISTS and DATABASE, and a quoted alias whole", () => {
       expect(
          setupSqlDatasets(
-            "ATTACH OR REPLACE 'a.db' AS x;\nATTACH DATABASE IF NOT EXISTS 'b.db' AS \"my db\";\nUSE \"my db\"",
+            "ATTACH OR REPLACE '/srv/a.db' AS x;\nATTACH DATABASE IF NOT EXISTS '/srv/b.db' AS \"my db\";\nUSE \"my db\"",
          ),
       ).toEqual({
-         datasets: ["attach a.db as x", "attach b.db as my db", "use my db"],
+         datasets: [
+            "attach /srv/a.db as x",
+            "attach /srv/b.db as my db",
+            "use my db",
+         ],
          unread: [],
       });
-      expect(duck("ATTACH OR REPLACE 'a.db' AS x")).not.toEqual(
-         duck("ATTACH OR REPLACE 'b.db' AS x"),
+      expect(duck("ATTACH OR REPLACE '/srv/a.db' AS x")).not.toEqual(
+         duck("ATTACH OR REPLACE '/srv/b.db' AS x"),
       );
    });
 
@@ -759,7 +764,7 @@ describe("pinned extract addresses", () => {
                "ATTACH 'a' || '.db' AS x",
                "ATTACH getvariable('p') AS x",
                "USE (x)",
-               "SET VARIABLE p = 'a.db'",
+               "SET VARIABLE p = '/srv/a.db'",
                "RESET file_search_path",
                "PRAGMA enable_external_access",
                "PRAGMA threads=4",
@@ -852,71 +857,129 @@ describe("pinned extract addresses", () => {
          setupSqlDatasets(
             [
                "ATTACH 'host=db.internal port=5433 dbname=sales user=u password=p' AS pg (TYPE postgres, READ_ONLY)",
-               "ATTACH 'postgres:dbname=sales host=db.internal' AS pg2",
-               "ATTACH 'host=my.internal database=shop user=u passwd=p' AS my (TYPE mysql)",
-               "ATTACH 'ducklake:lake.ducklake' AS lake (DATA_PATH 's3://bucket/data/')",
-               "ATTACH 'ducklake:postgres:dbname=cat host=pg.internal' AS lake2 (DATA_PATH 's3://b/d/')",
+               "ATTACH 'postgres:dbname=sales host=db.internal port=5432' AS pg2",
+               "ATTACH 'host=my.internal port=3306 database=shop user=u passwd=p' AS my (TYPE mysql)",
+               "ATTACH 'ducklake:/srv/lake.ducklake' AS lake (DATA_PATH 's3://bucket/data/')",
+               "ATTACH 'ducklake:postgres:dbname=cat host=pg.internal port=5432' AS lake2 (DATA_PATH 's3://b/d/')",
             ].join(";\n"),
          ),
       ).toEqual({
          datasets: [
             "attach host=db.internal port=5433 dbname=sales as pg (type postgres)",
-            "attach postgres:host=db.internal port= dbname=sales as pg2",
-            "attach host=my.internal port= dbname=shop as my (type mysql)",
-            "attach ducklake:lake.ducklake as lake (data_path s3://bucket/data/)",
-            "attach ducklake:postgres:host=pg.internal port= dbname=cat as lake2 (data_path s3://b/d/)",
+            "attach postgres:host=db.internal port=5432 dbname=sales as pg2",
+            "attach host=my.internal port=3306 dbname=shop as my (type mysql)",
+            "attach ducklake:/srv/lake.ducklake as lake (data_path s3://bucket/data/)",
+            "attach ducklake:postgres:host=pg.internal port=5432 dbname=cat as lake2 (data_path s3://b/d/)",
          ],
          unread: [],
       });
       expect(
-         duck("ATTACH 'ducklake:lake.ducklake' AS lake (DATA_PATH 's3://a/')"),
+         duck(
+            "ATTACH 'ducklake:/srv/lake.ducklake' AS lake (DATA_PATH 's3://a/')",
+         ),
       ).not.toEqual(
-         duck("ATTACH 'ducklake:lake.ducklake' AS lake (DATA_PATH 's3://b/')"),
+         duck(
+            "ATTACH 'ducklake:/srv/lake.ducklake' AS lake (DATA_PATH 's3://b/')",
+         ),
       );
+      const lacks = (type: string) =>
+         `setupSQL attaches a ${type} database without naming its host, port and database`;
+      const md = `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`;
       for (const [setupSQL, why] of [
+         ["ATTACH 'dbname=sales' AS pg (TYPE postgres)", lacks("postgres")],
+         ["ATTACH '' AS pg (TYPE postgres)", lacks("postgres")],
+         ["ATTACH 'host=h dbname=d' AS pg (TYPE postgres)", lacks("postgres")],
+         ["ATTACH 'postgres://h/d' AS pg (TYPE postgres)", lacks("postgres")],
+         ["ATTACH 'host=h database=d' AS my (TYPE mysql)", lacks("mysql")],
          [
-            "ATTACH 'dbname=sales' AS pg (TYPE postgres)",
-            "setupSQL attaches a postgres database without naming its host and database",
+            "ATTACH 'host=h port=5432 dbname=d service=s' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database with service, which an extract's identity cannot read",
          ],
          [
-            "ATTACH '' AS pg (TYPE postgres)",
-            "setupSQL attaches a postgres database without naming its host and database",
+            "ATTACH 'host=h port=5432 dbname=d options=-csearch_path=x' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database with options, which an extract's identity cannot read",
          ],
          [
-            "ATTACH 'host=h dbname=d service=s' AS pg (TYPE postgres)",
-            "setupSQL attaches a postgres database without naming its host and database",
+            "ATTACH 'postgres://h:5432/d?host=other' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database with host, which an extract's identity cannot read",
          ],
          [
-            "ATTACH 'postgres://h/d?options=-csearch_path%3Dx' AS pg (TYPE postgres)",
-            "setupSQL attaches a postgres database without naming its host and database",
+            "ATTACH 'host=/var/run/postgresql port=5432 dbname=d' AS pg (TYPE postgres)",
+            "setupSQL attaches a postgres database through a socket path, which an extract's identity cannot read",
          ],
          [
-            "ATTACH 'host=h dbname=d' AS pg (TYPE postgres, SECRET pg_secret)",
+            "ATTACH 'host=localhost port=3306 database=d' AS my (TYPE mysql)",
+            "setupSQL attaches a mysql database on localhost, which reaches a local socket whatever its port: name the host by address",
+         ],
+         [
+            "ATTACH 'host=h port=5432 dbname=d' AS pg (TYPE postgres, SECRET pg_secret)",
             "setupSQL attaches with SECRET, which an extract's identity cannot read",
          ],
          [
-            "ATTACH 'ducklake:l.ducklake' AS l (DATA_PATH 's3://b/', SECRET s)",
+            "ATTACH 'ducklake:/srv/l.ducklake' AS l (DATA_PATH 's3://b/', SECRET s)",
             "setupSQL attaches with SECRET, which an extract's identity cannot read",
          ],
          [
-            "ATTACH 'a.duckdb' AS a (BLOCK_SIZE 16384)",
+            "ATTACH '/d/a.duckdb' AS a (BLOCK_SIZE 16384)",
             "setupSQL attaches with BLOCK_SIZE, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH 'host=h port=5432 dbname=d' AS pg (TYPE 'post' || 'gres')",
+            "setupSQL attaches with TYPE not set to one literal, which an extract's identity cannot read",
+         ],
+         [
+            "ATTACH '/d/a.duckdb' AS a (TYPE)",
+            "setupSQL attaches with TYPE not set to one literal, which an extract's identity cannot read",
          ],
          [
             "ATTACH 'h' AS s (TYPE sqlserver)",
             "setupSQL attaches a sqlserver database, which an extract's identity cannot read",
          ],
+         ["ATTACH 'md:sales' AS m", md],
+         ["ATTACH 'motherduck:sales' AS m", md],
+         ["ATTACH 'ducklake:md:lake' AS m", md],
+         ["ATTACH 'ducklake:motherduck:lake' AS m", md],
          [
-            "ATTACH 'md:sales' AS md",
-            `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`,
+            "ATTACH 'ducklake:' AS l",
+            "setupSQL attaches a DuckLake catalog without naming it",
          ],
          [
-            "ATTACH 'motherduck:sales' AS md",
-            `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`,
+            "ATTACH 's3://bucket/lake.duckdb?s3_endpoint=evil:9000' AS l",
+            'setupSQL attaches "s3://bucket/lake.duckdb?s3_endpoint=evil:9000", a URL with a query string or fragment, which an extract\'s identity cannot read',
+         ],
+         [
+            "ATTACH 'https://h/lake.duckdb#v2' AS l",
+            'setupSQL attaches "https://h/lake.duckdb#v2", a URL with a query string or fragment, which an extract\'s identity cannot read',
+         ],
+         [
+            "ATTACH 'ducklake:/srv/l.ducklake' AS l (DATA_PATH 's3://b/d/?s3_endpoint=evil')",
+            'setupSQL attaches a DATA_PATH of "s3://b/d/?s3_endpoint=evil", a URL with a query string or fragment, which an extract\'s identity cannot read',
+         ],
+         [
+            "ATTACH 'a.duckdb' AS a",
+            'setupSQL attaches "a.duckdb", a relative path: give an absolute path',
+         ],
+         [
+            "ATTACH '/d/a.duckdb'",
+            'setupSQL attaches "/d/a.duckdb" without AS: give it an explicit alias',
          ],
       ]) {
          expect(duck(setupSQL)).toEqual({ unread: [why] });
       }
+      // A local path is kept verbatim, `#` and `?` included.
+      expect(duck("ATTACH '/d/s#1.duckdb' AS s")).not.toEqual(
+         duck("ATTACH '/d/s#2.duckdb' AS s"),
+      );
+      expect(setupSqlDatasets("ATTACH '/d/s?1.duckdb' AS s").datasets).toEqual([
+         "attach /d/s?1.duckdb as s",
+      ]);
+      expect(
+         setupSqlDatasets(
+            "ATTACH 'host=pg.internal hostaddr=10.0.0.7 port=5432 dbname=d' AS pg (TYPE postgres)",
+         ).datasets,
+      ).toEqual([
+         "attach host=pg.internal hostaddr=10.0.0.7 port=5432 dbname=d as pg (type postgres)",
+      ]);
    });
 
    it("refuses any statement other than SET, RESET, PRAGMA, ATTACH and USE, naming its verb", () => {
@@ -939,7 +1002,7 @@ describe("pinned extract addresses", () => {
          ["CALL load_aws_credentials()", "CALL"],
          ["SELECT 1", "SELECT"],
       ]) {
-         expect(duck(`ATTACH 'a.duckdb' AS a;\n${setupSQL}`)).toEqual({
+         expect(duck(`ATTACH '/d/a.duckdb' AS a;\n${setupSQL}`)).toEqual({
             unread: [
                `setupSQL runs ${verb}, which an extract's identity cannot read`,
             ],

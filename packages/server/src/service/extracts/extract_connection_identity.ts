@@ -367,16 +367,17 @@ function isExtensionByName(tokens: Token[], sql: string): boolean {
 /**
  * The `key value` entries of a parenthesized list at token `i` that runs to
  * the end of `tokens` (an `ATTACH`'s options, a secret's parameters), keys
- * lower case, each value the text of its one literal or word, or undefined
- * when it has none or more than one token; an empty map when `i` is the
- * end. Undefined when `tokens` from `i` are anything else.
+ * lower case. Each value is the text of its one literal or bare word; null
+ * when it has none; undefined when it is anything else (an expression). An
+ * empty map when `i` is the end; undefined when `tokens` from `i` are not
+ * such a list.
  */
 function parenthesized(
    tokens: Token[],
    i: number,
    sql: string,
-): Map<string, string | undefined> | undefined {
-   const entries = new Map<string, string | undefined>();
+): Map<string, string | null | undefined> | undefined {
+   const entries = new Map<string, string | null | undefined>();
    if (i === tokens.length) return entries;
    if (!isPunct(tokens[i], "(") || !isPunct(tokens.at(-1), ")")) {
       return undefined;
@@ -387,9 +388,11 @@ function parenthesized(
       if (entry.length === 0) return true;
       if (entry[0].kind !== "word") return false;
       const value =
-         entry.length === 2
-            ? (literalText(entry[1], sql) ?? entry[1].value)
-            : undefined;
+         entry.length === 1
+            ? null
+            : entry.length === 2 && entry[1].kind !== "punct"
+              ? (literalText(entry[1], sql) ?? entry[1].value)
+              : undefined;
       entries.set(entry[0].value, value);
       entry = [];
       return true;
@@ -408,71 +411,109 @@ function parenthesized(
    return close() ? entries : undefined;
 }
 
-/** `ATTACH` options read past, or entered into the address. */
+/** `ATTACH` options read past (`READ_ONLY`), or entered into the address. */
 const ATTACH_OPTIONS = new Set(["read_only", "type", "data_path"]);
 
 /** Database types read from a file, whose target is its path. */
 const FILE_TYPES = new Set(["duckdb", "sqlite"]);
 
-/** Database types read from a server, whose target must name its host and database. */
+/** Database types read from a server, whose target must name its host, port and database. */
 const SERVER_TYPES = new Set(["postgres", "mysql"]);
 
 /**
  * An `ATTACH` of `target` under `alias` with `options`, as identity names
- * it: the target (a file's path, or a server's host, port and database;
- * credentials dropped), the alias, and the type and data path when given.
- * Any other option, a server target that does not name its host and
- * database, a MotherDuck target or a type of any other kind leaves the
- * connection with no identity.
+ * it: the target (a file's absolute path or URL, or a server's host, port
+ * and database; credentials dropped), the alias, and the type and data path
+ * when given. Read strictly: anything outside this, a relative path, a URL
+ * with a query or fragment, a missing alias, an option of another kind or
+ * whose value is an expression, a server target that does not name all of
+ * its host, port and database, MotherDuck, or a database of any other
+ * type, leaves the connection with no identity.
  */
 function readAttach(
    target: string,
    alias: string,
-   options: Map<string, string | undefined>,
+   options: Map<string, string | null | undefined>,
    localRoot: string | undefined,
 ): { dataset: string } | { unread: string } {
-   for (const key of options.keys()) {
+   const refuse = (why: string) => ({ unread: `setupSQL attaches ${why}` });
+   for (const [key, value] of options) {
       if (!ATTACH_OPTIONS.has(key)) {
-         return {
-            unread: `setupSQL attaches with ${key.toUpperCase()}, which an extract's identity cannot read`,
-         };
+         return refuse(
+            `with ${key.toUpperCase()}, which an extract's identity cannot read`,
+         );
+      }
+      if (value === undefined || (key !== "read_only" && value === null)) {
+         return refuse(
+            `with ${key.toUpperCase()} not set to one literal, which an extract's identity cannot read`,
+         );
       }
    }
-   if (/^(md|motherduck):/i.test(target)) {
-      return {
-         unread: `setupSQL attaches a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`,
-      };
+   if (!alias) {
+      return refuse(
+         `${JSON.stringify(target)} without AS: give it an explicit alias`,
+      );
    }
    const lake = /^ducklake:/i.exec(target)?.[0] ?? "";
    const inner = target.slice(lake.length);
+   if (/^(md|motherduck):/i.test(inner)) {
+      return refuse(`a MotherDuck database: ${MOTHERDUCK_UNSUPPORTED}`);
+   }
+   if (lake && inner === "") {
+      return refuse("a DuckLake catalog without naming it");
+   }
    const prefix = /^(postgres|mysql|sqlite|duckdb):(?!\/\/)/i.exec(inner);
    const type = (options.get("type") ?? prefix?.[1] ?? "duckdb").toLowerCase();
    const location = inner.slice(prefix?.[0].length ?? 0);
-   let named: string | undefined;
+   let named: string | { why: string };
    if (SERVER_TYPES.has(type)) {
       named = serverTarget(type, location);
-      if (named === undefined) {
-         return {
-            unread: `setupSQL attaches a ${type} database without naming its host and database`,
-         };
-      }
    } else if (FILE_TYPES.has(type)) {
-      named = localPath(withoutCredentials(location), localRoot);
+      named = fileLocation(location, localRoot);
    } else {
-      return {
-         unread: `setupSQL attaches a ${type} database, which an extract's identity cannot read`,
-      };
+      return refuse(
+         `a ${type} database, which an extract's identity cannot read`,
+      );
    }
+   if (typeof named !== "string") return refuse(named.why);
+   const extras = options.has("type") ? [`type ${type}`] : [];
    const dataPath = options.get("data_path");
-   const extras = [
-      ...(options.has("type") ? [`type ${type}`] : []),
-      ...(dataPath !== undefined
-         ? [`data_path ${localPath(withoutCredentials(dataPath), localRoot)}`]
-         : []),
-   ];
+   if (typeof dataPath === "string") {
+      const data = fileLocation(dataPath, localRoot);
+      if (typeof data !== "string") return refuse(`a DATA_PATH of ${data.why}`);
+      extras.push(`data_path ${data}`);
+   }
    return {
       dataset: `attach ${lake}${prefix?.[0] ?? ""}${named} as ${alias}${extras.length ? ` (${extras.join(", ")})` : ""}`,
    };
+}
+
+/**
+ * A file's location as identity names it: an absolute local path verbatim
+ * (relative to `localRoot` when under it), or a URL with its userinfo
+ * dropped; refused for a relative path, which names a different file in
+ * each working directory, or a URL with a query or fragment, which can
+ * carry settings that say where the data is.
+ */
+function fileLocation(
+   location: string,
+   localRoot: string | undefined,
+): string | { why: string } {
+   if (location === ":memory:") return location;
+   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location)) {
+      if (/[?#]/.test(location)) {
+         return {
+            why: `${JSON.stringify(location)}, a URL with a query string or fragment, which an extract's identity cannot read`,
+         };
+      }
+      return withoutCredentials(location);
+   }
+   if (!/^(\/|[a-z]:[\\/])/i.test(location)) {
+      return {
+         why: `${JSON.stringify(location)}, a relative path: give an absolute path`,
+      };
+   }
+   return localPath(location, localRoot);
 }
 
 /** Connection-string keys a server target may carry, by type: where it points, and credentials. */
@@ -500,42 +541,80 @@ const SERVER_KEYS: Record<string, ReadonlySet<string>> = {
 };
 
 /**
- * A server database's target as identity names it, `host=… port=…
- * dbname=…` (or a URI with its credentials and parameters dropped);
- * undefined when it does not name both its host and its database, or
- * carries a key that may point it elsewhere (a service, a socket, a
- * parameter of a URI other than `sslmode`), which a default secret or the
- * environment would fill in.
+ * A server database's target as identity names it, `host=… [hostaddr=…]
+ * port=… dbname=…` (or a URI with its credentials dropped), or why it is
+ * refused: it must name its host, port and database itself, since a missing
+ * one is filled in from the environment or a default secret; and it may
+ * carry no key or URI parameter that can point it elsewhere (a service, a
+ * socket, `options`), no socket-path host, and on MySQL no `localhost`,
+ * which reaches a local socket whatever the port.
  */
-function serverTarget(type: string, location: string): string | undefined {
+function serverTarget(
+   type: string,
+   location: string,
+): string | { why: string } {
+   const lacks = {
+      why: `a ${type} database without naming its host, port and database`,
+   };
+   let host: string | undefined;
+   let hostaddr: string | undefined;
+   let port: string | undefined;
+   let database: string | undefined;
    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location)) {
       let url: URL;
       try {
          url = new URL(location);
       } catch {
-         return undefined;
+         return lacks;
       }
-      const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
-      if (!url.hostname || !database) return undefined;
       for (const key of url.searchParams.keys()) {
-         if (key !== "sslmode") return undefined;
+         if (key !== "sslmode") {
+            return {
+               why: `a ${type} database with ${key}, which an extract's identity cannot read`,
+            };
+         }
       }
-      return `${url.protocol}//${url.hostname}${url.port ? `:${url.port}` : ""}/${database}`;
+      if (url.hash) {
+         return {
+            why: `a ${type} database whose target has a fragment, which an extract's identity cannot read`,
+         };
+      }
+      host = url.hostname || undefined;
+      port = url.port || undefined;
+      database =
+         decodeURIComponent(url.pathname.replace(/^\//, "")) || undefined;
+   } else {
+      const fields: Record<string, string> = {};
+      const pairs = /(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)\s*/gy;
+      let read = 0;
+      for (const m of location.trim().matchAll(pairs)) {
+         read += m[0].length;
+         const key = m[1].toLowerCase();
+         if (!SERVER_KEYS[type].has(key)) {
+            return {
+               why: `a ${type} database with ${key}, which an extract's identity cannot read`,
+            };
+         }
+         fields[key] = m[2].replace(/^'|'$/g, "");
+      }
+      if (read !== location.trim().length) return lacks;
+      host = fields.host;
+      hostaddr = fields.hostaddr;
+      port = fields.port;
+      database = fields.dbname ?? fields.database ?? fields.db;
    }
-   const fields: Record<string, string> = {};
-   const pairs = /(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S+)\s*/gy;
-   let read = 0;
-   for (const m of location.trim().matchAll(pairs)) {
-      read += m[0].length;
-      const key = m[1].toLowerCase();
-      if (!SERVER_KEYS[type].has(key)) return undefined;
-      fields[key] = m[2].replace(/^'|'$/g, "");
+   if (!(host || hostaddr) || !port || !database) return lacks;
+   if ([host, hostaddr].some((h) => h?.startsWith("/"))) {
+      return {
+         why: `a ${type} database through a socket path, which an extract's identity cannot read`,
+      };
    }
-   if (read !== location.trim().length) return undefined;
-   const host = fields.host ?? fields.hostaddr;
-   const database = fields.dbname ?? fields.database ?? fields.db;
-   if (!host || !database) return undefined;
-   return `host=${host} port=${fields.port ?? ""} dbname=${database}`;
+   if (type === "mysql" && host?.toLowerCase() === "localhost") {
+      return {
+         why: "a mysql database on localhost, which reaches a local socket whatever its port: name the host by address",
+      };
+   }
+   return `host=${host ?? ""}${hostaddr ? ` hostaddr=${hostaddr}` : ""} port=${port} dbname=${database}`;
 }
 
 /** A secret's parameters that are a credential, or say which paths it serves: never where data is. */
