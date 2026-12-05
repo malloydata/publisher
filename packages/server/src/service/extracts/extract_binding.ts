@@ -3110,7 +3110,8 @@ export class ExtractBinder {
                   config?.config?.type === "ducklake" && !extractedInto.has(c),
             );
             const read = d.unchainedRead
-               ? `${d.unchainedRead.connection}.table('${d.unchainedRead.path}'), a managed destination catalog`
+               ? // malloy-text: a refusal's message, naming the read as its author wrote it
+                 `${d.unchainedRead.connection}.table('${d.unchainedRead.path}'), a managed destination catalog`
                : outside
                  ? `${outside[0]}, a DuckLake catalog`
                  : undefined;

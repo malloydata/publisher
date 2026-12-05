@@ -2227,6 +2227,7 @@ function declarationsOf(
       // A view target, called by name (`s -> v`) where `s` resolves, in the
       // calling file's scope, to the view target's own source, reads its
       // copy through the query its readers are re-rooted on.
+      // malloy-text: the author's own definition, re-emitted token for token
       let query = `query: ${d.queryText}`;
       const generated: string[] = [];
       for (const u of declarations) {
@@ -2283,7 +2284,6 @@ function declarationsOf(
          [...compiled.entryOf].map(([id, e]) => [e.index, id] as const),
       );
       d.compileText = [
-         // malloy-text: the author's own flags and definitions, re-emitted token for token, an upstream extract's target read from its copy
          ...compiled.flags,
          ...generated,
          ...lines.filter((_, i) => {
