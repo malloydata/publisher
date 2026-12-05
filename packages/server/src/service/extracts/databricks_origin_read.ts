@@ -122,15 +122,16 @@ export function databricksExactSelect(
 }
 
 /**
- * The exact read of `planned`'s query (extract_origin_read.ts), from the
- * columns the staged build `described` at the origin: every value the
- * driver would hand over inexactly written as text ({@link
- * databricksExactSelect}). It checks nothing more: a Databricks timestamp
- * holds microseconds and a decimal no NaN, so every value the describe
- * maps is one the copy holds.
+ * The exact read of an extract's query (extract_origin_read.ts), from the
+ * columns the staged build `described` at the origin: it wraps the SQL it is
+ * given (the query as planned, or its delta, bounded on the origin's own
+ * types) so every value the driver would hand over inexactly is written as
+ * text ({@link databricksExactSelect}). It checks nothing more: a
+ * Databricks timestamp holds microseconds and a decimal no NaN, so every
+ * value the describe maps is one the copy holds.
  */
 export function databricksOriginRead(
-   planned: { readonly sql: string },
+   _planned: unknown,
    described?: readonly DatabricksReadColumn[],
 ): ExtractOriginRead {
    if (described === undefined) {
@@ -139,7 +140,7 @@ export function databricksOriginRead(
       );
    }
    return {
-      sql: databricksExactSelect(planned.sql, described),
+      wrap: (sql) => databricksExactSelect(sql, described),
       checks: [],
       findings: () => [],
    };
