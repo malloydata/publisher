@@ -26,6 +26,7 @@
  */
 
 import type { components } from "../../../api";
+import { identifier } from "../../malloy_text";
 import {
    extractTargetFormOf,
    type PlannedExtract,
@@ -73,13 +74,6 @@ function rebuilt(column: string, type: string, label: string): string {
       `regexp_full_match(typeof(${c}), 'DECIMAL\\((1[89]|[23][0-9]),0\\)')`;
    const refused = `error(${literal(`${label}.${column} arrived through the Snowflake passthrough as `)} || typeof(${c}) || ${literal(", which does not match the schema of its read: its microseconds since the epoch, in an integer of 18 digits")})`;
    return `CASE WHEN ${exact} THEN ${type === "timestamptz" ? `timezone('UTC', ${ts})` : ts} ELSE ${refused} END`;
-}
-
-/** A Malloy name in a fix: backquoted unless it is a plain identifier. */
-function malloyName(name: string): string {
-   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
-      ? name
-      : `\`${name.replace(/`/g, "\\`")}\``;
 }
 
 /** `planned`'s read from a Snowflake origin. */
@@ -171,7 +165,7 @@ function subMicrosecondFinding(
                   kind: "set_query_column",
                   ...target,
                   column: column.name,
-                  expression: `${malloyName(column.name)}::"${kind}(6)"`,
+                  expression: `${identifier(column.name)}::"${kind}(6)"`,
                },
             ],
          },
