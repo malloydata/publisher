@@ -13,10 +13,9 @@
  * compiles its own copy) brought them back, while every query on it still
  * answered live.
  *
- * Through a real package, on DuckDB with a DuckDB `lake` destination:
- * `d_stored` joins a source the served copy moves to `lake`, so the copy
- * declines it (`cross_connection_join`); `crm_current` and `carriers_copy`
- * serve. After each invalidation, at once and again once the copy compiled
+ * Through a real package, on DuckDB: a `.sql()` source embeds `d_stored`
+ * whole (`%{ d_stored }`), so the copy declines it (`sql_embed_bare`);
+ * `crm_current` and `carriers_copy` serve. After each invalidation, at once and again once the copy compiled
  * again (on its own, with no query), the verdicts (as `/status` reads them),
  * the materialization summary and the package warnings (as the package GET
  * reads them) still say `d_stored` is live for `served_copy`, and its query
@@ -27,7 +26,6 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { Model } from "../../src/service/model";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
 } from "../../src/test_helpers/conformance/package_runner";
@@ -42,7 +40,7 @@ const DATA = {
 };
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="crm_current" storage="${LAKE}"
+#@ persist name="crm_current"
 source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
   primary_key: id
 }
@@ -50,13 +48,12 @@ source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
 #@ persist name="d_stored"
 source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
   primary_key: deal_id
-  join_one: cur is crm_current with account_id
-  dimension: cur_name is cur.account_name
-  rename: account_name is cur_name
   measure: deal_total is amount.sum()
 }
 
-#@ persist name="carriers_copy" storage="${LAKE}"
+source: deals_sql is duckdb.sql("""select * from %{ d_stored }""")
+
+#@ persist name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }
@@ -98,7 +95,7 @@ describe("serve verdicts after a served copy is dropped", () => {
       ]);
       expect([stage, of("d_stored")?.notServedIn?.[0]?.reasons[0]]).toEqual([
          stage,
-         "cross_connection_join",
+         "sql_embed_bare",
       ]);
       for (const name of ["crm_current", "carriers_copy"]) {
          expect([stage, name, of(name)?.verdict]).toEqual([
@@ -119,7 +116,7 @@ describe("serve verdicts after a served copy is dropped", () => {
          )
          .map((w) => w.reason);
       expect([stage, warned]).toContainEqual(
-         expect.arrayContaining(["cross_connection_join"]),
+         expect.arrayContaining(["sql_embed_bare"]),
       );
    }
 

@@ -15,8 +15,8 @@
  *  - a run of the rollup alone builds its base first and reads that table;
  *  - a host's reference to the base at another tier refuses the rollup,
  *    never builds it from the warehouse;
- *  - a rollup in a `storage=` destination, or over a base that is not
- *    persisted, is never offered the base's table.
+ *  - a rollup over a base that is not persisted is never offered the base's
+ *    table.
  */
 
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";

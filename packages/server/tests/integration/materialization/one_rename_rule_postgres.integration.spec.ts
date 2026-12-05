@@ -22,16 +22,11 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
- * The one rename rule across places, through a real server on a Postgres
- * warehouse with two DuckLake storage destinations (catalogs on Postgres),
- * and a third name for the first: when a source's `storage=` changes and its
- * table keeps its name, the table left in the old place may be the very
- * table served (two names for one DuckLake), so it is never dropped: kept,
- * listed on the run (`may_be_served`) and warned about, and nothing writes
- * on it. A table renamed as it moved is dropped once the run commits and is
- * served, and a table at an author's exact `name=` that changes is kept,
- * listed and warned about. Every table is checked against the warehouse and
- * the catalogs themselves.
+ * The one rename rule, through a real server on a Postgres warehouse: a table
+ * at an author's exact `name=` that changes is kept, listed on the run
+ * (`author_name`) and warned about, never dropped, and the warning is read
+ * again from the run record after a restart. Every table is checked against
+ * the warehouse itself.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
  * and drop databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
@@ -54,20 +49,15 @@ interface Run {
    error?: string | null;
    metadata?: Record<string, unknown> | null;
    manifest?: {
-      entries?: Record<
-         string,
-         { physicalTableName: string; storageDestinationName?: string }
-      >;
+      entries?: Record<string, { physicalTableName: string }>;
    };
 }
 
-describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
+describe.skipIf(!url)("the one rename rule, on Postgres", () => {
    const token = Math.random().toString(36).slice(2, 8);
    const warehouse = `rr_wh_${token}`;
-   const catalogs = [`rr_lake_${token}`, `rr_lake2_${token}`];
    let admin: PostgresConnection;
    let wh: PostgresConnection;
-   const lakes: PostgresConnection[] = [];
    let server: SpawnedServer;
    const dirs: { cleanup(): void }[] = [];
    /** Start the server, on the same root each time. */
@@ -140,15 +130,6 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
             "SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public'",
          )
       ).map((r) => String(r.name));
-   /** The live tables a DuckLake catalog lists. */
-   const lakeTables = async (lake: number) =>
-      (
-         await rows(
-            lakes[lake],
-            "SELECT table_name AS name FROM ducklake_table WHERE end_snapshot IS NULL",
-         )
-      ).map((r) => String(r.name));
-
    async function who(): Promise<string> {
       const res = await fetch(`${api()}/models/model.malloy/query`, {
          method: "POST",
@@ -164,9 +145,7 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
 
    beforeAll(async () => {
       admin = new PostgresConnection({ name: "admin", connectionString: url! });
-      for (const db of [warehouse, ...catalogs]) {
-         await admin.runSQL(`CREATE DATABASE ${db}`);
-      }
+      await admin.runSQL(`CREATE DATABASE ${warehouse}`);
       const parsed = new URL(url!);
       const pg = {
          host: parsed.hostname,
@@ -180,41 +159,13 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
          name: "wh",
          connectionString: at(warehouse),
       });
-      for (const db of catalogs) {
-         lakes.push(
-            new PostgresConnection({ name: db, connectionString: at(db) }),
-         );
-      }
       const pkg = tempDir("rr-pa-");
       dirs.push(pkg);
       fs.writeFileSync(
          path.join(pkg.dir, "publisher.json"),
          JSON.stringify({ name: "pa", version: "1.0.0", description: "x" }),
       );
-      fs.writeFileSync(
-         path.join(pkg.dir, "model.malloy"),
-         model('#@ persist storage="lake"'),
-      );
-      const data = new Map<string, string>();
-      const destination = (name: string, catalog: string) => {
-         // One data path per catalog: two destinations on one catalog are
-         // two names for one DuckLake.
-         if (!data.has(catalog)) {
-            const dir = tempDir(`rr-${name}-`);
-            dirs.push(dir);
-            data.set(catalog, dir.dir);
-         }
-         return {
-            name,
-            type: "ducklake",
-            ducklakeConnection: {
-               catalog: {
-                  postgresConnection: { ...pg, databaseName: catalog },
-               },
-               storage: { bucketUrl: data.get(catalog)! },
-            },
-         };
-      };
+      fs.writeFileSync(path.join(pkg.dir, "model.malloy"), model("#@ persist"));
       const root = tempDir("rr-root-");
       dirs.push(root);
       boot = () =>
@@ -236,12 +187,6 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
                            },
                         },
                      ],
-                     storageDestinations: [
-                        destination("lake", catalogs[0]),
-                        destination("lake2", catalogs[1]),
-                        // Another name for `lake`.
-                        destination("lake_alias", catalogs[0]),
-                     ],
                   },
                ],
             },
@@ -253,113 +198,12 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
 
    afterAll(async () => {
       await server?.stop();
-      for (const c of [wh, ...lakes]) await c?.close().catch(() => undefined);
-      for (const db of [warehouse, ...catalogs]) {
-         await admin
-            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
-            .catch(() => undefined);
-      }
+      await wh?.close().catch(() => undefined);
+      await admin
+         ?.runSQL(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
+         .catch(() => undefined);
       await admin?.close().catch(() => undefined);
       for (const dir of dirs) dir.cleanup();
-   });
-
-   /** What the newest run lists as kept, as `place:name:reason`. */
-   const keptOf = (run: Run) =>
-      (
-         (run.metadata?.keptTables ?? []) as {
-            physicalTableName: string;
-            storageDestinationName?: string;
-            reason: string;
-         }[]
-      )
-         .map(
-            (t) =>
-               `${t.storageDestinationName ?? "pg"}:${t.physicalTableName}:${t.reason}`,
-         )
-         .sort();
-
-   /** Every comment a DuckLake catalog has ever recorded, live or not. */
-   const lakeComments = async (lake: number) =>
-      (
-         await rows(
-            lakes[lake],
-            "SELECT value FROM ducklake_tag WHERE key = 'comment'",
-         )
-      ).map((r) => String(r.value));
-
-   it("keeps and lists the table a storage= change left under the same name, wherever it moves", async () => {
-      // In `lake`.
-      const first = await build();
-      const name = tableOf(first);
-      expect(name).toMatch(/__p[0-9a-f]{8}$/);
-      expect(await lakeTables(0)).toEqual([name]);
-
-      // `lake` -> `lake2`: built there, and the old table kept and listed,
-      // though the two lakes are apart: its name does not say so.
-      await edit('#@ persist storage="lake2"');
-      const moved = await build();
-      expect(Object.values(moved.manifest!.entries!)[0]).toMatchObject({
-         storageDestinationName: "lake2",
-      });
-      expect(tableOf(moved)).toBe(name);
-      expect(await lakeTables(1)).toEqual([name]);
-      expect(await lakeTables(0)).toEqual([name]);
-      expect(keptOf(moved)).toEqual([`lake:${name}:may_be_served`]);
-      expect(await who()).toBe("pa");
-
-      // `lake2` -> the warehouse itself: both lakes keep theirs.
-      await edit("#@ persist");
-      const home = await build();
-      expect(await warehouseTables()).toEqual([tableOf(home)]);
-      expect(await lakeTables(0)).toEqual([name]);
-      expect(await lakeTables(1)).toEqual([name]);
-      expect(keptOf(home)).toEqual([
-         `lake2:${name}:may_be_served`,
-         `lake:${name}:may_be_served`,
-      ]);
-      expect(await who()).toBe("pa");
-
-      // The warehouse -> `lake`: served from `lake` again, which is no
-      // longer listed; the warehouse's table is kept and listed.
-      await edit('#@ persist storage="lake"');
-      const back = await build();
-      expect(await lakeTables(0)).toEqual([tableOf(back)]);
-      expect(await warehouseTables()).toEqual([name]);
-      expect(keptOf(back)).toEqual([
-         `lake2:${name}:may_be_served`,
-         `pg:${name}:may_be_served`,
-      ]);
-      expect(await who()).toBe("pa");
-
-      // Raised as warnings that say the table may be the one served, and
-      // never advise a drop.
-      const kept = await pollFor(
-         async () =>
-            (
-               (
-                  (await (await fetch(api())).json()) as {
-                     warnings?: { code?: string; message: string }[];
-                  }
-               ).warnings ?? []
-            ).filter((w) => w.code === "table-kept"),
-         (warnings) => warnings.length === 2,
-         "no table-kept warnings",
-         30_000,
-      );
-      for (const warning of kept) {
-         expect(warning.message).toContain("may be the very table");
-         expect(warning.message).not.toMatch(
-            /drop it yourself|built it with dropTables/i,
-         );
-      }
-      // The reclaim wrote no comment on any table: no identity probe.
-      for (const lake of [0, 1]) {
-         expect(
-            (await lakeComments(lake)).filter(
-               (c) => !c.startsWith("malloy-publisher:table owner="),
-            ),
-         ).toEqual([]);
-      }
    });
 
    it("keeps an author's exact name= that changed, lists it, and warns", async () => {
@@ -369,7 +213,6 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
       await edit('#@ persist name="summary_v2"');
       const renamed = await build();
       expect(tableOf(renamed)).toBe("summary_v2");
-      // The earlier test's same-name tables are still kept beside them.
       expect(await warehouseTables()).toEqual(
          expect.arrayContaining(["summary_t", "summary_v2"]),
       );
@@ -427,40 +270,5 @@ describe.skipIf(!url)("the one rename rule across places, on Postgres", () => {
       expect(afterRestart.map((w) => w.message).join("\n")).toContain(
          "`summary_t`",
       );
-   });
-
-   it("never drops the table a move between two names for one DuckLake moved to: kept and listed", async () => {
-      await edit('#@ persist storage="lake"');
-      const first = await build();
-      const name = tableOf(first);
-      expect(await lakeTables(0)).toContain(name);
-      const commentsBefore = await lakeComments(0);
-      await edit('#@ persist storage="lake_alias"');
-      const moved = await build();
-      // The same name in the same lake: the table moved to is the old one.
-      expect(tableOf(moved)).toBe(name);
-      expect(await lakeTables(0)).toContain(name);
-      expect(await who()).toBe("pa");
-      // Listed, as one that may be the table served.
-      expect(keptOf(moved)).toContain(`lake:${name}:may_be_served`);
-      // Nothing but the build's own ownership mark was written on it.
-      expect(
-         (await lakeComments(0))
-            .slice(commentsBefore.length)
-            .filter((c) => !c.startsWith("malloy-publisher:table owner=")),
-      ).toEqual([]);
-   });
-
-   it("still drops a table renamed as it moved between destinations", async () => {
-      await edit('#@ persist storage="lake2"');
-      const readable = tableOf(await build());
-      expect(await lakeTables(1)).toContain(readable);
-      await edit('#@ persist storage="lake" name="summary_moved_t"');
-      const moved = await build();
-      expect(tableOf(moved)).toBe("summary_moved_t");
-      expect(await lakeTables(0)).toContain("summary_moved_t");
-      expect(await lakeTables(1)).not.toContain(readable);
-      expect(keptOf(moved)).not.toContain(`lake2:${readable}:may_be_served`);
-      expect(await who()).toBe("pa");
    });
 });

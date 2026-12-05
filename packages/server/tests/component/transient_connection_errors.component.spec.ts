@@ -8,10 +8,11 @@
  * low `max_connections`, `superuser_reserved_connections=0` and
  * `reserved_connections=0`, so a superuser cannot slip past the limit):
  *
- * - a refresh (`?reload=true`) that cannot read an upstream keeps serving the
- *   stored tables built from it, says so (`upstream_unread`), and reads the
- *   upstream again in the background, so a column change made meanwhile
- *   stops them once the database answers.
+ * - a refresh (`?reload=true`) that cannot read an upstream keeps the stored
+ *   tables built from it, never answering their sources live (a query fails
+ *   with the database's own error while it is full), says so
+ *   (`upstream_unread`), and reads the upstream again in the background, so
+ *   a column change made meanwhile stops them once the database answers.
  * - a version rebound from the store while the database is full keeps
  *   serving, from the tables the store names (not live); a transient error
  *   that stops the rebind outright leaves the version serving its previous
@@ -52,7 +53,6 @@ import { openTempStorage } from "../../src/test_helpers/temp_storage";
 import {
    openPostgresLake,
    POSTGRES_URL,
-   type Answer,
    type PostgresLake,
 } from "./r4/postgres_lake";
 
@@ -113,7 +113,7 @@ const SEED = [
 ];
 
 const MODEL = `##! experimental.persistence
-#@ persist name="t_deals" storage="lake"
+#@ persist name="public.t_deals"
 source: deals is warehouse.table('public.deals') -> { select: * } extend {
   measure: n is count()
   measure: total is amt.sum()
@@ -133,7 +133,7 @@ describe.skipIf(!POSTGRES_URL)(
       let lake: PostgresLake;
       let hogs: Hogs;
       let reloadError = "";
-      let during: Answer;
+      let during = "";
       let stale = "";
       let kept: string[] = [];
       let problems: ReturnType<typeof packageLoadProblems> = [];
@@ -160,7 +160,10 @@ describe.skipIf(!POSTGRES_URL)(
          } catch (error) {
             reloadError = (error as Error).message;
          }
-         during = await lake.ask("m.malloy", Q("deals"));
+         during = await lake.ask("m.malloy", Q("deals")).then(
+            (answer) => JSON.stringify(answer),
+            (error: Error) => error.message,
+         );
          stale = lake.env.getStaleCompileErrors().get("pkg")?.message ?? "";
          kept = (await currentPackage()).keptUnreadSources();
          problems = packageLoadProblems("e1", lake.env);
@@ -180,12 +183,8 @@ describe.skipIf(!POSTGRES_URL)(
          expect(reloadError).toContain("too many clients");
       });
 
-      it("keeps answering deals from its stored table, as before the reload", () => {
-         expect(during).toEqual({
-            kind: "materialized",
-            rows: [{ n: "3", total_text: "60" }],
-            detail: undefined,
-         });
+      it("never answers deals live while the database is full: the query fails with the database's error", () => {
+         expect(during).toContain("too many clients");
       });
 
       it("says the upstream is unread, not changed, and that deals keep serving", () => {
@@ -209,16 +208,12 @@ describe.skipIf(!POSTGRES_URL)(
       });
 
       it("reads the upstream again once the database answers, and stops serving a table whose upstream changed", async () => {
-         // A column change made while the database was full: the stored
-         // table keeps serving across it until a read can see it.
+         // A column change made while the database was full, which only a
+         // read once it answers can see.
          await hogs.run(
             "ALTER TABLE deals ALTER COLUMN amt TYPE numeric(12,2)",
          );
          await hogs.run("INSERT INTO deals VALUES ('d4', 40)");
-         expect(await lake.ask("m.malloy", Q("deals"))).toMatchObject({
-            kind: "materialized",
-            rows: [{ n: "3", total_text: "60" }],
-         });
          await hogs.release();
          const pkg = await currentPackage();
          await eventually(

@@ -5,7 +5,7 @@
  * A database `#@ persist` table on BigQuery holding a list column (`v`,
  * `ARRAY<STRING>`) and a record column (`r`, a STRUCT of two timestamps).
  * BigQuery stores both natively, so the served copy declares them and a query
- * reading either is answered from the table, as a `storage=` copy's is. That
+ * reading either is answered from the table. That
  * holds for a table built while its build's capture left nests out (its
  * entry's schema lacks them): the bind spells them from the warehouse types
  * the build captured (`ARRAY<STRING>` as `VARCHAR[]`). A DuckDB table's

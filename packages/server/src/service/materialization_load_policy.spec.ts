@@ -94,16 +94,18 @@ interface Mistake {
 
 const MISTAKES: Mistake[] = [
    {
-      name: "a storage= that names nothing",
+      name: "a key that names nothing",
       lines: {
          persist: ['#@ persist name="t" storage=""', "persist-invalid"],
          materialize: ['#(materialize) storage=""', "materialize-invalid"],
+         // A rollup drops its storage= with a warning: its empty name= is the
+         // same mistake.
          preaggregate: [
-            '#(rollup) grain=["category"] storage=""',
+            '#(rollup) grain=["category"] name=""',
             "rollup-invalid",
          ],
          v1Preaggregate: [
-            '#@ preaggregate grain="category" storage=""',
+            '#@ preaggregate grain="category" name=""',
             "rollup-invalid",
          ],
          view: ['#@ persist storage=""', "persist-view-invalid"],
@@ -166,16 +168,13 @@ const MISTAKES: Mistake[] = [
       lines: {
          // An unquoted name=@env. is the same mistake, not a quoting one.
          persist: ["#@ persist name=@env.TABLE", "persist-invalid"],
-         materialize: [
-            "#(materialize) storage=@env.LAKE",
-            "materialize-invalid",
-         ],
+         materialize: ["#(materialize) name=@env.TABLE", "materialize-invalid"],
          preaggregate: [
-            '#(rollup) grain=["category"] storage=@env.LAKE',
+            '#(rollup) grain=["category"] name=@env.TABLE',
             "rollup-invalid",
          ],
          v1Preaggregate: [
-            '#@ preaggregate grain="category" storage=@env.LAKE',
+            '#@ preaggregate grain="category" name=@env.TABLE',
             "rollup-invalid",
          ],
          view: ["#@ persist name=@env.TABLE", "persist-view-invalid"],
