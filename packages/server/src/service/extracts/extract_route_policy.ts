@@ -40,6 +40,9 @@ import {
 import { foldedTablePathParts } from "../quoting";
 import { extractBinderOf } from "./extract_binding";
 
+/** One identifier as a managed connection's tables are named: anything else is refused. */
+const BARE_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
 /** A managed connection's dialect (DuckLake's), whose quoting a route's path is read with. */
 export const MANAGED_DIALECT = "duckdb";
 
@@ -93,8 +96,9 @@ export function assertNoRawSqlOnBoundConnection(
  * case still ignored), and `<connection>.<t>` even where a readable schema
  * has `<connection>`'s name. A path of more parts whose table is a target is
  * refused when its schema is `main`, whatever its catalog. Fails closed: a
- * path that does not parse names a target when any target's name occurs in
- * it.
+ * path that does not parse, or one with a part that is not a bare identifier
+ * once its quotes are off (a space, a comment, a statement's punctuation),
+ * is refused whatever it names, since a route reads such a path as written.
  */
 export function namesDeclaredTarget(
    path: string,
@@ -105,9 +109,12 @@ export function namesDeclaredTarget(
    const parts = foldedTablePathParts(path, MANAGED_DIALECT)?.map((p) =>
       p.toLowerCase(),
    );
-   if (!parts || parts.length === 0 || parts.some((p) => p === "")) {
-      const lower = path.toLowerCase();
-      return [...targets].some((t) => lower.includes(t));
+   if (
+      !parts ||
+      parts.length === 0 ||
+      !parts.every((p) => BARE_IDENTIFIER.test(p))
+   ) {
+      return true;
    }
    const table = parts[parts.length - 1];
    if (!targets.has(table)) return false;

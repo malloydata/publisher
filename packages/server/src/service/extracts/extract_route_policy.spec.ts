@@ -142,14 +142,30 @@ describe("the extract route policy", () => {
       expect(namesDeclaredTarget("orders", "credible", new Set())).toBe(false);
    });
 
-   it("fails closed on a path that does not parse", () => {
-      // An unterminated quote parses as nothing: refused when it could name a target.
-      expect(namesDeclaredTarget('"orders', "credible", ORDERS)).toBe(true);
-      expect(namesDeclaredTarget('main."ord.ers', "credible", ORDERS)).toBe(
+   it("fails closed on a path that does not parse, or has a part that is not a bare identifier, whatever it names", () => {
+      for (const p of [
+         '"orders',
+         'main."ord.ers',
+         "main..orders",
+         "orders ",
+         " orders",
+         "orders\t",
+         "orders;",
+         "orders --",
+         "orders LIMIT 0",
+         "orders/**/",
+         "customers;",
+         '"my table"',
+         "main.cust omers",
+      ]) {
+         expect([p, namesDeclaredTarget(p, "credible", ORDERS)]).toEqual([
+            p,
+            true,
+         ]);
+      }
+      // With no target declared there, the route is the database's as it is.
+      expect(namesDeclaredTarget("orders;", "credible", new Set())).toBe(
          false,
-      );
-      expect(namesDeclaredTarget("main..orders", "credible", ORDERS)).toBe(
-         true,
       );
    });
 

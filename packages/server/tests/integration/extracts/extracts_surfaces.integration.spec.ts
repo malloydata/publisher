@@ -657,6 +657,14 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
             ["main", '"s_orders"'],
             ["main", "credible.main.s_orders"],
             ["s_orders", "s_orders"],
+            // A part that is not a bare identifier is refused whatever it names.
+            ["main", "s_orders "],
+            ["main", " s_orders"],
+            ["main", "s_orders\t"],
+            ["main", "s_orders;"],
+            ["main", "s_orders --"],
+            ["main", "s_orders LIMIT 0"],
+            ["main", "s_orders/**/"],
          ]) {
             for (const suffix of ["", "?include=collations", "/stats"]) {
                const read = await get(
