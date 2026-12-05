@@ -12,6 +12,9 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { recordConnectionType } from "../../connection_type";
 import { describeExtractColumns } from "../../extracts/describe_extract";
@@ -23,10 +26,14 @@ import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 let lake: FileLake;
 let duck: DuckDBConnection;
 
+let dir: string;
+
 beforeEach(async () => {
    lake = await fileLake();
+   // A file of its own: in-memory instances are shared in a process.
+   dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-build-"));
    duck = recordConnectionType(
-      new DuckDBConnection("duck", ":memory:"),
+      new DuckDBConnection("duck", path.join(dir, "origin.duckdb")),
       "duckdb",
    );
 });
@@ -34,6 +41,7 @@ beforeEach(async () => {
 afterEach(async () => {
    lake.restore();
    await duck.close();
+   fs.rmSync(dir, { recursive: true, force: true });
 });
 
 /** Every column as its text, as an exact-text origin's read renders it. */
