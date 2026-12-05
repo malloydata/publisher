@@ -33,6 +33,9 @@ import type {
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
+import { logger } from "../../src/logger";
+import { resetInstrumentsForTesting } from "../../src/telemetry";
+import { startMetricsHarness } from "../../src/test_helpers/metrics_harness";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -331,6 +334,34 @@ describe("a database rollup over a database #@ persist base", () => {
       const served = await answer(ROLLUP_QUERY);
       expect(served.servedBy).toBe("rollup");
       expect(served.rows).toEqual(live.rows);
+   });
+
+   it("binds an auto-run's database tables, and declines none of them as a storage table", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      const warn = spyOn(logger, "warn");
+      try {
+         await setUp();
+         const m = await build();
+         expect(m.status).toBe("MANIFEST_FILE_READY");
+         expect(
+            warn.mock.calls.filter(([message]) =>
+               String(message).includes("in a storage destination"),
+            ),
+         ).toEqual([]);
+         expect(
+            await harness.collectCounter("publisher_served_copy_bind_total", {
+               scope: "source",
+               outcome: "declined",
+               reason: "missing_table",
+            }),
+         ).toBe(0);
+         expect((await answer(ROLLUP_QUERY)).servedBy).toBe("rollup");
+      } finally {
+         warn.mockRestore();
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
    });
 
    it("reads the base's table carried from an earlier run when only the rollup is rebuilt", async () => {
