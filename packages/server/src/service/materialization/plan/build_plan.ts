@@ -1426,7 +1426,7 @@ function invalidIncrementalFindings(
       ]).map(
          (message): PackageAnnotationFinding => ({
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code,
             message,
             subject: table.source.name,
@@ -1803,7 +1803,7 @@ function addPersistLineFindings(
       for (const problem of persistDeclarationProblems(source.annotations)) {
          addAnnotationFinding(parts, {
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code: PERSIST_INVALID_CODE,
             message: `#@ persist source "${source.name}" is invalid: ${problem}`,
             subject: source.name,
@@ -2279,7 +2279,7 @@ export function projectRefusals(
    let moved = false;
    for (const finding of findings) {
       const key = finding.refused;
-      if (finding.tier !== "unservable" || key === undefined) {
+      if (finding.outcome !== "unservable" || key === undefined) {
          kept.push(finding);
          continue;
       }
@@ -3113,7 +3113,7 @@ function refuseExtractReaderStored<
       dropped.add(sourceID);
       findings.push({
          route: "@",
-         tier: "unservable",
+         outcome: "unservable",
          code: EXTRACT_READER_STORED_CODE,
          reason: "extract_reader_stored",
          message: entry.message,
@@ -3307,7 +3307,7 @@ function notBuiltFinding(
    }
    return {
       route: "@",
-      tier: "unservable",
+      outcome: "unservable",
       ...(table.kind === "rollup"
          ? {
               code: ROLLUP_NOT_BUILT_CODE,

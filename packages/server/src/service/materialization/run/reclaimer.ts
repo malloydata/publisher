@@ -462,11 +462,11 @@ async function dropStorageTable(
               }
             : {}),
       });
-      recordDropTables("success", "storage", occasion);
+      recordDropTables("success", "extract", occasion);
       logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
-      recordDropTables("failure", "storage", occasion);
+      recordDropTables("failure", "extract", occasion);
       logger.warn("Failed to drop a table in a storage destination", {
          ...context,
          // The drop attaches read-write, so a failure can echo the catalog

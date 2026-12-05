@@ -23,7 +23,7 @@
  * Pure: the caller passes the instant.
  */
 
-import type { TableKind, Tier } from "./vocabulary";
+import type { StoredTier, TableKind } from "./vocabulary";
 import { freshnessOf, type Freshness } from "./freshness";
 import type {
    BuildManifest,
@@ -50,7 +50,7 @@ export interface Binding {
     * its build (`PackagePlan.asOfBuild`); see `TableRead.asOfBuild`.
     */
    readonly asOfBuild?: boolean;
-   readonly tier: Tier;
+   readonly tier: StoredTier;
    /** The Malloy source name it rebinds (`source: <sourceName> is ...`). */
    sourceName: string;
    /**

@@ -99,7 +99,7 @@ export function selectPersistSources(
       } else if (owner === "not_materializable") {
          findings.push({
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code: "persist-not-materializable",
             message: notMaterializableMessage(name),
             subject: name,
@@ -108,7 +108,7 @@ export function selectPersistSources(
       } else if (owner === "ambiguous") {
          findings.push({
             route: "@",
-            tier: "unservable",
+            outcome: "unservable",
             code: PERSIST_NOT_BUILT_CODE,
             message:
                `#@ persist source "${name}" is not built: whether its own ` +

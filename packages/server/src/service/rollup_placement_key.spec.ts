@@ -139,7 +139,7 @@ describe("a rollup's name= places its table", () => {
          const warning = (spaced.compiled.annotationFindings ?? []).find(
             (f) => f.code === "deprecated-rollup-namespace",
          );
-         expect(warning?.tier).toBe("deprecated");
+         expect(warning?.outcome).toBe("deprecated");
          expect(warning?.message).toContain('name="analytics.<table>"');
          expect(
             findingsOf(named.compiled).filter(
@@ -174,7 +174,7 @@ describe("a rollup's name= places its table", () => {
          const invalid = (compiled.annotationFindings ?? []).filter(
             (f) => f.code === "rollup-invalid",
          );
-         expect(invalid.map((f) => f.tier)).toEqual(["malformed"]);
+         expect(invalid.map((f) => f.outcome)).toEqual(["malformed"]);
       });
    }
 });

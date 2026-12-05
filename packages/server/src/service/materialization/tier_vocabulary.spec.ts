@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One tier word on the wire: a table in the source's own connection is
- * `database`, wherever a tier is produced. `colocated`, the word releases
+ * One word per place, on every wire field and metric label: a table in the
+ * source's own connection is `database`, and an extract's table, in a managed
+ * DuckLake catalog, is `extract`, wherever a tier is produced. `colocated`, the word releases
  * before this one produced, stays an accepted value of the API enums that
  * carried it, so a client or a stored record holding it still validates.
  */
@@ -18,7 +19,9 @@ import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
 } from "../annotation_reader";
+import { GATE_TIERS } from "./domain/gate_policy";
 import { isRollupOrigin, originOf, originOfTable } from "./domain/table_plans";
+import { STORED_TIERS, TIERS } from "./domain/vocabulary";
 
 // Line endings normalized: a Windows checkout reads the file with CRLF.
 const API_DOC = fs
@@ -39,8 +42,14 @@ function enumOf(schema: string, property: string): string[] {
 }
 
 describe("the tier vocabulary", () => {
-   it("produces database, never colocated", () => {
-      expect([...BUILD_TIERS]).toEqual(["database"]);
+   it("produces database and extract, never colocated or storage", () => {
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
+      expect([...TIERS]).toEqual(["database", "extract"]);
+   });
+
+   it("keeps stored tables, their gates and their serve verdicts in database alone", () => {
+      expect([...STORED_TIERS]).toEqual(["database"]);
+      expect([...GATE_TIERS]).toEqual(["database"]);
    });
 
    it("keeps colocated an accepted value of RefusedSource.tier", () => {

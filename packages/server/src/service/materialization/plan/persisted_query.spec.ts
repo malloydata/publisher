@@ -292,7 +292,7 @@ describe("#@ persist on a named query", () => {
          expect(built(c)).not.toContain("q__query");
          expect(notBuilt(c)).toEqual([]);
          const invalid = (c.annotationFindings ?? []).filter(
-            (f) => f.tier === "malformed",
+            (f) => f.outcome === "malformed",
          );
          expect(invalid.map((f) => f.code)).toEqual([code]);
          expect(invalid[0].message).toContain(reason);

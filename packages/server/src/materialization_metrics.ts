@@ -143,7 +143,7 @@ export const BUILD_KINDS = [
 ] as const satisfies readonly TableKind[];
 export type BuildKind = (typeof BUILD_KINDS)[number];
 
-/** Where a table is built: the source's own warehouse. */
+/** Where a table is built: the source's own warehouse, or an extract's catalog. */
 export const BUILD_TIERS = TIERS;
 export type BuildTier = (typeof BUILD_TIERS)[number];
 
@@ -350,13 +350,6 @@ export const KEY_CHECK_OUTCOMES = [
 type KeyCheckOutcome = (typeof KEY_CHECK_OUTCOMES)[number];
 
 /**
- * Which tier a table drop ran against (`publisher_materialization_drop_tables_total{tier}`):
- * the source's own database (`database`) or a DuckDB/DuckLake storage
- * destination (`storage`: an extract's generation, or a table an older
- * release recorded there).
- */
-type DropTier = BuildTier | "storage";
-/**
  * Why a valid declaration is not built: its build plan refusal's reason
  * (`RefusedSource.reason`).
  */
@@ -489,7 +482,8 @@ const notRerootedCounter = lazyCounter(
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
    "Physical tables dropped. Labels: outcome ('success'|'failure'), tier " +
-      "('database'|'storage'), occasion ('delete' when a caller deleted a " +
+      "('database'; 'extract' for a table in a storage destination: an " +
+      "extract's generation, or a table an older release recorded there), occasion ('delete' when a caller deleted a " +
       "storage destination's table, since a run's delete is record-only; " +
       "'reclaim' when Publisher dropped it on its own: " +
       "a table a readable name replaced, an archived " +
@@ -867,7 +861,7 @@ export function recordManifestBindDegraded(): void {
 /** Record a best-effort physical-table drop, and why it was dropped. */
 export function recordDropTables(
    outcome: "success" | "failure",
-   tier: DropTier,
+   tier: BuildTier,
    occasion: DropOccasion,
 ): void {
    dropTablesCounter().add(1, { outcome, tier, occasion });

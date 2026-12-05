@@ -19,7 +19,7 @@
 
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 import {
    isPersistedQuerySourceID,
    isPersistedResultSourceID,
@@ -178,7 +178,7 @@ export interface ServeVerdict {
     */
    origin: TableOrigin;
    /** Where its table lives: the source's own connection. */
-   tier: Tier;
+   tier: StoredTier;
    /**
     * `serves`: bound, and queries can be answered from its table.
     * `awaiting_build`: nothing is bound yet; queries will be answered from

@@ -241,7 +241,7 @@ describe("materialization_metrics", () => {
          "query",
          "pair",
       ]);
-      expect([...BUILD_TIERS]).toEqual(["database"]);
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
       expect([...BUILD_METHODS]).toEqual(["full", "delta"]);
       expect([...BUILD_OUTCOMES]).toEqual([
          "built",
@@ -266,18 +266,16 @@ describe("materialization_metrics", () => {
       ]);
       expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
 
-      // build_total: failure_class is none for the four other outcomes, and
-      // one of the four failure classes when failed: 6 x 1 x (4 + 4) = 48.
+      // Each kind builds in one tier: a stored kind in `database`, an extract
+      // in `extract`. build_total: failure_class is none for the four other
+      // outcomes, and one of the four failure classes when failed:
+      // 6 x (4 + 4) = 48.
       const failedClasses = FAILURE_CLASSES.length - 1;
       const notFailed = BUILD_OUTCOMES.length - 1;
-      expect(
-         BUILD_KINDS.length * BUILD_TIERS.length * (notFailed + failedClasses),
-      ).toBe(48);
-      // build_duration_ms: 6 x 1 x 2 = 12; build_read_bytes: 1.
-      expect(
-         BUILD_KINDS.length * BUILD_TIERS.length * BUILD_METHODS.length,
-      ).toBe(12);
-      expect(BUILD_TIERS.length).toBe(1);
+      expect(BUILD_KINDS.length * (notFailed + failedClasses)).toBe(48);
+      // build_duration_ms: 6 x 2 = 12; build_read_bytes: one per tier.
+      expect(BUILD_KINDS.length * BUILD_METHODS.length).toBe(12);
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 
    it("labels an incremental step with its closed reason code", async () => {
@@ -307,7 +305,7 @@ describe("materialization_metrics", () => {
    });
 
    it("counts drop-table outcomes by tier and occasion, and connection-digest skips", async () => {
-      recordDropTables("success", "storage", "delete");
+      recordDropTables("success", "extract", "delete");
       recordDropTables("failure", "database", "reclaim");
       recordConnectionDigestSkipped();
 
@@ -320,7 +318,7 @@ describe("materialization_metrics", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_drop_tables_total",
-            { outcome: "success", tier: "storage", occasion: "delete" },
+            { outcome: "success", tier: "extract", occasion: "delete" },
          ),
       ).toBe(1);
       expect(DROP_OCCASIONS).toEqual(["delete", "reclaim", "caller"]);

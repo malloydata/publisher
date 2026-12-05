@@ -304,9 +304,9 @@ export type RollupRefusal = {
    sourceName: string;
    measure?: string;
 } & (
-   | { tier: "malformed" }
-   | { tier: "deprecated" }
-   | { tier: "unservable"; refused: RefusalKey }
+   | { outcome: "malformed" }
+   | { outcome: "deprecated" }
+   | { outcome: "unservable"; refused: RefusalKey }
 );
 
 /**
@@ -469,7 +469,7 @@ function readDeclaration(
    sourceName: string,
 ): Declaration | RollupRefusal {
    const refuse = (code: string, why: string): RollupRefusal => ({
-      tier: "malformed",
+      outcome: "malformed",
       code,
       message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
@@ -660,7 +660,7 @@ export function planSourceRollups(
          decomposed.set(decl.measure, d);
       }
       const measure = rollupMeasureOf(decl, d, facts);
-      if ("tier" in measure) {
+      if ("outcome" in measure) {
          refused.push(measure);
          continue;
       }
@@ -691,7 +691,7 @@ export function planSourceRollups(
       );
       if ("conflict" in merged) {
          refused.push({
-            tier: "malformed",
+            outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
             message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
             sourceName,
@@ -703,7 +703,7 @@ export function planSourceRollups(
       const prefixes = new Set(group.declarations.map((d) => d.prefix ?? ""));
       if (prefixes.size > 1) {
          refused.push({
-            tier: "malformed",
+            outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
             message: `rollups of source "${sourceName}" name different tables (name=) on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same name=`,
             sourceName,
@@ -766,7 +766,7 @@ function rollupDeclarationsOf(
          if (!deprecationWarned.has(key)) {
             deprecationWarned.add(key);
             refused.push({
-               tier: "deprecated",
+               outcome: "deprecated",
                code: ROLLUP_NAMESPACE_DEPRECATED_CODE,
                message: `Measure "${decl.measure}" of source "${sourceName}" places its rollup with namespace="${decl.namespace}": ${namespaceRewrite(decl.namespace)}.`,
                sourceName,
@@ -794,7 +794,7 @@ function rollupDeclarationsOf(
          // One spelling per measure: two would read as two declarations of
          // one rollup, and an author editing one would miss the other.
          refused.push({
-            tier: "malformed",
+            outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
             message: `measure "${name}" of source "${sourceName}" carries both #(rollup) and #(preaggregate); #(preaggregate) is #(rollup)'s deprecated spelling, so write each of its lines as #(rollup)`,
             sourceName,
@@ -804,7 +804,7 @@ function rollupDeclarationsOf(
       }
       if (aliased.length > 0) {
          refused.push({
-            tier: "deprecated",
+            outcome: "deprecated",
             code: DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
             message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), a deprecated synonym of #(rollup) that takes the same keys and is read exactly as #(rollup). Write #(rollup).`,
             sourceName,
@@ -813,7 +813,7 @@ function rollupDeclarationsOf(
       }
       for (const note of notes) {
          const read = readDeclaration(note, name, sourceName);
-         if ("tier" in read) refused.push(read);
+         if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
    }
@@ -835,7 +835,7 @@ function rollupDeclarationsOf(
          }
          for (const line of lines) {
             const read = readDeclaration(line.note, name, sourceName);
-            if ("tier" in read) refused.push(read);
+            if ("outcome" in read) refused.push(read);
             else declarations.push(placed(read));
          }
       }
@@ -851,7 +851,7 @@ function rollupDeclarationsOf(
    );
    if (new Set(sourceNotes.map((note) => routeOfNote(note.text))).size > 1) {
       refused.push({
-         tier: "malformed",
+         outcome: "malformed",
          code: ROLLUP_INVALID_CODE,
          message: `source "${sourceName}" carries both #(rollup) and #(preaggregate); #(preaggregate) is #(rollup)'s deprecated spelling, and neither goes on a source: each goes on the measure to store`,
          sourceName,
@@ -886,13 +886,13 @@ function notAMeasure(
 ): RollupRefusal {
    return field === undefined
       ? {
-           tier: "malformed",
+           outcome: "malformed",
            code: "rollup-not-a-measure",
            message: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
            sourceName,
         }
       : {
-           tier: "malformed",
+           outcome: "malformed",
            code: "rollup-not-a-measure",
            message: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
            sourceName,
@@ -1063,7 +1063,7 @@ function rollupFactsOf(
       decl: Declaration,
       why: string,
    ): RollupRefusal => ({
-      tier: "unservable",
+      outcome: "unservable",
       code: ROLLUP_NOT_BUILT_CODE,
       message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}" is not built, so the measure is served live: ${why}.`,
       sourceName,
@@ -1136,7 +1136,7 @@ function declarationRefusal(
    const grainProblem = grainProblemOf(decl.grain, facts);
    if (grainProblem) {
       return {
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-unknown-grain",
          message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": ${grainProblem}`,
          sourceName,
@@ -1527,7 +1527,7 @@ function rollupMeasureOf(
    if (isMeasureRefusal(d)) {
       return d.kind === "not_mergeable"
          ? {
-              tier: "malformed",
+              outcome: "malformed",
               code: "rollup-not-mergeable",
               message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": its partials cannot be merged (${d.detail}). Store sum, count, min and max measures, and derive the rest from them`,
               sourceName,
@@ -1549,7 +1549,7 @@ function rollupMeasureOf(
    );
    if (unstored !== undefined) {
       return {
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-not-mergeable",
          message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": it counts the distinct values of \`${unstored}\` (\`count(${unstored})\`), which its grain [${decl.grain.join(", ")}] does not store, so its partials cannot be merged. Put \`${unstored}\` in the grain to store it`,
          sourceName,
@@ -2054,7 +2054,7 @@ export function rollupReadsGivenRefusal(
    source: { sourceID: string; name: string },
 ): RollupRefusal {
    return {
-      tier: "unservable",
+      outcome: "unservable",
       code: ROLLUP_NOT_BUILT_CODE,
       message:
          `${rollupLabel(plan)} is not built, so its measures ` +
@@ -2079,14 +2079,14 @@ export function rollupRefusalFinding(
 ): PackageAnnotationFinding {
    return {
       route: ROLLUP_ROUTE,
-      tier: refusal.tier,
+      outcome: refusal.outcome,
       code: refusal.code,
       message: refusal.message,
       subject: refusal.measure
          ? `${refusal.sourceName}.${refusal.measure}`
          : refusal.sourceName,
       model,
-      ...(refusal.tier === "unservable" ? { refused: refusal.refused } : {}),
+      ...(refusal.outcome === "unservable" ? { refused: refusal.refused } : {}),
    };
 }
 

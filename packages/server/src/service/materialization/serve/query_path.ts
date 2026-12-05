@@ -37,7 +37,7 @@ import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
 import { splitSourceID } from "../domain/table_plans";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -122,7 +122,10 @@ export interface MaterializedTableCatalog {
 }
 
 /** The key of {@link MaterializedTableCatalog.liveVerdicts}. */
-export function liveVerdictKey(tier: Tier, sourceEntityId: string): string {
+export function liveVerdictKey(
+   tier: StoredTier,
+   sourceEntityId: string,
+): string {
    return `${tier}:${sourceEntityId}`;
 }
 
@@ -164,7 +167,7 @@ interface TableState {
    kind: "materialized" | "rollup" | "view" | "query";
    /** The mechanism that declared it, when known. */
    origin?: TableOrigin;
-   tier: Tier;
+   tier: StoredTier;
    /** Built and bound, but withheld by its freshness window. */
    stale: boolean;
    /** Not bound to the package at all. */
@@ -255,7 +258,7 @@ export interface QueryPathInput {
    view?: {
       kind?: "query";
       tableId?: string;
-      tier: Tier;
+      tier: StoredTier;
       built: boolean;
       stale: boolean;
       dataAsOf?: string;

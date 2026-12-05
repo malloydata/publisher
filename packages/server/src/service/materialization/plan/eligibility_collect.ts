@@ -360,7 +360,7 @@ export function refuseCollidingMaterialize<
                  )
                : {
                     route: "@",
-                    tier: "malformed",
+                    outcome: "malformed",
                     code: MATERIALIZATION_TABLE_COLLISION_CODE,
                     message: `${collisionSubjectOf(member.sourceID, compiled.tables[member.sourceID].source.name)} is invalid: ${reason}.`,
                     subject: compiled.tables[member.sourceID].source.name,
@@ -451,7 +451,7 @@ export function refuseRewrittenNames<
       if (
          (compiled.annotationFindings ?? []).some(
             (f) =>
-               f.tier === "malformed" &&
+               f.outcome === "malformed" &&
                f.subject === subject &&
                (f.model ?? "") === model,
          )
@@ -460,7 +460,7 @@ export function refuseRewrittenNames<
       }
       findings.push({
          route: table.materialize ? MATERIALIZE_ROUTE : "@",
-         tier: "malformed",
+         outcome: "malformed",
          code,
          message:
             `${who} is invalid: its name="${name}" starts its table's name ` +

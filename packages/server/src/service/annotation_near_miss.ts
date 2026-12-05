@@ -238,7 +238,7 @@ export function annotationNearMisses(
       if (intended === "malformed") {
          findings.push({
             route: "",
-            tier: "unservable",
+            outcome: "unservable",
             code: ANNOTATION_MALFORMED_ROUTE_CODE,
             message:
                `\`${written}\` does nothing: Malloy cannot route its prefix, ` +
@@ -258,7 +258,7 @@ export function annotationNearMisses(
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
       findings.push({
          route: intended.route,
-         tier: materialization ? "malformed" : "unservable",
+         outcome: materialization ? "malformed" : "unservable",
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,

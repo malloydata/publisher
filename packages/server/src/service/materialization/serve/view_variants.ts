@@ -78,7 +78,7 @@ import {
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 import { SourceMap } from "../text/source_map";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
@@ -160,7 +160,7 @@ export interface ViewAnswer {
 export interface ViewTable {
    /** The table's `sourceEntityId`, when the plan knows it. */
    tableId?: string;
-   tier: Tier;
+   tier: StoredTier;
    /** Bound to the package at all. */
    built: boolean;
    /** Bound, but past its freshness window. */

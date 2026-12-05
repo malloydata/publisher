@@ -77,7 +77,7 @@ export function invalidFindingLines(
    findings: readonly PackageAnnotationFinding[],
 ): string[] {
    return findings
-      .filter((finding) => finding.tier === "malformed")
+      .filter((finding) => finding.outcome === "malformed")
       .map((finding) =>
          codedLine(
             `${finding.model ? `${finding.model}: ` : ""}${finding.message}` +
@@ -380,7 +380,7 @@ export function nearMissGateLines(
    findings: readonly AnnotationFinding[],
 ): string[] {
    return findings
-      .filter((f) => f.tier === "malformed")
+      .filter((f) => f.outcome === "malformed")
       .map((f) =>
          codedLine(
             `${modelPath}: ${f.message}${f.at ? ` (line ${f.at.range.start.line + 1})` : ""}; ${f.rewrite}`,

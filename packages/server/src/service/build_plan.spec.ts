@@ -258,7 +258,7 @@ source: filtered is duckdb.table('t_env') extend { where: a > 0 }
       expect(
          (parts.annotationFindings ?? [])
             .filter((f) => f.code === "persist-not-materializable")
-            .map((f) => [f.subject, f.tier]),
+            .map((f) => [f.subject, f.outcome]),
       ).toEqual([["filtered", "malformed"]]);
    });
 
@@ -278,7 +278,7 @@ source: rolled is duckdb.table('t') -> { group_by: a }
       expect(
          (parts.annotationFindings ?? [])
             .filter((f) => f.code === "persist-not-materializable")
-            .map((f) => [f.subject, f.tier]),
+            .map((f) => [f.subject, f.outcome]),
       ).toEqual([["filtered", "malformed"]]);
    });
 });

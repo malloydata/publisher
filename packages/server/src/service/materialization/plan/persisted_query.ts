@@ -216,7 +216,7 @@ export function persistQueryInvalidFindings(
 ): PackageAnnotationFinding[] {
    return persistQueryProblems(query).map(({ problem, code }) => ({
       route: "@",
-      tier: "malformed",
+      outcome: "malformed",
       code,
       message: `#@ persist on query "${query.name}" is invalid: ${problem}`,
       subject: query.name,
@@ -246,7 +246,7 @@ export function persistQueryNotBuiltFinding(
 ): PackageAnnotationFinding {
    return {
       route: "@",
-      tier: "unservable",
+      outcome: "unservable",
       code: PERSIST_QUERY_NOT_BUILT,
       message:
          reason === undefined

@@ -81,7 +81,7 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
          ).toEqual([
             {
                route: "materialize",
-               tier: "malformed",
+               outcome: "malformed",
                code: "materialization-table-collision",
                message: `#(materialize) on source "orders" is invalid: ${reason("placed")}`,
                subject: "orders",
@@ -95,7 +95,7 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
             },
             {
                route: "@",
-               tier: "malformed",
+               outcome: "malformed",
                code: "materialization-table-collision",
                message: `#@ persist source "placed" is invalid: ${reason("orders")}`,
                subject: "placed",

@@ -117,7 +117,7 @@ export function loadVerdictOfPlan(
       refusals,
       // A malformed finding is one of the refusals above.
       warnings: annotationFindingWarnings(
-         outcome.annotationFindings.filter((f) => f.tier !== "malformed"),
+         outcome.annotationFindings.filter((f) => f.outcome !== "malformed"),
       ),
    };
 }

@@ -343,7 +343,7 @@ export function persistedViewRefusalFinding(
    if ("malformed" in outcome) {
       return {
          route: "@",
-         tier: "malformed",
+         outcome: "malformed",
          code: outcome.malformed,
          message: `${on} is invalid: ${refusal.reason}.`,
          subject,
@@ -352,7 +352,7 @@ export function persistedViewRefusalFinding(
    }
    return {
       route: "@",
-      tier: "unservable",
+      outcome: "unservable",
       code: PERSIST_VIEW_NOT_BUILT,
       message: `${on} is not built, so the view is served live: ${refusal.reason}.`,
       subject,
