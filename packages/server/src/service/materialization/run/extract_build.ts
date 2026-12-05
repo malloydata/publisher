@@ -454,6 +454,7 @@ async function buildFromOrigin(
                planned.address,
                order.generation,
                nonce,
+               planned.decision,
             );
             claimed = true;
          },
@@ -567,6 +568,7 @@ async function buildChained(
                   planned.address,
                   order.generation,
                   nonce,
+                  planned.decision,
                ),
          });
          const [counted] = await rowsOf(

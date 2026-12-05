@@ -15548,13 +15548,6 @@ components:
             viewName:
               type: string
               description: The declaration's view, when it is a view of `sourceName`.
-            joinName:
-              type: string
-              description: >-
-                Present when this extract is a joined source co-extracted for
-                an `inline=` join of the declaration's source: that join's
-                name. Absent on the declaration's own extract, so each
-                generated extract of one declaration is told apart.
         exactCompare:
           type: array
           description: >-
@@ -15921,7 +15914,7 @@ components:
               by a load finding (`finding`), with no generation bound.
               Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
               still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
+              (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
               bound at its current address in the manifest bound at (re)load,
               does not refuse it: it stays `bound` and keeps serving that
               generation, with `finding` set and a package warning naming it,
@@ -16001,6 +15994,7 @@ components:
         - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
+        - extract-origin-incompatible
         - extract-origin-unsupported
         - extract-key-not-output
         - extract-watermark-unsupported

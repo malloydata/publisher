@@ -170,6 +170,7 @@ async function writeFull(
             order.planned.address,
             order.generation,
             nonce,
+            order.planned.decision,
          );
          state.claimed = true;
       },

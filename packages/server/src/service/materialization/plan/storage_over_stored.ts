@@ -39,7 +39,7 @@ import {
 } from "../text/read_text";
 import { SourceMap } from "../text/source_map";
 import { plannedSources } from "./addressing";
-import { isQueryShaped } from "./declaration";
+import { isQueryShaped } from "../domain/query_shaped";
 import { reachedUpstreams } from "./downstream_upstreams";
 import { destinationStandIn } from "./materialize_compile";
 

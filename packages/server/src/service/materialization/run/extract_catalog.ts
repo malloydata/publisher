@@ -280,6 +280,8 @@ export async function claimGeneration(
    address: string,
    generation: number,
    nonce: string,
+   /** A generated extract's decision digest, recorded in the tag. */
+   decision?: string,
 ): Promise<void> {
    const tagged = await taggedSnapshots(
       (sql) => rowsOf(session, sql),
@@ -294,7 +296,7 @@ export async function claimGeneration(
       ),
    );
    await session.runSQL(
-      tagCommitSql(site.destinationName, address, generation, nonce),
+      tagCommitSql(site.destinationName, address, generation, nonce, decision),
    );
 }
 

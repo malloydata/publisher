@@ -29,8 +29,11 @@ export const EXTRACT_FINDING_CODES = [
    "extract-collation-unacknowledged",
    // Text compared in a way no `compare=` value declares (Snowflake's `-pi`).
    "extract-collation-unsupported",
-   // The origin could not describe the query.
+   // The origin could not be reached to describe the query.
    "extract-origin-unreachable",
+   // The origin answered without what the query reads (a table it no
+   // longer holds).
+   "extract-origin-incompatible",
    // The origin's dialect has no describe.
    "extract-origin-unsupported",
    // A table read that does not name every part of its name.

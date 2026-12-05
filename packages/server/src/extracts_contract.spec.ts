@@ -947,7 +947,7 @@ describe("the extracts contract", () => {
             "persist",
          ]);
          expect(keys(gen ?? {})).toEqual(
-            sorted(["modelPath", "annotation", ...TARGET_FORM, "joinName"]),
+            sorted(["modelPath", "annotation", ...TARGET_FORM]),
          );
          expect(schemas.ExtractPlan.required ?? []).not.toContain(
             "generatedFrom",
@@ -966,7 +966,7 @@ describe("the extracts contract", () => {
          '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)`'s refusals still refuse that extract alone",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
@@ -1095,7 +1095,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "One exception, for a hand-written extract and a generated one alike: only a finding from the origin's state",
          "With no generation bound it refuses the extract, and every other finding refuses the extract whatever is bound.",
-         "A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning",
+         "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
          "A `storage=` build of a source on a connection the package extracts into is refused (`storage_source_unsupported`), whatever table it reads there, a declared target or any other",
          // The conservative reading: no stored truncation is carried to read time.
@@ -1104,7 +1104,7 @@ describe("the extracts contract", () => {
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
          "its statement-scope check accepting an incremental generation's read",
          "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
-         "a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by co-extracting the joined source and keeping the join. Neither changes the wire",
+         "and `inline=`, a nested result and a managed-database origin each refused (`extract-invalid`), with no co-extraction and no nested conversion",
          "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);
@@ -1135,7 +1135,7 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         'an access gate, or a given-reading `where:` kept on the re-root, that reads a column given an inferred `compare="exact"`',
+         'a column given an inferred `compare="exact"` (a deny-list term fails open over it) that an access gate or a `where:` reads',
          "reads an inferred-exact column (settled 8 and 24)",
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
          "It is not a `refusedSources` entry, so a host's empty-`fix` rejection cannot fire on it.",
@@ -1215,7 +1215,7 @@ describe("the extracts contract", () => {
 
    it("the origin streams' additions", () => {
       const origin =
-         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
+         "`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-collation-unsupported",

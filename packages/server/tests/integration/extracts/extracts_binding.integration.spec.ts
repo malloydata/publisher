@@ -105,7 +105,7 @@ const SERVED = `##! experimental.persistence
 #(extract) into="credible.sorders" freshness.window="1h"
 query: so_extract is pg.table('public.orders') -> { select: id, account_id, name }
 
-#(materialize) storage="credible"
+#(materialize)
 source: kept is credible.table('customers') extend { primary_key: id }
 
 source: kept_x is kept extend {
@@ -659,9 +659,6 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       );
       // The mixed file's origin: a live-only row is added after its builds.
       await origin.runSQL(
-         "CREATE TABLE public.mx_src AS SELECT * FROM public.orders",
-      );
-      await origin.runSQL(
          "CREATE TABLE public.md_src AS SELECT * FROM public.orders",
       );
       await origin.close();
@@ -685,7 +682,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             "b.malloy": `##! experimental.persistence
 import "a.malloy"
 
-#(materialize) storage="credible"
+#(materialize)
 source: st_kept is credible.table('customers') extend { primary_key: id }
 
 source: st_kept_x is st_kept extend {
@@ -699,37 +696,15 @@ source: st_kept_x is st_kept extend {
             "b.malloy": `##! experimental.persistence
 import "a.malloy"
 
-#(materialize) storage="credible"
+#(materialize)
 source: st_over is st_reader extend { primary_key: id }
 
-#@ persist storage="credible"
+#@ persist
 query: pq is st_reader -> { group_by: name }
 `,
          },
-         // An extract, a rollup and a persisted view in one file.
-         mixed: {
-            "mixed.malloy": `##! experimental.persistence
-#(extract) into="credible.mx_orders"
-source: mx_orders is pg.table('public.mx_src') -> {
-  select: id, account_id, name, amount
-} extend {
-  measure: revenue is amount.sum()
-}
-
-source: mx_rolled is pg.table('public.mx_src') extend {
-  #(rollup) grain=[account_id] storage="credible"
-  measure: total is amount.sum()
-}
-
-source: mx_viewed is pg.table('public.mx_src') extend {
-  measure: total is amount.sum()
-  #@ persist storage="credible"
-  view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
-}
-`,
-         },
-         // The same in the origin's own database, with a rollup declared in
-         // a file the extract's file imports.
+         // An extract, database rollups, a persisted view and a persisted
+         // query in one file, with a rollup declared in a file it imports.
          mixed_db: {
             "rolled.malloy": `##! experimental.persistence
 source: md_far is pg.table('public.md_src') extend {
@@ -788,7 +763,7 @@ source: mid is q2 extend { measure: cnt is count() }
             "b.malloy": `##! experimental.persistence
 import { mid } from "m.malloy"
 
-#(materialize) storage="credible"
+#(materialize)
 source: kept2 is credible.table('customers') extend { primary_key: id }
 
 source: kept2_x is kept2 extend {
@@ -865,7 +840,6 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "xconn",
                "stored",
                "stored_over",
-               "mixed",
                "mixed_db",
             ],
             { PUBLISHER_WATCH: ENV },
@@ -1675,71 +1649,6 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             ]);
          });
 
-         it("serves a rollup and a persisted view from their stored tables in a file that declares an extract, and the extract from its copy", async () => {
-            expect(await loadErrorsOf("mixed")).toEqual([]);
-            const built = await materialize("mixed");
-            expect([built.status, built.error]).toEqual([
-               "MANIFEST_FILE_READY",
-               undefined,
-            ]);
-            // The run built the query-shaped source target's first generation.
-            const runExtracts = Object.values(built.entries ?? {}).filter(
-               (e) => (e as { extract?: unknown }).extract !== undefined,
-            ) as { extract: { target: string; generation: number } }[];
-            expect(
-               runExtracts.map((e) => [e.extract.target, e.extract.generation]),
-            ).toEqual([["credible.mx_orders", 1]]);
-            // The host builds a second by hand and binds it with the run's
-            // stored tables: a manifest names one generation per target.
-            const table = generationTable("mixed", "credible.mx_orders", 2);
-            await asBuild(table, ORDERS_SQL(table));
-            manifests.mixed = Object.fromEntries(
-               Object.entries(built.entries ?? {}).filter(
-                  ([, e]) => (e as { extract?: unknown }).extract === undefined,
-               ),
-            );
-            await bindGeneration("mixed", "credible.mx_orders", 2);
-            // A row only the origin holds, after every build.
-            const origin = new PostgresConnection({
-               name: "seed-mixed",
-               connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
-            });
-            await origin.runSQL(
-               "INSERT INTO public.mx_src VALUES (77, 7, 'LIVEONLY', 999.00)",
-            );
-            await origin.close();
-            // Stored before the live-only row (account 7) was added; group
-            // keys that are not strings, whose comparison needs no probe.
-            const stored = [
-               { account_id: 1, total: 150.35 },
-               { account_id: 2, total: 10 },
-            ];
-            expect(
-               await answered(
-                  "mixed",
-                  "mixed.malloy",
-                  "run: mx_rolled -> { group_by: account_id; aggregate: total; order_by: account_id }",
-               ),
-            ).toEqual(stored);
-            expect(
-               await answered(
-                  "mixed",
-                  "mixed.malloy",
-                  "run: mx_viewed -> by_acct",
-               ),
-            ).toEqual(stored);
-            expect(
-               await answered(
-                  "mixed",
-                  "mixed.malloy",
-                  "run: mx_orders -> { group_by: name; aggregate: revenue; order_by: name }",
-               ),
-            ).toEqual([
-               { name: "COPY", revenue: 5 },
-               { name: "COPY2", revenue: 7 },
-            ]);
-         });
-
          it("serves database rollups, a persisted view and a persisted query from their tables in a file that declares an extract, and in a file it imports", async () => {
             expect(await loadErrorsOf("mixed_db")).toEqual([]);
             const built = await materialize("mixed_db");
@@ -1750,11 +1659,20 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const entries = Object.entries(built.entries ?? {}) as [
                string,
                {
-                  extract?: unknown;
+                  extract?: { target: string; generation: number };
                   sourceName?: string;
                   physicalTableName?: string;
                },
             ][];
+            // The run built the query-shaped source target's first
+            // generation; the host builds a second by hand and binds it with
+            // the run's stored tables: a manifest names one generation per
+            // target.
+            expect(
+               entries.flatMap(([, e]) =>
+                  e.extract ? [[e.extract.target, e.extract.generation]] : [],
+               ),
+            ).toEqual([["credible.md_orders", 1]]);
             const table = generationTable("mixed_db", "credible.md_orders", 2);
             await asBuild(table, ORDERS_SQL(table));
             manifests.mixed_db = Object.fromEntries(
