@@ -871,6 +871,45 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          );
       });
 
+      it("compile_model refuses as the query route does, at every scope", async () => {
+         for (const body of [
+            { source: "run: s_daily + { where: n > 0 }", includeSql: true },
+            { source: "run: s_base -> s_by_acct + { where: total > 1 }" },
+            {
+               source: "run: s_base -> s_by_acct + { where: total > 1 }",
+               includeSql: true,
+            },
+            {
+               source: `${SURF}\nrun: s_daily + { where: n > 0 }\n`,
+               scope: "file",
+            },
+         ]) {
+            const compiled = await post("/models/surf.malloy/compile", body);
+            expect([
+               body.source.slice(-40),
+               compiled.status,
+               compiled.body.reason,
+            ]).toEqual([
+               body.source.slice(-40),
+               400,
+               "EXTRACT_REFINEMENT_REFUSED",
+            ]);
+            // Judged against the copy's shape, never the live diagnostic.
+            expect(String(compiled.body.message)).toContain("its where: names");
+         }
+         for (const scope of ["file", "package"]) {
+            const compiled = await post("/models/surf.malloy/compile", {
+               source: `${SURF}\nrun: s_daily -> { timezone: 'UTC'; group_by: d }\n`,
+               scope,
+            });
+            expect([scope, compiled.status, compiled.body.reason]).toEqual([
+               scope,
+               400,
+               "EXTRACT_TIMEZONE_REFUSED",
+            ]);
+         }
+      });
+
       it("names each target whose refinement filters the stored output, at load", async () => {
          const pkg = await get("");
          const warnings = (

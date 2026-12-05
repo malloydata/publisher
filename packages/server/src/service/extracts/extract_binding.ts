@@ -2549,7 +2549,19 @@ export class ExtractBinder {
          ExtractQueryShape | undefined
       >();
       this.shapes.set(scan, byDeclaration);
+      // An unchanged declaration's shape is the served scan's.
+      const served = this.adopted ? this.shapes.get(this.adopted) : undefined;
       for (const d of scan.declarations) {
+         const same = [...(served?.keys() ?? [])].find(
+            (o) =>
+               o.modelPath === d.modelPath &&
+               o.queryName === d.queryName &&
+               o.compileText === d.compileText,
+         );
+         if (same && served?.get(same)) {
+            byDeclaration.set(d, served.get(same));
+            continue;
+         }
          try {
             const runtime = new Runtime({
                urlReader: {
@@ -3289,6 +3301,8 @@ export class ExtractBinder {
       fn: () => Promise<T>,
    ): Promise<T> {
       const scan = await this.scan(overlay);
+      // A what-if's queries are checked against its own targets' copies.
+      await this.readShapes(scan);
       return whatIf.run({ binder: this, scan }, fn);
    }
 
