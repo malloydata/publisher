@@ -913,6 +913,9 @@ function viewsOf(
          }
          return;
       }
+      // A join's own source is not `parent`: a view declared in it is no
+      // view of `parent`'s.
+      if (call<ParseNode>(node, "joinNameDef")) return;
       for (const child of (node as { children?: ParseNode[] }).children ?? []) {
          if (child && typeof child === "object") walk(child, depth + 1);
       }
@@ -1180,8 +1183,10 @@ function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
    );
    const findings: ExtractFinding[] = [];
    // The braces the note is inside: a source's extension, or a query's.
-   const blocks: ("source" | "query")[] = [];
+   const blocks: ("source" | "join" | "query")[] = [];
    let lastCode = "";
+   /** A join's definition has begun, and its source's braces not yet opened. */
+   let inJoin = false;
    for (let i = 0; i < file.tokens.length; i++) {
       const token = file.tokens[i];
       const symbol = file.symbol(token);
@@ -1189,9 +1194,12 @@ function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
          if (symbol === "OCURLY" || symbol === "OPEN_CODE") {
             blocks.push(
                /^extend$/i.test(lastCode)
-                  ? "source"
+                  ? inJoin
+                     ? "join"
+                     : "source"
                   : (blocks.at(-1) ?? "query"),
             );
+            inJoin = false;
             if (
                lastCode === "->" ||
                lastCode === "+" ||
@@ -1199,7 +1207,13 @@ function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
             ) {
                blocks[blocks.length - 1] = "query";
             }
-         } else if (symbol === "CCURLY") blocks.pop();
+         } else if (symbol === "CCURLY") {
+            blocks.pop();
+            inJoin = false;
+         }
+         if (/^join_(one|many|cross)\s*:?$/i.test(token.text ?? "")) {
+            inJoin = true;
+         }
          lastCode = token.text ?? "";
       }
       if (!NOTE_OPENERS.has(symbol)) continue;
@@ -1230,7 +1244,7 @@ function strayNoteFindings(statements: FileStatements): ExtractFinding[] {
  */
 function strayNotePlace(
    text: string,
-   block: "source" | "query" | undefined,
+   block: "source" | "join" | "query" | undefined,
    previous: string,
    next: string,
 ): string {
@@ -1240,10 +1254,15 @@ function strayNotePlace(
    if (is("run", previous) || is("run", next)) return "on a run: statement";
    if (is("import", next)) return "on an import";
    if (/^join_(one|many|cross)\s*:?$/i.test(next)) return "on a join";
-   // A view no definition carries: one a query declares, or nests.
-   if (is("view", next) || is("nest", next)) return "on a view inside a query";
+   // A view no definition carries: one a join's source or a query
+   // declares, or one a query nests.
+   if (is("view", next) || is("nest", next)) {
+      return block === "join"
+         ? "on a view inside a join"
+         : "on a view inside a query";
+   }
    if (block === "query") return "on a query stage";
-   if (block === "source") return "on a field";
+   if (block === "source" || block === "join") return "on a field";
    return "where no definition carries it";
 }
 

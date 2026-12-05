@@ -1339,6 +1339,38 @@ query: a_extract is open -> { select: id }
       }
    });
 
+   it("never declares a view in a join's source as a view of the outer source", async () => {
+      const JOINED = `  join_one: u is pg.table('public.u') extend {\n    #(extract) into="credible.a"\n    view: v is { group_by: id }\n  } on u.id = id\n`;
+      for (const [what, outer] of [
+         ["with no view of its own", ""],
+         ["with a view of the same name", "  view: v is { group_by: name }\n"],
+      ] as const) {
+         const scan = await scanExtracts({
+            packagePath: pkg({
+               "m.malloy": `source: s is pg.table('public.t') extend {\n${outer}${JOINED}}\n`,
+            }),
+         });
+         expect([what, scan.declarations]).toEqual([what, []]);
+         expect([what, scan.findings.map((f) => [f.code, f.message])]).toEqual([
+            what,
+            [
+               [
+                  "extract-invalid",
+                  "#(extract) on a view inside a join is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one",
+               ],
+            ],
+         ]);
+      }
+      // The outer source's own view, beside the join, still declares.
+      const outerView = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: s is pg.table('public.t') extend {\n  join_one: u is pg.table('public.u') extend {\n    view: w is { group_by: id }\n  } on u.id = id\n  #(extract) into="credible.a"\n  view: v is { group_by: name }\n}\n`,
+         }),
+      });
+      expect(outerView.findings).toEqual([]);
+      expect(outerView.declarations.map((d) => d.queryName)).toEqual(["s.v"]);
+   });
+
    it("leaves a file that does not parse to its compile, with no stray finding", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
