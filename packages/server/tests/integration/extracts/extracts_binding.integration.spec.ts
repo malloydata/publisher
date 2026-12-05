@@ -752,11 +752,22 @@ source: md_rolled is pg.table('public.md_src') extend {
   measure: total is amount.sum()
 }
 
+source: md_rolled_x is md_rolled extend {
+  dimension: acct is account_id
+}
+
 source: md_viewed is pg.table('public.md_src') extend {
   measure: total is amount.sum()
   #@ persist
   view: by_acct is { group_by: account_id; aggregate: total; order_by: account_id }
 }
+
+source: md_queried is pg.table('public.md_src') extend {
+  measure: q_total is amount.sum()
+}
+
+#@ persist
+query: md_pq is md_queried -> { group_by: account_id; aggregate: q_total; order_by: account_id }
 `,
          },
          readers: {
@@ -1729,7 +1740,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             ]);
          });
 
-         it("serves database rollups and a persisted view from their tables in a file that declares an extract, and in a file it imports", async () => {
+         it("serves database rollups, a persisted view and a persisted query from their tables in a file that declares an extract, and in a file it imports", async () => {
             expect(await loadErrorsOf("mixed_db")).toEqual([]);
             const built = await materialize("mixed_db");
             expect([built.status, built.error]).toEqual([
@@ -1769,6 +1780,9 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                `UPDATE ${storedTable("md_viewed__by_acct")} SET total = total + 1000`,
             );
             await origin.runSQL(
+               `UPDATE ${storedTable("md_pq")} SET q_total = q_total + 1000`,
+            );
+            await origin.runSQL(
                "INSERT INTO public.md_src VALUES (77, 7, 'LIVEONLY', 999.00)",
             );
             await origin.close();
@@ -1779,6 +1793,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             for (const call of [
                "run: md_rolled -> { group_by: account_id; aggregate: total; order_by: account_id }",
                "run: md_far -> { group_by: account_id; aggregate: total is far_total; order_by: account_id }",
+               "run: md_rolled_x -> { group_by: account_id; aggregate: total; order_by: account_id }",
                "run: md_viewed -> by_acct",
             ]) {
                expect([
@@ -1786,6 +1801,12 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   await answered("mixed_db", "mixed.malloy", call),
                ]).toEqual([call, stored]);
             }
+            expect(
+               await answered("mixed_db", "mixed.malloy", "run: md_pq"),
+            ).toEqual([
+               { account_id: 1, q_total: 1150.35 },
+               { account_id: 2, q_total: 1010 },
+            ]);
             expect(
                await answered(
                   "mixed_db",
