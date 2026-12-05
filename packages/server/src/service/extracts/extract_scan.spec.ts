@@ -1043,8 +1043,10 @@ query: down_open is open -> { select: id }
          "source: open is credible.table('open')",
       );
       expect(downOpen.compileText).not.toContain("public.t");
-      // As a .table() chain lists it: the connection of the copy it reads.
-      expect(downOpen.readsConnections).toEqual(["credible", "pg"]);
+      // As a .table() chain lists it: the connection of the copy it reads,
+      // and not the upstream's origin, which it no longer reads.
+      expect(downOpen.readsConnections).toEqual(["credible"]);
+      expect(downOpen.ancestors.map((x) => x.name)).toEqual(["open"]);
    });
 
    it("refuses each stored table over an extract's reader alone, by its model names, and nothing else stored", async () => {

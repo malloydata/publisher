@@ -3110,14 +3110,14 @@ export class ExtractBinder {
                   config?.config?.type === "ducklake" && !extractedInto.has(c),
             );
             const read = d.unchainedRead
-               ? `${d.unchainedRead.connection}.table('${d.unchainedRead.path}')`
+               ? `${d.unchainedRead.connection}.table('${d.unchainedRead.path}'), a managed destination catalog`
                : outside
-                 ? `${outside[0]}`
+                 ? `${outside[0]}, a DuckLake catalog`
                  : undefined;
             if (read !== undefined) {
                refusals.push({
                   code: "extract-origin-unsupported",
-                  message: `${d.queryName} reads ${read}, a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
+                  message: `${d.queryName} reads ${read}, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
                   why: DUCKLAKE_UNCHAINED,
                });
             }

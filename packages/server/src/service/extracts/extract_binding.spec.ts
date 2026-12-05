@@ -1003,6 +1003,66 @@ query: down_v is viewed -> by_name -> { select: name }
       }
    });
 
+   it("chains a view call only to the view target its file's scope names, never to another file's view of the same name", async () => {
+      const binder = binderFor(
+         "viewscope",
+         writePackage("viewscope", {
+            "a.malloy": `source: s is pg.table('main.src_orders') extend {
+  #(extract) into="credible.va"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.da"
+query: da is s -> v -> { select: name }
+`,
+            // Does not import a.malloy: its own s and v, no extract's target.
+            "b.malloy": `source: s is pg.table('main.src_orders') extend {
+  where: id > 100
+  view: v is { group_by: name }
+}
+#(extract) into="credible.db"
+query: db is s -> v -> { select: name }
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      const va = of("credible.va");
+      expect(of("credible.da").upstreams).toEqual(["credible.va"]);
+      expect(of("credible.da").sql).toContain(va.address);
+      // b's own view, read from its origin, never a's copy.
+      expect(of("credible.db").upstreams).toEqual([]);
+      expect(of("credible.db").sql).not.toContain(va.address);
+      expect(of("credible.db").sql).toContain("src_orders");
+   });
+
+   it("chains each file's view call to its own view target when two files declare one of the same name", async () => {
+      const file = (
+         target: string,
+         down: string,
+         filter: string,
+      ) => `source: s is pg.table('main.src_orders') extend {
+  ${filter}
+  #(extract) into="credible.${target}"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.${down}"
+query: ${down} is s -> v -> { select: name }
+`;
+      const binder = binderFor(
+         "viewtwins",
+         writePackage("viewtwins", {
+            "a.malloy": file("va", "da", "where: id > 0"),
+            "b.malloy": file("vb", "db", "where: id > 1"),
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      expect(of("credible.da").upstreams).toEqual(["credible.va"]);
+      expect(of("credible.db").upstreams).toEqual(["credible.vb"]);
+      expect(of("credible.da").sql).toContain(of("credible.va").address);
+      expect(of("credible.db").sql).toContain(of("credible.vb").address);
+   });
+
    it("refuses an extract that reads a table of the managed database that is no extract's target: DuckLake only as a chain", async () => {
       const binder = binderFor(
          "unchained",
@@ -1022,7 +1082,7 @@ query: loose_extract is credible.table('customers') -> { select: * }
       );
       expect(errorReason(error)).toBe("EXTRACT_REFUSED");
       expect((error as Error).message).toContain(
-         "(extract-origin-unsupported: loose_extract reads credible.table('customers'), a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package)",
+         "(extract-origin-unsupported: loose_extract reads credible.table('customers'), a managed destination catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package)",
       );
       // The chained read of a target is unchanged.
       expect([...bound.addresses].find((a) => a.startsWith("up__"))).toMatch(
@@ -1811,9 +1871,19 @@ query: q_extract is src.table('${path}') -> { select: * }
       ).toContain(
          "extract-origin-unsupported: q_extract reads abfss://acct.test/o.parquet on src by a URL with userinfo: an extract reads a URL of this scheme without one, and src carries the credentials",
       );
-      for (const url of ["s3://b/a/../o.parquet", "s3://b/a%2Fo.parquet"]) {
+      for (const url of [
+         "s3://b/a/../o.parquet",
+         "s3://b/a%2Fo.parquet",
+         "https://h.test/a/../o.parquet",
+         "https://h.test/a%2Fo.parquet",
+      ]) {
          expect(await errorFor("duckdb", url)).toContain(
             "by a URL with a dot segment or a percent-escape: name the object by its key as written",
+         );
+      }
+      for (const url of ["https://h.test/a\tb.parquet", "s3://b/a b.parquet"]) {
+         expect(await errorFor("duckdb", url)).toContain(
+            "by a URL with whitespace or a control character: name the object by its key as written",
          );
       }
       expect(await errorFor("duckdb", "https://[bad/o.parquet")).toContain(
@@ -1873,7 +1943,7 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
 
    it("refuses an extract read from a DuckLake connection it does not extract into", async () => {
       expect(await errorFor("ducklake", "main.orders")).toContain(
-         "extract-origin-unsupported: q_extract reads src, a DuckLake catalog outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
+         "extract-origin-unsupported: q_extract reads src, a DuckLake catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
       );
    });
 
