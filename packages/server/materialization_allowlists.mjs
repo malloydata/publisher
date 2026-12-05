@@ -301,10 +301,14 @@ export const RATCHET_STORED_TYPE_PATTERNS = {
 };
 /**
  * SQL and connection reads in serve/, per file: the collation probe (behind
- * its port, a file move away from the shell).
+ * its port, a file move away from the shell) and the served copy's config.
  */
 export const RATCHET_SERVE_IO = {
    "service/materialization/serve/collation/catalog_io.ts": {
+      count: 1,
+      step: "2r",
+   },
+   "service/materialization/serve/served_copy_config.ts": {
       count: 1,
       step: "2r",
    },

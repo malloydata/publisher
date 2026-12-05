@@ -16,7 +16,7 @@ import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 import { UnconfiguredConnectionError } from "../errors";
 import { ExtractBinder } from "../service/extracts/extract_binding";
 import { snapshotsChanging } from "../service/materialization/run/extract_catalog";
-import { servedCopyConfig } from "../service/materialization/serve/served_copy_serve";
+import { servedCopyConfig } from "../service/materialization/serve/served_copy_config";
 import { packageFiles } from "../service/materialization/text/package_files";
 import { overlayKeyOfPath } from "../service/overlay_key";
 import { PackageLoadPool } from "./package_load_pool";
