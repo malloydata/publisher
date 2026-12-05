@@ -487,6 +487,63 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
+         it("rejects an entry naming a storage destination on a run of extracts alone", async () => {
+            // A run of extracts alone skips the build plan's checks, so the
+            // retired field is refused before the split, never carried past.
+            const address = "orders__x0123456789abcdef";
+            setPackage(ctx.environmentStore, {
+               getBuildPlan: () => null,
+               getExtractPlan: () => [
+                  {
+                     sourceEntityId: address,
+                     sourceID: "orders_extract@a.malloy",
+                     target: "credible.orders",
+                     connection: "credible",
+                     address,
+                     queryName: "orders_extract",
+                     modelPath: "a.malloy",
+                     line: 3,
+                     destination: { name: "credible", schema: "extracts" },
+                     originConnection: "duckdb",
+                     originDialect: "duckdb",
+                     sql: "SELECT 1",
+                     columns: [{ name: "id", type: "number" }],
+                     upstreams: [],
+                     upstreamAddresses: {},
+                     exactCompare: [],
+                  },
+               ],
+            });
+            ctx.repository.getActiveMaterialization.resolves(null);
+            ctx.repository.createMaterialization.resolves(
+               makeMaterialization({ status: "PENDING" }),
+            );
+            await expect(
+               serviceWith(ctx, {
+                  runBuild: sinon.stub().resolves(),
+               }).createMaterialization("my-env", "pkg", {
+                  buildInstructions: [
+                     {
+                        sourceEntityId: address,
+                        materializedTableId: "m1",
+                        physicalTableName: `${address}__g1`,
+                        destination: "credible",
+                        extract: { generation: 1 },
+                     } as BuildInstruction,
+                  ],
+                  ledger: [
+                     entry({
+                        physicalTableName: `${address}__g1`,
+                        storageDestinationName: "credible",
+                     }),
+                  ],
+               }),
+            ).rejects.toThrow(
+               `Ledger entry for table '${address}__g1' names storageDestinationName 'credible', which is retired: a stored table builds only in its source's own connection.`,
+            );
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+         });
+
          it("rejects a manifest reference naming a storage destination", async () => {
             await expect(
                creating({

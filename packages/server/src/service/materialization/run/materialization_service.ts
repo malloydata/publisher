@@ -120,6 +120,7 @@ import {
 import {
    deriveSelfInstructions,
    type RenamedTable,
+   refuseRetiredLedgerPlaces,
    validateInstructions,
    writeTargetsFor,
 } from "./run_instructions";
@@ -886,6 +887,9 @@ export class MaterializationService {
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
          }
+         // Before the split: a run of extracts alone skips the plan's
+         // checks below, and must not carry a retired entry past them.
+         refuseRetiredLedgerPlaces(options.ledger);
          // A run of extracts alone needs no stored-table plan.
          if (split.extracts.length === 0 || split.others.length > 0) {
             validateInstructions(

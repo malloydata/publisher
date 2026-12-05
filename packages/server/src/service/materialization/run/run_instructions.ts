@@ -1362,7 +1362,10 @@ export function validateInstructions(
             `Instruction references unknown sourceEntityId '${instruction.sourceEntityId}'`,
          );
       }
-      if (instruction.destination && !planSourceOf(instruction)?.extract) {
+      if (
+         instruction.destination !== undefined &&
+         !planSourceOf(instruction)?.extract
+      ) {
          throw new BuildInstructionsInvalidError(
             `Instruction for '${instruction.sourceID ?? instruction.sourceEntityId}' ` +
                `names destination '${instruction.destination}': ` +
@@ -1404,16 +1407,9 @@ export function validateInstructions(
       );
    }
 
+   refuseRetiredLedgerPlaces(ledger);
    const seen = new Set<string>();
    for (const entry of ledger) {
-      if (entry.storageDestinationName) {
-         throw new BuildInstructionsInvalidError(
-            `Ledger entry for table '${entry.physicalTableName}' names ` +
-               `storageDestinationName '${entry.storageDestinationName}', ` +
-               `which is retired: a stored table builds only in its source's ` +
-               `own connection.`,
-         );
-      }
       const key = recordedTableKey(entry);
       const table = `'${entry.physicalTableName}' on connection '${entry.connectionName}'`;
       if (seen.has(key)) {
@@ -1445,6 +1441,28 @@ export function validateInstructions(
                `rebuild the source, or set reseed.`,
          );
       }
+   }
+}
+
+/**
+ * Refuse (400) a ledger entry that names a storage destination: retired, as
+ * a stored table builds only in its source's own connection. Run on every
+ * create with a ledger, an extracts-only run's included, so an older host's
+ * entry is never carried past the create unread.
+ */
+export function refuseRetiredLedgerPlaces(
+   ledger: readonly LedgerEntry[] | undefined,
+): void {
+   for (const entry of ledger ?? []) {
+      const destination = (entry as { storageDestinationName?: unknown })
+         .storageDestinationName;
+      if (destination === undefined || destination === null) continue;
+      throw new BuildInstructionsInvalidError(
+         `Ledger entry for table '${entry.physicalTableName}' names ` +
+            `storageDestinationName '${String(destination)}', ` +
+            `which is retired: a stored table builds only in its source's ` +
+            `own connection.`,
+      );
    }
 }
 

@@ -14124,7 +14124,9 @@ components:
             (see `ExtractInstruction`). On any other instruction it is refused
             (400 `BUILD_INSTRUCTIONS_INVALID`, naming
             `BuildInstruction.destination`): a stored table builds only in its
-            source's own connection, a managed database's included.
+            source's own connection, a managed database's included. An empty
+            or non-string value is refused (400 `BUILD_INSTRUCTIONS_INVALID`),
+            never read as absent.
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
