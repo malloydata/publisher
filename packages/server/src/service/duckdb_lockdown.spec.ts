@@ -1159,6 +1159,31 @@ describe("contextDependentCharIn", () => {
    });
 });
 
+describe("dollar-quoted strings", () => {
+   it("never open on a digit-led tag, which DuckDB reads as a parameter", () => {
+      expect(
+         tokenizeDuckDBSQL("SELECT $1$ ; CALL x() ; $1$").map((t) => t.value),
+      ).toEqual([
+         "select",
+         "$",
+         "1",
+         "$",
+         ";",
+         "call",
+         "x",
+         "(",
+         ")",
+         ";",
+         "$",
+         "1",
+         "$",
+      ]);
+      expect(
+         tokenizeDuckDBSQL("SELECT $a1$ ; x $a1$").map((t) => t.kind),
+      ).toEqual(["word", "string"]);
+   });
+});
+
 describe("the lexer reads characters as DuckDB does", () => {
    let instance: DuckDBInstance;
    let duck: Awaited<ReturnType<DuckDBInstance["connect"]>>;

@@ -910,7 +910,7 @@ export type Token = {
  * one. Not JavaScript's `\s`: DuckDB reads U+1680, U+2028 and U+2029 as
  * identifier characters. Checked against DuckDB (duckdb_lockdown.spec.ts).
  */
-export const DUCKDB_SPACE_CHARS =
+const DUCKDB_SPACE_CHARS =
    "\\t\\n\\v\\f\\r \\u00a0\\u2000-\\u200b\\u202f\\u205f\\u2060\\u3000\\ufeff";
 
 const DUCKDB_SPACE = new RegExp(`[${DUCKDB_SPACE_CHARS}]`);
@@ -1114,14 +1114,13 @@ export function contextDependentCharIn(sql: string): string | undefined {
 }
 
 /**
- * The `$tag$` opening a dollar-quoted string at `i`, if one does. As DuckDB
- * reads a tag: empty, or a letter, `_` or any non-ASCII character (whitespace
- * included) followed by those or digits; never a leading digit (`$1` is a
- * parameter).
+ * The `$tag$` opening a dollar-quoted string at `i`, if one does: never with
+ * a leading digit, since DuckDB reads `$1` as a parameter.
  */
 function dollarTagAt(sql: string, i: number): string | undefined {
    let j = i + 1;
-   if (j < sql.length && /[0-9]/.test(sql[j])) return undefined;
+   if (/[0-9]/.test(sql[j] ?? "")) return undefined;
+   // DuckDB's tag characters: any non-ASCII one, its spaces included; never `$`.
    while (j < sql.length && /[A-Za-z0-9_\u0080-\uffff]/.test(sql[j])) j++;
    return sql[j] === "$" ? sql.slice(i, j + 1) : undefined;
 }
@@ -1136,7 +1135,7 @@ function rawWords(text: string): string[] {
    return text.toLowerCase().match(RAW_WORD) ?? [];
 }
 
-/** A word for {@link rawWords}: split at whitespace as JavaScript or DuckDB reads it. */
+/** A word for {@link rawWords}: split at whitespace as JavaScript or DuckDB reads it, JavaScript's `\s` too, to be conservative. */
 const RAW_WORD = new RegExp(
    `(?:(?![\\s${DUCKDB_SPACE_CHARS}])[a-z0-9_$\\u0080-\\uffff])+`,
    "g",
