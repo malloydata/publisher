@@ -1598,6 +1598,31 @@ export function generatedQueryName(declared: {
 }
 
 /**
+ * `text` (a diagnostic) with every generated query `scan`'s view targets
+ * are re-rooted on named as its author names the view, `<source>.<view>`:
+ * no diagnostic names a query no author wrote. Identity when none
+ * appears.
+ */
+export function withGeneratedNamesMapped(
+   scan: Pick<ExtractScan, "declarations">,
+   text: string,
+): string {
+   if (!text.includes(GENERATED_PREFIX)) return text;
+   let out = text;
+   const views = scan.declarations
+      .filter((d) => d.generatedQuery && d.sourceName && d.viewName)
+      .sort((a, b) => b.generatedQuery!.length - a.generatedQuery!.length);
+   for (const d of views) {
+      const name = d.generatedQuery!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(
+         new RegExp(`\`?(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])\`?`, "g"),
+         `${d.sourceName}.${d.viewName}`,
+      );
+   }
+   return out;
+}
+
+/**
  * Whether `def` derives from `target` (a source): its expression's head, or
  * its head's head, and on, names `target` in its file's scope. A view of a
  * source derived from it is its source's.

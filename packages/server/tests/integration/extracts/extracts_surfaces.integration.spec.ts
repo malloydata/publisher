@@ -143,6 +143,15 @@ const REFINED_VIEW_WHERE = `source: vb is pg.table('public.orders') extend {
 }
 query: x is vb -> vb_by_acct + { where: total > 100 }
 `;
+/** A model-level refinement the copy cannot take, in a source: its load error names the view, never a generated query. */
+const REFINED_SRC_AGG = `source: vs is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #(extract) into="credible.vs_by_acct"
+  view: vs_by_acct is { group_by: account_id; aggregate: total }
+}
+source: x is vs -> vs_by_acct + { aggregate: c is count() }
+`;
+
 /** Model-level refinements only the compiled model shows: after a later stage, in a source. */
 const REFINED_IR = `source: wb is pg.table('public.orders') extend {
   measure: total is amount.sum()
@@ -414,6 +423,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          ["refined_view_where", REFINED_VIEW_WHERE],
          ["refined_view_agg", REFINED_VIEW_AGG],
          ["refined_ir", REFINED_IR],
+         ["refined_src_agg", REFINED_SRC_AGG],
       ] as const) {
          const d = tempDir(`extract-surf-${name}-`);
          cleanups.push(d.cleanup);
@@ -1040,6 +1050,47 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
                400,
                "EXTRACT_TIMEZONE_REFUSED",
             ]);
+         }
+      });
+
+      it("names no generated query in any load error, package diagnostic or compile_model diagnostic", async () => {
+         const status = (await (
+            await fetch(`${server!.baseUrl}/api/v0/status`)
+         ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+         expect(
+            (status.loadErrors ?? []).find(
+               (e) => e.package === "refined_src_agg",
+            )?.message,
+         ).toContain("vs.vs_by_acct");
+         expect(JSON.stringify(status)).not.toContain("__publisher");
+         for (const pkg of [PKG, ...Object.keys(refinedDirs)]) {
+            const read = await get("", pkg);
+            expect([pkg, JSON.stringify(read.body)]).not.toEqual([
+               pkg,
+               expect.stringContaining("__publisher"),
+            ]);
+            const dry = await post(
+               `/models/${pkg === PKG ? "surf" : "m"}.malloy/compile`,
+               { scope: "package" },
+               pkg,
+            );
+            expect([
+               pkg,
+               JSON.stringify(dry.body).includes("__publisher"),
+            ]).toEqual([pkg, false]);
+         }
+         for (const source of [
+            "query: z is s_base -> s_by_acct + { aggregate: c is count() }",
+            "source: z is s_base -> s_by_acct + { aggregate: c is count() }",
+            "run: s_base -> s_by_acct + { aggregate: c is count() }",
+         ]) {
+            const compiled = await post("/models/surf.malloy/compile", {
+               source,
+            });
+            expect([
+               source,
+               JSON.stringify(compiled.body).includes("__publisher"),
+            ]).toEqual([source, false]);
          }
       });
 

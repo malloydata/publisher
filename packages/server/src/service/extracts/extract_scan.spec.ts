@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { persistNoteSpans, scanExtracts } from "./extract_scan";
+import {
+   persistNoteSpans,
+   scanExtracts,
+   withGeneratedNamesMapped,
+} from "./extract_scan";
 
 const dirs: string[] = [];
 
@@ -1238,5 +1242,32 @@ query: z is base -> by_acct -> { where: n > 1; select: * }
             "r refines q, which names an extract's target but could not be resolved to it, so its refinement cannot be checked against the stored copy: import the file that declares q",
          ],
       ]);
+   });
+});
+
+describe("a diagnostic's generated query names", () => {
+   it("names each view target's generated query as its author names the view, and leaves other text alone", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id }
+  #(extract) into="credible.by_acct2"
+  view: by_acct2 is { group_by: account_id }
+}
+`,
+         }),
+      });
+      expect(
+         withGeneratedNamesMapped(
+            scan,
+            "Reference to undefined object '__publisher_extract__credible__by_acct'; `__publisher_extract__credible__by_acct2` here",
+         ),
+      ).toBe(
+         "Reference to undefined object 'base.by_acct'; base.by_acct2 here",
+      );
+      expect(withGeneratedNamesMapped(scan, "no name here")).toBe(
+         "no name here",
+      );
    });
 });

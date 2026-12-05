@@ -104,6 +104,7 @@ import {
    checkLoadPackageResult,
 } from "./protocol_decode";
 import { extractBinderOf } from "../service/extracts/extract_binding";
+import { withGeneratedNamesMapped } from "../service/extracts/extract_scan";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -536,7 +537,7 @@ export class PackageLoadPool {
          throw new Error("PackageLoadPool is shutting down");
       }
       const compiled = await compileConnections(request);
-      const { connections, adopt } = compiled;
+      const { connections, adopt, mapNames } = compiled;
       request = compiled.request;
       const outcome = await new Promise<LoadPackageOutcome>(
          (resolve, reject) => {
@@ -555,9 +556,11 @@ export class PackageLoadPool {
             });
             this.tryDispatch();
          },
-      );
+      ).catch((error: unknown) => {
+         throw mapNames ? withNamesMapped(error, mapNames) : error;
+      });
       await adopt?.();
-      return outcome;
+      return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
 
    /**
@@ -1818,6 +1821,8 @@ function buildFetchOptions(options: {
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
    adopt?: () => Promise<void>;
+   /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
+   mapNames?: (text: string) => string;
    /** The request, with each extract target it declares re-rooted on its table. */
    request: LoadPackageJob;
 }> {
@@ -1849,10 +1854,50 @@ async function compileConnections(request: LoadPackageJob): Promise<{
             : {}),
       },
       connections: binder.connectionsFor(scan),
+      mapNames: (text) => withGeneratedNamesMapped(scan, text),
       ...(request.adoptExtracts && overlay.size === 0
          ? { adopt: () => binder.adopt(scan) }
          : {}),
    };
+}
+
+/**
+ * `outcome` with every model's diagnostics (its problems and compile
+ * error) read through `mapNames`: a load error never names the query a
+ * view target's call is re-rooted on. The compiled models are unchanged.
+ */
+function withDiagnosticNamesMapped(
+   outcome: LoadPackageOutcome,
+   mapNames: (text: string) => string,
+): LoadPackageOutcome {
+   const mapped = <T>(value: T): T =>
+      value === undefined
+         ? value
+         : (JSON.parse(mapNames(JSON.stringify(value))) as T);
+   return {
+      ...outcome,
+      models: outcome.models.map((m) => ({
+         ...m,
+         ...(m.problems !== undefined ? { problems: mapped(m.problems) } : {}),
+         ...(m.compilationError !== undefined
+            ? { compilationError: mapped(m.compilationError) }
+            : {}),
+      })),
+   };
+}
+
+/** `error`, a whole-package failure, with its message and problems read through `mapNames`. */
+function withNamesMapped(
+   error: unknown,
+   mapNames: (text: string) => string,
+): unknown {
+   if (!(error instanceof Error)) return error;
+   error.message = mapNames(error.message);
+   const problems = (error as { problems?: { message?: string }[] }).problems;
+   for (const p of problems ?? []) {
+      if (typeof p?.message === "string") p.message = mapNames(p.message);
+   }
+   return error;
 }
 
 const connectionGenerations = new WeakMap<object, number>();
