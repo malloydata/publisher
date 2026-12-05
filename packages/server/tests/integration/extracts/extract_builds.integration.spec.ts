@@ -48,6 +48,7 @@ import {
    type ExtractBuildContext,
 } from "../../../src/service/materialization/run/extract_build";
 import { issuePassthroughRead } from "../../../src/service/materialization/run/materialization_build_session";
+import { recordConnectionType } from "../../../src/service/connection_type";
 import { tempDir } from "../../harness/spawn_server";
 
 setDefaultTimeout(180_000);
@@ -1179,6 +1180,133 @@ describe.skipIf(!url)("extract builds", () => {
             `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g3'`,
          ]),
       ).toEqual([{ n: "0" }]);
+   });
+
+   it("builds from a DuckDB origin through the staged read, full and incremental, its checks failing a delta", async () => {
+      const dir = tempDir("extract-builds-duckdb-");
+      cleanups.push(dir.cleanup);
+      const duck = recordConnectionType(
+         new DuckDBConnection("duck", `${dir.dir}/origin.duckdb`),
+         "duckdb",
+      );
+      try {
+         await duck.runSQL(
+            "CREATE TABLE main.orders (id BIGINT, updated_at TIMESTAMP, amount DECIMAL(38,10), big HUGEINT)",
+         );
+         await duck.runSQL(
+            "INSERT INTO main.orders VALUES (1, '2026-01-01', 1234567890123456789012345678.0123456789, 170141183460469231731687303715884105727), (2, '2026-01-02', 2.2, -1)",
+         );
+         const p = planned("duck_orders", {
+            originConnection: "duck",
+            originDialect: "duckdb",
+            sql: `SELECT base."id" AS "id", base."updated_at" AS "updated_at", base."amount" AS "amount", base."big" AS "big" FROM main.orders AS base`,
+            columns: [
+               { name: "id", type: "number" },
+               { name: "updated_at", type: "timestamp" },
+               { name: "amount", type: "number" },
+               { name: "big", type: "number" },
+            ],
+            incremental: { watermark: "updated_at", mergeKey: "id" },
+         });
+         // A check column, as an origin's exact read adds one: id 4 fails.
+         const originReads: ExtractBuildContext["originReads"] = new Map([
+            [
+               "duckdb",
+               (planned: PlannedExtract) => ({
+                  sql: `SELECT q.*, CASE WHEN q."id" = 4 THEN 0 ELSE 1 END AS "__check" FROM (${planned.sql}) q`,
+                  checks: ["__check"],
+                  findings: (row: Record<string, unknown>) =>
+                     Number(row.__check) === 0
+                        ? [
+                             {
+                                code: "extract-precision-lost" as const,
+                                severity: "error" as const,
+                                location: {
+                                   file: "a.malloy",
+                                   queryName: "duck_orders_extract",
+                                },
+                                message: "id 4 cannot be held",
+                                why: "an extract must hold every value exactly",
+                                fix: [],
+                             },
+                          ]
+                        : [],
+               }),
+            ],
+         ]);
+         const saved = context;
+         context = {
+            ...context,
+            originReads,
+            originConnection: async (name) => {
+               if (name !== "duck") throw new Error(`no connection ${name}`);
+               return duck;
+            },
+         };
+         try {
+            const g1 = await build(p, 1);
+            expect(g1.failure).toBeUndefined();
+            expect(g1.entry).toMatchObject({
+               physicalTableName: `${p.address}__g1`,
+               rowCount: 2,
+            });
+            expect(g1.entry.schema).toEqual([
+               { name: "id", type: "BIGINT" },
+               { name: "updated_at", type: "TIMESTAMP" },
+               { name: "amount", type: "DECIMAL(38,10)" },
+               { name: "big", type: "HUGEINT" },
+            ]);
+            const exact = await lake([
+               `SELECT list(amount::VARCHAR ORDER BY id) AS a, list(big::VARCHAR ORDER BY id) AS b FROM credible.extracts.${p.address}__g1`,
+            ]);
+            expect(exact[0]).toEqual({
+               a: ["1234567890123456789012345678.0123456789", "2.0000000000"],
+               b: ["170141183460469231731687303715884105727", "-1"],
+            });
+            // A delta: a changed row and a new one.
+            await duck.runSQL(
+               "UPDATE main.orders SET amount = 9.99, updated_at = '2026-01-05' WHERE id = 2",
+            );
+            await duck.runSQL(
+               "INSERT INTO main.orders VALUES (3, '2026-01-06', 3.3, 3)",
+            );
+            const g2 = await build(p, 2, g1.entry);
+            expect(g2.failure).toBeUndefined();
+            const snapshot = g2.entry.extract!.snapshot!;
+            const amounts = await lake([
+               `SELECT list(amount::VARCHAR ORDER BY id) AS a FROM credible.extracts.${p.address}__g1 AT (VERSION => ${snapshot})`,
+            ]);
+            expect(amounts[0].a).toEqual([
+               "1234567890123456789012345678.0123456789",
+               "9.9900000000",
+               "3.3000000000",
+            ]);
+            // A delta whose check fails commits nothing.
+            await duck.runSQL(
+               "INSERT INTO main.orders VALUES (4, '2026-01-07', 4.4, 4)",
+            );
+            const before = await snapshotCount();
+            const g3 = await build(p, 3, g2.entry);
+            expect(g3.entry).toBeUndefined();
+            expect(g3.failure).toMatchObject({
+               code: "extract-precision-lost",
+               retryable: false,
+            });
+            expect(await snapshotCount()).toBe(before);
+            // And a full generation that meets it writes no table.
+            const g4 = await build(p, 4);
+            expect(g4.failure?.code).toBe("extract-precision-lost");
+            expect(
+               await lake([
+                  `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g4'`,
+               ]),
+            ).toEqual([{ n: "0" }]);
+         } finally {
+            context = saved;
+         }
+      } finally {
+         await duck.close();
+      }
    });
 
    it("refuses a chained build that would read a table that is not one of the package's extracts", async () => {
