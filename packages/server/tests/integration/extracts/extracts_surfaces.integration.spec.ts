@@ -312,6 +312,8 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
       expect(text).not.toContain("DECOY");
       expect(text).not.toContain("ORIGIN_LATE");
       expect(text).not.toContain("999.99");
+      // The caller's names, never a generated query's.
+      expect(text).not.toContain("__publisher");
       expect(
          (answer.body.path as { servedBy?: { kind?: string } } | undefined)
             ?.servedBy?.kind,
@@ -496,9 +498,27 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
             expect(result.isError ?? false).toBe(false);
             const text = toolText(result);
             expect(text).toContain(expected);
+            expect(text).not.toContain("__publisher");
             expect(text).not.toContain("DECOY");
             expect(text).not.toContain("ORIGIN_LATE");
          }
+         // The named form, sourceName and queryName.
+         const named = await mcp((client) =>
+            client.callTool({
+               name: "execute_query",
+               arguments: {
+                  environmentName: ENV,
+                  packageName: PKG,
+                  modelPath: "surf.malloy",
+                  sourceName: "s_base",
+                  queryName: "s_by_acct",
+               },
+            }),
+         );
+         expect(named.isError ?? false).toBe(false);
+         expect(toolText(named)).toContain("150.35");
+         expect(toolText(named)).toContain("s_by_acct");
+         expect(toolText(named)).not.toContain("__publisher");
       });
 
       it("a report's tile and a notebook's cell", async () => {

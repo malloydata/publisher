@@ -358,6 +358,27 @@ export type FilterNoteFinding =
    | { source: string; kind: "invalid"; note: InvalidFilterNote }
    | { source: string; kind: "not-read"; annotation: string };
 
+/**
+ * `results` of a view target's call, re-rooted on `generated`, named as
+ * the caller named it: the result, its annotations included, and its
+ * serialized form say `view`, never the generated query a caller may not
+ * write.
+ */
+function withViewNamed(
+   results: ModelQueryResults,
+   generated: string,
+   view: string,
+): ModelQueryResults {
+   const rename = (text: string) => text.replaceAll(generated, view);
+   return {
+      ...results,
+      result: JSON.parse(
+         rename(JSON.stringify(results.result)),
+      ) as ModelQueryResults["result"],
+      serializedResult: rename(results.serializedResult),
+   };
+}
+
 export class Model {
    private packageName: string;
    private modelPath: string;
@@ -3794,6 +3815,13 @@ export class Model {
             rerooted
                ? this.serving
                     .run(audit, { ...request, ...rerooted.request }, privileges)
+                    .then((results) =>
+                       withViewNamed(
+                          results,
+                          rerooted.target.generatedQuery,
+                          rerooted.target.viewName,
+                       ),
+                    )
                     .catch((error: unknown) => {
                        throw rerooted.refined && error instanceof MalloyError
                           ? refinementRefused(rerooted.target, error)
