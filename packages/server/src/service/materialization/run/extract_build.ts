@@ -66,6 +66,7 @@ import {
    type Site,
 } from "./extract_catalog";
 import { commitDelta, type GenerationWritten } from "./extract_delta";
+import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
 import {
    addedColumns,
    ORIGIN_BUILDS,
@@ -158,6 +159,15 @@ export async function buildExtracts(
    for (const planned of extractsInBuildOrder([...byPlanned.keys()])) {
       let order = byPlanned.get(planned)!;
       const target = planned.target.toLowerCase();
+      const source = {
+         kind: "extract",
+         tier: "extract",
+         sourceEntityId: planned.sourceEntityId,
+         sourceName: planned.queryName,
+         physicalTableName: order.table,
+      } as const;
+      const started = Date.now();
+      let building = false;
       try {
          const blocked = planned.upstreams.find((u) => failed.has(u));
          if (blocked) {
@@ -166,6 +176,7 @@ export async function buildExtracts(
             );
          }
          let outcome: ExtractBuildOutcome;
+         building = true;
          try {
             outcome = await buildOne(order, written, context);
          } catch (error) {
@@ -190,7 +201,12 @@ export async function buildExtracts(
             order = asFullGeneration(order);
             outcome = await buildOne(order, written, context);
          }
-         entries[planned.sourceEntityId] = extractManifestEntry(outcome);
+         const entry = extractManifestEntry(outcome);
+         entries[planned.sourceEntityId] = entry;
+         reportSourceBuilt(source, {
+            ...entry,
+            refresh: order.mode === "incremental" ? "delta" : "full",
+         });
          written.set(target, {
             target: planned.target,
             address: planned.address,
@@ -204,7 +220,18 @@ export async function buildExtracts(
          });
       } catch (error) {
          failed.add(target);
-         failures[planned.sourceEntityId] = extractFailureOf(order, error);
+         const failure = extractFailureOf(order, error);
+         failures[planned.sourceEntityId] = failure;
+         reportSourceFailed(
+            {
+               ...source,
+               method: order.mode === "incremental" ? "delta" : "full",
+               ...(building ? { durationMs: Date.now() - started } : {}),
+            },
+            error,
+            failure.retryable,
+            context.signal?.aborted === true,
+         );
       }
    }
    return { entries, failures };
@@ -269,6 +296,9 @@ async function buildOne(
          : {}),
       schema: result.schema,
       rowCount: result.rowCount,
+      ...(result.readBytes !== undefined
+         ? { readBytes: result.readBytes }
+         : {}),
       buildDurationMs: Date.now() - started,
    };
 }
@@ -484,6 +514,9 @@ async function buildFromOrigin(
             : [],
       ),
       rowCount: built?.rowCount ?? null,
+      ...(typeof built?.readCost?.bytesScanned === "number"
+         ? { readBytes: built.readCost.bytesScanned }
+         : {}),
    };
 }
 

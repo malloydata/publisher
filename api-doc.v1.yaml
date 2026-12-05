@@ -7617,7 +7617,8 @@ components:
               type: integer
               format: int64
               readOnly: true
-              description: Warehouse bytes the build scanned, as the backend reported them. Absent when not reported.
+              description: Warehouse bytes the build scanned, as the backend reported them, an extract's full build from its
+                origin included. Absent when not reported (a chained extract's build reads no warehouse).
             upstreamReuse:
               readOnly: true
               type: string

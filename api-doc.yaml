@@ -14909,10 +14909,11 @@ components:
             A DATABASE build reports one, taken from the Malloy connection's own
             statistics.
 
-            An extract's build reports null: its read goes through DuckDB's
-            query-passthrough rather than a Malloy connector and carries no
-            query metadata, so no job identifier comes back to read the figure
-            from.
+            An extract's full build reports the bytes its origin read scanned
+            when the warehouse reports them with the read (BigQuery's labelled
+            read, Snowflake's lookup after it); a chained extract's build reads
+            no warehouse and reports null, and so do an incremental delta and an
+            origin read that reports no figure.
 
             A DATABASE incremental delta reports null because its statements do
             not run through a single call whose result reaches here. A

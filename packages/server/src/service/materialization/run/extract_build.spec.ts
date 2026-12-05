@@ -21,6 +21,8 @@ import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 import type { BuildSessionDeps } from "./materialization_build_session";
+import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -396,6 +398,78 @@ describe("what an extract build reports", () => {
       expect(forged.failure).toMatchObject({ retryable: false });
       expect(forged.failure?.code).toBeUndefined();
       expect(forged.failure?.reason).toContain("reseed with a full generation");
+   });
+});
+
+describe("an extract build's telemetry", () => {
+   it("counts and times each build as kind extract, tier extract, and carries its read's bytes into queryCostBytes", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const p = planned();
+         const costly = context(() => ROWS, {
+            deps: {
+               ...deps(() => ROWS),
+               read: async () => ({
+                  selectSQL: ROWS,
+                  jobId: "job-1",
+                  cost: {
+                     engine: "bigquery",
+                     jobId: "job-1",
+                     parentJobId: null,
+                     bytesScanned: 4096,
+                     bytesBilled: 10_485_760,
+                     slotMs: null,
+                  } as never,
+               }),
+            },
+         });
+         const built = await build(p, 1, costly);
+         expect(built.failure).toBeUndefined();
+         expect(built.entry.queryCostBytes).toBe(4096);
+         // Write-once: building generation 1 again fails, deterministically.
+         const again = await build(p, 1, costly);
+         expect(again.failure).toBeDefined();
+         const labels = { kind: "extract", tier: "extract" };
+         expect(
+            await harness.collectCounter(
+               "publisher_materialization_build_total",
+               { ...labels, outcome: "built", failure_class: "none" },
+            ),
+         ).toBe(1);
+         expect(
+            await harness.collectCounter(
+               "publisher_materialization_build_total",
+               { ...labels, outcome: "failed", failure_class: "deterministic" },
+            ),
+         ).toBe(1);
+         expect(
+            (
+               await harness.collectHistogram(
+                  "publisher_materialization_build_duration_ms",
+                  { ...labels, method: "full" },
+               )
+            ).count,
+         ).toBe(2);
+         expect(
+            await harness.collectHistogram(
+               "publisher_materialization_build_read_bytes",
+               { tier: "extract" },
+            ),
+         ).toMatchObject({ count: 1, sum: 4096 });
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("reports no read cost as null, never zero", async () => {
+      const built = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(built.entry.queryCostBytes).toBeNull();
    });
 });
 

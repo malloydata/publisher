@@ -240,6 +240,7 @@ describe("materialization_metrics", () => {
          "view",
          "query",
          "pair",
+         "extract",
       ]);
       expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
       expect([...BUILD_METHODS]).toEqual(["full", "delta"]);
@@ -269,12 +270,12 @@ describe("materialization_metrics", () => {
       // Each kind builds in one tier: a stored kind in `database`, an extract
       // in `extract`. build_total: failure_class is none for the four other
       // outcomes, and one of the four failure classes when failed:
-      // 6 x (4 + 4) = 48.
+      // 7 x (4 + 4) = 56.
       const failedClasses = FAILURE_CLASSES.length - 1;
       const notFailed = BUILD_OUTCOMES.length - 1;
-      expect(BUILD_KINDS.length * (notFailed + failedClasses)).toBe(48);
-      // build_duration_ms: 6 x 2 = 12; build_read_bytes: one per tier.
-      expect(BUILD_KINDS.length * BUILD_METHODS.length).toBe(12);
+      expect(BUILD_KINDS.length * (notFailed + failedClasses)).toBe(56);
+      // build_duration_ms: 7 x 2 = 14; build_read_bytes: one per tier.
+      expect(BUILD_KINDS.length * BUILD_METHODS.length).toBe(14);
       expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 

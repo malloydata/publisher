@@ -277,6 +277,8 @@ export interface ExtractBuildOutcome {
    upstreams?: { target: string; generation: number }[];
    schema: { name: string; type: string }[];
    rowCount: number | null;
+   /** Warehouse bytes the build's origin read scanned, when the warehouse reported them. */
+   readBytes?: number;
    buildDurationMs: number;
 }
 
@@ -319,6 +321,9 @@ export function extractManifestEntry(
       destination: planned.destination!.name,
       schema: outcome.schema.map((c) => ({ name: c.name, type: c.type })),
       rowCount: outcome.rowCount,
+      // Null is "not reported": a chained build reads no warehouse, and a
+      // delta's read reports none.
+      queryCostBytes: outcome.readBytes ?? null,
       buildDurationMs: outcome.buildDurationMs,
       builtAt: outcome.builtAt,
       dataAsOf: outcome.dataAsOf,

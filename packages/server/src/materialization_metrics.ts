@@ -131,7 +131,9 @@ export type MaterializationMode = (typeof MATERIALIZATION_MODES)[number];
 /**
  * What a build makes: `materialize` a `#(materialize)` table, `persist` a
  * `#@ persist` table, `rollup` a `#(rollup)` or `#@ preaggregate`
- * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many).
+ * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
+ * `extract` an extract's generation (tier `extract`), which is no stored
+ * table's kind.
  */
 export const BUILD_KINDS = [
    "materialize",
@@ -140,7 +142,8 @@ export const BUILD_KINDS = [
    "view",
    "query",
    "pair",
-] as const satisfies readonly TableKind[];
+   "extract",
+] as const satisfies readonly (TableKind | "extract")[];
 export type BuildKind = (typeof BUILD_KINDS)[number];
 
 /** Where a table is built: the source's own warehouse, or an extract's catalog. */
@@ -366,8 +369,8 @@ const runDuration = lazyHistogram(
 const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
    "Source builds, one per source per run at its finish or failure. Labels: " +
-      "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'), tier " +
-      "('database'), outcome ('built'|'reused'|'refused'|'failed'|" +
+      "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'|'extract'), " +
+      "tier ('database'; 'extract' for an extract's generation), outcome ('built'|'reused'|'refused'|'failed'|" +
       "'cancelled'), failure_class ('none' unless outcome is 'failed'; then " +
       "'deterministic'|'transient'|'unclassified'|'billed_read_lost'). " +
       "'billed_read_lost' is the expensive one: the warehouse read ran and was " +
