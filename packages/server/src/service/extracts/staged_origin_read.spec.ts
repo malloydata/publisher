@@ -15,9 +15,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { recordConnectionType } from "../connection_type";
+import { installDuckDBStatementGate } from "../duckdb_statement_gate";
 import { removeStaleBuildDirs } from "../materialization";
 import {
    assertStagingSpace,
+   OriginChangedDuringReadError,
    SPACE_CHECK_BYTES,
    stagedSelect,
    stageOriginRead,
@@ -46,6 +48,9 @@ describe("an extract's staged origin read", () => {
    let dest: DuckDBConnection;
 
    beforeAll(async () => {
+      // The statement gate production installs: a stream holds its
+      // connection from its first row to its end.
+      installDuckDBStatementGate();
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "staged-read-"));
       origin = new DuckDBConnection("duckdb", path.join(dir, "origin.duckdb"));
       dest = new DuckDBConnection("dest", path.join(dir, "dest.duckdb"));
@@ -306,6 +311,7 @@ describe("an extract's staged origin read", () => {
             runSQLStream: () => {
                throw new Error("its own stream is not read");
             },
+            runSQL: async () => ({ rows: [{ n: 2 }] }),
          },
          "fakedb",
       );
@@ -419,6 +425,58 @@ describe("an extract's staged origin read", () => {
                disk(100 * 1024 ** 2),
             ),
          ).rejects.toThrow("would leave its disk under");
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("keeps the read whole while a serving query on its connection waits behind it", async () => {
+      const staging = await stagingDirectory();
+      try {
+         const read = stageOriginRead(
+            { connection: origin },
+            "SELECT i AS id FROM range(200000) r(i)",
+            [{ name: "id", type: "BIGINT" }],
+            staging.dir,
+         );
+         const serving = origin.runSQL("SELECT 42 AS x");
+         const [staged, served] = await Promise.all([read, serving]);
+         expect(staged.rows).toBe(200000);
+         expect(served.rows).toEqual([{ x: 42 }]);
+      } finally {
+         await staging.remove();
+      }
+   }, 60_000);
+
+   it("fails a read the origin counts differently, as retryable, writing nothing", async () => {
+      const short = recordConnectionType(
+         {
+            name: "short",
+            runSQL: async () => ({ rows: [{ n: 3 }] }),
+         },
+         "shortdb",
+      );
+      const staging = await stagingDirectory();
+      try {
+         await expect(
+            stageOriginRead(
+               { connection: short as never },
+               "SELECT id FROM t",
+               [{ name: "id", type: "BIGINT" }],
+               staging.dir,
+               {
+                  streams: new Map([
+                     [
+                        "shortdb",
+                        async function* () {
+                           yield { id: 1 };
+                           yield { id: 2 };
+                        },
+                     ],
+                  ]) as never,
+               },
+            ),
+         ).rejects.toBeInstanceOf(OriginChangedDuringReadError);
       } finally {
          await staging.remove();
       }

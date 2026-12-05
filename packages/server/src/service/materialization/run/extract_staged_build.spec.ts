@@ -17,6 +17,7 @@ import * as os from "os";
 import * as path from "path";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import { recordConnectionType } from "../../connection_type";
+import { installDuckDBStatementGate } from "../../duckdb_statement_gate";
 import { describeExtractColumns } from "../../extracts/describe_extract";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
@@ -27,6 +28,9 @@ let lake: FileLake;
 let duck: DuckDBConnection;
 
 let dir: string;
+
+// The statement gate production installs on every DuckDB connection.
+installDuckDBStatementGate();
 
 beforeEach(async () => {
    lake = await fileLake();
@@ -264,5 +268,34 @@ describe("a staged build's output names", () => {
       expect(failed.failure?.reason).toContain(
          "its query outputs a and A, which the copy cannot hold as two columns: DuckDB names columns case-insensitively",
       );
+   });
+});
+
+describe("a staged build whose read ends early", () => {
+   it("fails as retryable, the origin's count disagreeing, writing nothing", async () => {
+      await duck.runSQL("CREATE TABLE early (id INTEGER, w INTEGER)");
+      await duck.runSQL("INSERT INTO early VALUES (1, 1), (2, 2)");
+      const p = { ...planned("early", "number"), incremental: undefined };
+      const failed = await build(p, 1, {
+         ...context(["id", "w"]),
+         originReads: undefined,
+         originStreams: new Map([
+            [
+               "duckdb",
+               async function* () {
+                  yield { id: 1, w: 1 };
+               },
+            ],
+         ]),
+      });
+      expect(failed.failure).toMatchObject({ retryable: true });
+      expect(failed.failure?.reason).toContain(
+         "streamed 1 rows of the read but counts 2: the origin changed during the read, or the read ended early",
+      );
+      expect(
+         await lake.query(
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g1'`,
+         ),
+      ).toEqual([{ n: "0" }]);
    });
 });

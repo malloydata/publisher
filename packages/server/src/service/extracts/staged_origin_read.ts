@@ -258,5 +258,29 @@ export async function stageOriginRead(
       file,
       signal,
    );
+   // A stream that ends early ends as if it were whole: the origin counts
+   // the same read again, and a different count fails the build. On DuckDB
+   // the count is a second statement on the same connection, not one
+   // snapshot with the stream, so a write between them fails it too, and a
+   // retry reads again.
+   const counted = await origin.connection.runSQL(
+      `SELECT count(*) AS n FROM (${sql}) AS __publisher_count`,
+   );
+   const n = Number((counted.rows[0] as { n?: unknown } | undefined)?.n);
+   if (n !== rows) {
+      throw new OriginChangedDuringReadError(origin.connection.name, rows, n);
+   }
    return { select: stagedSelect(file, columns), rows };
+}
+
+/**
+ * A staged read whose row count the origin does not count again: the read
+ * ended early, or the origin changed during it. Retryable.
+ */
+export class OriginChangedDuringReadError extends Error {
+   constructor(connection: string, streamed: number, counted: number) {
+      super(
+         `${connection} streamed ${streamed} rows of the read but counts ${Number.isFinite(counted) ? counted : "none"}: the origin changed during the read, or the read ended early, so nothing is written. Build again`,
+      );
+   }
 }
