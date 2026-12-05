@@ -68,6 +68,7 @@ const EXTENSIONS = [
    { name: "aws", community: false }, // s3 credential chain
    { name: "azure", community: false }, // azure blob storage
    { name: "postgres", community: false, registered: "postgres_scanner" }, // postgres attach + ducklake postgres catalog
+   { name: "mysql", community: false, registered: "mysql_scanner" }, // an extract's MySQL origin read
    { name: "ducklake", community: false }, // materialization catalog
    { name: "excel", community: false }, // .xlsx reads in per-package sandboxes (autoloaded on demand)
    { name: "bigquery", community: true },

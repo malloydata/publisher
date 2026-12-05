@@ -49,7 +49,6 @@ const GOLDEN = path.join(__dirname, "passthrough_build.golden.json");
 const REFUSED = [
    "trino",
    "databricks",
-   "mysql",
    "sqlserver",
    "duckdb",
    "motherduck",

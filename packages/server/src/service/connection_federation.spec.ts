@@ -492,7 +492,7 @@ describe("federateSourceForPassthrough", () => {
    it("rejects a source type with no native passthrough", async () => {
       const { conn } = stubbedConnection();
       await expect(
-         federateSourceForPassthrough(conn, "mysql" as unknown as "postgres", {
+         federateSourceForPassthrough(conn, "trino" as unknown as "postgres", {
             name: "x",
          }),
       ).rejects.toThrow(/no native query-passthrough/i);

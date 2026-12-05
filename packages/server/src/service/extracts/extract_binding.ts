@@ -73,6 +73,7 @@ import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
+import { tablePathParts } from "../quoting";
 import { pathToFileURL } from "url";
 import { logger } from "../../logger";
 import {
@@ -561,8 +562,6 @@ function partsRequired(type: string | undefined): {
             part: "catalog and schema",
             prefixes: ["<catalog>", "<schema>"],
          };
-      case "mysql":
-         return { parts: 2, part: "database", prefixes: ["<database>"] };
       default:
          return { parts: 2, part: "schema", prefixes: ["<schema>"] };
    }
@@ -581,6 +580,7 @@ function unqualifiedRead(
    type: string | undefined,
    packageRoot: string,
 ): ExtractRefusal | { file: string } | undefined {
+   if (type === "mysql") return mysqlUnqualified(queryName, connection, path);
    // A file read by URL is named by its URL, which the address hashes with
    // the query's text; the ETag a build reads is its provenance, never its
    // name, so a load needs no network request.
@@ -621,6 +621,29 @@ function unqualifiedRead(
    return {
       code: "extract-table-unqualified",
       message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/**
+ * {@link unqualifiedRead} on MySQL, which reads no file: a path names its
+ * database when it is `<database>.<table>`, each part a bare identifier or
+ * backticked (`` `my.db`.orders `` names two parts). A path that does not
+ * read as such a name names no database.
+ */
+function mysqlUnqualified(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+): ExtractRefusal | undefined {
+   const named =
+      path === undefined
+         ? undefined
+         : tablePathParts(path, "mysql", { strict: true });
+   if (named !== undefined && named.length >= 2) return undefined;
+   const shown = path ?? "<table>";
+   return {
+      code: "extract-table-unqualified",
+      message: `${queryName} reads ${shown} on ${connection} without naming its database: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<database>.${shown}')`,
    };
 }
 

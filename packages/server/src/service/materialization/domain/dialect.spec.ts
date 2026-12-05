@@ -67,7 +67,13 @@ const DECIDED: Record<Flag, DialectName[]> = {
    onlyBigIntegerType: ["standardsql"],
    foldsTableNameCase: ["databricks", "duckdb", "presto", "sqlserver", "trino"],
    utcSessions: ["duckdb"],
-   naiveWatermarkExact: ["duckdb", "postgres", "snowflake", "standardsql"],
+   naiveWatermarkExact: [
+      "duckdb",
+      "mysql",
+      "postgres",
+      "snowflake",
+      "standardsql",
+   ],
    bytewiseStringCompare: ["duckdb", "postgres", "snowflake", "standardsql"],
    // A string column's comparison is read only where it can be: BigQuery is
    // byte-exact, DuckDB and Postgres are probed (`serve/admission_lookup.ts`).

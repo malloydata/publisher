@@ -72,7 +72,11 @@ export interface AttachedDatabaseDialect {
 }
 
 /** A source warehouse type that exposes a native DuckDB query-passthrough. */
-export type FederatedSourceType = "bigquery" | "snowflake" | "postgres";
+export type FederatedSourceType =
+   | "bigquery"
+   | "snowflake"
+   | "postgres"
+   | "mysql";
 
 /**
  * The result of federating a source connection onto a build session: the
@@ -80,7 +84,8 @@ export type FederatedSourceType = "bigquery" | "snowflake" | "postgres";
  *  - bigquery: the resolved project id (`bigquery_query('<project>', '<sql>')`),
  *  - snowflake: the created secret name (`snowflake_query('<sql>', '<secret>')`),
  *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`), a
- *    fresh reserved name per federation, never the connection's name.
+ *    fresh reserved name per federation, never the connection's name,
+ *  - mysql: likewise its ATTACH alias (`mysql_query('<alias>', '<sql>')`).
  */
 export interface FederatedHandle {
    handle: string;
@@ -111,6 +116,7 @@ export interface FederationConfig {
    bigqueryConnection?: components["schemas"]["BigqueryConnection"];
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
+   mysqlConnection?: components["schemas"]["MysqlConnection"];
    /**
     * The connection's proxy. A build must tunnel a proxied Postgres source as
     * the query path does, or the passthrough dials the database host the

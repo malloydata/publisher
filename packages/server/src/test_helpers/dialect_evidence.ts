@@ -278,6 +278,10 @@ export const EVIDENCE: Readonly<
          "tableOwnership: the ownership mark's comment reads back with its location",
       ),
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
+      naiveWatermarkExact: probe(
+         "tests/integration/extracts/extract_mysql_origin.integration.spec.ts",
+         "bounds a naive timestamp watermark in UTC at the origin: an incremental generation reads the rows at or past the mark",
+      ),
    },
    sqlserver: {
       relationProbe: NO_SQLSERVER,

@@ -10,6 +10,7 @@ import {
    unreadableSourceConnectionMessage,
 } from "../materialization/domain/source_connection_type";
 import { READ_ONLY_DIALECTS } from "../materialization/plan/materialization_eligibility";
+import { ORIGIN_BUILDS } from "../materialization/run/extract_origin_read";
 import { passthroughBuildOf } from "../materialization/run/passthrough_build";
 import { CONNECTION_DIALECTS, connectionDialectOf } from ".";
 
@@ -39,9 +40,12 @@ const isCatalog = (t: string) =>
    connectionDialectOf(t)?.destination !== undefined;
 
 describe("materialization's connection-type data agrees with the registry", () => {
-   it("PASSTHROUGH_SOURCE_TYPES are the types with a passthrough, and each has a passthrough build", () => {
+   it("the extract origins are the types with a passthrough, each with a passthrough build; a storage= build reads all but MySQL", () => {
+      expect([...ORIGIN_BUILDS].sort()).toEqual(passthroughTypes().sort());
       expect([...PASSTHROUGH_SOURCE_TYPES].sort() as string[]).toEqual(
-         passthroughTypes().sort(),
+         passthroughTypes()
+            .filter((t) => t !== "mysql")
+            .sort(),
       );
       for (const t of TYPES) {
          expect({ t, build: passthroughBuildOf(t) !== undefined }).toEqual({
@@ -56,7 +60,8 @@ describe("materialization's connection-type data agrees with the registry", () =
          expect({ t, reads: storageBuildReadsConnectionType(t) }).toEqual({
             t,
             reads:
-               connectionDialectOf(t)?.passthrough !== undefined ||
+               (connectionDialectOf(t)?.passthrough !== undefined &&
+                  t !== "mysql") ||
                isCatalog(t),
          });
       }

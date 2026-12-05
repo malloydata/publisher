@@ -281,10 +281,10 @@ async function buildFromOrigin(
    const type = origin.type ?? "";
    if (!ORIGIN_BUILDS.has(type)) {
       throw new ExtractBuildRefusedError(
-         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads (Postgres, BigQuery and Snowflake do)`,
+         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads (Postgres, BigQuery, Snowflake and MySQL do)`,
       );
    }
-   const read = originReadFor(type, planned, context.originReads);
+   const read = await originReadFor(origin, planned, context.originReads);
    const common = {
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,

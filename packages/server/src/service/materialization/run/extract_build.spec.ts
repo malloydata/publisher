@@ -188,7 +188,7 @@ describe("what an extract build reports", () => {
    it("refuses an origin no extract build reads", async () => {
       const ctx = context(() => ROWS, {
          environment: {
-            getApiConnection: () => ({ name: "pg", type: "mysql" }) as never,
+            getApiConnection: () => ({ name: "pg", type: "trino" }) as never,
             getStorageDestination: () => lake.destination,
             getEnvironmentPath: () => lake.environmentPath,
          },
@@ -197,7 +197,7 @@ describe("what an extract build reports", () => {
       expect(failed.failure).toMatchObject({ retryable: false });
       expect(failed.failure?.code).toBeUndefined();
       expect(failed.failure?.reason).toContain(
-         "its origin pg is a mysql connection, which no extract build reads",
+         "its origin pg is a trino connection, which no extract build reads",
       );
    });
 

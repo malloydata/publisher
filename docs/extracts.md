@@ -236,6 +236,27 @@ Origin rules the type mapping and the collation reads carry:
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
+- **MySQL.** The extract query is described by one prepared statement on a session of its own
+  (`multipleStatements: false`, `time_zone` `+00:00`, `character_set_results` unset so each column
+  names its own collation), in a `READ ONLY` transaction rolled back, and never run. Integers keep
+  their width and sign (`BIGINT UNSIGNED` is `UBIGINT`, `TINYINT(1)` is `TINYINT`), `DECIMAL(p,s)`
+  is `DECIMAL(p,s)` up to 38 digits, `YEAR` is `INTEGER`, `BIT(1)` is `BOOLEAN`, binary strings are
+  `BLOB`, and `DATETIME` and `TIMESTAMP` are `TIMESTAMP` (a `TIMESTAMP` read in UTC). A `DECIMAL`
+  past 38 digits is `extract-type-unmapped`, its fix `::"DECIMAL(38,s)"` keeping the integer digits
+  and rounding the scale, or `::"CHAR"` when the integer digits alone pass 38 (MySQL's `CAST`
+  clamps a value past its precision rather than fail). `TIME` (which spans ±838 hours), `JSON`,
+  `BIT(n)` past 1 and `GEOMETRY` are `extract-type-unmapped`, the first two with `::"CHAR"`. Text
+  compares by its collation: `binary`, and a `NO PAD` `_bin` collation of a UTF-8 character set,
+  compare bytewise; a `_ci` or `_ai` collation (the `utf8mb4_0900_ai_ci` default included) or a
+  `PAD SPACE` one (`utf8mb4_bin`, `utf8mb4_general_ci`) changes equality, so the column is
+  `extract-collation-unacknowledged` until it is declared `compare="exact"`; any other
+  (`utf8mb4_0900_as_cs`, another character set's `_bin`) and an `ENUM` (which orders by its
+  declared order) get `extract-collation-order`. The build reads through DuckDB's `mysql` extension
+  with its session pinned to UTC, `TINYINT(1)` read as its integer, and no time limit of the
+  extension's own; it prepares the query once more to read `_bin` text as text and each `DECIMAL`
+  at its own precision, and a build that meets MySQL's zero date (`0000-00-00`), which the
+  extension would store as NULL, fails, writing nothing. A naive `timestamp` watermark is bounded in
+  that UTC session; a string watermark is refused (no bytewise comparison is forced on MySQL).
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
   so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
@@ -320,9 +341,9 @@ It takes a query slot (503 when none is free).
   - **Closed cast set.** A `set_query_column` edit's `expression` must be exactly
     `<head>::"<type>"`. The head is the requested column's `code`, or its name when it has no
     code, written as it is when it is a name or a call (`^[A-Za-z_][\w.]*(\([^()]*\))?$`) and as
-    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR` and `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers). The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
-  - **Cast families.** Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`),
-    numeric (`NUMERIC`, `numeric(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float
+    `(<code>)` otherwise; never the output name. The type is one of `text`, `float8`, `STRING`, `NUMERIC`, `VARCHAR`, `CHAR`, `numeric(p,s)` and `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p (and Snowflake's `NUMBER(p,s)` once its describer registers); `CHAR` and `DECIMAL(p,s)` are MySQL's, whose `CAST` takes neither `text` nor `numeric`. The relay accepts exactly the casts this server's describers write for that finding's family (`castTypes` in `ORIGIN_DESCRIBERS`).
+  - **Cast families.** Each cast type is in one family: text (`text`, `STRING`, `VARCHAR`, `CHAR`),
+    numeric (`NUMERIC`, `numeric(p,s)`, `DECIMAL(p,s)`, with 1 ≤ p ≤ 38 and 0 ≤ s ≤ p, and Snowflake's `NUMBER(p,s)` once it registers) or float
     (`float8` only). A finding may relay a cast only of a family its code admits, as the client's
     own describe would offer one: `extract-type-unmapped` a text or numeric cast, and `float8`
     only when the relayed column's `originType` is `real` or `float4`;

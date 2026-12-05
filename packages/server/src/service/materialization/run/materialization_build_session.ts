@@ -213,12 +213,16 @@ export async function issuePassthroughRead(
    return build.splitRead(session, handle, prepared.sql, prepared.label);
 }
 
-/** Narrow a connection's declared type to a supported passthrough source type. */
+/**
+ * Narrow a connection's declared type to a passthrough source type: one whose
+ * registry entry federates (a `storage=` build reads only the
+ * {@link PASSTHROUGH_SOURCE_TYPES}; an extract reads MySQL too).
+ */
 export function passthroughSourceType(
    sourceConnection: ApiConnection,
 ): FederatedSourceType {
    const type = sourceConnection.type;
-   if ((PASSTHROUGH_SOURCE_TYPES as readonly string[]).includes(type ?? "")) {
+   if (connectionDialectOf(type)?.passthrough !== undefined) {
       return type as FederatedSourceType;
    }
    if (isCatalogDestination(sourceConnection)) {
@@ -2262,6 +2266,7 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
    bigqueryConnection?: components["schemas"]["BigqueryConnection"];
    snowflakeConnection?: components["schemas"]["SnowflakeConnection"];
    postgresConnection?: components["schemas"]["PostgresConnection"];
+   mysqlConnection?: components["schemas"]["MysqlConnection"];
    proxy?: components["schemas"]["ConnectionProxy"];
 } {
    return {
@@ -2269,6 +2274,7 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,
+      mysqlConnection: sourceConnection.mysqlConnection,
       // federatePostgres opens the tunnel; buildSourceIntoStorage closes it.
       proxy: sourceConnection.proxy,
    };
