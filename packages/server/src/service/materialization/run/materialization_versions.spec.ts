@@ -1180,7 +1180,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
             fetchManifestEntriesWithTimeout: () => Promise<unknown>;
          },
          "fetchManifestEntriesWithTimeout",
-      ).mockResolvedValue({});
+      ).mockResolvedValue({ tableNameManifest: {}, storageEntries: {} });
       try {
          const location = writePackage("1.0.0", 1, "package");
          await env.getVersionService()!.publish(
