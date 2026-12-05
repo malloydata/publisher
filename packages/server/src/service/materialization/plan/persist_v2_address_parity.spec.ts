@@ -97,8 +97,14 @@ interface RecordedFacts {
    refresh: unknown;
 }
 
-/** A recorded persist source: its addressing and its wire facts. */
-type RecordedSource = Recorded & { facts: RecordedFacts | undefined };
+/**
+ * A recorded persist source: its addressing, its wire facts, and where v1
+ * stored its table (its `storage=` destination as recorded, or `database`).
+ */
+type RecordedSource = Recorded & {
+   facts: RecordedFacts | undefined;
+   tier: string;
+};
 
 /**
  * The golden stem of a corpus model, as the corpus goldens name it:
@@ -133,6 +139,9 @@ function recordedPersist(
    const kinds = plan.internal?.kinds ?? {};
    const facts = (sourceID: string) =>
       withoutStorage(plan.wirePlan?.sources?.[sourceID]);
+   const tier = (sourceID: string) =>
+      plan.wirePlan?.sources?.[sourceID]?.annotationFields.storage?.trim() ||
+      "database";
    const out = new Map<string, RecordedSource>();
    let current: { sourceID?: string; address?: string } = {};
    for (const line of fs.readFileSync(buildFile, "utf8").split("\n")) {
@@ -148,6 +157,7 @@ function recordedPersist(
                key: UNKEYABLE,
                modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
                facts: facts(current.sourceID),
+               tier: tier(current.sourceID),
             });
          }
          current = {};
@@ -160,6 +170,7 @@ function recordedPersist(
                key,
                modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
                facts: facts(current.sourceID),
+               tier: tier(current.sourceID),
             });
          }
          current = {};
@@ -219,6 +230,19 @@ function plannedFacts(compiled: FinishedBuildPlan): PlannedFacts {
          connections: compiled.connections,
       },
    };
+}
+
+/**
+ * Where the plan stores `sourceID`'s table: `database` when a build on the
+ * source's own connection orders it, else `unbuilt`.
+ */
+function plannedTierOf(runPlan: RunPlan, sourceID: string): string {
+   const connection = runPlan.tables[sourceID]?.source.connectionName;
+   return runPlan.builds.some(
+      (b) => b.connectionName === connection && b.order.includes(sourceID),
+   )
+      ? "database"
+      : "unbuilt";
 }
 
 /** `value` as stable text: keys sorted, so objects compare by content. */
@@ -329,7 +353,7 @@ function factsMoved(
          canonical(facts.annotationFields),
          canonical(planned.wire?.annotationFields ?? {}),
       ],
-      ["tier", "database", planned.tier],
+      ["tier", want.tier, planned.tier],
       [
          "queryMetadata",
          canonical(facts.queryMetadata ?? null),
@@ -620,6 +644,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
          const moved: string[] = [];
          let compared = 0;
          let namesCompared = 0;
+         // Compared sources v1 stored in a `storage=` destination.
+         let storedElsewhere = 0;
          let namesKept = 0;
          const dropped: string[] = [];
          try {
@@ -684,6 +710,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      continue;
                   }
                   compared++;
+                  if (want.facts && want.tier !== "database") storedElsewhere++;
                   for (const field of [
                      "address",
                      "key",
@@ -703,8 +730,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                         want,
                         {
                            wire: facts.wire[id],
-                           // The planner plans the database tier alone.
-                           tier: "database",
+                           tier: plannedTierOf(facts.runPlan, id),
                            incremental: plannedIncrementalFacts(
                               incremental[id],
                            ),
@@ -751,16 +777,27 @@ describe("#@ persist address parity over the hammer corpus", () => {
             fs.rmSync(root, { recursive: true, force: true });
          }
          // The corpus must be real, or the check passes vacuously.
-         expect(compared).toBeGreaterThan(30);
-         expect(namesCompared).toBeGreaterThan(25);
+         expect(compared).toBeGreaterThan(140);
+         expect(namesCompared).toBeGreaterThan(120);
          console.log(
             `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
+         );
+         // Every source v1 stored in a destination is now a database table
+         // in its own warehouse, and each says so; every other source is
+         // still planned on the database tier.
+         const toDatabase = /: tier (?!database ->)\S+ -> database$/;
+         expect(storedElsewhere).toBeGreaterThan(100);
+         expect(moved.filter((m) => toDatabase.test(m)).length).toBe(
+            storedElsewhere,
          );
          expect(
             moved.filter((m) => CONVERTED_FROM_STORAGE.includes(m)).sort(),
          ).toEqual([...CONVERTED_FROM_STORAGE].sort());
          expect(
-            moved.filter((m) => !CONVERTED_FROM_STORAGE.includes(m)),
+            moved.filter(
+               (m) =>
+                  !CONVERTED_FROM_STORAGE.includes(m) && !toDatabase.test(m),
+            ),
          ).toEqual([]);
          // The persist leg plans no extension that only inherits #@ persist
          // (E1): each left the plan at an address a retained source holds,
