@@ -83,10 +83,14 @@ import {
 import type { components } from "../../api";
 import {
    BadRequestError,
+   ConnectionNotFoundError,
    ExtractSqlRefusedError,
    ExtractUnavailableError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
+   isLoadRefusal,
+   ModelCompilationError,
+   UnconfiguredConnectionError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -124,7 +128,11 @@ import {
    type ExtractColumnPredictor,
    type ExtractNotice,
 } from "./extract_columns";
-import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
+import {
+   extractRerooterOf,
+   registerExtractRerooter,
+   type ExtractRerooter,
+} from "./extract_rerooter";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { identifier } from "../malloy_text";
 import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
@@ -138,12 +146,16 @@ import {
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
+import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    EXTRACT_DECLARATIONS_HEADER,
+   boundExtractFiles,
+   declaresExtract,
    extractRawSqlMessage,
    extractTargetTableOf,
    persistNoteSpans,
    formatExtractFindings,
+   unboundExtractMessage,
    rerootMarker,
    scanExtracts,
    type ExtractDeclaration,
@@ -2364,22 +2376,46 @@ function sameButBlankedNotes(text: string, rerooted: string): boolean {
    return text.slice(at) === rerooted.slice(at);
 }
 
-/** Text that declares an extract, in any spelling of the tag. */
-const DECLARES_EXTRACT = /#[([{<|]\s*\(?\s*extract\b/;
-
 /**
  * A compile asked for package file `modelPath`'s text re-rooted, but the
  * text is not what the package's extract scan read (an edit not yet
  * reloaded, a variant's rewrite of it): its extract targets cannot be
- * re-rooted, and it is never compiled live.
+ * re-rooted, and it is never compiled live. Answered as a model that does
+ * not compile in the package's current state: 424.
  */
-export class ExtractRerootTextChangedError extends Error {
+export class ExtractRerootTextChangedError extends ModelCompilationError {
    constructor(readonly modelPath: string) {
-      super(
-         `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live`,
-      );
+      super({
+         message: `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package`,
+      });
       this.name = "ExtractRerootTextChangedError";
    }
+}
+
+/**
+ * A compile read package file `modelPath`, which holds an extract note the
+ * package's load did not bind (its scan never read the file): it is never
+ * compiled. Answered as a model that does not compile, as
+ * {@link ExtractRerootTextChangedError} is.
+ */
+export class ExtractUnboundError extends ModelCompilationError {
+   constructor(readonly modelPath: string) {
+      super({ message: unboundExtractMessage(modelPath) });
+      this.name = "ExtractUnboundError";
+   }
+}
+
+/**
+ * Whether a connection lookup failed because no connection has that name.
+ * A refusal or a transient failure never is, whatever its message quotes.
+ */
+function isUnknownConnection(error: unknown): boolean {
+   if (isLoadRefusal(error) || isTransientDatabaseError(error)) return false;
+   return (
+      error instanceof UnconfiguredConnectionError ||
+      error instanceof ConnectionNotFoundError ||
+      (error instanceof Error && /No connection named/.test(error.message))
+   );
 }
 
 /** The extract binder of package config `config`, when its package has one. */
@@ -2794,10 +2830,11 @@ export class ExtractBinder {
     * `text` (package file `modelPath`, as a compile on this thread reads it)
     * with its extract targets re-rooted, as the load pool compiles it: under
     * a what-if's scan when one is running, else the served one. Fails
-    * closed: text of a file the scan re-roots, or text declaring
-    * `#(extract)`, that is not the text the scan read throws
-    * {@link ExtractRerootTextChangedError} rather than compile live. Other
-    * text is returned as it is.
+    * closed rather than compile live: text holding an extract note
+    * ({@link declaresExtract}) in a file the scan never read throws
+    * {@link ExtractUnboundError}; text of a file the scan re-roots, or one
+    * holding a note, that is not the text the scan read throws
+    * {@link ExtractRerootTextChangedError}. Other text is returned as it is.
     */
    async rerootedText(modelPath: string, text: string): Promise<string> {
       const scoped = whatIf.getStore();
@@ -2808,11 +2845,15 @@ export class ExtractBinder {
       if (scan && scan.texts?.get(modelPath) === text) {
          return this.rerootedOnce(scan, modelPath, text);
       }
-      if (!rewrites?.length && !DECLARES_EXTRACT.test(text)) return text;
+      if (!rewrites?.length && !declaresExtract(text)) return text;
       // Already this file's re-rooted text, as this thread compiled it,
       // with source-level #@ notes blanked (a variant's copy of it, or its
       // blanked overlay, read back through the re-rooting reader): as it is.
       const scanned = scan?.texts?.get(modelPath);
+      // A file the scan never read: a declaration it missed, not an edit.
+      if (scanned === undefined && !rewrites?.length) {
+         throw new ExtractUnboundError(modelPath);
+      }
       if (scan && scanned !== undefined) {
          const rerooted = await this.rerootedOnce(scan, modelPath, scanned);
          if (sameButBlankedNotes(text, rerooted)) return text;
@@ -2935,7 +2976,13 @@ export class ExtractBinder {
            problem: "extract-into-invalid" | "extract-destination-unconfigured";
         }
    > {
-      const managed = await this.base(name).catch(() => undefined);
+      // Only a name the environment does not have is miswritten: a lookup
+      // that failed (a catalog being replaced, a transient database error)
+      // fails the load as itself, retryable as it is.
+      const managed = await this.base(name).catch((error: unknown) => {
+         if (isUnknownConnection(error)) return undefined;
+         throw error;
+      });
       if (!managed || !isManagedConnection(managed)) {
          return {
             ...(managed ? { managed } : {}),
@@ -2969,6 +3016,45 @@ export class ExtractBinder {
    async adopt(scan: ExtractScan): Promise<void> {
       this.adopted = scan;
    }
+
+   /**
+    * The files the served scan read, each with its text's digest: a compile
+    * elsewhere refuses any other text holding an extract note
+    * ({@link boundExtractFiles}).
+    */
+   async boundFiles(): Promise<{ modelPath: string; sha256: string }[]> {
+      const scan = await this.current();
+      let files = this.boundFilesOf.get(scan);
+      if (!files) {
+         files = boundExtractFiles(scan);
+         this.boundFilesOf.set(scan, files);
+      }
+      return files;
+   }
+
+   /**
+    * This binder as a compile that serves its own copies of the package's
+    * files asks it (a served copy): text holding an extract note in a file
+    * the scan never read is refused ({@link ExtractUnboundError}), and every
+    * other text is read as it is.
+    */
+   unboundGuard(): ExtractRerooter {
+      return {
+         rerootedText: async (modelPath, text) => {
+            if (!declaresExtract(text)) return text;
+            const scan = await this.current().catch(() => undefined);
+            if (scan?.texts?.has(modelPath)) return text;
+            throw new ExtractUnboundError(modelPath);
+         },
+         boundFiles: () => this.boundFiles(),
+      };
+   }
+
+   /** Each scan's {@link boundFiles}, hashed once per scan. */
+   private readonly boundFilesOf = new WeakMap<
+      ExtractScan,
+      { modelPath: string; sha256: string }[]
+   >();
 
    /** The adopted scan, read from disk once when no compile has adopted one. */
    private async current(): Promise<ExtractScan> {
