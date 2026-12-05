@@ -14,6 +14,7 @@ import {
    nonFiniteWatermarkSql,
    watermarkLiteralSql as watermarkLiteral,
 } from "../run/warehouse_sql";
+import { subselectFor } from "../subselect";
 import { capabilitiesOf } from "./dialect";
 
 const naiveTimestampExact = (d: string) =>
@@ -113,13 +114,15 @@ describe("the mark and the delta", () => {
    it("reads the delta through the dialect's subselect: SQL Server's WITH is hoisted, not nested", () => {
       const staged =
          "WITH __stage0 AS (SELECT 1 AS wm)\nSELECT wm FROM __stage0";
-      expect(deltaSql(staged, '"wm"', "5", {}, "sqlserver")).toBe(
+      expect(deltaSql(staged, '"wm"', "5", {}, subselectFor("sqlserver"))).toBe(
          'WITH __stage0 AS (SELECT 1 AS wm),\n__d AS (\nSELECT wm FROM __stage0\n)\nSELECT * FROM __d WHERE "wm" IS NULL OR "wm" >= 5',
       );
-      expect(deltaSql("SELECT 1", '"wm"', "5", {}, "sqlserver")).toBe(
+      expect(
+         deltaSql("SELECT 1", '"wm"', "5", {}, subselectFor("sqlserver")),
+      ).toBe(
          'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
       );
-      expect(deltaSql(staged, '"wm"', "5", {}, "postgres")).toBe(
+      expect(deltaSql(staged, '"wm"', "5", {}, subselectFor("postgres"))).toBe(
          `SELECT * FROM (\n${staged}\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5`,
       );
    });

@@ -2,16 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * {@link fromSubselect} for SQL Server, which refuses a `WITH` inside a
- * derived table, and Malloy compiles every multi-stage SQL Server query as
- * `WITH __stage0 AS (…) SELECT …`. A statement that opens with `WITH` has
- * its common table expressions hoisted, and its final statement becomes
- * one more of them, named `alias`: `WITH <ctes>, <alias> AS (<final>)`,
- * then `FROM <alias>`. Any other statement is wrapped as
- * {@link fromSubselect} wraps it.
+ * SQL Server's subselect (registered in subselect.ts): T-SQL refuses a
+ * `WITH` inside a derived table, and Malloy compiles every multi-stage SQL
+ * Server query as `WITH __stage0 AS (…) SELECT …`. A statement that opens
+ * with `WITH` has its common table expressions hoisted, and its final
+ * statement becomes one more of them, named `alias`:
+ * `WITH <ctes>, <alias> AS (<final>)`, then `FROM <alias>`.
  */
-
-import { fromSubselect } from "./subselect";
 
 /**
  * `sql` with each string and comment replaced by spaces and each quoted
@@ -112,23 +109,18 @@ function balanced(code: string, open: number): number | undefined {
    return undefined;
 }
 
-/** A read of a SELECT: a `WITH` clause to put first (or none), and the `FROM` that reads its rows. */
-export interface SqlSubselect {
-   readonly with: string;
-   readonly from: string;
-}
-
 /**
- * The `WITH` clause, if any, and the `FROM` that reads `selectSQL`'s rows
- * as `alias`, for a SELECT that ends `${with}SELECT … ${from}`.
+ * `selectSQL` read as `alias` with its CTE list hoisted: the `WITH` clause
+ * to begin the outer SELECT with, and its `FROM`. Undefined when it does
+ * not open with a `WITH` it reads as one CTE list, for the plain subselect.
  */
-export function sqlserverSubselect(
+export function hoistedCtes(
    selectSQL: string,
    alias: string,
-): SqlSubselect {
+): { with: string; from: string } | undefined {
    const sql = selectSQL.replace(/[\s;]+$/, "");
    const end = cteListEnd(sql);
-   if (end === undefined) return { with: "", from: fromSubselect(sql, alias) };
+   if (end === undefined) return undefined;
    return {
       with: `${sql.slice(0, end)},\n${alias} AS (\n${sql.slice(end).trim()}\n)\n`,
       from: `FROM ${alias}`,

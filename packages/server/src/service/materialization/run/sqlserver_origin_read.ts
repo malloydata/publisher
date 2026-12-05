@@ -31,7 +31,7 @@ import {
    type ExtractColumn,
    type PlannedExtract,
 } from "../domain/extract_generation";
-import { sqlserverSubselect } from "../sqlserver_subselect";
+import { subselectFor } from "../subselect";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -96,7 +96,7 @@ export function sqlserverOriginRead(
       ]),
    ].join(", ");
    const wrap = (sql: string) => {
-      const sub = sqlserverSubselect(sql, "__o");
+      const sub = subselectFor(SQLSERVER.type)(sql, "__o");
       return `${sub.with}SELECT ${select} ${sub.from}`;
    };
    const label = planned.label ?? planned.queryName;

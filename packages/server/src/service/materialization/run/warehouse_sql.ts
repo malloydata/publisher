@@ -25,8 +25,7 @@
 import { DUCKDB } from "../../dialects/duckdb";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
-import { fromSubselect } from "../subselect";
-import { type SqlSubselect, sqlserverSubselect } from "../sqlserver_subselect";
+import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
 import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
@@ -2532,37 +2531,21 @@ export function bytewiseWatermarkSql(
  * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
  * at or past `literal` on `column`, and every one whose watermark no mark
  * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
- * (every stored watermark NULL), every row. Read through the dialect's
- * subselect ({@link SUBSELECTS}, else `fromSubselect`), so a trailing `--`
- * comment or `;` in the extract's SQL cannot break it.
+ * (every stored watermark NULL), every row. Nested by the dialect's
+ * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
+ * extract's SQL cannot break it, and a dialect that hoists a WITH can.
  */
 export function extractDeltaSql(
    selectSQL: string,
    quotedColumn: string,
    literal: string | undefined,
    bound: DeltaBound = {},
-   dialect?: string,
+   subselect: SqlSubselect = plainSubselect,
 ): string {
    if (literal === undefined) return selectSQL;
-   const known = registeredDialect(dialect);
-   const sub =
-      known !== undefined && Object.hasOwn(SUBSELECTS, known)
-         ? SUBSELECTS[known]!(selectSQL, "__d")
-         : { with: "", from: fromSubselect(selectSQL, "__d") };
-   return `${sub.with}SELECT * ${sub.from} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+   const nested = subselect(selectSQL, "__d");
+   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
 }
-
-/**
- * How a dialect that cannot nest every SELECT in a derived table reads one:
- * a `WITH` clause to put first, and the `FROM` that reads its rows. SQL
- * Server refuses a `WITH` in a derived table, which every multi-stage
- * Malloy query on it opens with.
- */
-const SUBSELECTS: Partial<
-   Record<DialectName, (sql: string, alias: string) => SqlSubselect>
-> = {
-   [SQLSERVER.type as DialectName]: sqlserverSubselect,
-};
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */
 function timestampLiteral(

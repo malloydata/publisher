@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { sqlserverSubselect } from "./sqlserver_subselect";
+import { subselectFor } from "./subselect";
 
-describe("sqlserverSubselect", () => {
+const sqlserverSubselect = subselectFor("sqlserver");
+
+describe("SQL Server's subselect", () => {
    it("wraps a plain SELECT as a derived table", () => {
       expect(sqlserverSubselect("SELECT 1 AS x;", "__o")).toEqual({
          with: "",
