@@ -11,7 +11,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
-import { duckdbOriginRead } from "../../extracts/duckdb_origin_read";
+
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
@@ -25,6 +25,7 @@ import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
+import { duckdbOriginRead } from "./duckdb_origin_read";
 import { ExtractBuildFindingError } from "./extract_build_errors";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -149,7 +150,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 /** The exact reads production builds use, by origin connection type. */
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
-   ["duckdb", duckdbOriginRead],
+   [DUCKDB.type, duckdbOriginRead],
 ]);
 
 /**

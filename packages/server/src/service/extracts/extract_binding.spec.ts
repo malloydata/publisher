@@ -1721,8 +1721,10 @@ query: q_extract is src.table('${path}') -> { select: * }
    });
 
    it("refuses a file:// URL as an absolute path", async () => {
-      expect(await errorFor("duckdb", "file:///data/orders.parquet")).toContain(
-         "extract-file-outside-package: q_extract reads the file file:///data/orders.parquet on src, outside the package",
+      expect(
+         await errorFor("duckdb", "file://localhost/data/orders.parquet"),
+      ).toContain(
+         "extract-file-outside-package: q_extract reads the file file://localhost/data/orders.parquet on src, outside the package",
       );
    });
 

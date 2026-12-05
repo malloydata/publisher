@@ -21,7 +21,8 @@ import {
    type ExtractDescription,
    extractQueryOf,
 } from "./describe_extract";
-import { duckdbFileReadIn, parseDuckdbType } from "./duckdb_describe";
+import { duckdbFileReadIn } from "./duckdb_describe";
+import { parseDuckdbType } from "./duckdb_type";
 
 describe("parseDuckdbType", () => {
    it("reads nested, parameterized and multi-word types", () => {

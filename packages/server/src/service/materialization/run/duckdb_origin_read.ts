@@ -19,14 +19,17 @@
  * (extract_origin_read.ts).
  */
 
-import type { components } from "../../api";
-import type { PlannedExtract } from "../materialization/domain/extract_generation";
-import { extractTargetFormOf } from "../materialization/domain/extract_generation";
-import type { ExtractOriginRead } from "../materialization/run/extract_origin_read";
-import { fromSubselect } from "../materialization/subselect";
-import { quoteIdentifier, sqlStringLiteral } from "../quoting";
-import { type DuckdbType, parseDuckdbType } from "./duckdb_describe";
-import { castHead, type ExtractDescribedColumn } from "./extract_types";
+import type { components } from "../../../api";
+import { type DuckdbType, parseDuckdbType } from "../../extracts/duckdb_type";
+import {
+   castHead,
+   type ExtractDescribedColumn,
+} from "../../extracts/extract_types";
+import { quoteIdentifier, sqlStringLiteral } from "../../quoting";
+import { STORAGE_DIALECT } from "../domain/dialect";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { extractTargetFormOf } from "../domain/extract_generation";
+import { fromSubselect } from "../subselect";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -116,7 +119,11 @@ const checkOf = (i: number) => `__publisher_precision_${i}`;
 export function duckdbOriginRead(
    planned: PlannedExtract,
    described?: readonly ExtractDescribedColumn[],
-): ExtractOriginRead {
+): {
+   wrap(sql: string): string;
+   checks: string[];
+   findings(row: Record<string, unknown>): ExtractFinding[];
+} {
    const watched = (described ?? []).flatMap((c) => {
       let type: DuckdbType;
       try {
@@ -124,7 +131,7 @@ export function duckdbOriginRead(
       } catch {
          return [];
       }
-      const ref = `__o.${quoteIdentifier(c.name, "duckdb")}`;
+      const ref = `__o.${quoteIdentifier(c.name, STORAGE_DIALECT)}`;
       return NARROWED.flatMap((kind) => {
          const check = loses(kind, ref, type);
          return check === undefined
@@ -138,7 +145,7 @@ export function duckdbOriginRead(
    const narrowed = new Set(watched.map((w) => w.column.name));
    const projection = described!
       .map((c) => {
-         const q = quoteIdentifier(c.name, "duckdb");
+         const q = quoteIdentifier(c.name, STORAGE_DIALECT);
          // TRY_CAST: a value the type cannot hold reads NULL, and its check
          // fails the build.
          return narrowed.has(c.name) && c.duckdbType !== undefined
@@ -153,7 +160,7 @@ export function duckdbOriginRead(
                w.top
                   ? `CAST(${w.ref} AS VARCHAR)`
                   : `CAST(to_json(${w.ref}) AS VARCHAR)`
-            } END AS ${quoteIdentifier(checkOf(i), "duckdb")}`,
+            } END AS ${quoteIdentifier(checkOf(i), STORAGE_DIALECT)}`,
       )
       .join(", ");
    const label = planned.label ?? planned.queryName;

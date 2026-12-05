@@ -13,8 +13,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { PlannedExtract } from "../materialization/domain/extract_generation";
-import { describeExtractColumns } from "./describe_extract";
+import type { PlannedExtract } from "../domain/extract_generation";
+import { describeExtractColumns } from "../../extracts/describe_extract";
 import { duckdbOriginRead } from "./duckdb_origin_read";
 
 const SQL = `SELECT id, tsn, tsns, tsa, rec, ts FROM t`;
