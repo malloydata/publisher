@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { recordConnectionType } from "../connection_type";
 import {
    stagedSelect,
    stageOriginRead,
@@ -87,7 +88,7 @@ describe("an extract's staged origin read", () => {
       const staging = await stagingDirectory();
       try {
          const { select, rows } = await stageOriginRead(
-            origin,
+            { connection: origin },
             `SELECT ${COLUMNS.map((c) => c.name).join(", ")} FROM t`,
             COLUMNS,
             staging.dir,
@@ -155,7 +156,7 @@ describe("an extract's staged origin read", () => {
       const staging = await stagingDirectory();
       try {
          const { select, rows } = await stageOriginRead(
-            origin,
+            { connection: origin },
             "SELECT id, amount FROM t WHERE false",
             [
                { name: "id", type: "BIGINT" },
@@ -181,7 +182,7 @@ describe("an extract's staged origin read", () => {
       const staging = await stagingDirectory();
       try {
          const { select, rows } = await stageOriginRead(
-            origin,
+            { connection: origin },
             "SELECT i AS id, repeat('x', 200) AS pad FROM range(300000) r(i)",
             [
                { name: "id", type: "BIGINT" },
@@ -201,17 +202,86 @@ describe("an extract's staged origin read", () => {
       }
    });
 
-   it("refuses a connection that cannot stream its rows", async () => {
+   it("streams through the streamer its connection type registers, ahead of its own runSQLStream", async () => {
+      const fake = recordConnectionType(
+         {
+            name: "fake",
+            runSQLStream: () => {
+               throw new Error("its own stream is not read");
+            },
+         },
+         "fakedb",
+      );
+      const asked: string[] = [];
+      const streams = new Map([
+         [
+            "fakedb",
+            async function* (
+               connection: { name: string },
+               config: { name?: string; type?: string } | undefined,
+               sql: string,
+            ) {
+               asked.push(`${connection.name} (${config?.type}): ${sql}`);
+               yield { id: "9007199254740993", amount: "12.3400000001" };
+               yield { id: "2", amount: null };
+            },
+         ],
+      ]);
+      const staging = await stagingDirectory();
+      try {
+         const { select, rows } = await stageOriginRead(
+            {
+               connection: fake as never,
+               config: { name: "fake", type: "fakedb" as never },
+            },
+            "SELECT id, amount FROM t",
+            [
+               { name: "id", type: "BIGINT" },
+               { name: "amount", type: "DECIMAL(20,10)" },
+            ],
+            staging.dir,
+            { streams: streams as never },
+         );
+         expect(rows).toBe(2);
+         expect(asked).toEqual(["fake (fakedb): SELECT id, amount FROM t"]);
+         const read = await dest.runSQL(
+            `SELECT id::VARCHAR AS id, amount::VARCHAR AS amount FROM (${select}) ORDER BY id`,
+            { rowLimit: 10 },
+         );
+         expect(read.rows).toEqual([
+            { id: "2", amount: null },
+            { id: "9007199254740993", amount: "12.3400000001" },
+         ]);
+      } finally {
+         await staging.remove();
+      }
+   });
+
+   it("refuses an origin with neither a registered streamer nor its own runSQLStream, never reading it through runSQL", async () => {
+      let ranSQL = false;
+      const plain = recordConnectionType(
+         {
+            name: "plain",
+            runSQL: async () => {
+               ranSQL = true;
+               return { rows: [] };
+            },
+         },
+         "plaindb",
+      );
       const staging = await stagingDirectory();
       try {
          await expect(
             stageOriginRead(
-               { name: "plain" } as never,
-               "SELECT 1",
+               { connection: plain as never },
+               "SELECT 1 AS x",
                [{ name: "x", type: "INTEGER" }],
                staging.dir,
             ),
-         ).rejects.toThrow(/cannot stream/);
+         ).rejects.toThrow(
+            "plain cannot stream a query's rows, which an extract's staged read needs: its connection type registers no row streamer",
+         );
+         expect(ranSQL).toBe(false);
       } finally {
          await staging.remove();
       }
