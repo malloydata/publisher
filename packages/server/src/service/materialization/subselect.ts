@@ -12,3 +12,32 @@ export function fromSubselect(selectSQL: string, alias: string): string {
    const inner = selectSQL.replace(/[\s;]+$/, "");
    return `FROM (\n${inner}\n) AS ${alias}`;
 }
+
+/**
+ * How a dialect nests a query to read from it: the `FROM (…) AS <alias>`
+ * clause, and the `WITH …, ` the outer SELECT must begin with (empty but
+ * where a dialect refuses a WITH inside a derived table and hoists its
+ * CTEs in front: T-SQL). The outer statement is `${with}SELECT … ${from}`.
+ */
+export type SqlSubselect = (
+   sql: string,
+   alias: string,
+) => { with: string; from: string };
+
+/** The subselect every dialect but one that registers its own reads. */
+export const plainSubselect: SqlSubselect = (sql, alias) => ({
+   with: "",
+   from: fromSubselect(sql, alias),
+});
+
+/**
+ * Each dialect's own subselect, by Malloy dialect name, where the plain one
+ * does not do: one registry for an extract's staged read and its delta.
+ * Each registers with one entry.
+ */
+export const SUBSELECTS: ReadonlyMap<string, SqlSubselect> = new Map();
+
+/** `dialect`'s subselect: its registered one, else {@link plainSubselect}. */
+export function subselectFor(dialect: string): SqlSubselect {
+   return SUBSELECTS.get(dialect) ?? plainSubselect;
+}

@@ -6,11 +6,17 @@
  * load with `DESCRIBE`, which plans the query and reads no row.
  *
  * DuckDB to DuckDB: every type the copy can hold is kept as DuckDB spells
- * it, `HUGEINT`, `DECIMAL(p,s)`, `TIMESTAMP_NS`, lists, fixed arrays and
- * structs included. Only what Malloy cannot declare on a reader is refused,
- * each with a cast to `VARCHAR`: `MAP`, `UNION`, `ENUM`, `BLOB` and
- * `INTERVAL` (`docs/materialization.md`, "Columns with no Malloy basic
- * type").
+ * it, `DECIMAL(p,s)`, lists and structs included, but `TIMESTAMP_NS`, which
+ * maps to `TIMESTAMP` (timestamps are stored to the microsecond), and
+ * `HUGEINT` and `UHUGEINT`, which map to `DECIMAL(38,0)` (DuckLake writes
+ * neither exactly). A build that meets a value its stored type cannot hold,
+ * or an infinite date or timestamp, fails `extract-precision-lost`
+ * (materialization/run/duckdb_origin_read.ts). Refused, each with a cast to
+ * `VARCHAR`: what Malloy cannot declare on a reader (`MAP`, `UNION`,
+ * `ENUM`, `BLOB`, `INTERVAL`; `docs/materialization.md`, "Columns with no
+ * Malloy basic type"), what a build cannot stage (`BIT`, `BIGNUM`), what
+ * DuckLake does not store as it is (`TIME WITH TIME ZONE`, normalized to
+ * UTC) and a fixed-size array, which DuckLake does not store.
  *
  * Collation: the copy lands in DuckLake, whose storage refuses collations,
  * so it compares every text column exactly. A DuckDB column under `NOCASE`,
@@ -48,152 +54,7 @@ import type {
    OriginType,
    TextComparison,
 } from "./extract_types";
-
-/** A parsed DuckDB type, as `DESCRIBE` spells it. */
-export type DuckdbType =
-   | { kind: "named"; name: string; text: string }
-   | {
-        kind: "struct";
-        text: string;
-        fields: { name: string; type: DuckdbType }[];
-     }
-   | { kind: "list"; text: string; element: DuckdbType; size?: number }
-   | { kind: "opaque"; head: string; text: string };
-
-/** Types Malloy cannot declare on a reader: refused, with a cast to text. */
-const UNDECLARABLE = new Set(["MAP", "UNION", "ENUM", "BLOB", "INTERVAL"]);
-
-/** Largest fixed array size a type may name (DuckDB's own limit). */
-const MAX_ARRAY_SIZE = 100_000;
-
-/** A cursor over a type string. */
-class TypeReader {
-   pos = 0;
-   constructor(readonly s: string) {}
-   skipSpace(): void {
-      while (this.pos < this.s.length && /\s/.test(this.s[this.pos]))
-         this.pos++;
-   }
-   peek(): string {
-      this.skipSpace();
-      return this.s[this.pos] ?? "";
-   }
-   expect(c: string): void {
-      this.skipSpace();
-      if (this.s[this.pos] !== c) {
-         throw new Error(`expected ${c} at ${this.pos} in ${this.s}`);
-      }
-      this.pos++;
-   }
-   /** A balanced `( … )`, quotes respected, from the current `(`. */
-   balanced(): string {
-      this.skipSpace();
-      const start = this.pos;
-      let depth = 0;
-      let quote: string | undefined;
-      for (; this.pos < this.s.length; this.pos++) {
-         const c = this.s[this.pos];
-         if (quote) {
-            if (c === quote) {
-               if (this.s[this.pos + 1] === quote) this.pos++;
-               else quote = undefined;
-            }
-            continue;
-         }
-         if (c === "'" || c === '"') quote = c;
-         else if (c === "(") depth++;
-         else if (c === ")" && --depth === 0) {
-            this.pos++;
-            return this.s.slice(start, this.pos);
-         }
-      }
-      throw new Error(`unbalanced type ${this.s}`);
-   }
-   /** A field name: double-quoted, or a bare word. */
-   name(): string {
-      this.skipSpace();
-      if (this.s[this.pos] === '"') {
-         let out = "";
-         this.pos++;
-         while (this.pos < this.s.length) {
-            const c = this.s[this.pos++];
-            if (c === '"') {
-               if (this.s[this.pos] === '"') {
-                  out += '"';
-                  this.pos++;
-               } else return out;
-            } else out += c;
-         }
-         throw new Error(`unterminated name in ${this.s}`);
-      }
-      const m = /^[^\s,()[\]]+/.exec(this.s.slice(this.pos));
-      if (!m) throw new Error(`expected a name at ${this.pos} in ${this.s}`);
-      this.pos += m[0].length;
-      return m[0];
-   }
-}
-
-/** One type from `r`, through its list and array suffixes. */
-function readType(r: TypeReader): DuckdbType {
-   r.skipSpace();
-   const start = r.pos;
-   const head = /^[A-Za-z_][A-Za-z0-9_]*(?: (?:WITH|WITHOUT) TIME ZONE)?/.exec(
-      r.s.slice(r.pos),
-   );
-   if (!head) throw new Error(`expected a type at ${r.pos} in ${r.s}`);
-   r.pos += head[0].length;
-   const upper = head[0].toUpperCase();
-   let t: DuckdbType;
-   if (upper === "STRUCT" && r.peek() === "(") {
-      r.expect("(");
-      const fields: { name: string; type: DuckdbType }[] = [];
-      while (r.peek() !== ")") {
-         if (fields.length > 0) r.expect(",");
-         const name = r.name();
-         fields.push({ name, type: readType(r) });
-      }
-      r.expect(")");
-      t = { kind: "struct", text: r.s.slice(start, r.pos).trim(), fields };
-   } else if (r.peek() === "(") {
-      r.balanced();
-      const text = r.s.slice(start, r.pos).trim();
-      t = UNDECLARABLE.has(upper)
-         ? { kind: "opaque", head: upper, text }
-         : { kind: "named", name: upper, text };
-   } else {
-      t = UNDECLARABLE.has(upper)
-         ? { kind: "opaque", head: upper, text: head[0] }
-         : { kind: "named", name: upper, text: head[0] };
-   }
-   while (r.peek() === "[") {
-      r.expect("[");
-      r.skipSpace();
-      const size = /^\d+/.exec(r.s.slice(r.pos));
-      if (size) {
-         if (Number(size[0]) < 1 || Number(size[0]) > MAX_ARRAY_SIZE) {
-            throw new Error(`an array size out of range in ${r.s}`);
-         }
-         r.pos += size[0].length;
-      }
-      r.expect("]");
-      t = {
-         kind: "list",
-         text: r.s.slice(start, r.pos).trim(),
-         element: t,
-         ...(size ? { size: Number(size[0]) } : {}),
-      };
-   }
-   return t;
-}
-
-/** `text`, a `DESCRIBE` column type, parsed. */
-export function parseDuckdbType(text: string): DuckdbType {
-   const r = new TypeReader(text);
-   const t = readType(r);
-   r.skipSpace();
-   if (r.pos !== text.length) throw new Error(`trailing text in ${text}`);
-   return t;
-}
+import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
 
 /**
  * The type of every cast this describe writes in a fix (`::"<type>"`), by
@@ -209,6 +70,18 @@ export const TO_VARCHAR = {
    changesValues: true,
    note: "the extract holds the value's text, which a reader cannot compare or aggregate as the original type",
 } as const;
+
+/**
+ * The types the copy stores narrower than DuckDB names them, each read at
+ * build as its stored type, a value it cannot hold failing the build
+ * (duckdb_origin_read.ts): timestamps map to microseconds, and no extract
+ * column is a `HUGEINT` or `UHUGEINT`, which DuckLake writes as a double.
+ */
+const NARROWED_TYPES: Readonly<Record<string, string>> = {
+   TIMESTAMP_NS: "TIMESTAMP",
+   HUGEINT: "DECIMAL(38,0)",
+   UHUGEINT: "DECIMAL(38,0)",
+};
 
 /** `t` as an {@link OriginType}, each text leaf compared as `text` says. */
 export function duckdbOriginType(
@@ -227,6 +100,10 @@ export function duckdbOriginType(
             })),
          };
       case "list":
+         // DuckLake stores no fixed-size array.
+         if (t.size !== undefined) {
+            return { kind: "unmapped", origin: t.text, fix: TO_VARCHAR };
+         }
          return {
             kind: "list",
             origin: t.text,
@@ -239,7 +116,7 @@ export function duckdbOriginType(
          return {
             kind: "scalar",
             origin: t.text,
-            duckdb: t.text,
+            duckdb: NARROWED_TYPES[t.name] ?? t.text,
             ...(t.name === "VARCHAR" ? { text: text(top) } : {}),
          };
    }
