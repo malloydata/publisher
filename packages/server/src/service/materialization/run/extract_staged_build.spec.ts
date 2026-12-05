@@ -11,7 +11,7 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -297,5 +297,59 @@ describe("a staged build whose read ends early", () => {
             `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g1'`,
          ),
       ).toEqual([{ n: "0" }]);
+   });
+});
+
+describe("a staged incremental build", () => {
+   it("reads its delta from the origin before it opens the destination's transaction", async () => {
+      await duck.runSQL("CREATE TABLE order_of (id INTEGER, w INTEGER)");
+      await duck.runSQL("INSERT INTO order_of VALUES (1, 1)");
+      const p = {
+         ...planned("order_of", "number"),
+         sql: "SELECT id, w FROM order_of",
+      };
+      const g1 = await build(p, 1, { ...context([]), originReads: undefined });
+      expect(g1.failure).toBeUndefined();
+      await duck.runSQL("INSERT INTO order_of VALUES (2, 2)");
+      const events: string[] = [];
+      // On the base class, as other specs spy: a restored spy on a subclass
+      // would leave an own method shadowing theirs.
+      const real = DuckDBConnection.prototype.runSQL;
+      const spy = spyOn(
+         DuckDBConnection.prototype,
+         "runSQL",
+      ).mockImplementation(function (
+         this: DuckDBConnection,
+         sql: string,
+         ...rest: unknown[]
+      ) {
+         if (/^\s*BEGIN TRANSACTION/i.test(sql)) events.push("begin");
+         return (real as (...a: unknown[]) => never).call(this, sql, ...rest);
+      });
+      try {
+         const g2 = await build(
+            p,
+            2,
+            {
+               ...context([]),
+               originReads: undefined,
+               originStreams: new Map([
+                  [
+                     "duckdb",
+                     (_c: unknown, _config: unknown, sql: string) => {
+                        events.push("read");
+                        return duck.runSQLStream(sql, { rowLimit: 1000 });
+                     },
+                  ],
+               ]) as never,
+            },
+            g1.entry,
+         );
+         expect(g2.failure).toBeUndefined();
+      } finally {
+         spy.mockRestore();
+      }
+      expect(events.indexOf("read")).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf("read")).toBeLessThan(events.indexOf("begin"));
    });
 });

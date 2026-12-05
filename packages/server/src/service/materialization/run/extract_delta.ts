@@ -115,11 +115,13 @@ async function baseSnapshotOf(
 
 /**
  * The incremental commit, on a session holding the destination attached
- * under its own name: in one transaction, the head check, the mark, the
- * delta (`sql`, the query as planned, bounded on the watermark, then
- * wrapped by `read`, which `readDelta` turns into
- * a SELECT this session runs), its merge keys, its apply, and the claim and
- * tag of its generation with this build's `nonce`.
+ * under its own name. First, outside any transaction, the mark and the
+ * delta's read (`sql`, the query as planned, bounded on the watermark, then
+ * wrapped by `read`, which `readDelta` turns into a SELECT this session
+ * runs: a staged read stages its rows here). Then, in one transaction, the
+ * head check and the same mark again, the delta staged, its checks, its
+ * merge keys, its apply, and the
+ * claim and tag of its generation with this build's `nonce`.
  */
 export async function commitDelta(
    order: ExtractBuildOrder,
@@ -146,12 +148,12 @@ export async function commitDelta(
    const originType = chained ? undefined : column.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
    const watermark = quoteIdentifier(incremental.watermark, STORAGE_DIALECT);
-   let claimed = false;
-   await inTransaction(session, target, async () => {
-      const baseSnapshot = await baseSnapshotOf(session, site, order);
-      // The high-water mark, from the data the base holds, less lookback=;
-      // never the watermark an entry echoes. NULL when every stored
-      // watermark is: the delta is then every origin row.
+   /**
+    * The high-water mark, from the data the base holds, less lookback=;
+    * never the watermark an entry echoes. Undefined when every stored
+    * watermark is NULL: the delta is then every origin row.
+    */
+   const markAt = async (baseSnapshot: number) => {
       const [mark] = await rowsOf(
          session,
          markSql(target, baseSnapshot, incremental.watermark, kind, {
@@ -159,25 +161,38 @@ export async function commitDelta(
             number: incremental.lookbackNumber,
          }),
       );
-      const text =
-         mark?.mark === null || mark?.mark === undefined
-            ? undefined
-            : String(mark.mark);
-      const originColumn = quoteIdentifier(incremental.watermark, dialect);
-      // Bounded on the query as planned, then read: a read that renders a
-      // column as text never meets the bound.
-      const select = await readDelta(
-         read.wrap(
-            extractDeltaSql(
-               sql,
-               originColumn,
-               text === undefined
-                  ? undefined
-                  : watermarkLiteralSql(kind, text, dialect, originType),
-               boundOf(kind, originColumn, dialect),
-            ),
+      return mark?.mark === null || mark?.mark === undefined
+         ? undefined
+         : String(mark.mark);
+   };
+   // The mark and the delta's read come before the transaction, so a read
+   // that stages the origin's rows holds no DuckLake transaction open; the
+   // transaction checks the base is still the head, at the same mark.
+   const text = await markAt(await baseSnapshotOf(session, site, order));
+   const originColumn = quoteIdentifier(incremental.watermark, dialect);
+   // Bounded on the query as planned, then read: a read that renders a
+   // column as text never meets the bound.
+   const select = await readDelta(
+      read.wrap(
+         extractDeltaSql(
+            sql,
+            originColumn,
+            text === undefined
+               ? undefined
+               : watermarkLiteralSql(kind, text, dialect, originType),
+            boundOf(kind, originColumn, dialect),
          ),
-      );
+      ),
+   );
+   let claimed = false;
+   await inTransaction(session, target, async () => {
+      const baseSnapshot = await baseSnapshotOf(session, site, order);
+      if ((await markAt(baseSnapshot)) !== text) {
+         throw new ExtractReseedError(
+            `${order.table}'s high-water mark at base generation ${order.baseEntry!.generation} moved while its delta was read: reseed with a full generation`,
+            "head_mismatch",
+         );
+      }
       const staged = quoteIdentifier(
          `__extract_delta_${planned.address}_${order.generation}`,
          STORAGE_DIALECT,
