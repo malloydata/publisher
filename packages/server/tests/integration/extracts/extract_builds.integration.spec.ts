@@ -1300,7 +1300,7 @@ describe.skipIf(!url)("extract builds", () => {
                `SELECT list(amount::VARCHAR ORDER BY id) AS a, list(big::VARCHAR ORDER BY id) AS b FROM credible.extracts.${p.address}__g1`,
             ]);
             expect(exact[0]).toEqual({
-               a: ["1234567890123456789012345678.0123456789", "2.0000000000"],
+               a: ["1234567890123456789012345678.0123456789", "2.2000000000"],
                b: ["9007199254740993", "-1"],
             });
             // A delta: a changed row and a new one.

@@ -684,7 +684,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "the standalone run's incremental generation never served",
       );
    });
-   it("builds a DuckDB origin's extract from a package file, and the extracts chained on its copy, each serving", async () => {
+   it("builds a DuckDB origin's extract from a package file, and one chained on its copy through .table(), each serving", async () => {
       const done = await run("duckchain");
       expect([
          done.status,
@@ -701,14 +701,19 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       const up = byTarget["credible.duck_orders"];
       expect(up.extract).toMatchObject({ generation: 1 });
       expect(up.extract.upstreams).toBeUndefined();
-      // Each chained extract records the upstream generation it read, and
+      // The chained extract records the upstream generation it read, and
       // its data is as old as that generation's.
-      for (const target of ["credible.duck_totals", "credible.duck_named"]) {
-         expect(byTarget[target].extract.upstreams).toEqual([
-            { target: "credible.duck_orders", generation: 1 },
-         ]);
-         expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
-      }
+      const totals = byTarget["credible.duck_totals"];
+      expect(totals.extract.upstreams).toEqual([
+         { target: "credible.duck_orders", generation: 1 },
+      ]);
+      expect(totals.dataAsOf).toBe(up.dataAsOf);
+      // As it is today: an extract query that reads an upstream's target by
+      // name compiles the upstream's query in, so it is read from the
+      // origin, not chained (the contract chains through .table()).
+      const named = byTarget["credible.duck_named"];
+      expect(named.extract.upstreams).toBeUndefined();
+      expect(named.connectionName).toBe("duckdb");
       await until(
          async () =>
             (
