@@ -14,6 +14,7 @@ import { logger } from "../logger";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
+import { ExtractDeclarationError } from "./extracts/extract_binding";
 import { EXTRACT_DECLARATIONS_HEADER } from "./extracts/extract_scan";
 import type { components } from "../api";
 import {
@@ -51,7 +52,9 @@ export async function loadOutcomeOrThrow(
    } catch (err: unknown) {
       // A pool rejection is an infra failure (shutdown, spawn, crash, RPC
       // timeout) the client should retry. Compile and manifest errors keep
-      // their class across the wire and bubble untouched for their 4xx. A
+      // their class across the wire and bubble untouched for their 4xx, as
+      // does an extract declaration the load cannot bind, which a retry
+      // refuses the same way. A
       // protocol error is not retryable (the worker bundle disagrees with
       // the server), so it bubbles untouched as an internal 500.
       const realError =
@@ -62,6 +65,7 @@ export async function loadOutcomeOrThrow(
          realError instanceof MalloyError ||
          realError instanceof ModelCompilationError ||
          realError instanceof PackageManifestError ||
+         realError instanceof ExtractDeclarationError ||
          realError instanceof PackageLoadProtocolError ||
          // Already a 503 (a busy database, a DuckDB instance being replaced or
          // lost), and its message names the cause.
