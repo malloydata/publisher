@@ -1718,6 +1718,8 @@ export class BindingLifecycle implements BoundTables {
             extracts[id] = entry;
             continue;
          }
+         // A database entry is bound by the database map, not declined here.
+         if (!entry.storageDestinationName) continue;
          recordSourceDeclined("missing_table");
          this.logDecline(
             `storage\u0000${entry.sourceName ?? id}`,
