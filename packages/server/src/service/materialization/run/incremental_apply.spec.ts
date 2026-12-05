@@ -863,9 +863,10 @@ describe("deltaStatements: merge", () => {
       columns: string[],
       mergeKeys: string[],
       scopeColumns: string[] = [],
+      dialect = "postgres",
    ) =>
       deltaStatements({
-         dialect: "postgres",
+         dialect,
          quotedTablePath: `"daily"`,
          deltaSQL: "SELECT 1",
          columns,
@@ -878,23 +879,39 @@ describe("deltaStatements: merge", () => {
    // The scope is the highest-severity behaviour here: without it the MERGE
    // matches a row belonging to another caller and UPDATES it. These assert the
    // emitted text, so they hold without a live warehouse.
-   describe("caller scope", () => {
+   // DuckDB as well as Postgres: Postgres refuses the unscoped match ("MERGE
+   // command cannot affect row a second time"), DuckDB applies it and silently
+   // rewrites the other caller's row, so on DuckDB the scope is the only guard.
+   describe.each(["postgres", "duckdb"])("caller scope (%s)", (dialect) => {
       it("carries the stripped terms' columns into the match", () => {
          const [sql] = merge(
             ["order_id", "org_id", "revenue"],
             ["order_id"],
             ["org_id"],
+            dialect,
          );
          expect(sql).toContain(
             `ON (__t."order_id" = __s."order_id" OR (__t."order_id" IS NULL AND __s."order_id" IS NULL)) AND (__t."org_id" = __s."org_id" OR (__t."org_id" IS NULL AND __s."org_id" IS NULL))`,
          );
+         // The guard's window counts an identity per caller, not per key.
+         expect(sql).toContain(`PARTITION BY "order_id", "org_id"`);
       });
 
       it("leaves the match untouched when there is no scope", () => {
          // Every source that is not caller-scoped, which is most of them: the
          // emitted merge must be byte-identical to the one before scoping existed.
-         const [scoped] = merge(["order_id", "revenue"], ["order_id"], []);
-         const [plain] = merge(["order_id", "revenue"], ["order_id"]);
+         const [scoped] = merge(
+            ["order_id", "revenue"],
+            ["order_id"],
+            [],
+            dialect,
+         );
+         const [plain] = merge(
+            ["order_id", "revenue"],
+            ["order_id"],
+            undefined,
+            dialect,
+         );
          expect(scoped).toBe(plain);
          expect(scoped).not.toContain("AND (__t.");
       });
@@ -904,6 +921,7 @@ describe("deltaStatements: merge", () => {
             ["order_id", "org_id", "revenue"],
             ["order_id", "org_id"],
             ["org_id"],
+            dialect,
          );
          expect(sql.match(/__t\."org_id" = __s\."org_id"/g)).toHaveLength(1);
       });
