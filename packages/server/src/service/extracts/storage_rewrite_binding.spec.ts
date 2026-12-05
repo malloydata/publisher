@@ -1010,7 +1010,7 @@ source: report is activity extend { }
             extract: { target, address, generation: 1, snapshot },
          },
       ];
-      const stateOf = async (written: string) => {
+      const stateOf = async (written: string, message = false) => {
          fs.writeFileSync(path.join(dir, "m.malloy"), written);
          const restarted = binderFor(dir, {
             pg: fresh(),
@@ -1028,32 +1028,48 @@ source: report is activity extend { }
             .admit(`SELECT * FROM lake.extracts.${address}`, destination)
             .then(
                () => "served",
-               (e: unknown) =>
-                  /EXTRACT_[A-Z_]+/.exec(
-                     String((e as Error).message ?? e),
-                  )?.[0] ?? String(e),
+               (e: unknown) => {
+                  const said = String((e as Error).message ?? e);
+                  if (message) return said;
+                  return /EXTRACT_[A-Z_]+/.exec(said)?.[0] ?? said;
+               },
             );
       };
       expect(await stateOf(text())).toBe("served");
-      // A notebook that imports the model, with a gate over the target: its
-      // cells are part of the digest, and a hold is never kept beside one.
+      // A notebook that imports any model, the target's or another, with a
+      // gate or none: its cells are not read, so no generated extract in
+      // the package keeps a hold beside it. The guard is the notebook
+      // itself, not the decision digest, which it leaves as it was.
       fs.writeFileSync(
-         path.join(dir, "n.malloynb"),
-         `>>>malloy
-import "m.malloy"
-#(access_filter) tenant != 'blocked'
-source: nb is report extend { }
-`,
+         path.join(dir, "other.malloy"),
+         "source: o is pg.table('x')\n",
       );
-      const withNotebook = binderFor(dir, {
-         pg: fresh(),
-         entriesAtLoad: entries,
-      });
-      expect(
-         (await withNotebook.scan()).declarations[0].decisionDigest,
-      ).not.toBe(decided.declarations[0].decisionDigest);
-      expect(await stateOf(text())).toBe("EXTRACT_REFUSED");
+      for (const [label, cells] of [
+         [
+            "a gate over the target",
+            `import "m.malloy"\n#(access_filter) tenant != 'blocked'\nsource: nb is report extend { }\n`,
+         ],
+         ["another model, and no gate", `import "other.malloy"\n`],
+      ] as const) {
+         fs.writeFileSync(path.join(dir, "n.malloynb"), `>>>malloy\n${cells}`);
+         const withNotebook = binderFor(dir, {
+            pg: fresh(),
+            entriesAtLoad: entries,
+         });
+         expect([
+            label,
+            (await withNotebook.scan()).declarations[0].decisionDigest,
+         ]).toEqual([label, decided.declarations[0].decisionDigest]);
+         expect([label, await stateOf(text(), true)]).toEqual([
+            label,
+            expect.stringContaining(
+               "is not held: a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation",
+            ),
+         ]);
+      }
       fs.rmSync(path.join(dir, "n.malloynb"));
+      fs.rmSync(path.join(dir, "other.malloy"));
+      expect(await stateOf(text())).toBe("served");
       for (const [label, written] of [
          [
             "a #(classification) added upstream",

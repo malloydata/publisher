@@ -449,15 +449,16 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   generation in `extract.upstreams`, and its `dataAsOf` is `a`'s.
 - **The decision digest.** A generated extract's build records, in its generation's snapshot tag
   (`commit_extra_info`), a digest of the text as written, notes included, of its target, every
-  definition it reads (imports included), every definition that reads it, those files'
-  compiler flags and model-level gate notes, and the path and cells of every notebook in the
-  package that imports a model. A generated extract held on its bound generation by
+  definition it reads (imports included), every definition that reads it, and those files'
+  compiler flags and model-level gate notes. A generated extract held on its bound generation by
   a finding of its origin's state (an undecided declaration among them) keeps serving only while
   its current digest equals the one that generation recorded; otherwise, an edit to a gate, a
   class or a `#(carries)` that its address does not cover included, it is refused alone (409),
   never served. A generation that records none (built before digests were recorded) never
-  matches, and no hold is kept while a notebook in the package imports a model (its cells'
-  gates are not read).
+  matches. While any notebook in the package imports a model, whichever model it imports and
+  whether or not its cells declare a gate, **no generated extract in the package** keeps a
+  hold: each one a finding would hold is refused alone (409), with a message that says a
+  notebook imports a model, since a notebook's cells are not read for the gates they declare.
 - **What it infers, each named in the `storage-rewritten` warning.** `compare="exact"` on every
   column that compares case-insensitively at the origin, or whose comparison cannot be read; the
   connection's default project on a BigQuery table that names none (refused when the connection

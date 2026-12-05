@@ -2053,20 +2053,24 @@ export class ExtractBoundConnection implements Connection {
          // what its generation was decided from. A generation that records
          // no decision never matches.
          const generated = target.declaration.generatedFrom;
-         // Nor while a notebook imports models: its cells' gates are not
-         // read, so the hold could not be decided again.
-         if (
-            outlasted &&
-            generated &&
-            (target.declaration.gateReadersUnreadable ||
-               tags.get(named!.snapshot)?.decision !==
-                  target.declaration.decisionDigest)
-         ) {
+         // Nor while a notebook in the package imports a model: its cells'
+         // gates are not read, so no generated extract's hold could be
+         // decided again.
+         const unheld =
+            !outlasted || !generated
+               ? undefined
+               : target.declaration.gateReadersUnreadable
+                 ? "a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation"
+                 : tags.get(named!.snapshot)?.decision !==
+                     target.declaration.decisionDigest
+                   ? "its text, its notes included, changed since its bound generation was decided"
+                   : undefined;
+         if (outlasted && unheld) {
             states.set(target.address, {
                state: "refused",
                refusal: {
                   code: outlasted.code,
-                  message: `${target.declaration.queryName}'s text, its notes included, changed since its bound generation was decided, and ${outlasted.message}: it is refused until it can be decided again`,
+                  message: `${target.declaration.queryName} is not held: ${unheld}, and ${outlasted.message}: it is refused until it can be decided again`,
                },
             });
             continue;

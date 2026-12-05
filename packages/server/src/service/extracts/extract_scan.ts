@@ -141,8 +141,8 @@ export interface ExtractDeclaration {
    }[];
    /**
     * A generated extract's gate readers cannot all be read: a notebook in
-    * the package imports models, and its cells are not scanned. Refuses
-    * every column it would infer exact.
+    * the package imports a model, and its cells are not scanned. Refuses
+    * every column it would infer exact, and any hold on a bound generation.
     */
    gateReadersUnreadable?: boolean;
    /**
@@ -1244,8 +1244,6 @@ export async function scanExtracts(
    const notebooks: ExtractFinding[] = [];
    /** Whether a notebook's cell imports a model: its readers are not scanned. */
    let notebookImports = false;
-   /** Each such notebook's path and cells, as written: part of every generated extract's decision digest. */
-   const notebookTexts: string[] = [];
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
@@ -1267,10 +1265,7 @@ export async function scanExtracts(
             await reach(imported);
          }
       }
-      if (imports) {
-         notebookImports = true;
-         notebookTexts.push([modelPath, ...cells].join("\n"));
-      }
+      if (imports) notebookImports = true;
    }
    // Most packages declare none, and pay one read per file. One that does
    // is parsed whole: a refinement of an extract query may be in any
@@ -1357,17 +1352,11 @@ export async function scanExtracts(
       generated,
    );
    // A notebook cell's gate over a reader of a generated extract's target
-   // is not read here: fail closed.
-   // Its cells are part of each generated extract's decision digest too: a
-   // gate added in one while the origin cannot be read never matches.
+   // is not read here: fail closed. This alone keeps every generated
+   // extract in the package from holding a bound generation.
    if (notebookImports) {
-      const cells = [...notebookTexts].sort();
       for (const d of scan.declarations) {
-         if (!d.generatedFrom) continue;
-         d.gateReadersUnreadable = true;
-         d.decisionDigest = createHash("sha256")
-            .update(JSON.stringify([d.decisionDigest ?? "", cells]))
-            .digest("hex");
+         if (d.generatedFrom) d.gateReadersUnreadable = true;
       }
    }
    // In a stable order, whichever file a load finished reading first: by
