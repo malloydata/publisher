@@ -114,13 +114,50 @@ async function baseSnapshotOf(
 }
 
 /**
+ * Throws {@link ExtractReseedError} (`shape_mismatch`) unless the delta
+ * staged at `staged` has the columns, by name, and the types of the table
+ * at `target` it is inserted into, `added` (its checks) aside: an insert
+ * by name would cast a widened origin column into the table's narrower
+ * type (a DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing
+ * one with NULL.
+ */
+async function refuseReshapedDelta(
+   session: IsolatedSessionConnection,
+   staged: string,
+   target: string,
+   added: readonly string[],
+   order: ExtractBuildOrder,
+): Promise<void> {
+   const typesOf = async (relation: string) =>
+      new Map(
+         (await rowsOf(session, `DESCRIBE ${relation}`)).map((r) => [
+            String(r.column_name).toLowerCase(),
+            String(r.column_type),
+         ]),
+      );
+   const skip = new Set(added.map((c) => c.toLowerCase()));
+   const delta = await typesOf(staged);
+   const table = await typesOf(target);
+   const differs = [...new Set([...delta.keys(), ...table.keys()])]
+      .filter((name) => !skip.has(name))
+      .filter((name) => delta.get(name) !== table.get(name));
+   if (differs.length > 0) {
+      const name = differs[0];
+      throw new ExtractReseedError(
+         `${order.planned.label ?? order.planned.queryName}.${name} reads as ${delta.get(name) ?? "no column"} where ${order.table} holds ${table.get(name) ?? "no column"}: a delta would change its values to fit, so reseed with a full generation`,
+         "shape_mismatch",
+      );
+   }
+}
+
+/**
  * The incremental commit, on a session holding the destination attached
  * under its own name. First, outside any transaction, the mark and the
  * delta's read (`sql`, the query as planned, bounded on the watermark, then
  * wrapped by `read`, which `readDelta` turns into a SELECT this session
  * runs: a staged read stages its rows here). Then, in one transaction, the
  * head check and the same mark again, the delta staged, its checks, its
- * merge keys, its apply, and the
+ * columns' types against the table's, its merge keys, its apply, and the
  * claim and tag of its generation with this build's `nonce`.
  */
 export async function commitDelta(
@@ -202,6 +239,13 @@ export async function commitDelta(
       );
       try {
          await refuseOnFindings(session, staged, read);
+         await refuseReshapedDelta(
+            session,
+            staged,
+            target,
+            addedColumns(read),
+            order,
+         );
          if (incremental.mergeKey !== undefined) {
             const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
             await refuseBadMergeKeys(

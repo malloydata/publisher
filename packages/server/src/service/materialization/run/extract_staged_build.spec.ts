@@ -301,6 +301,45 @@ describe("a staged build whose read ends early", () => {
 });
 
 describe("a staged incremental build", () => {
+   it("reseeds rather than narrow a delta into a base whose column type the origin widened", async () => {
+      await duck.runSQL(
+         "CREATE TABLE wide (id INTEGER, w INTEGER, v DECIMAL(10,2))",
+      );
+      await duck.runSQL("INSERT INTO wide VALUES (1, 1, 1.25)");
+      const p = {
+         ...planned("wide", "number"),
+         sql: "SELECT id, w, v FROM wide",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "w", type: "number" },
+            { name: "v", type: "number" },
+         ],
+      };
+      const ctx = { ...context([]), originReads: undefined };
+      const g1 = await build(p, 1, ctx);
+      expect(g1.failure).toBeUndefined();
+      await duck.runSQL("ALTER TABLE wide ALTER v TYPE DECIMAL(12,4)");
+      await duck.runSQL("INSERT INTO wide VALUES (2, 2, 9.8765)");
+      const g2 = await build(p, 2, ctx, g1.entry);
+      expect(g2.entry).toBeUndefined();
+      expect(g2.failure?.reason).toContain(
+         "wide.v reads as DECIMAL(12,4) where wide__x0123456789abcdef__g1 holds DECIMAL(10,2): a delta would change its values to fit, so reseed with a full generation",
+      );
+      // A standalone run reseeds in the same run, and holds the value.
+      const reseeded = await build(
+         p,
+         2,
+         { ...ctx, reseedInRun: true },
+         g1.entry,
+      );
+      expect(reseeded.failure).toBeUndefined();
+      expect(
+         await lake.query(
+            `SELECT list(CAST(v AS VARCHAR) ORDER BY id) AS v FROM lake.main.wide__x0123456789abcdef__g2`,
+         ),
+      ).toEqual([{ v: ["1.2500", "9.8765"] }]);
+   });
+
    it("reads its delta from the origin before it opens the destination's transaction", async () => {
       await duck.runSQL("CREATE TABLE order_of (id INTEGER, w INTEGER)");
       await duck.runSQL("INSERT INTO order_of VALUES (1, 1)");
