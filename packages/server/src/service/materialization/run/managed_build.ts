@@ -1,0 +1,242 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The database-tier build of a source on a connection configured `managed`
+ * (a DuckLake catalog): its build runs on a build-scoped session that
+ * attaches the connection's own catalog READ-WRITE under the connection's
+ * name ({@link withManagedBuildSession}), since the serve connection's attach
+ * is read-only. The table lands where the connection reads it: a bare name
+ * in the catalog's `main`, a qualified one in its schema, which must be one
+ * the connection reads (`main` or a `readableSchemas` entry), so the table is
+ * served by the ordinary database binding.
+ *
+ * Only Malloy-generated SQL runs there: the eligibility gate refuses a source
+ * on a managed connection that carries author SQL
+ * (`assertManagedBuildRunsMalloySql`). The session's attach reaches the whole
+ * catalog, while the connection reads only its scope, so a build whose SQL
+ * reads a view, a schema the connection does not read, or a table holding a
+ * file outside the connection's storage scope is refused
+ * ({@link refuseOutOfScopeReads}).
+ *
+ * Effects: SQL on the catalog through the build's own session.
+ */
+
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import type { components } from "../../../api";
+import { BadRequestError } from "../../../errors";
+import { managedSearchPathSql } from "../../dialects/ducklake";
+import { runInternalSQL } from "../../duckdb_lockdown";
+import { quoteIdentifier, tablePathParts } from "../../quoting";
+import { fileOutsideScope } from "../../same_catalog_tables";
+import { serializeSQL } from "../../single_select";
+import { STORAGE_DIALECT } from "../domain/dialect";
+import {
+   type IsolatedSessionConnection,
+   withDestinationSession,
+} from "./materialization_build_session";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/** Whether `connection` is a DuckLake connection configured `managed`. */
+export function isManagedCatalog(connection: ApiConnection | undefined) {
+   return connection?.managed === true && connection.type === "ducklake";
+}
+
+/** The schemas a managed connection reads, lower case: `main` and its `readableSchemas`. */
+function readableSchemasOf(connection: ApiConnection): Set<string> {
+   return new Set([
+      "main",
+      ...(connection.ducklakeConnection?.readableSchemas ?? []).map((s) =>
+         s.toLowerCase(),
+      ),
+   ]);
+}
+
+/**
+ * Run `fn` on a build-scoped session holding managed connection
+ * `connection`'s catalog read-write, attached under its name with its
+ * `main` first on the search path, as the serve connection resolves names:
+ * the database tier's build of one source's table there. Refuses, before
+ * anything is written, a table outside the schemas the connection reads and
+ * SQL that reads outside its scope.
+ */
+export async function withManagedBuildSession<T>(
+   args: {
+      connection: ApiConnection;
+      environmentPath: string;
+      sourceName: string;
+      physicalTableName: string;
+      buildSQL: string;
+      /** The connection's storage scope (`managedScopeOf`); absent refuses a read of its tables. */
+      managedScope?: () => Promise<readonly string[] | undefined>;
+      signal?: AbortSignal;
+   },
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
+): Promise<T> {
+   const { connection } = args;
+   const name = connection.name ?? "";
+   const readable = readableSchemasOf(connection);
+   const parts = tablePathParts(args.physicalTableName, STORAGE_DIALECT) ?? [];
+   const schema = (
+      parts.length >= 2 ? parts[parts.length - 2] : "main"
+   ).toLowerCase();
+   const inCatalog =
+      parts.length < 3 ||
+      (parts.length === 3 && parts[0].toLowerCase() === name.toLowerCase());
+   if (parts.length === 0 || !inCatalog || !readable.has(schema)) {
+      throw new BadRequestError(
+         `Source '${args.sourceName}' cannot be built: its table ` +
+            `'${args.physicalTableName}' would be written outside the schemas ` +
+            `managed connection '${name}' reads (${[...readable].join(", ")}), ` +
+            `so it could not be served. Name a table in one of them, or add ` +
+            `its schema to the connection's readableSchemas.`,
+      );
+   }
+   return withDestinationSession(
+      {
+         destinationName: name,
+         destinationConnection: connection,
+         environmentPath: args.environmentPath,
+      },
+      {
+         purpose: "build_managed",
+         attachAs: name,
+         build: true,
+         ...(args.signal ? { signal: args.signal } : {}),
+      },
+      async (session) => {
+         await session.runSQL(managedSearchPathSql(name));
+         await session.runSQL(
+            `USE ${quoteIdentifier(name, STORAGE_DIALECT)}.main`,
+         );
+         await refuseOutOfScopeReads(session, args.buildSQL, {
+            alias: name,
+            readable,
+            sourceName: args.sourceName,
+            managedScope: args.managedScope,
+         });
+         return fn(session);
+      },
+   );
+}
+
+/**
+ * Each `[schema, table]` (lower case) a reference in DuckDB's parse of
+ * `selectSQL` may resolve to in catalog `alias`, whose search path is its
+ * `main`: a bare name is `main`'s; `s.t` is schema `s`'s, or `main`'s when
+ * `s` is the catalog; `<alias>.s.t` is `s`'s. A name a CTE gives is listed
+ * too, which only widens the check. Undefined when DuckDB does not parse it
+ * as SELECT statements.
+ */
+async function namesReadIn(
+   selectSQL: string,
+   alias: string,
+): Promise<[string, string][] | undefined> {
+   const parsed = await serializeSQL(selectSQL);
+   if (parsed.error || !Array.isArray(parsed.statements)) return undefined;
+   const catalog = alias.toLowerCase();
+   const names: [string, string][] = [];
+   const str = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : "");
+   const walk = (node: unknown): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      const record = node as Record<string, unknown>;
+      if (record.type === "BASE_TABLE") {
+         const [c, s, t] = [
+            str(record.catalog_name),
+            str(record.schema_name),
+            str(record.table_name),
+         ];
+         if (c) {
+            if (c === catalog) names.push([s || "main", t]);
+         } else if (s) {
+            names.push([s, t]);
+            if (s === catalog) names.push(["main", t]);
+         } else {
+            names.push(["main", t]);
+         }
+      }
+      Object.values(record).forEach(walk);
+   };
+   walk(parsed.statements);
+   return names;
+}
+
+/**
+ * Refuse a build whose SQL reads what its managed connection could not: a
+ * view of the catalog, a table in a schema it does not read, or a base table
+ * holding a file outside the connection's storage scope
+ * (`fileOutsideScope`). The build's session attaches the catalog with a
+ * credential that reaches all of it; a view's body is not held to the
+ * connection's scope, and a catalog writer can register any file into a
+ * table. SQL it cannot parse, or a catalog it cannot read, is refused.
+ */
+async function refuseOutOfScopeReads(
+   session: DuckDBConnection,
+   selectSQL: string,
+   params: {
+      alias: string;
+      readable: ReadonlySet<string>;
+      sourceName: string;
+      managedScope?: () => Promise<readonly string[] | undefined>;
+   },
+): Promise<void> {
+   const { alias, sourceName } = params;
+   const refuse = (why: string) =>
+      new BadRequestError(
+         `Cannot materialize source '${sourceName}' on managed connection ` +
+            `'${alias}': its build ${why}, and a build on a managed catalog ` +
+            `reads only the base tables the connection itself reads.`,
+      );
+   const names = await namesReadIn(selectSQL, alias);
+   if (!names) throw refuse("reads SQL it cannot parse");
+   if (names.length === 0) return;
+   const run = async (sql: string) =>
+      (await runInternalSQL(session, sql)).rows as Record<string, unknown>[];
+   let outside: string | undefined;
+   try {
+      const types = await run(
+         "SELECT lower(table_schema) AS s, lower(table_name) AS t, table_type " +
+            "FROM information_schema.tables " +
+            `WHERE lower(table_catalog) = '${alias.toLowerCase().replace(/'/g, "''")}'`,
+      );
+      const typeOf = new Map(
+         types.map((r) => [`${String(r.s)}.${String(r.t)}`, r.table_type]),
+      );
+      const read = names.filter(([s, t]) => typeOf.has(`${s}.${t}`));
+      if (read.some(([s, t]) => typeOf.get(`${s}.${t}`) !== "BASE TABLE")) {
+         throw refuse("reads a view");
+      }
+      if (read.some(([s]) => !params.readable.has(s))) {
+         throw refuse("reads a schema the connection does not read");
+      }
+      if (read.length === 0) return;
+      const [snapshot] = await run(
+         `SELECT id FROM ${quoteIdentifier(alias, STORAGE_DIALECT)}.current_snapshot()`,
+      );
+      const distinct = [...new Map(read.map((r) => [r.join("."), r])).values()];
+      const prefixes = await params.managedScope?.();
+      if (!prefixes) {
+         throw refuse(
+            "reads tables while the connection's storage scope is not known (it is not attached)",
+         );
+      }
+      outside = await fileOutsideScope(
+         run,
+         alias,
+         String(snapshot?.id),
+         distinct,
+         prefixes,
+      );
+   } catch (error) {
+      if (error instanceof BadRequestError) throw error;
+      throw refuse(
+         "reads tables whose files could not be checked against the connection's storage scope",
+      );
+   }
+   if (outside) throw refuse(`reads ${outside}`);
+}

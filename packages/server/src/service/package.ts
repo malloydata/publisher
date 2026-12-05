@@ -9,11 +9,6 @@ import {
    inheritDigestConnections,
    recordDigestConnections,
 } from "./connection_digest_peers";
-import {
-   bigqueryBuildCompareBinary,
-   chainBuildStringReads,
-   planChainBuildText,
-} from "./materialization";
 import type { BoundTables } from "./materialization";
 import {
    ExtractBinder,
@@ -22,14 +17,7 @@ import {
 } from "./extracts/extract_binding";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
 import { ExtractPlanState } from "./extracts/extract_plan_state";
-import type {
-   BoundStorageColumns,
-   BoundStorageContract,
-   BoundTableContract,
-   PlanChainBuildText,
-   PlanChainStringReads,
-   UpstreamStringCapabilityOf,
-} from "./materialization/domain/chain_build";
+import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
 import {
@@ -204,10 +192,6 @@ import {
    FreshnessManifest,
    ManifestEntry,
 } from "./materialization/domain/types";
-import type {
-   ChainBuildRequest,
-   ChainBuildText,
-} from "./materialization/domain/chain_build";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
    IncrementalCheckFinding,
@@ -226,7 +210,6 @@ import { isPackageInlineFieldsEnabled } from "../config";
 import type {
    DatabaseSourceEligibility,
    PersistNameProblem,
-   SourceEligibility,
 } from "./materialization/domain/package_plan";
 import {
    PackageMaterialization,
@@ -584,7 +567,6 @@ const COMPUTED_PACKAGE_FIELDS = [
    "boundManifestDigest",
    "servedRevision",
    "sourceContentSha",
-   "storageServeBindings",
    "serveVerdicts",
    "buildPlan",
    "secureGivens",
@@ -730,9 +712,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
    private set buildPlan(plan: BuildPlan | null) {
       this.mz.plan.buildPlan = plan;
-   }
-   protected set sourceEligibility(eligibility: SourceEligibility | undefined) {
-      this.mz.plan.sourceEligibility = eligibility;
    }
    protected set databaseSourceEligibility(
       eligibility: DatabaseSourceEligibility | undefined,
@@ -2225,21 +2204,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.mz.forgetKeyUniqueness(sourceEntityIds);
    }
 
-   /**
-    * The extract targets this package declares into `connectionName`, lower
-    * case, or "every" when its declarations cannot be read: what a run's
-    * `storage=` build is refused over (run/storage_build_strategy.ts).
-    */
-   public async extractTargetsOf(
-      connectionName: string,
-   ): Promise<ReadonlySet<string> | "every"> {
-      return (
-         (await extractBinderOf(this.malloyConfig)?.targetsOf(
-            connectionName,
-         )) ?? new Set()
-      );
-   }
-
    /** The host port's `boundTableNames`: every database table bound now. */
    public boundTableNames(): string[] {
       const names = new Set<string>();
@@ -2258,7 +2222,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public boundStorageTableNames(destination?: string): string[] {
       return this.mz
          .boundTables()
-         .boundStorageEntries()
+         .boundExtractEntries()
          .filter(
             (e) =>
                (destination === undefined ||
@@ -2297,24 +2261,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The host port's `holdCarriedToContracts` (see PackageMaterialization.holdCarriedToContracts). */
    public holdCarriedToContracts(
       prior: Readonly<Record<string, ManifestEntry>>,
-      site?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
-      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[2],
+      options?: Parameters<PackageMaterialization["holdCarriedToContracts"]>[1],
    ): ReturnType<PackageMaterialization["holdCarriedToContracts"]> {
-      return this.mz.holdCarriedToContracts(prior, site, options);
+      return this.mz.holdCarriedToContracts(prior, options);
    }
 
-   /** The host port's `chainBuildText` (see PackageMaterialization.chainBuildText). */
    /** See {@link BuildEnvironment.reportIncompatible}. */
    public reportIncompatible(handles: readonly string[]): void {
       this.mz.reportIncompatible(handles);
    }
-
-   public chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      return this.mz.chainBuildText(request);
-   }
-
-   /** See {@link BuildEnvironment.bigqueryBuildCompareBinary}. */
-   public readonly bigqueryBuildCompareBinary = bigqueryBuildCompareBinary;
 
    /** The persist build plan, or null when the package declares no persist source. */
    public getBuildPlan(): BuildPlan | null {
@@ -2918,7 +2873,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | "boundManifestDigest"
       | "servedRevision"
       | "sourceContentSha"
-      | "storageServeBindings"
    > {
       const binding = this.mz.bindingState();
       return {
@@ -2928,9 +2882,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          boundManifestDigest: binding.boundManifestDigest,
          servedRevision: this.servedRevision,
          sourceContentSha: this.sourceContentSha,
-         ...(binding.storageServeBindings.length > 0 && {
-            storageServeBindings: binding.storageServeBindings,
-         }),
       };
    }
 
@@ -4199,39 +4150,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.malloyConfig;
    }
 
-   /** See {@link BuildPlanPackage.boundStorageColumns}. */
-   public readonly boundStorageColumns: BoundStorageColumns = (
-      sourceID,
-      destination,
-   ) => this.mz.boundTables().boundStorageColumns(sourceID, destination);
-
-   /** See {@link BuildPlanPackage.boundStorageContract}. */
-   public readonly boundStorageContract: BoundStorageContract = (
-      sourceID,
-      destination,
-   ) => this.mz.boundTables().boundStorageContract(sourceID, destination);
-
-   /** See {@link BuildPlanPackage.upstreamStringCapability}. */
-   public readonly upstreamStringCapability: UpstreamStringCapabilityOf = (
-      sourceID,
-   ) => this.mz.upstreamStringCapability(sourceID);
-
    /** See {@link BuildPlanPackage.boundTableContract}. */
-   public readonly boundTableContract: BoundTableContract = (
-      sourceID,
-      storage,
-   ) => this.mz.boundTables().boundTableContract(sourceID, storage);
-
-   /** See {@link BuildPlanPackage.planChainStringReads}. */
-   public readonly planChainStringReads: PlanChainStringReads =
-      chainBuildStringReads;
-
-   /** See {@link BuildPlanPackage.planChainBuildText}. */
-   public readonly planChainBuildText: PlanChainBuildText = (request, model) =>
-      planChainBuildText(this.getPackagePath(), this.getMalloyConfig())(
-         request,
-         model,
-      );
+   public readonly boundTableContract: BoundTableContract = (sourceID) =>
+      this.mz.boundTables().boundTableContract(sourceID);
 
    public getPackagePath(): string {
       return this.packagePath;
@@ -4469,11 +4390,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Applies the query boundary too, against the refreshed explore set.
       this.installReports(discovery);
       // New models read the snapshot through their new policy; compile
-      // their served copies over it now, once: the destinations and the
-      // entries they were compiled with go first, so the one compile the
-      // publish starts is not invalidated and started again.
+      // their served copies over it now, once.
       this.mz.wireServingResolvers();
-      this.mz.pushServeDestinationConfigToModels();
       await this.mz.bindCompiled({
          database: entries,
          databaseAsGiven: true,
@@ -4503,7 +4421,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /**
     * Read again the upstream tables of the stored tables withdrawn as unread
     * ({@link withdrawChangedUpstreams}), for a bind that does not recompile
-    * (an unchanged manifest's, or one that binds only `storage=` tables):
+    * (an unchanged manifest's, or one that binds only extract generations):
     * each found unchanged serves again, each found changed stays withdrawn
     * as changed, and the `model-recompile-failed` warnings and the stale
     * report say what is still withdrawn. Nothing compiled, so a hold in

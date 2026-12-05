@@ -56,8 +56,7 @@ recorded; no query reads the warehouse for it.
 The collation reads behind the bind's source capability and the build's
 column contract, one reader per Malloy dialect whose strings can be read. A
 reader sends SQL through a `CatalogIO` (`collation/catalog_io.ts`) built over a
-connection, and never holds one; `collation/bigquery_build.ts` is the build's
-BigQuery read, and the lookups' shared path steps are `reads/string_paths.ts`; the policy (what an equality or an ordering
+connection, and never holds one; the lookups' shared path steps are `reads/string_paths.ts`; the policy (what an equality or an ordering
 needs, failing closed and the refusal text) is `admission_lookup.ts`'s.
 
 | Module                    | Responsibility                                                                                                                                                                                                                              |

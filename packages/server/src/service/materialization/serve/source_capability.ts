@@ -22,8 +22,7 @@
  *   tables' types, then each collated dataset's tables). When those are
  *   refused the caller (a dataset-scoped account) and the tables span at
  *   most `MAX_DATASET_READS` datasets, each dataset's own
- *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read, as a
- *   `storage=` build reads it. A view is proved only project-wide.
+ *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read. A view is proved only project-wide.
  * - BigQuery author SQL (a source whose tables Publisher cannot trace: an
  *   `.sql()` source, a raw SQL expression): each string field of each such
  *   source, as Postgres's are, from one compile per source (the probe) and

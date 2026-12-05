@@ -198,5 +198,3 @@ export {
    assertTierEligible,
    unkeyableRefusal,
 } from "../plan/materialization_eligibility";
-export { extensionOverStoredModel } from "../plan/materialize_stored_chain";
-export { declaredStorage } from "../plan/persist_source_fields";

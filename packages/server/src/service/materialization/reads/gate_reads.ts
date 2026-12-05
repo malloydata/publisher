@@ -1934,8 +1934,7 @@ function typesIn(reads: GateReads, schema: Schema): string[] {
  * exactness rule (`gateColumnTypes` in `domain/gate_policy.ts`), by the
  * tables' order. Fail closed: when the gates cannot be read, or a column they
  * read is held by none of the tables (under any name it goes by), every
- * entry is undefined, which the policy reads as not exact on a `storage=`
- * table. A gate that reads no column lists none.
+ * entry is undefined, which the policy reads as not exact. A gate that reads no column lists none.
  */
 export function gateColumnTypesOf(
    reads: GateReads | undefined,
@@ -1955,8 +1954,8 @@ export function gateColumnTypesOf(
  * For each table, by the tables' order: whether its column contract records
  * every gate column it holds exact (`gateExact`, from the build), or
  * undefined where {@link gateColumnTypesOf} lists nothing for it over the
- * contracts' columns (fail closed: the policy reads a `storage=` table with
- * nothing listed as not exact).
+ * contracts' columns (fail closed: the policy reads a table with nothing
+ * listed as not exact).
  */
 export function gateColumnsExactOf(
    reads: GateReads | undefined,

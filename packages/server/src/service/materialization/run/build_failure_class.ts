@@ -248,8 +248,8 @@ function isPostgresPrivilegeRefusal(err: unknown): boolean {
 
 /**
  * Whether `err` is the refusal of a build whose persisted upstream no
- * manifest holds: the chained `storage=` refusal, or Malloy's strict manifest
- * miss on a database build. On its own it is unclassified (see
+ * manifest holds: a build's own missing-upstream refusal, or Malloy's strict
+ * manifest miss. On its own it is unclassified (see
  * {@link BuildRetryable}); {@link classifySourceFailure} classifies it when
  * the upstream failed in this run.
  */
@@ -265,8 +265,8 @@ function isUpstreamMissingError(err: unknown): boolean {
  * of the run. See {@link BuildRetryable} for the three answers.
  */
 export function classifyBuildError(err: unknown): BuildRetryable {
-   // The host supplied an upstream at the wrong tier: the same instructions
-   // fail the same way, so the host must change them.
+   // The host supplied an upstream entry the build cannot use: the same
+   // instructions fail the same way, so the host must change them.
    if (err instanceof HostSuppliedWrongTierError) return false;
    // An upstream entry that does not prove its connection: the same
    // references fail the same way until the host names it.

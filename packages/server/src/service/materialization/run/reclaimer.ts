@@ -3,8 +3,7 @@
 
 /**
  * Giving back what materializations built ({@link Reclaimer}): the tables of a
- * deleted run, of a failed run whose manifest names no table, of an archived or
- * deleted version, the tables a readable name replaced, and at startup a
+ * deleted run, of an archived or deleted version, the tables a readable name replaced, and at startup a
  * version reclaim a crash cut short. Each table is dropped through its own
  * tier's adapter, with any `name=` view an earlier release left beside it.
  * Reached as the materialization service's `reclaimer`, by the service and
@@ -37,7 +36,6 @@ import { logger } from "../../../logger";
 import { UnquotableIdentifierError } from "../../quoting";
 import {
    recordDropTables,
-   recordStorageTableRetained,
    reportReclaimKept,
    withReclaimReport,
 } from "./run_telemetry";
@@ -72,8 +70,10 @@ import {
    ManifestEntry,
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
-import { StorageBuildStrategy } from "./storage_build_strategy";
-import { expireGenerationSnapshots } from "./storage_admin";
+import {
+   dropStorageTable as dropDestinationTableSql,
+   expireGenerationSnapshots,
+} from "./storage_admin";
 import { backupSuffix, stagingSuffix } from "./build_table_names";
 import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
@@ -114,11 +114,8 @@ import { hasReservedTableSuffix } from "../domain/table_name";
  */
 type ReclaimOccasion = Extract<DropOccasion, "reclaim">;
 
-/** The tiers a drop reaches a table through. */
+/** The tier a drop reaches a database table through. */
 const DATABASE = new DatabaseTier();
-// Only its drop. A build goes through the service's adapter, which routes a
-// chained build through the run's collaborators; this one would not.
-const STORAGE: Pick<StorageBuildStrategy, "drop"> = new StorageBuildStrategy();
 
 /**
  * Where a run records the tables it built under new names or in new places
@@ -426,14 +423,17 @@ function dropReach(
 }
 
 /**
- * Drop one `storage=` table in its destination, through a READ-WRITE attach
- * (the serve attach is read-only). Best-effort: false when the destination is
- * no longer configured or the drop failed, which is logged.
+ * Drop one table in a storage destination (an extract's generation, or a
+ * table an older release recorded there), through a READ-WRITE attach (the
+ * serve attach is read-only), with the backup name a crash can leave beside
+ * it when the table names its source (`leftoversOf`). Best-effort: false when
+ * the destination is no longer configured or the drop failed, which is
+ * logged.
  */
 async function dropStorageTable(
    environment: BuildEnvironment,
    destinationName: string,
-   table: Parameters<typeof STORAGE.drop>[1],
+   table: { physicalTableName: string; leftoversOf?: string },
    occasion: DropOccasion,
    materializationId?: string,
 ): Promise<boolean> {
@@ -448,20 +448,25 @@ async function dropStorageTable(
       destinationName,
    };
    try {
-      await STORAGE.drop(
-         {
-            destinationName,
-            destinationConnection,
-            environmentPath: environment.getEnvironmentPath(),
-         },
-         table,
-      );
+      await dropDestinationTableSql({
+         destinationName,
+         destinationConnection,
+         physicalTableName: table.physicalTableName,
+         environmentPath: environment.getEnvironmentPath(),
+         ...(table.leftoversOf !== undefined
+            ? {
+                 alsoDrop: [
+                    `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+                 ],
+              }
+            : {}),
+      });
       recordDropTables("success", "storage", occasion);
-      logger.info("Dropped a materialized storage table", context);
+      logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
       recordDropTables("failure", "storage", occasion);
-      logger.warn("Failed to drop a materialized storage table", {
+      logger.warn("Failed to drop a table in a storage destination", {
          ...context,
          // The drop attaches read-write, so a failure can echo the catalog
          // connstring.
@@ -878,9 +883,8 @@ function servingReadersOf(runs: Materialization[]): ServingReader[] {
 type DropManifestEntries = Reclaimer["dropManifestEntries"];
 
 /**
- * Giving back what materializations built: the tables of a deleted run, of a
- * failed run whose manifest names no table, and of an archived or deleted
- * version, and finishing at startup a version reclaim a crash cut short.
+ * Giving back what materializations built: the tables of a deleted run, and
+ * of an archived or deleted version, and finishing at startup a version reclaim a crash cut short.
  * Every drop is best-effort and never drops a table another committed run of
  * the package still references.
  */
@@ -929,87 +933,6 @@ export class Reclaimer {
 
    private resolveEnvironmentId(environmentName: string): Promise<string> {
       return resolveEnvironmentId(this.repository, environmentName);
-   }
-
-   /**
-    * Drop the storage tables a FAILED run created: the run's manifest records
-    * no entry (at most each source's failure), and GC reclaims only the tables
-    * a manifest's entries record. Each guard closes a way to
-    * destroy live data:
-    *
-    * - ORCHESTRATED runs only (no `owner` for auto-run). Host-assigned
-    *   generational names are unique by construction. The still-referenced check
-    *   reads THIS environment only, and a BuildID has no environment input, so
-    *   with auto-run's stable names two environments sharing a destination could
-    *   resolve to the SAME table and a reclaim could drop one another serves.
-    *   Do not widen this until colliding persist targets are refused at
-    *   validation time.
-    * - Only entries this run CREATED (never a carried-forward one).
-    * - Only names no other MANIFEST_FILE_READY run references, the same
-    *   destination-and-name check a version's reclaim applies.
-    *
-    * Database failures are left alone: stable names in the customer's own
-    * warehouse are overwritten by the next build, and a DROP there is a far
-    * larger blast radius for no reclaim.
-    */
-   async reclaimStorageTablesFromFailedRun(
-      builtThisRun: ManifestEntry[],
-      environment: BuildEnvironment,
-      owner: { environmentId: string; packageName: string },
-   ): Promise<void> {
-      return withReclaimReport(
-         "failed_run",
-         { packageName: owner.packageName },
-         async () => {
-            if (builtThisRun.length === 0) return;
-            try {
-               const stillReferenced = tablesStillReferenced(
-                  (await this.repository.listMaterializations(
-                     owner.environmentId,
-                     owner.packageName,
-                  )) ?? [],
-                  () => true,
-               );
-               for (const entry of builtThisRun) {
-                  const dest = entry.storageDestinationName;
-                  const table = entry.physicalTableName;
-                  if (!dest || !table) continue;
-                  if (
-                     dropVerdict({
-                        referencedThere: stillReferenced.has(
-                           referenceKey(entry),
-                        ),
-                        referencedByLeaf: stillReferenced.has(
-                           leafReferenceKey(table),
-                        ),
-                     }) !== "drop"
-                  ) {
-                     logger.info(
-                        "Keeping a table from a failed run: a live manifest still serves it",
-                        {
-                           packageName: owner.packageName,
-                           destinationName: dest,
-                           physicalTableName: table,
-                        },
-                     );
-                     continue;
-                  }
-                  await dropStorageTable(
-                     environment,
-                     dest,
-                     { physicalTableName: table },
-                     "reclaim",
-                  );
-               }
-            } catch (err) {
-               // Never let cleanup mask the build failure that triggered it.
-               logger.warn("Failed-run table reclaim did not complete", {
-                  packageName: owner.packageName,
-                  code: errorCodeOf(err),
-               });
-            }
-         },
-      );
    }
 
    /**
@@ -2767,62 +2690,4 @@ export class Reclaimer {
          }
       });
    }
-}
-
-/**
- * Name the stored tables a failed run wrote and did not reclaim. Otherwise
- * there is no record at all (no manifest committed, and the host's orphan
- * sweep does not cover storage destinations; see
- * {@link isReclaimableStorageTable}).
- *
- * Deliberately does NOT call them orphans: `refresh: "full"` covers both a
- * rebuild at a fresh generational name (unreferenced) and a seed fallback on
- * the stable name a previous manifest still binds (live). It reports only what
- * is certain.
- */
-export function reportRetainedStorageTables(
-   retained: ManifestEntry[],
-   packageName: string,
-): void {
-   for (const entry of retained) {
-      recordStorageTableRetained();
-      logger.warn(
-         "A failed run left a table in a storage destination and did not reclaim " +
-            "it: the source is refreshed incrementally, so this name may be the " +
-            "one it serves from. Unreferenced if the run was building a fresh " +
-            "generation, in which case reclaiming it needs the destination sweep.",
-         {
-            packageName,
-            sourceName: entry.sourceName,
-            destinationName: entry.storageDestinationName,
-            physicalTableName: entry.physicalTableName,
-            refresh: entry.refresh,
-         },
-      );
-   }
-}
-
-/**
- * Whether a manifest entry names a stored table a failed run may reclaim.
- *
- * An INCREMENTALLY REFRESHED source (`entry.refresh` present) is never
- * reclaimed: its physical name is stable across runs, a prior manifest may bind
- * it, and a refresh writes it in place. Dropping it because a later source
- * failed would take the source off its table until a rebuild. A source with a
- * stored upstream is retained on the same terms, because the host sees its
- * `refresh="incremental"` and hands it a stable serving name too.
- *
- * Conservative in one direction: an incremental source's FIRST (or forced)
- * build is at a fresh, unbound name that `entry.refresh` cannot distinguish,
- * so it leaks. The host's orphan sweep does not catch it (it enumerates a
- * connection's catalog and skips storage-destination rows), and the reclaim's
- * `stillReferenced` check only sees READY manifests of the SAME package name.
- * Accepted: a destination already accumulates superseded generations, and
- * leaking costs storage while reclaiming a serving table costs data. The
- * premise (an incremental source is built at the name it serves from) is the
- * host's to keep; minting generations per source rather than per address
- * breaks it.
- */
-export function isReclaimableStorageTable(entry: ManifestEntry): boolean {
-   return !!entry.storageDestinationName && entry.refresh === undefined;
 }

@@ -503,11 +503,13 @@ every query it answers, failing closed; it reuses a check's verdict while the ca
 unchanged. That check and the query run in separate transactions: a query whose check passed before a
 catalog write that breaks the rule committed, and whose own read begins after it, reads what the write
 made, once. Every query in flight across each such write can, and only a writer with catalog write access
-(the host or orchestrator) can make one. Any query checked after the commit answers live. On a connection configured `managed` the same holds with no `storage=` too: a
-managed catalog's tables are built inside it, so a `#(materialize)` source or a rollup over author
-SQL there is refused at load whatever it declares. A chained build (a
-downstream stacked on its stored parents in the destination) runs on the same kind of session and follows
-the same rule: a downstream carrying author SQL is recomputed from raw instead of stacked on its parents.
+(the host or orchestrator) can make one. Any query checked after the commit answers live. A stored source on a connection configured `managed` is a database-tier
+build in that connection: it runs on a build session that attaches the catalog read-write, writes its table
+into the catalog's `main` (or the schema its `name=` names, which must be one the connection reads: `main`
+or a `readableSchemas` entry, else that source is refused), and is served by the ordinary database binding.
+That session runs only SQL Malloy generated, so a `#(materialize)` source or a rollup over author SQL there
+is refused at load, and a build whose SQL reads a view, a schema the connection does not read, or a table
+holding a file outside the connection's storage scope is refused before anything is written.
 
 **Meter it.** Each statement on a storage destination or a `managed` connection, and each admin-API load
 or table PUT, emits one log record, `statement_usage`, and increments `publisher_statement_usage_total`. The

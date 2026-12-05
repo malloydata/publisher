@@ -11,7 +11,6 @@
 
 import type { ModelMaterializer, QueryMaterializer } from "@malloydata/malloy";
 import type { GraftRuntime } from "../../gate_classification";
-import type { ModelConnectionInput } from "../../model_runtime";
 import type { FlatPair } from "../../governance/ir/pair_flat_query";
 import type { readPreparedQuery } from "../../governance/ir/prepared_query";
 import type { Binding } from "../domain/binding";
@@ -59,12 +58,6 @@ export interface ServedCopyProblem {
     * `include { … }` hides that its stored table does not hold.
     */
    hiddenUnstored?: string[];
-   /**
-    * The problem is a storage table's, of a source bound in both tiers: the
-    * served copy dropped that table and serves the source from its database
-    * table instead.
-    */
-   servedFromDatabase?: true;
    /**
     * For `cross_connection_join`: the join could not be left out alone, so
     * the served copy leaves out the whole source declaring it, and every
@@ -137,17 +130,8 @@ export interface Compiled {
     * does not: the served copy never answers a query on one.
     */
    unsafeIDs?: ReadonlySet<string>;
-   /** Bindings actually re-rooted, with their destination under its alias. */
+   /** Bindings actually re-rooted. */
    rerooted: Binding[];
-   /**
-    * For a copy that reads a managed connection's tables through a storage
-    * destination (same_catalog_reads.ts): whether each is still a base table
-    * made only of files the connection's storage scope reaches, read before
-    * every query the copy answers, since a writer on the catalog may swap one
-    * for a view, or register another schema's file into one, under the
-    * compiled copy. False, or a throw, answers the query live.
-    */
-   sameCatalogRecheck?: () => Promise<boolean>;
    /**
     * The author `sourceID`s the copy re-rooted on their tables (a
     * `#(materialize)` binding's author source, not its generated one).
@@ -231,7 +215,6 @@ export interface Compiled {
     * with its declared and stored types, for a decline's caller detail.
     */
    leftOutWhy?: ReadonlyMap<string, ReadonlyMap<string, string>>;
-   aliased: Binding[];
    problems: ServedCopyProblem[];
    /**
     * Queries this compiled copy declined for their shape (they read no
@@ -279,13 +262,6 @@ export interface Compiled {
     * with reason `cross_connection`.
     */
    leftOut?: readonly LeftOutDefinition[];
-   /**
-    * The overlay the copy compiled from (the re-rooted files, by overlay
-    * key) and the connections it compiled with: the join-to-rollup branch
-    * compiles a variant over the same files (see {@link ServedCopyServe.joinRollupBasis}).
-    */
-   files?: ReadonlyMap<string, string>;
-   config?: ModelConnectionInput;
 }
 
 /**

@@ -13,7 +13,7 @@ type MaterializationMode = components["schemas"]["MaterializationMode"];
 /**
  * execute_query's copy of the REST path report (`QueryPath`): what answered,
  * and, for a live answer, the first table that could not and why. Nothing
- * else: no candidate list, no SQL, no storage path. Derived only from the
+ * else: no candidate list, no SQL, no table path. Derived only from the
  * report REST returns to the same request, so it says nothing that caller
  * could not already read there.
  */
@@ -22,8 +22,8 @@ export interface McpQueryPath {
       kind: string;
       /** `served_copy` when the served copy answered; absent otherwise. */
       via?: string;
-      /** `database` or `storage`; absent for a live answer. */
-      tier?: "database" | "storage";
+      /** `database`; absent for a live answer. */
+      tier?: "database";
       /** The table that answered (its content address); absent for a live answer. */
       tableId?: string;
       /** The package's materialization mode (`MaterializationMode`), e.g. `local` or `published`. */
@@ -109,7 +109,7 @@ export function compactQueryPath(
       },
    };
    if (servedBy.kind !== "live") return compact;
-   // REST lists `storage=` tables, then rollups, then database tables, and
+   // REST lists rollups, then database tables, and
    // appends every `NOT_BUILT` table last, so its first skip can be a rollup
    // beside the queried source's own unbuilt table. The source's own table
    // (or the persisted view or query it calls) says more. Among rollups, one

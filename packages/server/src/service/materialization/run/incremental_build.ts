@@ -14,11 +14,11 @@
  * refresh and lineage ({@link sourceIncrementalRefresh},
  * {@link incrementalLineage}), the plan and its step
  * ({@link planSourceRefresh}, {@link applyIncrementalStep},
- * {@link refreshOneSourceIncrementally}, {@link storageRefreshFor}), and the
- * ledger writes ({@link resetLedger}, {@link advanceLedgerAfterSeed}). Read by
- * the two tier strategies, the instructed build and the service.
+ * {@link refreshOneSourceIncrementally}), and the ledger writes
+ * ({@link resetLedger}, {@link advanceLedgerAfterSeed}). Read by the database
+ * tier, the instructed build and the service.
  *
- * Effects: the delta's SQL in the warehouse or destination, the incremental
+ * Effects: the delta's SQL in the warehouse, the incremental
  * ledger in the run store; logs and counts each step.
  */
 
@@ -27,13 +27,7 @@ import type { Connection as ReadConnectionSource } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { recordedTableKey } from "../domain/physical_table";
 import { logger } from "../../../logger";
-import {
-   persistSourceDeclaredColumns,
-   persistSourceQueryTimezone,
-   rebuildWouldRecast,
-   STORED_COLUMN_TYPE_MISMATCH_CODE,
-   type StoredColumnTypeMismatch,
-} from "../stored_column_types";
+import { persistSourceDeclaredColumns } from "../stored_column_types";
 import type { PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
 import { recordIncrementalStep } from "./run_telemetry";
@@ -53,15 +47,8 @@ import {
    collectIncrementalDeclarations,
    deriveColumns,
    type RunPlan,
-   storedColumnOf,
 } from "./run_plan";
-import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
-import { stackedDeltaTarget, storageDeltaTarget } from "./incremental_storage";
-import {
-   type StackedIncrementalRefresh,
-   type StorageIncrementalRefresh,
-} from "./materialization_build_session";
-import type { QueryMetadata } from "../../query_metadata";
+import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
@@ -290,8 +277,8 @@ export function indexCallerLedger(
  * A source's incremental refresh in this run: the run's context with the
  * lineage the source's declaration implies, or undefined when the run declared
  * none, the source has no content address, or it is not a delta candidate
- * ({@link incrementalLineage}). A table in a storage destination is written in
- * DuckDB; a database one in the source's own dialect. The build dispatch and
+ * ({@link incrementalLineage}). The table is written in the source's own
+ * dialect. The build dispatch and
  * the skip-if-unchanged check share this one predicate so they never disagree.
  */
 export function sourceIncrementalRefresh(
@@ -302,7 +289,6 @@ export function sourceIncrementalRefresh(
    >,
    table: {
       physicalTableName: string;
-      storageDestinationName?: string;
       sourceEntityId: string | undefined;
       /** For an incremental extension table: the parent it follows. */
       parent?: ExtensionParent;
@@ -312,13 +298,8 @@ export function sourceIncrementalRefresh(
    const lineage = incrementalLineage({
       declaration: context.declarations[persistSource.sourceID],
       dialect: persistSource.dialectName,
-      targetDialect:
-         table.storageDestinationName !== undefined
-            ? STORAGE_DIALECT
-            : persistSource.dialectName,
       physicalTableName: table.physicalTableName,
       connectionName: persistSource.connectionName,
-      storageDestinationName: table.storageDestinationName,
       sourceEntityId: table.sourceEntityId,
    });
    if (!lineage) return undefined;
@@ -337,21 +318,13 @@ export function sourceIncrementalRefresh(
  */
 export function incrementalLineage(params: {
    declaration: IncrementalDeclaration | undefined;
-   /** The SOURCE's dialect, which has to be able to express a bounded range. */
-   dialect: string;
    /**
-    * The dialect the DML will be issued in — the source's own for a database
-    * table, `duckdb` for one in a `storage=` destination.
+    * The source's dialect, which has to be able to express a bounded range,
+    * and the one the DML is issued in.
     */
-   targetDialect: string;
+   dialect: string;
    physicalTableName: string;
    connectionName: string;
-   /**
-    * The storage destination the table lives in, absent when database. Part of
-    * the boundary's table identity, so a source that moves between destinations
-    * cannot read a boundary measured on the table it left behind.
-    */
-   storageDestinationName?: string;
    /** The source's content address — see IncrementalLineage.sourceEntityId. */
    sourceEntityId: string;
 }): IncrementalLineage | undefined {
@@ -368,10 +341,8 @@ export function incrementalLineage(params: {
       return undefined;
    }
    if (!capabilitiesOf(params.dialect).incrementalSourceRange) return undefined;
-   // The DML engine must be one whose transactional apply is proven. A legal
-   // `storage=` destination is always DuckDB-family; this states the invariant
-   // where it is relied on.
-   if (!capabilitiesOf(params.targetDialect).incrementalTargetDml) {
+   // The DML engine must be one whose transactional apply is proven.
+   if (!capabilitiesOf(params.dialect).incrementalTargetDml) {
       return undefined;
    }
    const mergeKeys = d.mergeKeys
@@ -382,15 +353,14 @@ export function incrementalLineage(params: {
    // resolved must never be ISSUED. No lineage means a seed: slower, but correct.
    if (mergeKeys.length > 0 && d.scopeIncomplete) return undefined;
    // A pair table's delta replaces whole parents by its key, in DuckDB, the
-   // target of every `storage=` table and of a database table in a DuckDB
-   // warehouse (pairDeltaStatements). Anything else seeds: a database pair
+   // target of a database table in a DuckDB warehouse (pairDeltaStatements). Anything else seeds: a database pair
    // table in another warehouse, which its plan already rebuilds in full with
    // a package warning (`materialize-pair-full-refresh`), so this is only a
    // backstop, or a pair whose merge key is not its parent key, which was
    // planned wrong.
    if (
       d.pair &&
-      (!capabilitiesOf(params.targetDialect).pairDelta ||
+      (!capabilitiesOf(params.dialect).pairDelta ||
          mergeKeys.length !== 1 ||
          mergeKeys[0] !== d.pair.parentKey)
    ) {
@@ -399,7 +369,6 @@ export function incrementalLineage(params: {
    return {
       physicalTableName: params.physicalTableName,
       connectionName: params.connectionName,
-      storageDestinationName: params.storageDestinationName,
       sourceEntityId: params.sourceEntityId,
       watermarkName: watermark.name,
       watermarkType: watermark.malloyType,
@@ -430,8 +399,7 @@ export async function planSourceRefresh(params: {
    lineage: IncrementalLineage;
    /**
     * Where the DML lands and how its rows are produced:
-    * {@link warehouseDeltaTarget} for a database source, the storage target for
-    * a `storage=` one. Its build SQL must be the MANIFEST-RESOLVED form, so a
+    * {@link warehouseDeltaTarget}. Its build SQL must be the MANIFEST-RESOLVED form, so a
     * chained source reads its upstream's materialized table; the raw form would
     * silently recompute the upstream.
     */
@@ -1597,36 +1565,28 @@ export async function refreshOneSourceIncrementally(params: {
    // A database table's warehouse column types, read again as a full build
    // reads them (database_native_types.ts): the entry replaces the last
    // build's, and without them its big-integer columns would answer live.
-   const nativeSchema =
-      lineage.storageDestinationName === undefined
-         ? await capturedNativeSchema({
-              run: target.runner,
-              physicalTableName: target.logicalTablePath,
-              dialect: target.dialect,
-              sourceName: persistSource.name,
-           })
-         : undefined;
+   const nativeSchema = await capturedNativeSchema({
+      run: target.runner,
+      physicalTableName: target.logicalTablePath,
+      dialect: target.dialect,
+      sourceName: persistSource.name,
+   });
    type ReadConnection = Pick<ReadConnectionSource, "runSQL">;
    // Its column contract, read again after the delta: a delta writes in
    // place, outside any transaction, and never changes the column set, so a
    // read that fails fails the source after the write (the previous entry
    // understates the table's freshness, never its rows), and a retry reads
    // it again.
-   const contract =
-      lineage.storageDestinationName === undefined
-         ? await captureDatabaseContract({
-              connection: {
-                 dialectName: target.dialect,
-                 runSQL: (sql, options) =>
-                    target.runner(sql, options) as ReturnType<
-                       ReadConnection["runSQL"]
-                    >,
-              },
-              tableName: target.logicalTablePath,
-              physicalTableName: lineage.physicalTableName,
-              declared: persistSourceDeclaredColumns(persistSource),
-           })
-         : undefined;
+   const contract = await captureDatabaseContract({
+      connection: {
+         dialectName: target.dialect,
+         runSQL: (sql, options) =>
+            target.runner(sql, options) as ReturnType<ReadConnection["runSQL"]>,
+      },
+      tableName: target.logicalTablePath,
+      physicalTableName: lineage.physicalTableName,
+      declared: persistSourceDeclaredColumns(persistSource),
+   });
    return {
       sourceEntityId,
       sourceName: persistSource.name,
@@ -1635,7 +1595,7 @@ export async function refreshOneSourceIncrementally(params: {
       connectionName: persistSource.connectionName,
       realization: "COPY",
       ...params.upstreamReuse,
-      ...(contract ? { contract } : {}),
+      contract,
       rowCount: null,
       buildDurationMs: outcome.durationMs ?? null,
       // applyDeltaScript returns no cost figure, even on backends that have one.
@@ -1655,251 +1615,4 @@ export async function refreshOneSourceIncrementally(params: {
       ...lateRowsFields(outcome.lateRows),
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
-}
-
-/**
- * The in-place refresh a stored source may get instead of a rebuild, as two hooks
- * in the build session: before the CTAS (advance, or decline and let the rebuild
- * run) and after it (record where the rebuilt table reaches).
- *
- * Callbacks because both probe the destination, and the read-write session on it
- * exists only for this one source's refresh.
- */
-export function storageRefreshFor(params: {
-   context: IncrementalRunContext;
-   lineage: IncrementalLineage;
-   persistSource: PersistSource;
-   instruction: BuildInstruction;
-   destinationName: string;
-   /** The destination's schema (see storageTablePath); absent is `main`. */
-   destinationSchema?: string;
-   physicalTableName: string;
-   /** The unprojected build SQL — see storageDeltaTarget. */
-   buildSQL: string;
-   queryMetadata?: QueryMetadata;
-}): StorageIncrementalRefresh {
-   const { context, lineage, persistSource, instruction } = params;
-   return {
-      plan: async ({ session, sourceType, handle, quotedTablePath }) => {
-         const { target, readCost, numericColumnsStoredAsDouble } =
-            storageDeltaTarget({
-               session,
-               sourceType,
-               handle,
-               destinationName: params.destinationName,
-               destinationSchema: params.destinationSchema,
-               physicalTableName: params.physicalTableName,
-               quotedTablePath,
-               lineage,
-               persistSource,
-               buildSQL: params.buildSQL,
-               queryMetadata: params.queryMetadata,
-            });
-         const reseeding = instruction.reseed || context.forceRefresh;
-         // A table an older build typed (incremental_recast.spec.ts): a delta
-         // only INSERTs into the columns it has, so only a re-seed's CTAS casts
-         // them.
-         const recast = await columnsARebuildWouldRecast(
-            session,
-            quotedTablePath,
-            persistSource,
-         );
-         // A Postgres numeric a build before the decimal-precision fix stored
-         // as DOUBLE, which serves float sums until the table is seeded again
-         // (passthrough/postgres.ts); a seed now stores it exactly.
-         const doubles = reseeding ? [] : await numericColumnsStoredAsDouble();
-         // The stored table's columns, under the names the delta's SQL
-         // emits them (a renamed field's column under its own name), so a
-         // delta of a source with a `rename:` matches the table.
-         const toStored = storedColumnOf(persistSource);
-         let step = await planSourceRefresh({
-            context,
-            lineage,
-            target,
-            columns: deriveColumns(persistSource).map((c) =>
-               toStored(String(c.name)),
-            ),
-            reseed:
-               instruction.reseed || recast.length > 0 || doubles.length > 0,
-            sourceName: persistSource.name,
-         });
-         const recastOnly =
-            step.mode === "seed" && step.reasonCode === "forced" && !reseeding;
-         if (recastOnly && doubles.length > 0) {
-            // No metric label of its own: the stored column's shape cannot
-            // hold the source's exact values, as a decimal delta that does
-            // not fit re-seeds, and the reason names the cause.
-            step = {
-               mode: "seed",
-               reasonCode: "shape_mismatch",
-               reason:
-                  `the stored table holds the Postgres numeric ${doubles
-                     .map((c) => `\`${c}\``)
-                     .join(", ")} as DOUBLE, which serves float sums ` +
-                  `where live is exact; a rebuild stores it as DECIMAL, ` +
-                  `and a delta cannot change a column's type`,
-            };
-            logger.info("Re-seeding to store Postgres numerics exactly", {
-               code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-               sourceName: persistSource.name,
-               columns: doubles,
-            });
-         } else if (recastOnly && recast.length > 0) {
-            step = {
-               mode: "seed",
-               reasonCode: "forced",
-               reason:
-                  `the stored table holds ${recast
-                     .map((m) => `\`${m.column}\` as ${m.storedType}`)
-                     .join(
-                        ", ",
-                     )}, which a rebuild stores as the declared type, ` +
-                  `and a delta cannot change a column's type`,
-            };
-            logger.info("Re-seeding to store declared column types", {
-               code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-               sourceName: persistSource.name,
-               columns: recast,
-            });
-         }
-         const outcome = await applyIncrementalStep({
-            context,
-            lineage,
-            step,
-            target,
-            sourceName: persistSource.name,
-         });
-         if (!outcome.applied) {
-            // Drop the boundary BEFORE the rebuild, not after: a crash
-            // mid-rebuild must not leave a boundary for data that no longer
-            // exists.
-            await resetLedger(context, lineage);
-            return undefined;
-         }
-         return {
-            durationMs: outcome.durationMs,
-            coveredThrough: outcome.coveredThrough,
-            refresh: outcome.refresh ?? "none",
-            readCost: readCost(),
-            ...(outcome.lateRows ? { lateRows: outcome.lateRows } : {}),
-         };
-      },
-      afterSeed: ({ session, quotedTablePath }) =>
-         advanceLedgerAfterSeed({
-            context,
-            lineage,
-            quotedTablePath,
-            dialect: STORAGE_DIALECT,
-            runner: (sql) => session.runSQL(sql),
-            storedColumn: storedColumnOf(persistSource),
-         }),
-   };
-}
-
-/**
- * The in-place refresh of a `storage=` extension table stacked on its
- * parent's table in its own destination (extension chains, case 2): a delta
- * of the extension's build over the parent's stored table, run and applied
- * in the destination session, or a rebuild. The same planner, ledger and
- * DML as any `storage=` table; only where the rows come from differs.
- */
-export function stackedRefreshFor(params: {
-   context: IncrementalRunContext;
-   lineage: IncrementalLineage;
-   persistSource: PersistSource;
-   instruction: BuildInstruction;
-   destinationName: string;
-   destinationSchema?: string;
-   physicalTableName: string;
-}): StackedIncrementalRefresh {
-   const { context, lineage, persistSource, instruction } = params;
-   return {
-      plan: async ({ session, quotedTablePath, storedSQL }) => {
-         const target = stackedDeltaTarget({
-            session,
-            destinationName: params.destinationName,
-            destinationSchema: params.destinationSchema,
-            physicalTableName: params.physicalTableName,
-            quotedTablePath,
-            lineage,
-            persistSource,
-            storedSQL,
-         });
-         const recast = await columnsARebuildWouldRecast(
-            session,
-            quotedTablePath,
-            persistSource,
-         );
-         const toStored = storedColumnOf(persistSource);
-         const step = await planSourceRefresh({
-            context,
-            lineage,
-            target,
-            columns: deriveColumns(persistSource).map((c) =>
-               toStored(String(c.name)),
-            ),
-            reseed: instruction.reseed || recast.length > 0,
-            sourceName: persistSource.name,
-         });
-         const outcome = await applyIncrementalStep({
-            context,
-            lineage,
-            step,
-            target,
-            sourceName: persistSource.name,
-         });
-         if (!outcome.applied) {
-            await resetLedger(context, lineage);
-            return undefined;
-         }
-         return {
-            durationMs: outcome.durationMs,
-            coveredThrough: outcome.coveredThrough,
-            refresh: outcome.refresh ?? "none",
-            // Reads no warehouse: the parent's table is in the destination.
-            readCost: null,
-            ...(outcome.lateRows ? { lateRows: outcome.lateRows } : {}),
-         };
-      },
-      afterSeed: ({ session, quotedTablePath }) =>
-         advanceLedgerAfterSeed({
-            context,
-            lineage,
-            quotedTablePath,
-            dialect: STORAGE_DIALECT,
-            runner: (sql) => session.runSQL(sql),
-            storedColumn: storedColumnOf(persistSource),
-         }),
-   };
-}
-
-/**
- * The stored columns a rebuild would cast to their declared type, read from
- * the destination table (see rebuildWouldRecast). None when the table cannot be
- * described: a missing table seeds anyway.
- */
-export async function columnsARebuildWouldRecast(
-   session: { runSQL(sql: string): Promise<unknown> },
-   quotedTablePath: string,
-   persistSource: PersistSource,
-): Promise<StoredColumnTypeMismatch[]> {
-   let rows: Record<string, unknown>[];
-   try {
-      const result = (await session.runSQL(`DESCRIBE ${quotedTablePath}`)) as
-         | Record<string, unknown>[]
-         | { rows?: Record<string, unknown>[] };
-      rows = Array.isArray(result) ? result : (result.rows ?? []);
-   } catch {
-      return [];
-   }
-   const schema = rows.flatMap((r) =>
-      typeof r.column_name === "string" && typeof r.column_type === "string"
-         ? [{ name: r.column_name, type: r.column_type }]
-         : [],
-   );
-   return rebuildWouldRecast(
-      schema,
-      persistSourceDeclaredColumns(persistSource),
-      { queryTimezone: persistSourceQueryTimezone(persistSource) },
-   );
 }

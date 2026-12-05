@@ -143,7 +143,7 @@ export const BUILD_KINDS = [
 ] as const satisfies readonly TableKind[];
 export type BuildKind = (typeof BUILD_KINDS)[number];
 
-/** Where a table is built: the source's own warehouse, or a `storage=` destination. */
+/** Where a table is built: the source's own warehouse. */
 export const BUILD_TIERS = TIERS;
 export type BuildTier = (typeof BUILD_TIERS)[number];
 
@@ -353,34 +353,17 @@ type KeyCheckOutcome = (typeof KEY_CHECK_OUTCOMES)[number];
 
 /**
  * Which tier a table drop ran against (`publisher_materialization_drop_tables_total{tier}`):
- * the source's own database (`database`) or a DuckDB/DuckLake `storage=`
- * destination (`storage`), as {@link BuildTier} names a build's.
+ * the source's own database (`database`) or a DuckDB/DuckLake storage
+ * destination (`storage`: an extract's generation, or a table an older
+ * release recorded there).
  */
-type DropTier = BuildTier;
+type DropTier = BuildTier | "storage";
 /**
  * Why a valid declaration is not built: its build plan refusal's reason
  * (`RefusedSource.reason`).
  */
 export type EligibilityRefusalReason =
    components["schemas"]["RefusedSource"]["reason"];
-/**
- * How a chained `storage=` source (one that reads a storage-materialized
- * upstream) was built: `parent_reuse` = built by reading the upstream's stored
- * lake table ("stack on the parent" — reuses the parent's work and is
- * consistent-by-construction); `strict_refused` = no build over its stored
- * upstreams exists (an upstream neither built in the run nor referenced, a
- * path to the warehouse, a shape the build could not carry, a string the
- * destination compares otherwise), so the build failed rather than
- * recomputing its upstreams from raw.
- */
-type ChainedStorageBuildOutcome =
-   | "parent_reuse"
-   | "strict_refused"
-   // The parent-reuse attempt failed on infrastructure (attach, CTAS, the
-   // destination being unreachable) rather than on shape: an outage, not a
-   // modelling limit, and the build fails.
-   | "infra_failure";
-
 const runCounter = lazyCounter(
    "publisher_materialization_runs_total",
    "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
@@ -393,7 +376,7 @@ const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
    "Source builds, one per source per run at its finish or failure. Labels: " +
       "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'), tier " +
-      "('database'|'storage'), outcome ('built'|'reused'|'refused'|'failed'|" +
+      "('database'), outcome ('built'|'reused'|'refused'|'failed'|" +
       "'cancelled'), failure_class ('none' unless outcome is 'failed'; then " +
       "'deterministic'|'transient'|'unclassified'|'billed_read_lost'). " +
       "'billed_read_lost' is the expensive one: the warehouse read ran and was " +
@@ -504,7 +487,7 @@ const notRerootedCounter = lazyCounter(
       "why (serve verdict reason `not_rerooted`). A Publisher defect, not an " +
       "author mistake: queries on the source are answered live. Once per " +
       "source per compile of a served copy that leaves it. Label: tier " +
-      "('database'|'storage').",
+      "('database').",
 );
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
@@ -512,7 +495,7 @@ const dropTablesCounter = lazyCounter(
       "('database'|'storage'), occasion ('delete' when a caller deleted a " +
       "storage destination's table, since a run's delete is record-only; " +
       "'reclaim' when Publisher dropped it on its own: " +
-      "a failed run's tables, a table a readable name replaced, an archived " +
+      "a table a readable name replaced, an archived " +
       "or deleted version's tables; 'caller' when a caller dropped a " +
       "package's materialized database table through " +
       "DELETE .../materializedTables/{tableName}).",
@@ -561,7 +544,7 @@ const keyCheckCounter = lazyCounter(
 const contractCaptureCounter = lazyCounter(
    "publisher_materialization_contract_capture_total",
    "Column contracts a build captured over the table it wrote. Labels: tier " +
-      "('database'|'storage'), outcome ('captured'|'unread'). An unread " +
+      "('database'), outcome ('captured'|'unread'). An unread " +
       "capture records no contract: the table is not served from until it " +
       "is rebuilt (serve verdict reason contract_missing).",
 );
@@ -593,19 +576,6 @@ const queryWalkCounter = lazyCounter(
       "('served_copy_declines'|'scope'|'rollup_candidates'|'path_chain'). " +
       "Temporary: once a site stays at zero across a deployment, its walk " +
       "is deleted, and this counter with the last of them.",
-);
-const storageTableRetainedCounter = lazyCounter(
-   "publisher_storage_tables_retained_total",
-   "Tables a FAILED run left in a storage= destination and deliberately did not " +
-      "reclaim, because the source is refreshed incrementally and the name may be " +
-      "the one it serves from. Not all of these are orphans — " +
-      "a rebuild at a fresh generational name is, a seed on the live serving name " +
-      "is not, and the manifest entry cannot separate them — so read this as an " +
-      "upper bound on what is accumulating rather than a leak count. It is the " +
-      "only accounting there is until reclaiming a destination exists, which is " +
-      "why it is a counter and not just a log line: the question is a rate, not " +
-      "whether it ever happened. Unlabelled: the destination is on the warn " +
-      "log that accompanies each count.",
 );
 const attributionSkippedCounter = lazyCounter(
    "publisher_storage_build_attribution_skipped_total",
@@ -643,12 +613,6 @@ const storedColumnTypeMismatchCounter = lazyCounter(
       "reading it are answered live), declared (the Malloy type: 'string'|" +
       "'number'|'boolean'|'date'|'timestamp'|'timestamptz', 'cast_failed' " +
       "when a build's cast failed, else 'other').",
-);
-const chainedStorageBuildCounter = lazyCounter(
-   "publisher_storage_chained_build_total",
-   "Chained storage= source builds (a source reading a storage-materialized " +
-      "upstream). Label: outcome ('parent_reuse'|'strict_refused'|" +
-      "'infra_failure').",
 );
 const uncheckedUpstreamReadCounter = lazyCounter(
    "publisher_materialization_upstream_read_unchecked_total",
@@ -964,15 +928,6 @@ export function recordQueryRouteDuration(
 }
 
 /**
- * Record a stored table a failed run left behind without reclaiming. The
- * destination, which names a tenant's store, is on the accompanying log, not
- * a label.
- */
-export function recordStorageTableRetained(): void {
-   storageTableRetainedCounter().add(1);
-}
-
-/**
  * Record a build that ran its warehouse read WITHOUT attribution, despite tagging
  * being on. Not a failure — the build succeeded and the rows are correct — which
  * is exactly why it needs a counter: nothing else about the run looks wrong.
@@ -1041,19 +996,6 @@ export function recordQueryRoute(
    reason: RouteReason,
 ): void {
    queryRouteCounter().add(1, { leg, outcome, reason });
-}
-
-/**
- * Record how a chained `storage=` source was built (see
- * {@link ChainedStorageBuildOutcome}). Only fired for a source that actually
- * reads a storage-materialized upstream — a single-source build emits nothing
- * here. The parent_reuse : strict_refused ratio shows how often stacking on
- * the parent works.
- */
-export function recordChainedStorageBuild(
-   outcome: ChainedStorageBuildOutcome,
-): void {
-   chainedStorageBuildCounter().add(1, { outcome });
 }
 
 /**
@@ -1150,14 +1092,14 @@ const tableReadCounter = lazyCounter(
    "publisher_materialization_table_read_total",
    "Bound tables whose columns a bind, a standalone run or a retry read, " +
       "one per table per read. Labels: trigger ('bind'|'run'|'retry'), tier " +
-      "('database'|'storage'), outcome ('read'|'unread'|'timed_out'). An " +
+      "('database'), outcome ('read'|'unread'|'timed_out'). An " +
       "unread table answers live until a read of it succeeds; " +
       "incompatible_detected_total counts the tables that read and moved.",
 );
 const readRetryCounter = lazyCounter(
    "publisher_materialization_read_retry_total",
    "Retries of the bound tables a bind left unread, with backoff, up to ten " +
-      "tries. Labels: tier ('database'|'storage'), outcome ('scheduled'|" +
+      "tries. Labels: tier ('database'), outcome ('scheduled'|" +
       "'recovered'|'exhausted'). 'exhausted' means the tables still unread " +
       "answer live until the next bind; a WARN log names the package.",
 );

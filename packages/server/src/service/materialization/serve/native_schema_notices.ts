@@ -16,7 +16,7 @@
  * manifest rather than the query. Pure.
  */
 
-import { type Binding, isDatabase } from "../domain/binding";
+import type { Binding } from "../domain/binding";
 import type { MaterializePlan } from "../domain/table_plans";
 import { SourceMap } from "../text/source_map";
 import { bigIntegerReads, nativeTypeLookup } from "../stored_column_types";
@@ -48,7 +48,6 @@ export function nativeSchemaNotices(
    const map = SourceMap.of(modelDef);
    const out: NativeSchemaNotice[] = [];
    for (const binding of bindings) {
-      if (!isDatabase(binding)) continue;
       const plan = binding.sourceIDs
          ?.map((id) => materializePlans[id])
          .find((p) => p !== undefined);

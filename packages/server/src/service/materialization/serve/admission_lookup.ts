@@ -322,97 +322,6 @@ function bigqueryLookup(entry: Entry):
 }
 
 /**
- * The source side, looked up (`stringGateCollationRefusal`'s rules): why
- * the source does not compare what `reads` compare byte for byte, with the
- * comparison it declined on, or undefined.
- */
-export async function lookupSourceDecline(args: {
-   authorRunnable: QueryMaterializer;
-   reads: GateReads | undefined;
-   /** The bind the query was pinned to (a {@link Snapshot}). */
-   bind?: object;
-}): Promise<SourceRefusal | undefined> {
-   const { reads } = args;
-   const unread = (why: string) => refused(why, "strings_unread", "unread");
-   if (comparesNoString(reads)) return undefined;
-   if (reads === undefined || reads.unresolved) {
-      return unread("gate reads unread");
-   }
-   const need = needOf(reads);
-   const entry = await entryOf(args.authorRunnable);
-   if (typeof entry === "string") return unread(entry);
-   const reader = collationReaderOf(entry.dialect);
-   if (reader === undefined) {
-      return unread("a dialect whose collation is not read");
-   }
-   if (entry.capabilities === undefined) {
-      return unread("no string capability recorded for this model");
-   }
-   if (reader.scope === "dataset") {
-      if (callerNamesCollate(entry)) {
-         return refused(
-            "a COLLATE in the query's own SQL",
-            "caller_collate",
-            "none",
-         );
-      }
-      const source = bigqueryLookup(entry);
-      if (source.known && source.collated.size === 0) return undefined;
-      if (source.known || source.authored !== true) {
-         // Query-wide: a table it reads holds a collated string, or the
-         // catalog did not prove what it reads.
-         return refused(
-            "a query that reads a string under a collation",
-            source.known ? "collation_mismatch" : "strings_unread",
-            source.known ? "none" : "unread",
-         );
-      }
-      return bigqueryFieldRefusal(
-         entry,
-         reads,
-         need,
-         args.bind as Snapshot | undefined,
-      );
-   }
-   if (reader.scope === "instance") {
-      const conn = connectionOf(entry);
-      const collate = namesCollate(entry);
-      if (
-         conn?.noDefaultCollation === true &&
-         conn.noCollateDefinitions === true &&
-         !collate
-      ) {
-         return undefined;
-      }
-      return refused(
-         "an instance that compares strings under a collation",
-         collate
-            ? callerNamesCollate(entry)
-               ? "caller_collate"
-               : "collation_mismatch"
-            : conn?.noDefaultCollation === undefined ||
-                conn.noCollateDefinitions === undefined
-              ? "strings_unread"
-              : "collation_mismatch",
-         "none",
-      );
-   }
-   if (entry.entryName === undefined) return unread("no named entry point");
-   if (!reads.entryPathsComplete) return unread("a scope from elsewhere");
-   if (!reads.comparesNoString && reads.comparesOnlyColumns !== true) {
-      const fallback = connectionOf(entry)?.defaultCollation ?? "unknown";
-      if (!need.includes(fallback)) {
-         return refused(
-            `a comparison under a ${fallback} default collation`,
-            fallback === "unknown" ? "strings_unread" : "collation_mismatch",
-            compareOf(fallback),
-         );
-      }
-   }
-   return fieldRefusal(entry, reads, need);
-}
-
-/**
  * Each string path `reads` compare, judged by its recorded field: one not
  * recorded is unread, one whose collation `need` does not hold refuses, and
  * so does a value combining fields under different identities.
@@ -643,7 +552,6 @@ function storedSide(
    reads: GateReads | undefined,
 ): Judged {
    const contract = contractOf(t, snapshot);
-   if (t.tier === "storage") return storedBinary(contract);
    const reader = collationReaderOf(entry.dialect);
    if (reader === undefined) return BINARY;
    if (reader.scope === "dataset") {
@@ -712,7 +620,6 @@ function elsewhereCollations(
       }
       const upstream = snapshot?.bindings.find(
          (b) =>
-            b.tier === "database" &&
             (b.sourceIDs ?? []).includes(c.upstream!) &&
             !snapshot.withdrawn?.has(b.virtualHandle),
       );
@@ -897,7 +804,7 @@ export async function lookupStoredRefusal(args: {
    const perColumn = collationReaderOf(resolved.dialect)?.scope === "column";
    let sameNeeded = false;
    for (const t of args.tables) {
-      if (perColumn && t.tier === "database") {
+      if (perColumn) {
          sameNeeded = true;
          continue;
       }
@@ -907,33 +814,19 @@ export async function lookupStoredRefusal(args: {
       }
    }
    if (!sameNeeded) return undefined;
-   const why = databaseRefusal(
-      args.tables.filter((t) => t.tier === "database"),
-      resolved,
-      args.reads,
-      snapshot,
-   );
+   const why = databaseRefusal(args.tables, resolved, args.reads, snapshot);
    return why === undefined
       ? undefined
       : `a stored table does not keep its source's collation: ${why}`;
 }
 
 /**
- * How read admission judges collation: whether the source compares what
- * `reads` compare as a byte-exact copy does, and whether the stored tables an
- * answer read compare their strings as their sources do. Each answers why
- * not, or undefined, from what the bind and the build recorded. The one
+ * How read admission judges collation: whether the stored tables an answer
+ * read compare their strings as their sources do. It answers why not, or
+ * undefined, from what the bind and the build recorded. The one
  * implementation is {@link collationLookup}; a spec may hand in a fake.
  */
 export interface CollationLookup {
-   /** Why not, as text, or with the comparison it declined on. */
-   sourceRefusal(args: {
-      authorRunnable: QueryMaterializer;
-      reads: GateReads | undefined;
-      givens?: Record<string, unknown>;
-      /** The bind the query was pinned to: a lookup may keep reads per bind. */
-      bind?: object;
-   }): Promise<string | SourceRefusal | undefined>;
    storedRefusal(args: {
       tables: readonly ProbedTable[];
       answerRunnable: QueryMaterializer;
@@ -955,7 +848,6 @@ export interface CollationLookup {
 
 /** Collation, judged by lookups. */
 export const collationLookup: CollationLookup = {
-   sourceRefusal: lookupSourceDecline,
    storedRefusal: lookupStoredRefusal,
 };
 

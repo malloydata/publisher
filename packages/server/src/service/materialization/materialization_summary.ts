@@ -17,7 +17,6 @@ import {
    isRollupOrigin,
    originOf,
 } from "./domain/table_plans";
-import { readTier } from "./domain/placement";
 import type { BuildPlan } from "./domain/types";
 import type { ServeVerdict } from "./serve/serve_verdict";
 
@@ -50,11 +49,6 @@ export interface MaterializationSummaryInput {
       /** Database tables by sourceEntityId, with what is known of each. */
       database: Readonly<
          Record<string, { tableName?: string; builtAt?: string }>
-      >;
-      /** Storage tables, by each sourceID a binding stores. */
-      storage: ReadonlyMap<
-         string,
-         { destinationName: string; tablePath?: string; builtAt?: string }
       >;
    };
    /** The last build's failures this server knows, by sourceEntityId. */
@@ -141,21 +135,6 @@ export function materializationDigest(
    };
 }
 
-/**
- * The tier of an item no verdict judged (a draft's, a refused one's), by the
- * rule the verdict reads first: a storage binding storing it, else its
- * declared `storage=`.
- */
-function unjudgedTier(storageBound: boolean, declaredStorage: boolean) {
-   return readTier({
-      storageBound,
-      storageFresh: true,
-      databaseBound: false,
-      databaseFresh: false,
-      declaredStorage,
-   });
-}
-
 function countsOf(
    items: readonly MaterializationItem[],
 ): MaterializationSummary["counts"] {
@@ -224,21 +203,11 @@ function plannedItem(
       input,
       source.preaggregate ?? undefined,
    );
-   const declaredStorage = source.annotationFields?.storage?.trim();
-   const storageTable = input.bound.storage.get(sourceID);
-   const tier =
-      verdict?.tier ?? unjudgedTier(!!storageTable, !!declaredStorage);
    const databaseTable = input.bound.database[source.sourceEntityId];
-   const boundTable =
-      tier === "storage"
-         ? storageTable && {
-              table: storageTable.tablePath,
-              builtAt: storageTable.builtAt,
-           }
-         : databaseTable && {
-              table: databaseTable.tableName,
-              builtAt: databaseTable.builtAt,
-           };
+   const boundTable = databaseTable && {
+      table: databaseTable.tableName,
+      builtAt: databaseTable.builtAt,
+   };
    const failure = input.failures?.[source.sourceEntityId];
    const refusedAtBind =
       verdict?.verdict === "live" && verdict.reason === "refused";
@@ -251,10 +220,7 @@ function plannedItem(
       bound,
       verdict,
    });
-   const destination =
-      tier === "storage"
-         ? (storageTable?.destinationName ?? declaredStorage)
-         : source.connectionName;
+   const destination = source.connectionName;
    const facts: MaterializationItem["facts"] = [];
    // A simulated table was never created: what names it is a prediction.
    const basis = input.mode === "simulated" ? "predicted" : "exact";
@@ -270,7 +236,7 @@ function plannedItem(
       sourceID,
       ...(source.sourceEntityId && { sourceEntityId: source.sourceEntityId }),
       ...(source.modelPath && { modelPath: source.modelPath }),
-      tier,
+      tier: "database",
       ...(destination && { destination }),
       mode: input.mode,
       state,
@@ -360,7 +326,7 @@ function refusedItem(
       ...identity,
       sourceID,
       ...(refusal.modelPath && { modelPath: refusal.modelPath }),
-      tier: unjudgedTier(false, refusal.tier === "storage"),
+      tier: "database",
       mode: input.mode,
       state: "refused",
       serves: "not_judged",
