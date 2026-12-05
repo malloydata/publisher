@@ -443,6 +443,16 @@ describe("what the warehouse refuses", () => {
       expect(await failures()).toBe(1);
    });
 
+   it("a catalog attached read-only (DuckDB, no SQLSTATE): TABLE_OWNED_ELSEWHERE, never a server error", async () => {
+      const h = harness(table(OWN), {
+         dropError: new Error(
+            'Invalid Input Error: Cannot execute statement of type "DROP" on database "lake" which is attached in read-only mode!',
+         ),
+      });
+      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "read-only");
+      expect(await failures()).toBe(1);
+   });
+
    it("not a table (42809): TABLE_OWNED_ELSEWHERE", async () => {
       const h = harness(table(OWN), {
          dropError: coded("42809", '"orders_t" is not a table'),

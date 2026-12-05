@@ -23,6 +23,7 @@
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
+import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { BadRequestError } from "../../../errors";
 import { managedSearchPathSql } from "../../dialects/ducklake";
@@ -93,23 +94,15 @@ export async function withManagedBuildSession<T>(
             `its schema to the connection's readableSchemas.`,
       );
    }
-   return withDestinationSession(
+   return withManagedWriteSession(
       {
-         destinationName: name,
-         destinationConnection: connection,
+         connection,
          environmentPath: args.environmentPath,
-      },
-      {
          purpose: "build_managed",
-         attachAs: name,
          build: true,
          ...(args.signal ? { signal: args.signal } : {}),
       },
       async (session) => {
-         await session.runSQL(managedSearchPathSql(name));
-         await session.runSQL(
-            `USE ${quoteIdentifier(name, STORAGE_DIALECT)}.main`,
-         );
          await refuseOutOfScopeReads(session, args.buildSQL, {
             alias: name,
             readable,
@@ -118,6 +111,83 @@ export async function withManagedBuildSession<T>(
          });
          return fn(session);
       },
+   );
+}
+
+/**
+ * Run `fn` on a session holding managed connection `connection`'s catalog
+ * READ-WRITE, attached under its name with its `main` first on the search
+ * path and current, so a name resolves as on the serve connection, whose
+ * attach is read-only. What writes a managed connection's tables runs here:
+ * its build ({@link withManagedBuildSession}, `build`), and the drops and
+ * ownership marks that follow it ({@link onWritableConnection}).
+ */
+export async function withManagedWriteSession<T>(
+   args: {
+      connection: ApiConnection;
+      environmentPath: string;
+      purpose: string;
+      build?: boolean;
+      signal?: AbortSignal;
+   },
+   fn: (session: IsolatedSessionConnection) => Promise<T>,
+): Promise<T> {
+   const name = args.connection.name ?? "";
+   return withDestinationSession(
+      {
+         destinationName: name,
+         destinationConnection: args.connection,
+         environmentPath: args.environmentPath,
+      },
+      {
+         purpose: args.purpose,
+         attachAs: name,
+         ...(args.build ? { build: true } : {}),
+         ...(args.signal ? { signal: args.signal } : {}),
+      },
+      async (session) => {
+         await session.runSQL(managedSearchPathSql(name));
+         await session.runSQL(
+            `USE ${quoteIdentifier(name, STORAGE_DIALECT)}.main`,
+         );
+         return fn(session);
+      },
+   );
+}
+
+/** What {@link onWritableConnection} reads a connection's config from. */
+export interface ConnectionConfigs {
+   getApiConnection(connectionName: string): ApiConnection;
+   getEnvironmentPath(): string;
+}
+
+/**
+ * Run `fn` on the connection a statement that writes connection
+ * `connectionName`'s tables (a drop, an ownership mark) must run on:
+ * `connection` itself, or, for a managed DuckLake connection, whose serve
+ * attach is read-only, a session holding its catalog read-write
+ * ({@link withManagedWriteSession}), as its build does.
+ */
+export async function onWritableConnection<T>(
+   environment: ConnectionConfigs,
+   connectionName: string,
+   connection: MalloyConnection,
+   fn: (connection: MalloyConnection) => Promise<T>,
+): Promise<T> {
+   let config: ApiConnection | undefined;
+   try {
+      config = environment.getApiConnection(connectionName);
+   } catch {
+      config = undefined;
+   }
+   if (!isManagedCatalog(config)) return fn(connection);
+   return withManagedWriteSession(
+      {
+         connection: config!,
+         environmentPath: environment.getEnvironmentPath(),
+         purpose: "write_managed",
+      },
+      (session) => fn(session),
    );
 }
 

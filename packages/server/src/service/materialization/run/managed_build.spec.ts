@@ -15,7 +15,10 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { BuildInstruction } from "../domain/types";
+import { onWritableConnection } from "./managed_build";
 import { buildSource } from "./source_build";
+import { markOwnedTable, probeTableHolder } from "./table_ownership";
+import { atTableSite } from "./table_site";
 
 describe.skipIf(process.platform === "win32")(
    "a build on a managed DuckLake connection",
@@ -110,5 +113,79 @@ describe.skipIf(process.platform === "win32")(
             build("SELECT * FROM orders_v", "orders_from_view"),
          ).rejects.toThrow(/reads a view/);
       }, 60_000);
+
+      /** A managed connection's serve connection, attached read-only. */
+      const readOnlyServe = () =>
+         ({
+            name: "lake",
+            dialectName: "duckdb",
+            runSQL: () => {
+               throw new Error(
+                  'Cannot execute statement of type "DROP" on database "lake" which is attached in read-only mode!',
+               );
+            },
+         }) as never;
+      const environment = () => ({
+         getApiConnection: () => ({ ...lake.destination, managed: true }),
+         getEnvironmentPath: () => lake.environmentPath,
+      });
+
+      it("marks a built table as the package's on a read-write session, not the read-only serve connection", async () => {
+         await build("SELECT id FROM orders", "orders_marked");
+         const context = {
+            connectionFor: readOnlyServe,
+            destinationFor: () => undefined,
+            environmentPath: lake.environmentPath,
+            apiConnectionFor: environment().getApiConnection,
+         };
+         await atTableSite(
+            { connectionName: "lake" },
+            context,
+            (site) => markOwnedTable(site, "orders_marked", "env/pkg"),
+            { write: true },
+         );
+         const holder = await atTableSite(
+            { connectionName: "lake" },
+            context,
+            (site) => probeTableHolder(site, "orders_marked", "env/pkg"),
+            { write: true },
+         );
+         expect(holder?.state).toBe("ours");
+      }, 60_000);
+
+      it("drops a managed connection's table on a read-write session, not the read-only serve connection", async () => {
+         await build("SELECT id FROM orders", "orders_dropped");
+         await onWritableConnection(
+            environment(),
+            "lake",
+            readOnlyServe(),
+            (connection) =>
+               connection.runSQL("DROP TABLE IF EXISTS orders_dropped"),
+         );
+         const rows = await lake.query(
+            "SELECT count(*) AS n FROM information_schema.tables WHERE table_catalog = 'lake' AND table_name = 'orders_dropped'",
+         );
+         expect(Number(rows[0].n)).toBe(0);
+      }, 60_000);
+
+      it("runs on the connection itself when it is not managed", async () => {
+         let ran = "";
+         await onWritableConnection(
+            {
+               getApiConnection: () => ({ ...lake.destination }),
+               getEnvironmentPath: () => lake.environmentPath,
+            },
+            "lake",
+            {
+               dialectName: "duckdb",
+               runSQL: async (sql: string) => {
+                  ran = sql;
+                  return { rows: [], totalRows: 0 };
+               },
+            } as never,
+            (connection) => connection.runSQL("SELECT 1"),
+         );
+         expect(ran).toBe("SELECT 1");
+      });
    },
 );

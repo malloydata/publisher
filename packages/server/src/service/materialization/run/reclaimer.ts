@@ -89,6 +89,7 @@ import {
 } from "./table_ownership";
 import { ownedTableProbeSql } from "./warehouse_sql";
 import { dependedOn } from "./database_build_strategy";
+import { onWritableConnection } from "./managed_build";
 import {
    atTableSite,
    databaseTableSite,
@@ -615,24 +616,30 @@ async function dropDatabaseTable(
          );
          return "skipped";
       }
-      await DATABASE.drop(
-         {
-            connection,
-            // Tagged for attribution like a build, but as `ops`.
-            runOptions: dropRunSQLOptions(
-               environment,
-               connectionName,
-               environmentName,
-               packageName,
-               materializationId,
+      await onWritableConnection(
+         environment,
+         connectionName,
+         connection,
+         (writable) =>
+            DATABASE.drop(
+               {
+                  connection: writable,
+                  // Tagged for attribution like a build, but as `ops`.
+                  runOptions: dropRunSQLOptions(
+                     environment,
+                     connectionName,
+                     environmentName,
+                     packageName,
+                     materializationId,
+                  ),
+               },
+               {
+                  physicalTableName,
+                  // Its staging and backup names, which a crash part-way through a
+                  // build can leave.
+                  leftoversOf: entry.sourceEntityId,
+               },
             ),
-         },
-         {
-            physicalTableName,
-            // Its staging and backup names, which a crash part-way through a
-            // build can leave.
-            leftoversOf: entry.sourceEntityId,
-         },
       );
       recordDropTables("success", "database", occasion);
       logger.info("Dropped materialized table on delete", {
@@ -824,6 +831,7 @@ function sqlStateOf(err: unknown): string | undefined {
  * answered with the reason it fits; undefined for any other failure (a 5xx).
  * Objects that depend on the table (Postgres 2BP01, DuckDB's "depend on it"):
  * `TABLE_IN_USE`. A connection not allowed to drop it (SQLSTATE 42501), or
+ * a catalog attached read-only (DuckDB's "attached in read-only mode"), or
  * an object that is not a table (42809): `TABLE_OWNED_ELSEWHERE`, since the
  * connection Publisher builds with does not hold it as a table of its own.
  */
@@ -848,6 +856,16 @@ function dropRefusalOf(
          `Table ${where} is not dropped (TABLE_OWNED_ELSEWHERE): the ` +
             `connection may not drop it, so it is not a table this ` +
             `package's builds own.`,
+      );
+   }
+   // DuckDB's refusal of a write to a catalog attached read-only, which
+   // carries no SQLSTATE: the connection may not drop it, as for 42501.
+   if (/attached in read-only mode/i.test(errMessage(err))) {
+      return new MaterializedTableDropRefusedError(
+         "TABLE_OWNED_ELSEWHERE",
+         `Table ${where} is not dropped (TABLE_OWNED_ELSEWHERE): the ` +
+            `connection attaches its catalog read-only, so it may not drop ` +
+            `it, and it is not a table this package's builds own.`,
       );
    }
    if (state === "42809") {
@@ -1164,7 +1182,16 @@ export class Reclaimer {
                   // A loaded copy's binding: read after the records, under the
                   // lock no run's start or commit passes.
                   await this.assertNotBound(request);
-                  return this.probeAndDrop(request, evidence);
+                  // A managed DuckLake connection's serve attach is
+                  // read-only: its tables are probed and dropped on a
+                  // read-write session, as they were built.
+                  return onWritableConnection(
+                     environment,
+                     request.connectionName,
+                     request.connection,
+                     (connection) =>
+                        this.probeAndDrop({ ...request, connection }, evidence),
+                  );
                }),
             ),
       );

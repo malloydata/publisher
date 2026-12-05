@@ -250,8 +250,16 @@ async function markBuiltOwnedTable(
    ownedTarget: OwnedTableTarget,
    connection: MalloyConnection,
 ): Promise<void> {
-   await atTableSite(ownedTarget, tableSiteContext(run, connection), (site) =>
-      markOwnedTable(site, ownedTarget.physicalTableName, packageOwnerOf(run)),
+   await atTableSite(
+      ownedTarget,
+      tableSiteContext(run, connection),
+      (site) =>
+         markOwnedTable(
+            site,
+            ownedTarget.physicalTableName,
+            packageOwnerOf(run),
+         ),
+      { write: true },
    ).catch((err) =>
       logger.warn("Could not reach a built table to mark it", {
          sourceName: persistSource.name,
@@ -1250,6 +1258,7 @@ export function tableSiteContext(
          }
       },
       environmentPath: run.environment.getEnvironmentPath(),
+      apiConnectionFor: (name) => run.environment.getApiConnection(name),
    };
 }
 
