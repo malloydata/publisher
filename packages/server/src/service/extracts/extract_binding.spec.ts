@@ -1720,6 +1720,86 @@ query: q_extract is src.table('${path}') -> { select: * }
       }
    });
 
+   it("refuses a file:// URL as an absolute path", async () => {
+      expect(await errorFor("duckdb", "file:///data/orders.parquet")).toContain(
+         "extract-file-outside-package: q_extract reads the file file:///data/orders.parquet on src, outside the package",
+      );
+   });
+
+   it("refuses a URL it cannot name in one form, each with the contract's wording", async () => {
+      expect(
+         await errorFor("duckdb", "https://h.test/o.parquet?X-Amz-Signature=s"),
+      ).toContain(
+         "extract-origin-unsupported: q_extract reads the URL https://h.test/o.parquet on src with a query string: an extract reads a URL without one, and src carries the credentials",
+      );
+      expect(await errorFor("duckdb", "https://h.test/o.parquet#v2")).toContain(
+         "reads the URL https://h.test/o.parquet on src with a query string",
+      );
+      expect(
+         await errorFor("duckdb", "abfss://container@acct.test/o.parquet"),
+      ).toContain(
+         "extract-origin-unsupported: q_extract reads abfss://acct.test/o.parquet on src by a URL with userinfo: an extract reads a URL of this scheme without one, and src carries the credentials",
+      );
+      for (const url of ["s3://b/a/../o.parquet", "s3://b/a%2Fo.parquet"]) {
+         expect(await errorFor("duckdb", url)).toContain(
+            "by a URL with a dot segment or a percent-escape: name the object by its key as written",
+         );
+      }
+      expect(await errorFor("duckdb", "https://[bad/o.parquet")).toContain(
+         "which does not parse as a URL: an extract reads a URL only in a form it can name",
+      );
+   });
+
+   it("names an http(s) URL without its userinfo: a rotated credential in it keeps the address", async () => {
+      const addressFor = async (tag: string, url: string) => {
+         // One package name: the address hashes it.
+         const binder = binderFor(
+            "url",
+            writePackage(`url_${tag}`, {
+               "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('${url}') -> { select: * }
+`,
+            }),
+         );
+         return [
+            ...((await binder.lookup("credible")) as ExtractBoundConnection)
+               .addresses,
+         ][0];
+      };
+      const bare = await addressFor("bare", "https://h.test/o.parquet");
+      expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
+      expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
+         bare,
+      );
+      expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
+         bare,
+      );
+      expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
+         bare,
+      );
+   });
+
+   it("refuses a package path that matches no file as an origin that cannot describe it", async () => {
+      const binder = binderFor(
+         "nofile",
+         writePackage("nofile", {
+            "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const error = await failureOf(
+         bound.runSQL(
+            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+         ),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
+         "(extract-origin-unreachable: pg could not describe q_extract: data/*.csv matches no file)",
+      );
+   });
+
    it("names the other dialects' missing parts: SQL Server's database and schema, MySQL's database, Trino's catalog and schema", async () => {
       expect(await errorFor("sqlserver", "dbo.orders")).toContain(
          "without naming its database and schema",
