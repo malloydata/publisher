@@ -1361,27 +1361,63 @@ describe.skipIf(!url)("extract builds", () => {
       }
    });
 
+   /**
+    * `fn` with a fresh SQL Server database and a build context whose origin
+    * `mssql` is a connection to it, read through the staged path.
+    */
+   async function withSqlServer(
+      fn: (mssql: SQLServerConnection, db: string) => Promise<void>,
+   ): Promise<void> {
+      const db = `extract_builds_${token}_${Math.random().toString(36).slice(2, 6)}`;
+      const mssqlConfig = {
+         server: sqlserverHost,
+         port: Number(process.env.SQLSERVER_TEST_PORT ?? 1433),
+         user: process.env.SQLSERVER_TEST_USER ?? "sa",
+         password: process.env.SQLSERVER_TEST_PASSWORD,
+         trustServerCertificate: true,
+      };
+      const admin = new SQLServerConnection("admin", {
+         ...mssqlConfig,
+         database: "master",
+      });
+      await admin.runSQL(`CREATE DATABASE [${db}]`);
+      const mssql = recordConnectionType(
+         new SQLServerConnection("mssql", { ...mssqlConfig, database: db }),
+         "sqlserver",
+      );
+      const saved = context;
+      context = {
+         ...context,
+         environment: {
+            ...context.environment,
+            getApiConnection: (name) =>
+               name === "mssql"
+                  ? { name: "mssql", type: "sqlserver" }
+                  : saved.environment.getApiConnection(name),
+         },
+         originConnection: async (name) => {
+            if (name !== "mssql") throw new Error(`no connection ${name}`);
+            return mssql;
+         },
+         describeOrigin: (connection, sql, options) =>
+            describeExtractColumns(connection, { sql, columns: [] }, options),
+      };
+      try {
+         await fn(mssql, db);
+      } finally {
+         context = saved;
+         await mssql.close();
+         await admin.runSQL(
+            `ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]`,
+         );
+         await admin.close();
+      }
+   }
+
    it.skipIf(!sqlserverHost)(
       "builds from a SQL Server origin through the staged read, every value exact, and refuses a digit past the microsecond",
-      async () => {
-         const db = `extract_builds_${token}`;
-         const mssqlConfig = {
-            server: sqlserverHost,
-            port: Number(process.env.SQLSERVER_TEST_PORT ?? 1433),
-            user: process.env.SQLSERVER_TEST_USER ?? "sa",
-            password: process.env.SQLSERVER_TEST_PASSWORD,
-            trustServerCertificate: true,
-         };
-         const admin = new SQLServerConnection("admin", {
-            ...mssqlConfig,
-            database: "master",
-         });
-         await admin.runSQL(`CREATE DATABASE [${db}]`);
-         const mssql = recordConnectionType(
-            new SQLServerConnection("mssql", { ...mssqlConfig, database: db }),
-            "sqlserver",
-         );
-         try {
+      () =>
+         withSqlServer(async (mssql, db) => {
             await mssql.runSQL(
                "CREATE TABLE dbo.orders (id int, amount decimal(38,10), fee money, big bigint, ratio float, at datetime2(7), zoned datetimeoffset(7), day date, name nvarchar(20) COLLATE Latin1_General_100_CI_AS)",
             );
@@ -1407,106 +1443,191 @@ describe.skipIf(!url)("extract builds", () => {
                ],
                exactCompare: ["name"],
             });
-            const saved = context;
-            context = {
-               ...context,
-               environment: {
-                  ...context.environment,
-                  getApiConnection: (name) =>
-                     name === "mssql"
-                        ? { name: "mssql", type: "sqlserver" }
-                        : saved.environment.getApiConnection(name),
-               },
-               originConnection: async (name) => {
-                  if (name !== "mssql")
-                     throw new Error(`no connection ${name}`);
-                  return mssql;
-               },
-            };
-            try {
-               const g1 = await build(p, 1);
-               expect(g1.failure).toBeUndefined();
-               expect(g1.entry).toMatchObject({ rowCount: 2 });
-               expect(g1.entry.schema).toEqual([
-                  { name: "id", type: "INTEGER" },
-                  { name: "amount", type: "DECIMAL(38,10)" },
-                  { name: "fee", type: "DECIMAL(19,4)" },
-                  { name: "big", type: "BIGINT" },
-                  { name: "ratio", type: "DOUBLE" },
-                  { name: "at", type: "TIMESTAMP" },
-                  { name: "zoned", type: "TIMESTAMP WITH TIME ZONE" },
-                  { name: "day", type: "DATE" },
-                  { name: "name", type: "VARCHAR" },
-               ]);
-               const copied = await lake([
-                  "SET TimeZone = 'UTC'",
-                  `SELECT list(amount::VARCHAR ORDER BY id) AS amount, list(fee::VARCHAR ORDER BY id) AS fee, list(big::VARCHAR ORDER BY id) AS big, list(ratio ORDER BY id) AS ratio, list(strftime("at", '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS "at", list(strftime(zoned, '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS zoned, list(day::VARCHAR ORDER BY id) AS day, list(name ORDER BY id) AS name FROM credible.extracts.${p.address}__g1`,
-               ]);
-               expect(copied[0]).toEqual({
-                  amount: [
+            const g1 = await build(p, 1);
+            expect(g1.failure).toBeUndefined();
+            expect(g1.entry).toMatchObject({ rowCount: 2 });
+            expect(g1.entry.schema).toEqual([
+               { name: "id", type: "INTEGER" },
+               { name: "amount", type: "DECIMAL(38,10)" },
+               { name: "fee", type: "DECIMAL(19,4)" },
+               { name: "big", type: "BIGINT" },
+               { name: "ratio", type: "DOUBLE" },
+               { name: "at", type: "TIMESTAMP" },
+               { name: "zoned", type: "TIMESTAMP WITH TIME ZONE" },
+               { name: "day", type: "DATE" },
+               { name: "name", type: "VARCHAR" },
+            ]);
+            const copied = await lake([
+               "SET TimeZone = 'UTC'",
+               `SELECT list(amount::VARCHAR ORDER BY id) AS amount, list(fee::VARCHAR ORDER BY id) AS fee, list(big::VARCHAR ORDER BY id) AS big, list(ratio ORDER BY id) AS ratio, list(strftime("at", '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS "at", list(strftime(zoned, '%Y-%m-%d %H:%M:%S.%f') ORDER BY id) AS zoned, list(day::VARCHAR ORDER BY id) AS day, list(name ORDER BY id) AS name FROM credible.extracts.${p.address}__g1`,
+            ]);
+            expect(copied[0]).toEqual({
+               amount: [
+                  "1234567890123456789012345678.0123456789",
+                  "-0.0000000001",
+               ],
+               fee: ["922337203685477.5807", "-922337203685477.5808"],
+               big: ["9223372036854775807", "-9223372036854775808"],
+               ratio: [0.1, -1.5e300],
+               at: ["2026-01-01 00:00:00.123456", "2026-01-02 23:59:59.999999"],
+               zoned: [
+                  "2026-01-01 00:00:00.654321",
+                  "2026-01-02 08:00:00.000000",
+               ],
+               day: ["2026-01-01", "0001-01-01"],
+               name: ["Ünïcode ", "b"],
+            });
+            // A multi-stage query, as Malloy compiles one for SQL Server
+            // (a WITH, which T-SQL refuses inside a derived table).
+            const staged = planned("mssql_staged", {
+               originConnection: "mssql",
+               originDialect: "sqlserver",
+               sql: `WITH __stage0 AS (\n  SELECT \n     base."id" as "id",\n     COALESCE(SUM(base."amount"),0) as "t"\n  FROM ${db}.dbo.orders as base\n  GROUP BY base."id"\n)\nSELECT \n   base."id" as "id",\n   base."t" as "t"\nFROM __stage0 as base\nORDER BY 1 ASC OFFSET 0 ROWS`,
+               columns: [
+                  { name: "id", type: "number" },
+                  { name: "t", type: "number" },
+               ],
+            });
+            const s1 = await build(staged, 1);
+            expect(s1.failure).toBeUndefined();
+            expect(
+               await lake([
+                  `SELECT list(t::VARCHAR ORDER BY id) AS t FROM credible.extracts.${staged.address}__g1`,
+               ]),
+            ).toEqual([
+               {
+                  t: [
                      "1234567890123456789012345678.0123456789",
                      "-0.0000000001",
                   ],
-                  fee: ["922337203685477.5807", "-922337203685477.5808"],
-                  big: ["9223372036854775807", "-9223372036854775808"],
-                  ratio: [0.1, -1.5e300],
-                  at: [
-                     "2026-01-01 00:00:00.123456",
-                     "2026-01-02 23:59:59.999999",
+               },
+            ]);
+            // A 100-nanosecond digit the copy cannot hold fails the build.
+            await mssql.runSQL(
+               "INSERT INTO dbo.orders (id, at) VALUES (3, '2026-01-03T00:00:00.0000001')",
+            );
+            const g2 = await build(p, 2);
+            expect(g2.entry).toBeUndefined();
+            expect(g2.failure).toMatchObject({
+               code: "extract-precision-lost",
+               retryable: false,
+            });
+         }),
+   );
+
+   it.skipIf(!sqlserverHost)(
+      "extends a SQL Server extract on a decimal, bigint, datetime2 or datetimeoffset watermark, bounded exactly, a multi-stage one included",
+      () =>
+         withSqlServer(async (mssql, db) => {
+            const cases = [
+               {
+                  name: "dec",
+                  type: "decimal(38,10)",
+                  malloy: "number",
+                  seed: ["1.5", "2.2500000001"],
+                  // Below the mark by its last digit: never in the delta.
+                  under: "2.2500000000",
+                  past: "3.125",
+                  text: "wm::VARCHAR",
+                  expected: ["1.5000000000", "2.2500000001", "3.1250000000"],
+               },
+               {
+                  name: "big",
+                  type: "bigint",
+                  malloy: "number",
+                  seed: ["1", "9007199254740993"],
+                  // A double rounds the mark to 9007199254740992.
+                  under: "9007199254740992",
+                  past: "9007199254740995",
+                  text: "wm::VARCHAR",
+                  expected: ["1", "9007199254740993", "9007199254740995"],
+               },
+               {
+                  name: "dt2",
+                  type: "datetime2(7)",
+                  malloy: "timestamp",
+                  seed: [
+                     "'2026-01-01T00:00:00'",
+                     "'2026-01-02T00:00:00.000001'",
                   ],
-                  zoned: [
-                     "2026-01-01 00:00:00.654321",
-                     "2026-01-02 08:00:00.000000",
+                  under: "'2026-01-02T00:00:00'",
+                  past: "'2026-01-03T00:00:00.5'",
+                  text: "strftime(wm, '%Y-%m-%d %H:%M:%S.%f')",
+                  expected: [
+                     "2026-01-01 00:00:00.000000",
+                     "2026-01-02 00:00:00.000001",
+                     "2026-01-03 00:00:00.500000",
                   ],
-                  day: ["2026-01-01", "0001-01-01"],
-                  name: ["Ünïcode ", "b"],
-               });
-               // A multi-stage query, as Malloy compiles one for SQL Server
-               // (a WITH, which T-SQL refuses inside a derived table).
-               const staged = planned("mssql_staged", {
+               },
+               {
+                  name: "dto",
+                  type: "datetimeoffset(7)",
+                  malloy: "timestamptz",
+                  seed: [
+                     "'2026-01-01T00:00:00+00:00'",
+                     "'2026-01-02T05:30:00.000001+05:30'",
+                  ],
+                  // The mark's instant less a microsecond, in another offset.
+                  under: "'2026-01-01T16:00:00-08:00'",
+                  past: "'2026-01-02T00:00:00.000002+00:00'",
+                  text: "strftime(timezone('UTC', wm), '%Y-%m-%d %H:%M:%S.%f')",
+                  expected: [
+                     "2026-01-01 00:00:00.000000",
+                     "2026-01-02 00:00:00.000001",
+                     "2026-01-02 00:00:00.000002",
+                  ],
+               },
+            ];
+            for (const c of cases) {
+               const table = `${db}.dbo.inc_${c.name}`;
+               await mssql.runSQL(
+                  `CREATE TABLE ${table} (id int, wm ${c.type}); INSERT INTO ${table} VALUES (1, ${c.seed[0]}), (2, ${c.seed[1]})`,
+               );
+               const columns = [
+                  { name: "id", type: "number" },
+                  { name: "wm", type: c.malloy },
+               ];
+               const plain = planned(`mssql_inc_${c.name}`, {
                   originConnection: "mssql",
                   originDialect: "sqlserver",
-                  sql: `WITH __stage0 AS (\n  SELECT \n     base."id" as "id",\n     COALESCE(SUM(base."amount"),0) as "t"\n  FROM ${db}.dbo.orders as base\n  GROUP BY base."id"\n)\nSELECT \n   base."id" as "id",\n   base."t" as "t"\nFROM __stage0 as base\nORDER BY 1 ASC OFFSET 0 ROWS`,
-                  columns: [
-                     { name: "id", type: "number" },
-                     { name: "t", type: "number" },
-                  ],
+                  sql: `SELECT base."id" as "id", base."wm" as "wm" FROM ${table} as base`,
+                  columns,
+                  incremental: { watermark: "wm", mergeKey: "id" },
                });
-               const s1 = await build(staged, 1);
-               expect(s1.failure).toBeUndefined();
-               expect(
-                  await lake([
-                     `SELECT list(t::VARCHAR ORDER BY id) AS t FROM credible.extracts.${staged.address}__g1`,
-                  ]),
-               ).toEqual([
-                  {
-                     t: [
-                        "1234567890123456789012345678.0123456789",
-                        "-0.0000000001",
-                     ],
-                  },
-               ]);
-               // A 100-nanosecond digit the copy cannot hold fails the build.
+               // As Malloy compiles a multi-stage SQL Server query: a WITH.
+               const staged = planned(`mssql_inc_${c.name}_staged`, {
+                  originConnection: "mssql",
+                  originDialect: "sqlserver",
+                  sql: `WITH __stage0 AS (\n  SELECT \n     base."id" as "id",\n     base."wm" as "wm"\n  FROM ${table} as base\n)\nSELECT \n   base."id" as "id",\n   base."wm" as "wm"\nFROM __stage0 as base`,
+                  columns,
+                  incremental: { watermark: "wm", mergeKey: "id" },
+               });
+               const firsts = [];
+               for (const p of [plain, staged]) {
+                  const g1 = await build(p, 1);
+                  expect(g1.failure).toBeUndefined();
+                  firsts.push(g1.entry);
+               }
                await mssql.runSQL(
-                  "INSERT INTO dbo.orders (id, at) VALUES (3, '2026-01-03T00:00:00.0000001')",
+                  `INSERT INTO ${table} VALUES (3, ${c.under}), (4, ${c.past})`,
                );
-               const g2 = await build(p, 2);
-               expect(g2.entry).toBeUndefined();
-               expect(g2.failure).toMatchObject({
-                  code: "extract-precision-lost",
-                  retryable: false,
-               });
-            } finally {
-               context = saved;
+               for (const [i, p] of [plain, staged].entries()) {
+                  const g2 = await build(p, 2, firsts[i]);
+                  expect(g2.failure).toBeUndefined();
+                  expect(g2.entry).toMatchObject({
+                     physicalTableName: `${p.address}__g1`,
+                     extract: { generation: 2, base: { generation: 1 } },
+                  });
+                  const rows = await lake([
+                     "SET TimeZone = 'UTC'",
+                     `SELECT list(id::INTEGER ORDER BY id) AS ids, list(${c.text} ORDER BY id) AS wm FROM credible.extracts.${p.address}__g1 AT (VERSION => ${g2.entry.extract!.snapshot})`,
+                  ]);
+                  // Row 3 sits under the mark: a full read would hold it, a
+                  // delta bounded exactly does not.
+                  expect(rows[0]).toEqual({ ids: [1, 2, 4], wm: c.expected });
+               }
             }
-         } finally {
-            await mssql.close();
-            await admin.runSQL(
-               `ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]`,
-            );
-            await admin.close();
-         }
-      },
+         }),
    );
 
    it("refuses a chained build that would read a table that is not one of the package's extracts", async () => {
