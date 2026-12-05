@@ -24,12 +24,14 @@ import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
+   StagedReadShortError,
    stagingDirectory,
    type OriginRowStream,
    type StagedOrigin,
 } from "../../extracts/staged_origin_read";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { subselectFor } from "../subselect";
 import {
    extractTargetFormOf,
    type ExtractBuildOrder,
@@ -58,6 +60,9 @@ import {
    lockDownDestinationSession,
    withDestinationSession,
 } from "./materialization_build_session";
+
+/** The prefix of every column a staged read adds beside the query's own. */
+const RESERVED_PREFIX = "__publisher_";
 
 /** `order`'s generation, read from `origin` (connection type `type`) and staged. */
 export async function buildStagedGeneration(
@@ -88,8 +93,14 @@ export async function buildStagedGeneration(
    const staging = await stagingDirectory();
    const stage = (sql: string) =>
       stageOriginRead(origin, sql, columns, staging.dir, {
+         subselect: subselectFor(order.planned.originDialect),
          ...(options.signal ? { signal: options.signal } : {}),
          ...(options.originStreams ? { streams: options.originStreams } : {}),
+      }).catch((error: unknown) => {
+         // The stream, not the data, ended early: a retry is not the fix.
+         throw error instanceof StagedReadShortError
+            ? new ExtractBuildRefusedError(error.message)
+            : error;
       });
    const onSession = <T>(fn: Parameters<typeof withDestinationSession<T>>[2]) =>
       withDestinationSession<T>(
@@ -209,6 +220,14 @@ async function describedColumns(
          );
       }
       seen.set(c.name.toLowerCase(), c.name);
+      // The read adds columns of its own (its total, each check and
+      // witness), all named `__publisher_…`: an output of that name would
+      // meet one.
+      if (c.name.toLowerCase().startsWith(RESERVED_PREFIX)) {
+         throw new ExtractBuildRefusedError(
+            `its query outputs ${c.name}, a name the staged read reserves for the columns it adds (${RESERVED_PREFIX}…): give the output another name`,
+         );
+      }
    }
    const out: ExtractDescribedColumn[] = [];
    for (const c of described.columns) {

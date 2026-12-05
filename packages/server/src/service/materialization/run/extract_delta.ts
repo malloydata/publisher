@@ -23,7 +23,7 @@ import {
    watermarkType,
    type DeltaBound,
 } from "../domain/extract_watermark";
-import { fromSubselect } from "../subselect";
+import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,
    confirmedSnapshot,
@@ -218,6 +218,7 @@ export async function commitDelta(
                ? undefined
                : watermarkLiteralSql(kind, text, dialect, originType),
             boundOf(kind, originColumn, dialect),
+            subselectFor(dialect),
          ),
       ),
    );

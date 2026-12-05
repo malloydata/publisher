@@ -22,6 +22,7 @@ import { describeExtractColumns } from "../../extracts/describe_extract";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
+import { SUBSELECTS, type SqlSubselect } from "../subselect";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 
 let lake: FileLake;
@@ -257,6 +258,31 @@ describe("a staged build's check columns", () => {
 });
 
 describe("a staged build's output names", () => {
+   for (const name of [
+      "__publisher_total",
+      "__publisher_precision_0",
+      "__PUBLISHER_witness_0",
+   ]) {
+      it(`refuses an output named ${name}, a name the read reserves for its own columns`, async () => {
+         await duck.runSQL(
+            `CREATE TABLE IF NOT EXISTS reserved (id INTEGER, ts TIMESTAMP_NS)`,
+         );
+         const p = {
+            ...planned("reserved", "number"),
+            incremental: undefined,
+            sql: `SELECT id AS "${name}", ts FROM reserved`,
+         };
+         const failed = await build(p, 1, {
+            ...context([]),
+            originReads: undefined,
+         });
+         expect(failed.failure).toMatchObject({ retryable: false });
+         expect(failed.failure?.reason).toContain(
+            `its query outputs ${name}, a name the staged read reserves for the columns it adds (__publisher_…): give the output another name`,
+         );
+      });
+   }
+
    it("refuses outputs whose names differ only in case, which the copy cannot hold apart", async () => {
       await duck.runSQL("CREATE TABLE cased (id INTEGER)");
       const p = {
@@ -272,7 +298,7 @@ describe("a staged build's output names", () => {
 });
 
 describe("a staged build whose read ends early", () => {
-   it("fails as retryable, the origin's count disagreeing, writing nothing", async () => {
+   it("fails, not retryable, when the stream ends before its own total, writing nothing", async () => {
       await duck.runSQL("CREATE TABLE early (id INTEGER, w INTEGER)");
       await duck.runSQL("INSERT INTO early VALUES (1, 1), (2, 2)");
       const p = { ...planned("early", "number"), incremental: undefined };
@@ -282,15 +308,20 @@ describe("a staged build whose read ends early", () => {
          originStreams: new Map([
             [
                "duckdb",
-               async function* () {
-                  yield { id: 1, w: 1 };
+               async function* (_c: unknown, _config: unknown, sql: string) {
+                  for await (const row of duck.runSQLStream(sql, {
+                     rowLimit: 100,
+                  })) {
+                     yield row;
+                     return;
+                  }
                },
             ],
-         ]),
+         ]) as never,
       });
-      expect(failed.failure).toMatchObject({ retryable: true });
+      expect(failed.failure).toMatchObject({ retryable: false });
       expect(failed.failure?.reason).toContain(
-         "streamed 1 rows of the read but counts 2: the origin changed during the read, or the read ended early",
+         "streamed 1 rows of a read whose own total is 2: the stream ended early, so nothing is written",
       );
       expect(
          await lake.query(
@@ -390,5 +421,76 @@ describe("a staged incremental build", () => {
       }
       expect(events.indexOf("read")).toBeGreaterThanOrEqual(0);
       expect(events.indexOf("read")).toBeLessThan(events.indexOf("begin"));
+   });
+});
+
+describe("a staged build of a DuckDB origin, with its exact read", () => {
+   it("fails an infinite date as extract-precision-lost, never as the staged file's read error", async () => {
+      await duck.runSQL("CREATE TABLE days (id INTEGER, d DATE)");
+      await duck.runSQL(
+         "INSERT INTO days VALUES (1, '2026-01-01'), (2, 'infinity')",
+      );
+      const p = {
+         ...planned("days", "date"),
+         incremental: undefined,
+         sql: "SELECT id, d FROM days",
+         columns: [
+            { name: "id", type: "number" },
+            { name: "d", type: "date" },
+         ],
+      };
+      const failed = await build(p, 1, {
+         ...context([]),
+         originReads: undefined,
+      });
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason:
+            "days.d holds infinity on duck, a DATE that is infinite; the extract stores finite dates and timestamps",
+         retryable: false,
+      });
+   });
+});
+
+describe("a staged build under a dialect that hoists its subselect's WITH", () => {
+   it("nests both its read and its delta through the registered subselect", async () => {
+      // As T-SQL would: the query's own WITH hoisted ahead of the outer SELECT.
+      const nested: string[] = [];
+      const hoisting: SqlSubselect = (sql, alias) => {
+         nested.push(alias);
+         return {
+            with: `WITH __hoisted_${alias} AS (\n${sql}\n) `,
+            from: `FROM __hoisted_${alias} AS ${alias}`,
+         };
+      };
+      const registry = SUBSELECTS as Map<string, SqlSubselect>;
+      registry.set("duckdb", hoisting);
+      try {
+         await duck.runSQL("CREATE TABLE hoist (id INTEGER, w INTEGER)");
+         await duck.runSQL("INSERT INTO hoist VALUES (1, 1)");
+         const p = {
+            ...planned("hoist", "number"),
+            sql: "WITH s AS (SELECT id, w FROM hoist) SELECT id, w FROM s",
+         };
+         const ctx = { ...context([]), originReads: undefined };
+         const g1 = await build(p, 1, ctx);
+         expect(g1.failure).toBeUndefined();
+         await duck.runSQL("INSERT INTO hoist VALUES (2, 2)");
+         const g2 = await build(p, 2, ctx, g1.entry);
+         expect(g2.failure).toBeUndefined();
+         // The full read, then the delta's bound and its read.
+         expect(nested).toEqual([
+            "__publisher_read",
+            "__d",
+            "__publisher_read",
+         ]);
+         expect(
+            await lake.query(
+               `SELECT list(id ORDER BY id) AS ids FROM lake.main.hoist__x0123456789abcdef__g1 AT (VERSION => ${g2.entry.extract!.snapshot})`,
+            ),
+         ).toEqual([{ ids: [1, 2] }]);
+      } finally {
+         registry.delete("duckdb");
+      }
    });
 });
