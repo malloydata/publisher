@@ -300,8 +300,8 @@ source: raw is ${MZ_ROWS}
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 
-#(materialize) refresh="incremental" watermark="id"
-source: inc is raw extend { dimension: big is amount > 6 }
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 source: totals is raw extend {
   #(rollup) grain=["category"]
@@ -352,7 +352,7 @@ source: totals is raw extend {
          serves: "after_build",
       });
       expect(byName.inc).toMatchObject({
-         kind: "materialize",
+         kind: "persist",
          state: "refused",
          serves: "not_judged",
       });

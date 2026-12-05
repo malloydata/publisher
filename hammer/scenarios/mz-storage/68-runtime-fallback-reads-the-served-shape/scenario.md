@@ -46,13 +46,13 @@ it says otherwise, so the query is recomputed live.
 
 source: orders is orders_pg.table('public.rfs_orders')
 
-#@ persist name="rfs_daily" storage=lake
+#@ persist name="rfs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-#@ persist name="rfs_weekly" storage=lake
+#@ persist name="rfs_weekly"
 source: weekly is orders -> {
   group_by: order_date
   aggregate: orders_count is count()
@@ -64,8 +64,8 @@ source: weekly is orders -> {
 Both sources materialize, so both physical tables really exist and the manifest below
 is honest about the tables — only the stamps differ.
 
-expect binding: daily -> lake
-expect binding: weekly -> lake
+expect binding: daily -> orders_pg
+expect binding: weekly -> orders_pg
 
 ## Mutate orders_pg.rfs_orders
 
@@ -95,8 +95,8 @@ Expect:
 The host stamps the two entries differently, as it would across generations:
 `daily` fresh and optional, `weekly` long past its window and mandatory.
 
-- daily -> rfs_daily @ lake (fallback=live)
-- weekly -> rfs_weekly @ lake (fallback=fail, asof=2020-01-01T00:00:00Z, fresh=60)
+- daily -> rfs_daily (fallback=live)
+- weekly -> rfs_weekly (fallback=fail, asof=2020-01-01T00:00:00Z, fresh=60)
 
 ## Query daily (again)
 
@@ -109,13 +109,13 @@ Expect:
 | ---------- | ----- |
 | 2026-01-01 | 150   |
 
-## Operator lake
+## Operator orders_pg
 
 An operator drops the table `daily` is bound to — a reclaimed generation the binding
 has not caught up with.
 
 ```sql
-DROP TABLE IF EXISTS lake.rfs_daily;
+DROP TABLE IF EXISTS public.rfs_daily;
 ```
 
 ## Query daily (again)

@@ -18,13 +18,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { components } from "../../../api";
 import { plannedSources } from "../plan/build_plan";
-import {
-   authorSqlCause,
-   carriesAuthorSql,
-   isSameCatalog,
-} from "./same_catalog_build";
+import { authorSqlCause, isSameCatalog } from "./same_catalog_build";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/** Whether a definition carries author SQL: exactly when a cause is named. */
+const carriesAuthorSql = (def: unknown): boolean =>
+   authorSqlCause(def) !== undefined;
 
 const ROOT = "file:///same/";
 let connections: FixedConnectionMap;
@@ -196,7 +196,7 @@ source: daily is orders -> { group_by: id }`);
       );
    });
 
-   it("is undefined exactly when carriesAuthorSql is false, and says an unreadable definition is unreadable", async () => {
+   it("is undefined for a source Malloy writes all of, and says an unreadable definition is unreadable", async () => {
       const s = await persisted(`##! experimental.persistence
 source: orders is lake.table('orders')
 #@ persist name="daily"

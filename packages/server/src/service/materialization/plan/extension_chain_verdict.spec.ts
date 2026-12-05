@@ -32,34 +32,14 @@ const DATED = `source: ev is duckdb.sql("select 1 as id, 'east' as region, times
 /** Each shape, and the extensions in it. */
 const SHAPES: { label: string; files: string; extensions: string[] }[] = [
    {
-      label: "one tier, database and storage",
+      label: "one tier",
       files: `${BASE}
 #(materialize)
 source: orders is orders_raw
 #(materialize)
 source: ext is orders extend { dimension: big is amount > 10 }
-#(materialize) storage="lake"
-source: sorders is orders_raw
-#(materialize) storage="lake"
-source: sext is sorders extend { dimension: big is amount > 10 }
 `,
-      extensions: ["ext", "sext"],
-   },
-   {
-      label: "across tiers and destinations",
-      files: `${BASE}
-#(materialize)
-source: orders is orders_raw
-#(materialize) storage="lake"
-source: s_over_db is orders extend { dimension: big is amount > 10 }
-#(materialize) storage="lake"
-source: sorders is orders_raw
-#(materialize)
-source: db_over_s is sorders extend { dimension: big is amount > 10 }
-#(materialize) storage="other"
-source: other_over_s is sorders extend { dimension: big is amount > 10 }
-`,
-      extensions: ["s_over_db", "db_over_s", "other_over_s"],
+      extensions: ["ext"],
    },
    {
       label: "incremental",
@@ -90,38 +70,16 @@ source: renamed_wm is p extend { rename: t2 is ts }
       extensions: ["other_wm", "renamed_wm"],
    },
    {
-      label: "incremental, stacked in one storage destination",
-      files: `${BASE}
-#(materialize) storage="lake" refresh="incremental" watermark="order_date"
-source: orders is orders_raw
-#(materialize) storage="lake" refresh="incremental" watermark="order_date"
-source: sinc is orders extend { dimension: big is amount > 10 }
-#(materialize) storage="lake"
-source: sfull is orders extend { dimension: big is amount > 10 }
-`,
-      extensions: ["sinc", "sfull"],
-   },
-   {
-      label: "incremental across tiers",
+      label: "incremental and full extensions of an incremental parent",
       files: `${BASE}
 #(materialize) refresh="incremental" watermark="order_date"
 source: orders is orders_raw
-#(materialize) storage="lake" refresh="incremental" watermark="order_date"
-source: s_inc is orders extend { dimension: big is amount > 10 }
+#(materialize) refresh="incremental" watermark="order_date"
+source: sinc is orders extend { dimension: big is amount > 10 }
+#(materialize)
+source: sfull is orders extend { dimension: big is amount > 10 }
 `,
-      extensions: ["s_inc"],
-   },
-   {
-      label: "incremental across destinations",
-      files: `${BASE}
-#(materialize) storage="lake" refresh="incremental" watermark="order_date"
-source: orders is orders_raw
-#(materialize) storage="other" refresh="incremental" watermark="order_date"
-source: o_inc is orders extend { dimension: big is amount > 10 }
-#(materialize) storage="other"
-source: o_full is orders extend { dimension: big is amount > 10 }
-`,
-      extensions: ["o_inc", "o_full"],
+      extensions: ["sinc", "sfull"],
    },
    {
       label: "incremental over a pair-table parent",
@@ -187,15 +145,8 @@ source: blocks_ext is plain extend {
   join_many: lines on lines.order_id = id
   join_many: notes on notes.order_id = id
 }
-#(materialize) storage="lake"
-source: splain is orders_raw extend { primary_key: id }
-#(materialize) storage="lake" inline=["lines", "notes"]
-source: sblocks_ext is splain extend {
-  join_many: lines on lines.order_id = id
-  join_many: notes on notes.order_id = id
-}
 `,
-      extensions: ["ext", "blocks_ext", "sblocks_ext"],
+      extensions: ["ext", "blocks_ext"],
    },
    {
       label: "pair-table parent and an incremental side",
@@ -224,17 +175,13 @@ source: inc_ext is o2 extend { dimension: big is amount > 10 }
 source: older is ev extend { where: ts < now - 30 days }
 #(materialize)
 source: ext is older extend { dimension: big is amount > 1 }
-#(materialize) storage="lake"
-source: solder is ev extend { where: ts < now - 30 days }
-#(materialize) storage="lake"
-source: sext is solder extend { dimension: big is amount > 1 }
 source: windowed is ev extend { where: ts < now - 30 days }
 #(materialize)
 source: on_base is windowed extend { dimension: tag is 'x' }
 #(materialize)
 source: ext_of_base is on_base extend { dimension: big is amount > 1 }
 `,
-      extensions: ["ext", "sext", "ext_of_base"],
+      extensions: ["ext", "ext_of_base"],
    },
    {
       label: "given-reading parent",
@@ -344,7 +291,6 @@ source: ext is older extend { dimension: big is amount > 1 }
          const ext = plans.find((p) => p.sourceName === "ext")!;
          const parent = plans.find((p) => p.sourceName === "older")!;
          expect(ext.buildsOver?.mode).toEqual({
-            tier: "same",
             leftOutParentTerms: [
                { code: "ts < now - 30 days", at: expect.any(Array) },
             ],
@@ -441,7 +387,6 @@ describe("an incremental extension's plan", () => {
             expect([name, plans.get(name)?.buildsOver?.mode]).toEqual([
                name,
                {
-                  tier: "same",
                   incremental: {
                      coordinate: "reseed_on_parent_change",
                      parentWatermark: "ts",
@@ -457,20 +402,18 @@ describe("an incremental extension's plan", () => {
             "renamed_wm",
          ]);
          expect(warned[0].message).toContain('"ts"');
-         const stacked = await packages.plan(
-            byLabel("incremental, stacked in one storage destination"),
+         const both = await packages.plan(
+            byLabel("incremental and full extensions of an incremental parent"),
          );
-         const sinc = generatedPlans(stacked.c).find(
+         const sinc = generatedPlans(both.c).find(
             (p) => p.sourceName === "sinc",
          );
          expect(sinc?.buildsOver?.mode).toEqual({
-            tier: "same",
             incremental: {
                coordinate: "delta",
                parentWatermark: "order_date",
             },
          });
-         expect(sinc?.buildsOver?.overStored).toBeDefined();
       },
       { timeout: 60000 },
    );
@@ -481,14 +424,19 @@ describe("an extension of a parent whose incremental refresh is not built here",
    it(
       "is refused with it, never built over a parent with no table",
       async () => {
+         // The parent's window field is what an incremental refresh cannot
+         // honour.
          const { c } = await strict.plan(`${BASE}
-#(materialize) refresh="incremental" watermark="order_date"
-source: orders is orders_raw
+#@ persist refresh="incremental" watermark="order_date"
+source: orders is orders_raw -> {
+  group_by: id, order_date, amount
+  calculate: prev is lag(amount)
+}
 #(materialize)
 source: ext is orders extend { dimension: big is amount > 10 }
 `);
          const refused = (c.annotationFindings ?? [])
-            .filter((f) => f.code === "materialize-not-built")
+            .filter((f) => /-not-built$/.test(f.code ?? ""))
             .map((f) => [f.subject, f.refused?.reason]);
          expect(refused.sort()).toEqual([
             ["ext", "upstream_table_unusable"],
@@ -564,28 +512,8 @@ describe("chainVerdict", () => {
       sourceID: "ext@file:///pkg/m.malloy",
    });
 
-   it("links a pair on one tier, recording the mode", () => {
-      expect(verdictOf(ext, parent)).toEqual({ link: { tier: "same" } });
-      expect(
-         verdictOf(
-            { ...ext, persist: { storage: "lake" } },
-            { ...parent, persist: { storage: "lake" } },
-         ),
-      ).toEqual({ link: { tier: "same" } });
-   });
-
-   it("links a storage= extension of a database parent, or of a parent in another destination", () => {
-      expect(
-         verdictOf({ ...ext, persist: { storage: "lake" } }, parent),
-      ).toEqual({ link: { tier: "storage_over_database" } });
-      expect(
-         verdictOf(
-            { ...ext, persist: { storage: "other" } },
-            { ...parent, persist: { storage: "lake" } },
-         ),
-      ).toEqual({
-         link: { tier: "across_destinations", parentDestination: "lake" },
-      });
+   it("links an extension of a parent, with nothing to record", () => {
+      expect(verdictOf(ext, parent)).toEqual({ link: {} });
    });
 
    const pair = {
@@ -597,7 +525,7 @@ describe("chainVerdict", () => {
 
    it("links an extension of a pair table, naming the leaf checks its build relies on", () => {
       expect(verdictOf(ext, { ...parent, pair })).toEqual({
-         link: { tier: "same", pair: { leafKeys: ["leaf:lines.line_id"] } },
+         link: { pair: { leafKeys: ["leaf:lines.line_id"] } },
       });
    });
 
@@ -614,20 +542,6 @@ describe("chainVerdict", () => {
             "neither may be incremental",
          );
       }
-   });
-
-   it("refuses a storage= extension of several inlined paths", () => {
-      const verdict = verdictOf(
-         {
-            ...ext,
-            persist: { storage: "lake" },
-            pairBlocks: {} as NonNullable<MaterializePlan["pairBlocks"]>,
-         },
-         { ...parent, persist: { storage: "lake" } },
-      );
-      expect("refuse" in verdict && verdict.refuse).toContain(
-         "several inlined paths",
-      );
    });
 
    const window = {
@@ -660,7 +574,6 @@ describe("chainVerdict", () => {
          }),
       ).toEqual({
          link: {
-            tier: "same",
             leftOutParentTerms: [
                { code: window.code, at: window.leftOut as never },
             ],
@@ -698,7 +611,7 @@ describe("chainVerdict", () => {
       });
       // Full parent: the extension deltas over its table.
       expect(verdictOf({ ...ext, ...wm("ts"), ...inc("ts") }, parent)).toEqual({
-         link: { tier: "same", incremental: { coordinate: "delta" } },
+         link: { incremental: { coordinate: "delta" } },
       });
       // Both incremental on one stored column: a coordinated delta.
       expect(
@@ -708,7 +621,6 @@ describe("chainVerdict", () => {
          ),
       ).toEqual({
          link: {
-            tier: "same",
             incremental: { coordinate: "delta", parentWatermark: "ts" },
          },
       });
@@ -720,7 +632,6 @@ describe("chainVerdict", () => {
          ),
       ).toEqual({
          link: {
-            tier: "same",
             incremental: {
                coordinate: "reseed_on_parent_change",
                parentWatermark: "ts",
@@ -730,7 +641,7 @@ describe("chainVerdict", () => {
       // A full extension of an incremental parent records nothing: the run
       // rebuilds a reader whenever its parent's table moves.
       expect(verdictOf(ext, { ...parent, ...wm("ts"), ...inc("ts") })).toEqual({
-         link: { tier: "same" },
+         link: {},
       });
    });
 
@@ -748,53 +659,9 @@ describe("chainVerdict", () => {
       );
    });
 
-   it("links an incremental side across tiers and destinations, coordinated as on one", () => {
-      const wm = {
-         columns: [
-            { dimension: "id", column: "id", computed: false },
-            { dimension: "ts", column: "ts", computed: false },
-         ],
-      };
-      const inc = (storage?: string) => ({
-         ...wm,
-         persist: {
-            refresh: "incremental",
-            watermark: "ts",
-            ...(storage ? { storage } : {}),
-         },
-      });
-      expect(
-         verdictOf({ ...ext, ...inc("lake") }, { ...parent, ...inc() }),
-      ).toEqual({
-         link: {
-            tier: "storage_over_database",
-            incremental: { coordinate: "delta", parentWatermark: "ts" },
-         },
-      });
-      expect(
-         verdictOf({ ...ext, ...inc("other") }, { ...parent, ...inc("lake") }),
-      ).toEqual({
-         link: {
-            tier: "across_destinations",
-            parentDestination: "lake",
-            incremental: { coordinate: "delta", parentWatermark: "ts" },
-         },
-      });
-   });
-
-   it("refuses, with why, a database extension of a storage= parent", () => {
-      const verdict = verdictOf(ext, {
-         ...parent,
-         persist: { storage: "lake" },
-      });
-      expect("refuse" in verdict && verdict.refuse).toContain(
-         "a database build cannot read",
-      );
-   });
-
    // A parent of either leg is read through its StoredParent: one whose
    // query is built whole leaves no term out, reads no given and has no pair
-   // layout, so only the tier and incremental rules decide.
+   // layout, so only the incremental rules decide.
    const persistParent: StoredParent = {
       sourceID: "p@file:///pkg/m.malloy",
       sourceName: "p",
@@ -803,20 +670,8 @@ describe("chainVerdict", () => {
       leftOutTerms: [],
    };
 
-   it("links an extension of a parent stored whole, on its tier or over it", () => {
-      expect(chainVerdict(ext, persistParent)).toEqual({
-         link: { tier: "same" },
-      });
-      expect(
-         chainVerdict({ ...ext, persist: { storage: "lake" } }, persistParent),
-      ).toEqual({ link: { tier: "storage_over_database" } });
-      const refused = chainVerdict(ext, {
-         ...persistParent,
-         storage: "lake",
-      });
-      expect("refuse" in refused && refused.refuse).toContain(
-         "a database build cannot read",
-      );
+   it("links an extension of a parent stored whole", () => {
+      expect(chainVerdict(ext, persistParent)).toEqual({ link: {} });
    });
 
    it("coordinates an incremental extension with an incremental parent stored whole", () => {
@@ -831,7 +686,6 @@ describe("chainVerdict", () => {
          ),
       ).toEqual({
          link: {
-            tier: "same",
             incremental: { coordinate: "delta", parentWatermark: "ts" },
          },
       });

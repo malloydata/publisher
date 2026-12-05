@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/cesame/ce.malloy": {
         "annotationFields": {
-          "name": "ce_daily",
-          "storage": "lake"
+          "name": "ce_daily"
         },
         "columns": [
           {

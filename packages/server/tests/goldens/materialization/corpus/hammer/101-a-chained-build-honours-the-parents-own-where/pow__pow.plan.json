@@ -80,8 +80,7 @@
     "sources": {
       "daily@<hammer>/pow/pow.malloy": {
         "annotationFields": {
-          "name": "pow_daily",
-          "storage": "lake"
+          "name": "pow_daily"
         },
         "columns": [
           {
@@ -114,8 +113,7 @@
       },
       "rollup@<hammer>/pow/pow.malloy": {
         "annotationFields": {
-          "name": "pow_rollup",
-          "storage": "lake"
+          "name": "pow_rollup"
         },
         "columns": [
           {
@@ -144,8 +142,7 @@
       },
       "rollup_wide@<hammer>/pow/pow.malloy": {
         "annotationFields": {
-          "name": "pow_rollup_wide",
-          "storage": "lake"
+          "name": "pow_rollup_wide"
         },
         "columns": [
           {

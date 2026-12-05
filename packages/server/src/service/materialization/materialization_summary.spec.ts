@@ -33,7 +33,7 @@ const input = (
       refusedRollups: {},
    },
    mode: "local",
-   bound: { database: {}, storage: new Map() },
+   bound: { database: {} },
    ...over,
 });
 
@@ -64,7 +64,6 @@ describe("materializationSummary", () => {
                         builtAt: "2026-11-29T00:00:00Z",
                      },
                   },
-                  storage: new Map(),
                },
                simulatedFacts: new Map([
                   [
@@ -117,7 +116,6 @@ describe("materializationSummary", () => {
                         builtAt: "2026-11-28T00:00:00Z",
                      },
                   },
-                  storage: new Map(),
                },
             },
          ),
@@ -151,11 +149,8 @@ describe("materializationSummary", () => {
       expect(materializationDigest(summary!).notServed).toEqual([]);
    });
 
-   it("names a storage table's destination from its binding, and a live one's reason", () => {
-      const orders = source({
-         name: "orders",
-         annotationFields: { storage: "lake" },
-      });
+   it("names a bound table's connection as its destination, and a live one's reason", () => {
+      const orders = source({ name: "orders" });
       const summary = materializationSummary(
          input(
             { sources: { [orders.sourceID]: orders } },
@@ -163,27 +158,20 @@ describe("materializationSummary", () => {
                verdicts: [
                   verdict({
                      sourceID: orders.sourceID,
-                     tier: "storage",
                      verdict: "live",
                      reason: "unreachable",
                      fixes: ["Publish a source that reaches it."],
                   }),
                ],
                bound: {
-                  database: {},
-                  storage: new Map([
-                     [
-                        orders.sourceID,
-                        { destinationName: "lake_prod", tablePath: "s.orders" },
-                     ],
-                  ]),
+                  database: { addr_orders: { tableName: "orders_t" } },
                },
             },
          ),
       );
       expect(summary?.items[0]).toMatchObject({
-         tier: "storage",
-         destination: "lake_prod",
+         tier: "database",
+         destination: "warehouse",
          state: "built",
          serves: "live",
          reason: "unreachable",
@@ -195,7 +183,7 @@ describe("materializationSummary", () => {
             kind: "persist",
             sourceID: orders.sourceID,
             modelPath: "m.malloy",
-            tier: "storage",
+            tier: "database",
             state: "built",
             serves: "live",
             reason: "unreachable",
@@ -212,7 +200,7 @@ describe("materializationSummary", () => {
                   name: "daily",
                   sourceID: "daily@m.malloy",
                   modelPath: "m.malloy",
-                  tier: "storage",
+                  tier: "database",
                   origin: "materialize",
                   reason: "free_parameter",
                   message: "reads a parameter",
@@ -226,7 +214,7 @@ describe("materializationSummary", () => {
          queries: ["daily"],
          sourceID: "daily@m.malloy",
          modelPath: "m.malloy",
-         tier: "storage",
+         tier: "database",
          mode: "local",
          state: "refused",
          serves: "not_judged",
@@ -312,7 +300,6 @@ describe("materializationSummary", () => {
                verdicts: [verdict({ sourceID: orders.sourceID })],
                bound: {
                   database: { addr_orders: { tableName: "orders_t" } },
-                  storage: new Map(),
                },
                failures: { addr_orders: { reason: "out of disk" } },
             },
@@ -349,7 +336,6 @@ describe("materializationSummary", () => {
 
    it("counts an item a build skips as not_buildable, never awaiting_build", () => {
       for (const reason of [
-         "destination_missing",
          "connection_cannot_hold_table",
          "materialization_off",
          "upstream_unread",

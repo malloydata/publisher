@@ -127,10 +127,8 @@ and the database's own table of that name is not the extract.`), MCP `search_dat
 included. Raw SQL on such a connection at package scope is refused whatever it names
 (`EXTRACT_SQL_REFUSED`, below). The environment-scoped routes read the database as it is.
 
-A `storage=` build of a source on a connection the package extracts into is refused
-(`storage_source_unsupported`), whatever table it reads there, a declared target or any other: the
-build reads its source through the environment's connection, never the package's binding. The
-source answers from the package's model, through the binding.
+A `storage=` source does not build as one: the load rewrites it into an extract
+([Rewritten `storage=` declarations](#rewritten-storage-declarations)).
 
 ## Targets, and running them
 
@@ -1129,10 +1127,11 @@ item is owed by the PR or step named.
   and 24); rollups and stored readers over a rewritten base; the second
   `extract-destination-unconfigured` message; and `inline=`, a nested result and a managed-database
   origin each refused (`extract-invalid`), with no co-extraction and no nested conversion.
-- **the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination`
-  described as the `storage=` axis; the `storage` tier and the `storage_source_unsupported` text in
-  `RefusedSource`; the `ManifestReference` storage fields; and the `delete-storage-destination-table`
-  route.
+- **the deletion (release step 9).** Done: no table but an extract's is built or served in a storage
+  destination. `BuildInstruction.destination` is an extract's alone, and refused (400) on any other
+  instruction; the `storage` tier is gone from `RefusedSource` (an extract's refusal says `extract`)
+  and from every serve and summary tier; the `ManifestReference` and `LedgerEntry` storage fields are
+  refused; and the `delete-storage-destination-table` route is removed.
 - **Potential future work, not in this release.**
   - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's
     managed connection.

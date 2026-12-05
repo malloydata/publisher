@@ -7,10 +7,8 @@
  *
  * `conn.sql("""select … from %{ x -> { select: * } }""")` compiles `x`'s
  * query into the SQL text, which runs on `conn`. The served copy re-roots `x`
- * on its table: in its own database that is `conn` still, and the embed reads
- * the table. In a storage destination (or a managed catalog's, read through
- * the destination) it is the destination's alias, and Malloy refuses a `%{}`
- * whose query is on another connection than its SQL ("Query is on connection
+ * on its table, on `x`'s own connection: when that is `conn`, the embed reads
+ * the table; otherwise Malloy refuses a `%{}` whose query is on another connection than its SQL ("Query is on connection
  * …, but this SQL is for …"), which fails the whole copy. So such a source is
  * left as written, alone, with its own reason, and the rest of the copy still
  * compiles.

@@ -43,9 +43,9 @@ const WAREHOUSE = {
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT * FROM (VALUES (1, 'a'), (2, 'b'), (3, 'a')) AS t(k, who)")`,
-   // Valid, but DuckDB cannot refresh incrementally: refused alone.
+   // Valid, but a window field cannot be refreshed incrementally: refused alone.
    '#@ persist refresh="incremental" watermark="k"',
-   "source: inc is base -> { group_by: k, who }",
+   "source: inc is base -> { group_by: k, who; calculate: prev is lag(k) }",
    "#@ persist",
    "source: summary is base -> { group_by: who; aggregate: n is count() }",
    "",
@@ -144,7 +144,7 @@ describe("a run beside a source refused alone", () => {
          autoRunTableName(ENV, "pa", "summary", { modelPath: "model.malloy" }),
       ]);
       expect(await rows("run: inc -> { select: k, who; order_by: k }")).toEqual(
-         await rows("run: base -> { select: k, who; order_by: k }"),
+         await rows("run: base -> { group_by: k, who; order_by: k }"),
       );
    });
 

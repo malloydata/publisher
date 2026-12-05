@@ -433,6 +433,7 @@ describe("MaterializationService", () => {
             reseed?: boolean;
             instruction?: BuildInstruction;
             plan?: () => ReturnType<typeof makeBuildPlan>;
+            referenceManifest?: Record<string, unknown>[];
          }) {
             setPackage(ctx.environmentStore, {
                getBuildPlan: options.plan ?? incrementalPlan,
@@ -447,6 +448,9 @@ describe("MaterializationService", () => {
             }).createMaterialization("my-env", "pkg", {
                buildInstructions: [options.instruction ?? makeInstruction()],
                ledger: options.ledger,
+               ...(options.referenceManifest
+                  ? { referenceManifest: options.referenceManifest as never }
+                  : {}),
                ...(options.reseed === undefined
                   ? {}
                   : { reseed: options.reseed }),
@@ -467,32 +471,38 @@ describe("MaterializationService", () => {
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
-         it("seeds, rather than refusing, when an older caller omits the destination", async () => {
-            // A caller predating `storageDestinationName` echoes the entry
-            // without one. The table it names IS built by this run, just into a
-            // destination the entry cannot describe, so the entry is stale rather
-            // than wrong: the run proceeds and the source seeds, because the
-            // index the build reads keys on the destination too and finds no
-            // boundary there.
-            const created = await creating({
-               ledger: [entry({ storageDestinationName: undefined })],
-               instruction: makeInstruction({ destination: "lake" }),
-            });
-            expect(created.status).toBe("PENDING");
-         });
-
-         it("rejects an entry naming a destination this run does not write", async () => {
-            // Not the stale case above: the entry names a destination, and it is
-            // not the one instructed. Couriering that boundary would measure one
-            // table's coverage onto another, so it is a caller error.
+         it("rejects an entry naming a storage destination", async () => {
+            // A stored table builds only in its source's own connection, so a
+            // boundary measured in a destination describes no table this run
+            // writes.
             await expect(
                creating({
                   ledger: [
                      entry({ storageDestinationName: "some_other_lake" }),
                   ],
-                  instruction: makeInstruction({ destination: "lake" }),
                }),
-            ).rejects.toThrow(/do not build/);
+            ).rejects.toThrow(
+               "Ledger entry for table '\"orders_v1\"' names storageDestinationName 'some_other_lake', which is retired: a stored table builds only in its source's own connection.",
+            );
+            expect(ctx.repository.createMaterialization.called).toBe(false);
+         });
+
+         it("rejects a manifest reference naming a storage destination", async () => {
+            await expect(
+               creating({
+                  ledger: [entry()],
+                  referenceManifest: [
+                     {
+                        sourceEntityId: "build-up",
+                        physicalTableName: "up_v1",
+                        connectionName: "duckdb",
+                        storageDestinationName: "lake",
+                     },
+                  ],
+               }),
+            ).rejects.toThrow(
+               "Manifest reference for 'build-up' names storageDestinationName 'lake', which is retired: a stored table lives only in its source's own connection.",
+            );
             expect(ctx.repository.createMaterialization.called).toBe(false);
          });
 
@@ -875,14 +885,13 @@ describe("runBuild (branch behavior)", () => {
                      sourceEntityId: "carried-1",
                      physicalTableName: "carried_t",
                      connectionName: "duckdb",
-                     storageDestinationName: "lake",
                   },
                },
                refused: {
                   gated: {
                      name: "gated",
                      sourceID: "gated",
-                     tier: "storage",
+                     tier: "database",
                      reason: "given",
                      message: "Source 'gated' cannot be materialized",
                   },
@@ -910,13 +919,13 @@ describe("runBuild (branch behavior)", () => {
          ).toEqual([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                outcome: "refused",
                failure_class: "none",
             },
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                outcome: "reused",
                failure_class: "none",
             },

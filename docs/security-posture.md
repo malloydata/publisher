@@ -357,12 +357,13 @@ a source that should not answer schema questions to outsiders wants a lock as we
   because the row-level change is what made it reachable — a whole-source gate denied on the source
   name before compiling anything.
 - **A stored table holds every caller's rows, with no gate.** A materialized source under its own
-  row-level gate (an `#(access_filter)`, an `#(authorize)` lock, or both) is built, database or in
-  a `storage=` destination, with every row, and the gate is re-applied each time Publisher reads
-  the table. Only reads through Publisher are gated. Anyone who reads the table directly reads
-  every row: in the author's own warehouse for a database table, in the destination for a
-  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2)).
-  Tables are named predictably, by package and source. So **never configure a storage
+  row-level gate (an `#(access_filter)`, an `#(authorize)` lock, or both) is built in the author's
+  own warehouse with every row, and the gate is re-applied each time Publisher reads the table. Only
+  reads through Publisher are gated. Anyone who reads the table directly reads every row
+  ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
+  in a storage destination holds the rows of a query read for no caller, and its gates are enforced
+  per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
+  and source. So **never configure a storage
   destination's catalog, schema, data path or DuckDB file as an environment connection that models
   can name**: through it, any package could read another package's gated rows by table name.
   Publisher warns at environment load when a DuckLake connection names the same catalog and

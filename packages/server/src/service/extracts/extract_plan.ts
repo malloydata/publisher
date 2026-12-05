@@ -51,7 +51,7 @@ export function withExtractPlan(
             sourceID: p.sourceID,
             modelPath: p.modelPath,
             origin: extractOriginOf(p),
-            tier: "storage",
+            tier: "extract",
             reason: "extract_finding",
             message: `${finding.code}: ${finding.message}`,
             extractFinding: finding,

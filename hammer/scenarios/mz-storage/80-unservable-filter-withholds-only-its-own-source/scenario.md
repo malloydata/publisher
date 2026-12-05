@@ -16,14 +16,14 @@ is ONE compiled model per author model, covering every source re-rooted in it, s
 the blunt version of that rule sends the whole model live over one bad filter.
 
 `north_orders` filters through a join to `regions`, which is not materialized and
-stays on `orders_pg`, so Malloy refuses the join from `north_orders`'s lake table.
+stays on `orders_pg`, so Malloy refuses the join from `north_orders`'s stored table.
 The served copy leaves the join out with what reads it, and `north_orders`'s
 `where:` reads it. A `where:` is not a definition that can be left out alone, so
 `north_orders` is left out of the served copy and answers live. `big_orders`, in
 the same model, has a filter that reads only its stored columns. Only
 `north_orders` loses the tier.
 
-And `big_orders` keeps its tier whole: its own view still serves from storage.
+And `big_orders` keeps its tier whole: its own view still serves from its table.
 Leaving a definition out costs only that definition and what reads it, so a
 source that did nothing wrong does not lose its joins and views to a neighbour's
 filter.
@@ -53,7 +53,7 @@ filter.
 
 source: regions is orders_pg.table('public.ufw_regions')
 
-#@ persist name="ufw_big" storage=lake
+#@ persist name="ufw_big"
 source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   where: amount >= 100
 
@@ -64,7 +64,7 @@ source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM pub
   }
 }
 
-#@ persist name="ufw_north" storage=lake
+#@ persist name="ufw_north"
 source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   join_one: regions on region_id = regions.region_id
   where: regions.region_name = 'North'
@@ -73,7 +73,7 @@ source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM p
 
 ## Publish
 
-expect binding: big_orders -> lake
+expect binding: big_orders -> orders_pg
 
 ## Query big total
 

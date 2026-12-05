@@ -38,7 +38,7 @@ import {
 import { runLoadGateText } from "./build_plan_compile";
 import * as materializePlan from "./materialize_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
-import * as persistSourceFields from "./persist_source_fields";
+import * as addressing from "./addressing";
 import { installSettings } from "../../../test_helpers/settings_env";
 
 const dirs: string[] = [];
@@ -183,22 +183,21 @@ source: o is duckdb.table('t.csv') -> { group_by: a }
             await planPackage({ "m.malloy": M, "o.malloy": O }, mode),
          );
          expect(clean.gate).toContain("[persist-not-materializable]");
-         const original = persistSourceFields.declaredStorage;
-         const spy = spyOn(
-            persistSourceFields,
-            "declaredStorage",
-         ).mockImplementation((source) => {
-            // Thrown while its table is recorded, after the companion: a
-            // throw the companion's own per-source check would catch is not
-            // a leg failure.
-            if (
-               (source as { name: string }).name === "q" &&
-               new Error().stack?.includes("recordPersistTable")
-            ) {
-               throw new Error("injected: a later source's planning throws");
-            }
-            return original(source);
-         });
+         const original = addressing.plannedTargetOf;
+         const spy = spyOn(addressing, "plannedTargetOf").mockImplementation(
+            (source) => {
+               // Thrown while its table is recorded, after the companion: a
+               // throw the companion's own per-source check would catch is not
+               // a leg failure.
+               if (
+                  (source as { name: string }).name === "q" &&
+                  new Error().stack?.includes("recordPersistTable")
+               ) {
+                  throw new Error("injected: a later source's planning throws");
+               }
+               return original(source);
+            },
+         );
          let failed: ReturnType<typeof outcome>;
          try {
             failed = outcome(
@@ -338,23 +337,22 @@ source: q is t -> { group_by: b }
       it(`still fails the load (${mode})`, async () => {
          const clean = outcome(await planPackage({ "m.malloy": M }, mode));
          expect(clean.gate).toContain("is not a refresh mode");
-         const original = persistSourceFields.declaredStorage;
+         const original = addressing.plannedTargetOf;
          // `q` is planned after `p`, so `p` is planned when the leg throws.
-         const spy = spyOn(
-            persistSourceFields,
-            "declaredStorage",
-         ).mockImplementation((source) => {
-            // Thrown while its table is recorded, after the companion: a
-            // throw the companion's own per-source check would catch is not
-            // a leg failure.
-            if (
-               (source as { name: string }).name === "q" &&
-               new Error().stack?.includes("recordPersistTable")
-            ) {
-               throw new Error("injected: a later source's planning throws");
-            }
-            return original(source);
-         });
+         const spy = spyOn(addressing, "plannedTargetOf").mockImplementation(
+            (source) => {
+               // Thrown while its table is recorded, after the companion: a
+               // throw the companion's own per-source check would catch is not
+               // a leg failure.
+               if (
+                  (source as { name: string }).name === "q" &&
+                  new Error().stack?.includes("recordPersistTable")
+               ) {
+                  throw new Error("injected: a later source's planning throws");
+               }
+               return original(source);
+            },
+         );
          let failed: ReturnType<typeof outcome>;
          try {
             failed = outcome(await planPackage({ "m.malloy": M }, mode));

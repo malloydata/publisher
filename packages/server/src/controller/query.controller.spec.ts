@@ -114,11 +114,11 @@ describe("QueryController.getQuery", () => {
          query: { sourceName: "s" },
          servedBy: {
             kind: "materialized",
-            tier: "storage",
+            tier: "database",
             tableId: "t1",
             mode: "simulated",
             measuredOn: "live",
-            tableSql: "SELECT region FROM lake.t1",
+            tableSql: "SELECT region FROM pg.t1",
          },
          considered: [],
          notConsidered: [],
@@ -128,14 +128,14 @@ describe("QueryController.getQuery", () => {
       const compact = await run(controller, { compactJson: true });
       expect(compact.path?.servedBy).toEqual({
          kind: "materialized",
-         tier: "storage",
+         tier: "database",
          tableId: "t1",
          mode: "simulated",
          measuredOn: "live",
       });
       expect(JSON.stringify(compact)).not.toContain("tableSql");
       const full = await run(controller);
-      expect(full.path?.servedBy.tableSql).toBe("SELECT region FROM lake.t1");
+      expect(full.path?.servedBy.tableSql).toBe("SELECT region FROM pg.t1");
       expect(full.path?.servedBy.mode).toBe("simulated");
    });
 

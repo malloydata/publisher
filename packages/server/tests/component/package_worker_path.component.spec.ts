@@ -1186,8 +1186,8 @@ import "base.malloy"
 #@ persist name="by_category"
 source: by_category is base -> { group_by: category; aggregate: total is amount.sum() }
 
-#@ persist name="stored" storage=lake
-source: stored is base -> { group_by: org_id; aggregate: n is count() }
+#@ persist name="stored"
+source: stored is base -> { where: org_id = $ORG; group_by: org_id; aggregate: n is count() }
 
 #(access_filter) org_id = $ORG
 #@ persist name="gated"
@@ -1256,15 +1256,13 @@ source: orders is duckdb.sql("""
                // The rollup leg's name for the v1 rollup (the v1 cutover, G4).
                "rollup:orders__rollup__category__81e09214",
             ]);
-            // `stored` is a `storage=` source on the package's DuckDB
-            // sandbox, which a storage build cannot read: the worker, which
-            // knows the sandbox only from the main thread's connection
-            // metadata, refuses it as the main thread does.
+            // `stored`'s query reads a given: the worker refuses it as the
+            // main thread does.
             expect(
                Object.values(mainThread.plan?.refusedSources ?? {})
                   .filter((source) => source.name === "stored")
                   .map((source) => source.reason),
-            ).toEqual(["storage_source_unsupported"]);
+            ).toEqual(["reads_given"]);
 
             // A plan the worker left at its soft deadline is derived here, and
             // it is the same plan.

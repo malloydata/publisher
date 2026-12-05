@@ -39,24 +39,14 @@
  * ahead of the review: own-gate keeping keeps a source's own row-level gate (an
  * attributed row filter or lock, no inherited row filter) on the served leg for
  * a database `#(materialize)` table, as a database `#@ persist` table does,
- * and for a `storage=` table under exactly the same conditions, `#@ persist`
- * and `#(materialize)` alike; and on the rollup leg for a database rollup whose base's gates are all
+ * and on the rollup leg for a database rollup whose base's gates are all
  * its own and each proven exact on the rollup (every field a grain dimension).
- * The review then covers that
- * consistent behaviour. The ungated-rows rule, a gated entry point over an
- * ungated stored source, is the same rule on the `storage=` tier: a table
- * proven to hold only ungated rows counts as a gate-keeping table, as a
- * database table does (reviewed in the security review, including the
- * lock-gated join widening). The rollup leg's join branch over an ungated
- * base's database rollup answers past a gated query source on the existing
- * rollup row (a database table), its gate grafted on the variant
- * (`joinGateDecline` in rollup_variants.ts). Pending that review's sign-off: a
- * rollup, on either tier, keeps a base gate set made only of `#(authorize)`
- * locks reading no row field, own or inherited (`lockOnly`), and the rollup leg
- * keeps an answer on any tier whose entry point's gates read no column
- * (`gatesReadNoColumn`). Also pending it: a `storage=` rollup keeps its base's
- * gates on the same terms as a database one, its own under own-gate keeping,
- * read only when its gate columns are stored exactly and in no other zone.
+ * The review then covers that consistent behaviour. The rollup leg's join
+ * branch over an ungated base's database rollup answers past a gated query
+ * source on the existing rollup row (a database table), its gate grafted on
+ * the variant (`joinGateDecline` in rollup_variants.ts). Pending that review's
+ * sign-off: a rollup keeps a base gate set made only of `#(authorize)` locks
+ * reading no row field, own or inherited (`lockOnly`).
  * `gate_policy_frozen.spec.ts` enumerates every row this file allows and
  * fails on any change, naming the review.
  */
@@ -124,29 +114,26 @@ type Row = (t: GatedTable) => boolean;
  */
 const ROWS: Record<GateKind, Row> = {
    // A `#@ persist` table is substituted by Malloy (database) or re-rooted by the
-   // served copy, which the router lets past a gate per leg. Either tier
-   // keeps its source's own row-level gate under own-gate keeping.
+   // served copy, which the router lets past a gate per leg. It keeps its
+   // source's own row-level gate under own-gate keeping.
    persist: (t) => ownRowLevelGate(t),
    // Read only through the served copy, which keeps the author's gates;
-   // admitted only for the entry point's own row-level gate, on either tier
-   // under own-gate keeping. A maintainer-approved exception made ahead of the
-   // question-14 review, for consistency: database and `storage=` behave the
-   // same under a source's own row-level gate, and the review covers that.
+   // admitted only for the entry point's own row-level gate under own-gate
+   // keeping. A maintainer-approved exception made ahead of the question-14
+   // review, for consistency with a `#@ persist` table, which the review
+   // covers.
    materialize: (t) => ownRowLevelGate(t),
    pair: (t) => ownRowLevelGate(t),
    // A `#(rollup)` rollup's variant redeclares its base with its gates in
-   // an overlay of its declaring file, on either tier, proven on the
-   // rollup. A `#@ preaggregate` line read as one alike. A rollup no variant
+   // an overlay of its declaring file, proven on the rollup. A `#@ preaggregate` line read as one alike. A rollup no variant
    // was planned for keeps none.
    //
-   // Own-gate keeping for a rollup on either tier: its base's own gates, each
-   // proven exact on the rollup (every field a grain dimension), as a stored
-   // source keeps its own row-level gate. At read, a `storage=` rollup's gate
-   // columns must also be stored exactly and compared as its source compares
-   // them (`answerKeepsGates`, the router's comparison rules).
+   // Own-gate keeping for a rollup: its base's own gates, each proven exact on
+   // the rollup (every field a grain dimension), as a stored source keeps its
+   // own row-level gate.
    //
    // A base whose every gate is a lock reading no row field, own or
-   // inherited, on either tier: the lock decides the whole query on the live
+   // inherited: the lock decides the whole query on the live
    // entry point, and the rollup holds no row a caller the lock admits would
    // not see live.
    rollup: (t) =>
@@ -195,34 +182,13 @@ type GateLeg = (typeof GATE_LEGS)[number];
 export interface TableRead {
    readonly tier: GateTier;
    /**
-    * A `storage=` table plan admitted past its source's own row-level gate
-    * under own-gate keeping (`Binding.ownGateKept`), or a `storage=` rollup
-    * admitted past its base's gates. Absent reads false: fail closed.
-    */
-   readonly ownGateKept?: boolean;
-   /**
-    * A `storage=` table every source stored in it was proven to hold only
-    * ungated rows (`Binding.holdsOnlyUngatedRows`). Absent reads false: fail
-    * closed.
-    */
-   readonly holdsOnlyUngatedRows?: boolean;
-   /**
     * The stored types of the table's columns that the entry point's row-level
     * gates read, and every column those are computed from
-    * (`reads/gate_reads.ts`). Absent when they could not be listed: a
-    * `storage=` table then keeps no gate. A database table is built by the
-    * source's own warehouse in the source's own types, so its columns compare
-    * as live's do; absent there reads as exact.
+    * (`reads/gate_reads.ts`). A table is built by the source's own warehouse
+    * in the source's own types, so its columns compare as live's do; absent
+    * reads as exact.
     */
    readonly gateColumnTypes?: readonly string[];
-   /**
-    * The entry point's gates read no column at all: each is an
-    * `#(authorize)` lock over givens and literals, decided per request on the
-    * live entry point, so no stored row changes its outcome. Set by the
-    * router from the author's compile (`reads/gate_reads.ts`); absent reads
-    * false.
-    */
-   readonly gatesReadNoColumn?: boolean;
    /**
     * Whether every column the entry point's gates read is stored exactly,
     * read from the table's column contract (`gateExact`, recorded at build;
@@ -283,44 +249,16 @@ export function gateColumnTypeExact(
  * Whether every column the entry point's gates read is stored exactly, so
  * the gate admits on the stored table exactly the rows it admits live: as
  * the table's column contract records it, else by type alone (no binary
- * float is exact unrecorded). Fail closed: a `storage=` table whose gate
- * columns could not be listed is not.
+ * float is exact unrecorded). Columns that could not be listed are the
+ * source's own types, so exact.
  */
 export function gateColumnsExact(t: TableRead): boolean {
    if (t.gateColumnsExactRecorded !== undefined) {
       return t.gateColumnsExactRecorded;
    }
-   if (t.gateColumnTypes === undefined) return t.tier === "database";
-   return t.gateColumnTypes.every((type) =>
+   return (t.gateColumnTypes ?? []).every((type) =>
       gateColumnTypeExact(type, undefined),
    );
-}
-
-/**
- * Whether a table an answer read is a gate-keeping table: a database one, a
- * `storage=` one plan admitted past its own gate, or a
- * `storage=` one that holds only ungated rows (the ungated-rows rule: a gated
- * entry point over an ungated stored source is served from its table on every
- * tier, the gate grafted and proven on the answer as on a database table).
- */
-function g3Table(t: TableRead): boolean {
-   return (
-      t.tier === "database" ||
-      t.ownGateKept === true ||
-      t.holdsOnlyUngatedRows === true
-   );
-}
-
-/**
- * Whether a table a rollup answer read keeps the gates under own-gate keeping:
- * a database one, a `storage=` one plan admitted past its base's own gates
- * (`ownGateKept`), a `storage=` one that holds only ungated rows (the
- * ungated-rows rule: a join branch in a storage destination reads the query
- * source's own tables there beside a rollup of an ungated joined source), or
- * any one when the entry point's gates read no column (locks only).
- */
-function g3RollupTable(t: TableRead): boolean {
-   return g3Table(t) || t.gatesReadNoColumn === true;
 }
 
 /**
@@ -344,19 +282,12 @@ export function legMayPassGate(leg: GateLeg): boolean {
  * Whether an answer a leg produced past an entry-point gate keeps the gates,
  * given the tables it read. Never when a column the gates read is stored
  * inexactly ({@link gateColumnsExact}). Otherwise only when it read at least
- * one table and every one is a gate-keeping table: for the served copy,
- * database, `storage=` admitted past its own gate, or `storage=` holding only
- * ungated rows; for the rollup leg, database, `storage=` admitted past its
- * base's own gates, `storage=` holding only ungated rows, or any tier when the
- * entry point's gates are locks reading no column.
+ * one table.
  */
 export function answerKeepsGates(
    leg: GateLeg,
    tablesRead: readonly TableRead[],
 ): boolean {
    if (!legMayPassGate(leg)) return false;
-   if (!tablesRead.every(gateColumnsExact)) return false;
-   if (tablesRead.length === 0) return false;
-   if (leg === "served") return tablesRead.every(g3Table);
-   return leg === "rollup" && tablesRead.every(g3RollupTable);
+   return tablesRead.length > 0 && tablesRead.every(gateColumnsExact);
 }

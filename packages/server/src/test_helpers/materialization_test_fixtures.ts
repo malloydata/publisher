@@ -202,8 +202,7 @@ export function fakeSource(opts: {
    onGetSQL?: (sqlOpts: unknown) => string | void;
    /**
     * The compiled `_sourceDef` the materialization-eligibility gate walks
-    * (parameters/givens). Defaults to an empty def (eligible); the gate only
-    * runs for `storage=` sources, so database fakes never touch it.
+    * (parameters/givens). Defaults to an empty def (eligible).
     */
    sourceDef?: unknown;
    /**
@@ -389,11 +388,6 @@ export function gatesIn(
    return fieldIn(plan, "gate");
 }
 
-/** Each planned table's stored-table key check, by sourceID. */
-export function storedKeyChecksIn(plan: Planned): Record<string, string> {
-   return fieldIn(plan, "storedKeyCheck");
-}
-
 /**
  * A two-source wire plan over two connections (`conn_a`, `conn_b`), for the
  * specs that need sources on more than one connection: `a@m.malloy` at
@@ -440,7 +434,6 @@ export function makePlanOutcome(
       eligibilityRefused: {},
       annotationFindings: [],
       modelGateLines: { nearMiss: [], nameProblems: [] },
-      sourceEligibility: { eligible: [], refused: {} },
       databaseSourceEligibility: { eligibleEntityIds: new Set(), refused: {} },
       incrementalDeclarations: {},
       buildConnectionNames: [],

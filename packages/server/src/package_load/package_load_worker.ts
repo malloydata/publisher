@@ -13,10 +13,6 @@
  * `new Worker(...)` does not load the whole server module graph.
  */
 import {
-   chainBuildStringReads,
-   planChainBuildText,
-} from "../service/materialization/serve/served_copy_serve";
-import {
    type CacheManager,
    contextOverlay,
    type BuildManifestEntry,
@@ -1497,13 +1493,7 @@ async function prepareForMainThread(
                   },
                   // A load has no bind, so it has no bound inputs: what an
                   // absent one means is the plan's (`BuildPlanPackage`).
-                  {
-                     planChainBuildText: planChainBuildText(
-                        job.packagePath,
-                        malloyConfig,
-                     ),
-                     planChainStringReads: chainBuildStringReads,
-                  },
+                  {},
                   {
                      crossFileCompanions: (load.crossFileCompanions ??=
                         newCrossFileCompanions()),

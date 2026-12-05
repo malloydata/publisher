@@ -39,7 +39,7 @@ the missing upstream.
 
 source: orders is orders_pg.table('public.snb_orders')
 
-#@ persist name="snb_daily" storage=lake
+#@ persist name="snb_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -49,7 +49,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-#@ persist name="snb_rollup" storage=lake
+#@ persist name="snb_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -63,6 +63,6 @@ and the refusal names the upstream and says what would have supplied it. The
 cite is the refusal's own wording, not the compiler's manifest miss, so this
 pins that the refusal is decided from what the source reaches.
 
-- rollup -> snb_rollup__g1 @ lake
+- rollup -> snb_rollup__g1
 
-cites: 'daily' is not in this build's manifest (neither built in this run nor supplied by reference)
+cites: its persisted upstream 'daily' (snb.malloy) has no table this build can read

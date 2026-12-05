@@ -137,7 +137,7 @@ export interface FreshnessAwareManifestEntry {
     * since its build: the columns it holds now, on its connection, but those
     * the bind left out. Its leg reads it through a typed `virtual()` source
     * over them, each moved column read by the one stored-column read plan (a
-    * faithful cast, or left out), as a `storage=` table is read; Malloy's
+    * faithful cast, or left out); Malloy's
     * substitution, which no cast reaches, is never used for it. Internal,
     * never on the wire.
     */
@@ -334,8 +334,8 @@ export type KeptTableReason =
  * reused: one at an author's exact `name=` (`author_name`), which Publisher
  * never drops; one in a storage destination that is no longer configured
  * (`destination_missing`), which it cannot reach; or one at the name the
- * source is served under now, left in its old place by a `storage=` or tier
- * move (`may_be_served`), which may be the very table served.
+ * source is served under now, left in its old place by a move
+ * (`may_be_served`), which may be the very table served.
  */
 export interface KeptTable extends TableRecord {
    sourceEntityId: string;

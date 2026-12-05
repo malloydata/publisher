@@ -61,7 +61,6 @@ import {
 import { redactPgSecrets } from "../pg_helpers";
 import {
    isTransientDatabaseError,
-   refuseTransientlyUnread,
    TransientTableReadError,
 } from "../transient_database_errors";
 import { TransientRetries, type TransientFailure } from "./transient_retry";
@@ -91,7 +90,6 @@ import { pathToFileURL } from "url";
 import {
    buildEnvironmentMalloyConfig,
    EnvironmentMalloyConfig,
-   isCatalogNotCreatedYet,
    InternalConnection,
 } from "./connection";
 import {
@@ -116,8 +114,6 @@ import {
 } from "./destination_overlap";
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
-   destinationOfAlias,
-   type DestinationAbsence,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -151,7 +147,6 @@ import {
    type CompileSourceResult,
 } from "./compile_source";
 import { type OverlayFile } from "./request_overlay";
-import { destinationSchemaOf } from "./materialization/domain/storage_table_path";
 
 export {
    COMPILE_SCOPES,
@@ -165,8 +160,6 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import { StatusSnapshot } from "./status_snapshot";
-import { type MeteredSource, usageCatalog } from "./statement_usage";
-import { registerDestinationGeneration } from "./served_copy_metering";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
@@ -1141,27 +1134,12 @@ export class Environment {
    }
 
    /**
-    * Give a loaded package the destination connections its serve shapes
-    * compile against, resolved live so a list swap needs no reload. A push,
-    * not a `Package.create` argument, because a model's own compile config
-    * must never contain a destination. Missing it costs routing (queries go
-    * live), never correctness; it must run before serve bindings are pushed.
+    * Give a loaded package the environment's deployment facts, read live: a
+    * connection configured after the load clears its publish warning with no
+    * reload.
     */
-   private attachDestinationServeConfig(_package: Package): void {
-      _package
-         .materialization()
-         .setServeDestinationConfig(() =>
-            this.getStorageDestinationMalloyConfig(),
-         );
-      // Live too: a destination configured after the load clears its
-      // publish warning (P13) with no reload.
+   private attachDeploymentFacts(_package: Package): void {
       _package.materialization().setDeploymentFacts({
-         destinationNames: () =>
-            this.destinationsAuthoritative
-               ? this.namedDestinations().flatMap((d) =>
-                    d.name ? [d.name] : [],
-                 )
-               : undefined,
          connectionCanHoldTable: (connectionName) => {
             if (!this.connectionsAuthoritative) return undefined;
             const connection = this.apiConnections.find(
@@ -1179,14 +1157,6 @@ export class Environment {
                )?.ducklakeConnection,
             ),
       });
-      // Live, like the config: a destination list swap needs no reload.
-      _package
-         .materialization()
-         .setServeDestinationSchema((destinationName) =>
-            destinationSchemaOf(
-               this.namedDestinations().find((d) => d.name === destinationName),
-            ),
-         );
    }
 
    /**
@@ -1211,30 +1181,7 @@ export class Environment {
             named,
             destinationRoot,
             false,
-            {
-               origin: "storage-destination",
-               // A destination reopened after its instance died or lost its
-               // catalog: serve shapes compiled against the closed connection
-               // recompile.
-               onDuckDBReopened: () => this.invalidateCompiledLegs(),
-            },
-         );
-         // Where a read through this generation is metered, fixed with the
-         // configs its attaches are built from: a statement compiled over it
-         // runs on it (draining, once retired), so its record names this
-         // catalog even after a cutover or a removal (query_execution.ts).
-         const sources = new Map<string, MeteredSource>();
-         for (const d of named) {
-            if (d.name) {
-               sources.set(d.name, {
-                  connection: d.name,
-                  catalog: usageCatalog(d),
-               });
-            }
-         }
-         registerDestinationGeneration(
-            this.destinationMalloyConfig.malloyConfig,
-            sources,
+            { origin: "storage-destination" },
          );
       } catch (error) {
          logger.error(
@@ -1254,10 +1201,6 @@ export class Environment {
             `environment ${this.environmentName} destinations`,
             () => previous.releaseConnections(),
          );
-         // Memoized serve shapes hold the retired generation's connections but
-         // are keyed on the binding set, which this does not change; left in
-         // place, every routed query would quietly fall back to live.
-         this.invalidateCompiledLegs();
       }
    }
 
@@ -1435,21 +1378,9 @@ export class Environment {
       }
    }
 
-   /** Drop every loaded model's memoized serve shape; the next query recompiles. */
-   private invalidateCompiledLegs(): void {
-      for (const _package of this.packages.values()) {
-         _package.materialization().invalidateCompiledLegs();
-      }
-      // Loaded versions too: they compiled against the destinations that just
-      // changed.
-      for (const [, , version] of this.versionService?.cache.entries() ?? []) {
-         version.materialization().invalidateCompiledLegs();
-      }
-   }
-
    /**
-    * The connections a serve shape may compile against. Never the same object
-    * as {@link getEnvironmentMalloyConfig}: the two resolve disjoint name sets.
+    * The storage destinations' connections. Never the same object as
+    * {@link getEnvironmentMalloyConfig}: the two resolve disjoint name sets.
     */
    public getStorageDestinationMalloyConfig() {
       return this.destinationMalloyConfig.malloyConfig;
@@ -1532,23 +1463,6 @@ export class Environment {
          );
       }
       return destination;
-   }
-
-   /**
-    * The storage destination a served copy, stored rollup or persisted view
-    * or query reads under `connectionName`, its internal alias, when it is
-    * one of this environment's destinations; undefined for any other name.
-    * Statement metering names a read served from storage by this, never by
-    * the alias (query_metadata.ts `meteringReaders`).
-    */
-   public storageDestinationOfServedAlias(
-      connectionName: string,
-   ): string | undefined {
-      const destinationName = destinationOfAlias(connectionName);
-      return destinationName !== undefined &&
-         this.hasStorageDestination(destinationName)
-         ? destinationName
-         : undefined;
    }
 
    public async getMalloyConnection(connectionName: string) {
@@ -2679,10 +2593,6 @@ export class Environment {
          if (Object.keys(storageEntries).length > 0) {
             await pkg.materialization().bindCompiled({
                storage: storageEntries,
-               storageObserved: await pkg
-                  .materialization()
-                  .readStorageColumns(storageEntries, this),
-               storageSite: this,
             });
          }
       } catch (err) {
@@ -2766,7 +2676,6 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
-         const missing = new Map<string, ReturnType<DestinationAbsence>>();
          const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
@@ -2774,33 +2683,6 @@ export class Environment {
             packageName,
             packagePath: pkg.getPackagePath(),
             cache,
-            // A lookup attaches read-only and never creates a catalog. A
-            // `publisher` entry is never found by name, so nothing here
-            // builds into it.
-            destinationAbsence: (name) => {
-               let known = missing.get(name);
-               if (!known) {
-                  known = this.hasStorageDestination(name)
-                     ? this.getStorageDestinationMalloyConfig()
-                          .connections.lookupConnection(name)
-                          .then(
-                             () => undefined,
-                             (err) =>
-                                isCatalogNotCreatedYet(err)
-                                   ? ("catalog_missing" as const)
-                                   : undefined,
-                          )
-                     : Promise.resolve(
-                          this.destinations.some(
-                             (d) => d.name === name && isProxyDestination(d),
-                          )
-                             ? ("proxy" as const)
-                             : ("not_declared" as const),
-                       );
-                  missing.set(name, known);
-               }
-               return known;
-            },
          });
          finished.report = {
             environmentName: this.environmentName,
@@ -2833,8 +2715,6 @@ export class Environment {
          }
          await mz.bindCompiled({
             storage: storageEntries,
-            storageObserved: await mz.readStorageColumns(storageEntries, this),
-            storageSite: this,
          });
          logger.info(
             "Simulated materialization bound a package's predicted tables",
@@ -3388,8 +3268,6 @@ export class Environment {
          return {
             ...this.statusSnapshot.metadataOf(pkg),
             ...operational,
-            // Absent when nothing is bound from storage, so set either way.
-            storageServeBindings: operational.storageServeBindings,
             ...materializationDigestOf(pkg),
             ...extractStatusesOf(pkg),
          };
@@ -3604,7 +3482,7 @@ export class Environment {
                ...(refreshSchemas ? { refreshSchemas } : {}),
             },
          );
-         this.attachDestinationServeConfig(loaded);
+         this.attachDeploymentFacts(loaded);
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,
          // and the manifest it is bound to.
@@ -3890,10 +3768,6 @@ export class Environment {
       }
       await pkg.materialization().bindCompiled({
          storage: storageEntries,
-         storageObserved: await pkg
-            .materialization()
-            .readStorageColumns(storageEntries, this),
-         storageSite: this,
       });
       if (pkg.getVersionId() !== undefined) {
          this.storeBindingReads.set(pkg, signature);
@@ -4016,10 +3890,7 @@ export class Environment {
             await this.markHostOwned(loaded);
             if (loaded.getManifestLocation()) return;
             const mz = loaded.materialization();
-            if (
-               mz.hasBoundTableNameManifest() ||
-               mz.hasStorageServeBindings()
-            ) {
+            if (mz.hasBoundTableNameManifest() || mz.hasBoundExtractEntries()) {
                // Never fails the run before it commits: its tables would
                // go unrecorded. A copy that does not recompile keeps its
                // database tables until it next loads, live (host-owned).
@@ -4086,7 +3957,7 @@ export class Environment {
       }
       const wasBound =
          loaded.materialization().hasBoundTableNameManifest() ||
-         loaded.materialization().hasStorageServeBindings();
+         loaded.materialization().hasBoundExtractEntries();
       const previous = loaded.getManifestLocation() ?? null;
       const before = loaded.materialization().bindingState();
       loaded.updateStoredMetadata({ manifestLocation: manifestPath });
@@ -4391,7 +4262,7 @@ export class Environment {
                         ...(refreshSchemas ? { refreshSchemas } : {}),
                      },
                   );
-                  this.attachDestinationServeConfig(created);
+                  this.attachDeploymentFacts(created);
                   await this.commitLoadedPackage(packageName, created, {
                      bindServeState: true,
                      replaces: existingPackage,
@@ -4607,7 +4478,7 @@ export class Environment {
                   ...(refreshSchemas ? { refreshSchemas } : {}),
                },
             );
-            this.attachDestinationServeConfig(addedPackage);
+            this.attachDeploymentFacts(addedPackage);
             await this.commitLoadedPackage(packageName, addedPackage, {
                bindServeState: false,
             });
@@ -4822,7 +4693,7 @@ export class Environment {
             refreshSchemas: true,
          },
       );
-      this.attachDestinationServeConfig(pkg);
+      this.attachDeploymentFacts(pkg);
       // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.
       let validationMsg: string | undefined;
@@ -5266,10 +5137,6 @@ export class Environment {
          try {
             await pkg.materialization().bindCompiled({
                storage: params.storage,
-               storageObserved: await pkg
-                  .materialization()
-                  .readStorageColumns(params.storage, this),
-               storageSite: this,
             });
          } catch (err) {
             return { loaded: false, step: "bind", error: errMessage(err) };
@@ -5414,10 +5281,6 @@ export class Environment {
             if (storage) {
                await pkg.materialization().bindCompiled({
                   storage: storage,
-                  storageObserved: await pkg
-                     .materialization()
-                     .readStorageColumns(storage, this),
-                  storageSite: this,
                });
             }
          }),
@@ -5533,12 +5396,12 @@ export class Environment {
             return;
          }
 
-         // Storage entries bind without a recompile. Bind when there are any
+         // Extract entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both
          // `had*` reads before either tier applies, since each bind overwrites
          // what its guard reads.
          const hasStorage = Object.keys(storageEntries).length > 0;
-         const hadStorage = pkg.materialization().hasStorageServeBindings();
+         const hadStorage = pkg.materialization().hasBoundExtractEntries();
 
          // Database substitution is resolved at compile time, so it needs a
          // recompile, skipped when there is nothing to substitute or clear.
@@ -5557,19 +5420,9 @@ export class Environment {
          const keepServed = options.restoring
             ? new Set<string>()
             : pkg.materialization().servedTableIds();
-         // Read before the recompile, which applies the database tier, so a
-         // storage read that stops the bind stops it before anything moved.
-         const storageObserved =
-            hasStorage || hadStorage
-               ? await pkg
-                    .materialization()
-                    .readStorageColumns(storageEntries, this)
-               : undefined;
-         refuseTransientlyUnread(storageObserved, keepServed);
-
          // Recompile first: it is the only step that can throw, and the catch
          // reports "no manifest applied", which would be false if the new
-         // storage bindings were already routing.
+         // extract generations were already bound.
          const recompiled =
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
@@ -5581,11 +5434,9 @@ export class Environment {
          if (!(hasDatabase || hadDatabase))
             await pkg.rereadWithdrawnUpstreams();
 
-         if (storageObserved) {
+         if (hasStorage || hadStorage) {
             await pkg.materialization().bindCompiled({
                storage: storageEntries,
-               storageObserved,
-               storageSite: this,
             });
          }
 
@@ -6334,7 +6185,7 @@ export class Environment {
       } else if (clears) {
          const wasBound =
             _package.materialization().hasBoundTableNameManifest() ||
-            _package.materialization().hasStorageServeBindings();
+            _package.materialization().hasBoundExtractEntries();
          // May recompile (which relints), so reported as loading.
          const recompiled = await this.trackPackageLoad(packageName, () =>
             this.bindLocalStoreOrLive(_package, wasBound),

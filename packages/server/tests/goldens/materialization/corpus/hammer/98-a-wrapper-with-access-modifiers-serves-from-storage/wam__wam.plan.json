@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/wam/wam.malloy": {
         "annotationFields": {
-          "name": "wam_daily",
-          "storage": "lake"
+          "name": "wam_daily"
         },
         "columns": [
           {

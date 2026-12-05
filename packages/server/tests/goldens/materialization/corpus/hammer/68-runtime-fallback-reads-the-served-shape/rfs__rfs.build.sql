@@ -36,20 +36,20 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.rfs_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-                                         
+                            
 source: weekly is orders -> {
   group_by: order_date
   aggregate: orders_count is count()
 }
 
-#@ persist name="rfs_daily" storage=lake
+#@ persist name="rfs_daily"
 source: daily__persist is daily
 
-#@ persist name="rfs_weekly" storage=lake
+#@ persist name="rfs_weekly"
 source: weekly__persist is weekly

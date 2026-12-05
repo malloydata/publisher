@@ -30,7 +30,6 @@
 
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
-import { type UpstreamStringCapability } from "./domain/string_reads";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -39,7 +38,6 @@ import {
 } from "./domain/target_containers";
 import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
-import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import { callerVisibleText } from "../../package_relative_text";
 import { type TableReadTrigger } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
@@ -64,11 +62,7 @@ import {
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
 import { type Snapshot } from "./domain/binding";
-import { type StoredTableSite } from "./run/stored_table_read";
-import {
-   type ServeVerdict,
-   type ViewServeVerdict,
-} from "./serve/serve_verdict";
+import { type ServeVerdict } from "./serve/serve_verdict";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -90,7 +84,7 @@ import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
-import { isRollupOrigin, splitSourceID } from "./domain/table_plans";
+import { isRollupOrigin } from "./domain/table_plans";
 import type {
    BuildManifest,
    BuildPlan,
@@ -158,14 +152,8 @@ export class PackageMaterialization {
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
    readonly verdicts: ServeVerdicts;
-   /** The environment's storage destinations, for the served copy's compile. */
-   private serveDestinationConfig?: () => MalloyConfig;
    /** The environment's deployment facts, read live. */
    private deploymentFacts?: DeploymentFacts;
-   /** A destination's schema by name, resolved live. */
-   private serveDestinationSchema?: (
-      destinationName: string,
-   ) => string | undefined;
    /**
     * The tables the newest auto-run lists as kept after a rename
     * (Reclaimer.reclaimRenamedTables), set by that run.
@@ -232,12 +220,9 @@ export class PackageMaterialization {
          owner,
          plan: this.plan,
          mode: () => this.snapshotMode(),
-         destinationSchema: () => this.serveDestinationSchema,
          columns: warehouseColumns({
             plan: this.plan,
             connection: (name) => owner.connection(name),
-            destinationConfig: () => this.serveDestinationConfig?.(),
-            destinationSchema: (name) => this.serveDestinationSchema?.(name),
          }),
       });
       this.verdicts = new ServeVerdicts({
@@ -247,11 +232,9 @@ export class PackageMaterialization {
          models: () => owner.models(),
          publishedSurface: () => owner.publishedSurface(),
          snapshot: () => this.binding.servedSnapshot(),
-         storageBindings: () => this.binding.servedStorageBindings(),
          databaseEntries: () => this.binding.servedDatabaseEntries(),
          contractVerdicts: () => this.binding.servedContractVerdicts(),
          deploymentFacts: () => this.deploymentFacts,
-         destinationSchema: (name) => this.serveDestinationSchema?.(name),
          declarationOf: this.binding.declarationLookup,
          persistedViewBuildIDs: () => this.binding.persistedViewBuildIDs(),
       });
@@ -378,12 +361,7 @@ export class PackageMaterialization {
          keepOnFailure?: boolean;
       } = {},
    ): Promise<boolean> {
-      const judged = this.plan.stringCapabilityReads;
-      const derived = await this.plan.refresh(derive, options);
-      if (derived && this.plan.stringCapabilityReads !== judged) {
-         await this.binding.capabilitiesRead();
-      }
-      return derived;
+      return this.plan.refresh(derive, options);
    }
 
    /**
@@ -460,9 +438,9 @@ export class PackageMaterialization {
       return this.binding.hasBoundTableNameManifest();
    }
 
-   /** See {@link BindingLifecycle.hasStorageServeBindings}. */
-   hasStorageServeBindings(): boolean {
-      return this.binding.hasStorageServeBindings();
+   /** Whether an extract generation is bound. */
+   hasBoundExtractEntries(): boolean {
+      return this.binding.boundExtractEntries().length > 0;
    }
 
    /** See {@link BindingLifecycle.getFreshCompilerManifest}. */
@@ -498,27 +476,6 @@ export class PackageMaterialization {
    /** See {@link BindingLifecycle.snapshot}. */
    snapshot(): Snapshot {
       return this.binding.snapshot();
-   }
-
-   /**
-    * The host port's `chainBuildText` for this package version: the text a
-    * chained `storage=` build of the request's downstream compiles from,
-    * written by the served copy of a model that declares it, the downstream's
-    * own file first. Declines when no model of the package declares it.
-    */
-   chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      const declaringURL =
-         splitSourceID(request.downstream.sourceID)?.url ?? "";
-      const models = [...this.owner.models()].sort(
-         ([a], [b]) =>
-            Number(declaringURL.endsWith(`/${b}`)) -
-            Number(declaringURL.endsWith(`/${a}`)),
-      );
-      for (const [, model] of models) {
-         const text = model.chainBuildText(request);
-         if (text !== undefined) return text;
-      }
-      return { declined: "no model of this package declares the downstream" };
    }
 
    /**
@@ -575,7 +532,7 @@ export class PackageMaterialization {
 
    /**
     * Take `build` as this package's simulated build: from now on the bind's
-    * reads ({@link readDatabaseColumns}, {@link readStorageColumns}) answer
+    * reads ({@link readDatabaseColumns}) answer
     * its predicted columns for every table, for the bind, the rebind from
     * the catalog and the retries alike, and the package's mode is
     * `simulated`. The caller binds `build`'s entries after.
@@ -682,10 +639,9 @@ export class PackageMaterialization {
    /** See {@link BindingLifecycle.holdCarriedToContracts}. */
    holdCarriedToContracts(
       prior: Readonly<Record<string, ManifestEntry>>,
-      site?: StoredTableSite,
       options: { budgetMs?: number; signal?: AbortSignal } = {},
    ): Promise<CarriedHold> {
-      return this.binding.holdCarriedToContracts(prior, site, options);
+      return this.binding.holdCarriedToContracts(prior, options);
    }
 
    /** See {@link BindingLifecycle.incompatibleTables}. */
@@ -693,15 +649,6 @@ export class PackageMaterialization {
       prior?: Readonly<Record<string, ManifestEntry>>,
    ): ReadonlySet<string> {
       return this.binding.incompatibleTables(prior);
-   }
-
-   /** See {@link BindingLifecycle.readStorageColumns}. */
-   readStorageColumns(
-      entries: Record<string, ManifestEntry>,
-      site?: StoredTableSite,
-      trigger?: TableReadTrigger,
-   ): Promise<ReadonlyMap<string, ObservedColumns>> {
-      return this.binding.readStorageColumns(entries, site, trigger);
    }
 
    /** See {@link BindingLifecycle.forgetKeyUniqueness}. */
@@ -719,23 +666,6 @@ export class PackageMaterialization {
       return this.binding.recordStringCapabilitiesAtLoad();
    }
 
-   /** See {@link BindingLifecycle.upstreamStringCapability}. */
-   upstreamStringCapability(
-      sourceID: string,
-   ): Promise<UpstreamStringCapability> {
-      return this.binding.upstreamStringCapability(sourceID);
-   }
-
-   /**
-    * How a serve binding names a destination's schema, so it reads the table
-    * where the build wrote it. Absent, every destination is `main`.
-    */
-   setServeDestinationSchema(
-      resolver: (destinationName: string) => string | undefined,
-   ): void {
-      this.serveDestinationSchema = resolver;
-   }
-
    /**
     * Give the package the environment's deployment facts its publish warnings
     * read, read live on every package read, so a destination configured
@@ -745,45 +675,11 @@ export class PackageMaterialization {
       this.deploymentFacts = facts;
    }
 
-   /**
-    * Set the connections stored tables are read through: the environment's
-    * storage destinations, kept apart from the package's own MalloyConfig so
-    * no author model can reach a destination. Absent ⇒ queries serve live.
-    */
-   setServeDestinationConfig(provider: () => MalloyConfig): void {
-      this.serveDestinationConfig = provider;
-      this.pushServeDestinationConfigToModels();
-   }
-
-   pushServeDestinationConfigToModels(): void {
-      if (!this.serveDestinationConfig) return;
-      for (const model of this.owner.models().values()) {
-         model.setServeDestinationConfig(this.serveDestinationConfig);
-      }
-      // A replaced provider drops each compiled copy: compiled again now.
-      void this.binding.recompileServedCopies();
-   }
-
-   /**
-    * Drop every model's compiled serving legs, when its destinations are
-    * replaced, and compile each served copy again at once, as a bind's
-    * commit does: until it lands, verdicts read what the dropped copy
-    * judged, never a copy that has not.
-    */
-   invalidateCompiledLegs(): void {
-      for (const model of this.owner.models().values()) {
-         model.invalidateCompiledLegs();
-      }
-      void this.binding.recompileServedCopies();
-   }
-
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
 
    /** See {@link ServeVerdicts.verdicts}. */
-   serveVerdicts(
-      views?: ReadonlyMap<string, ViewServeVerdict[]>,
-   ): ServeVerdict[] {
-      return this.withAsOfBuild(this.verdicts.verdicts(views));
+   serveVerdicts(): ServeVerdict[] {
+      return this.withAsOfBuild(this.verdicts.verdicts());
    }
 
    // ---- The materialization summary ---------------------------------------
@@ -840,18 +736,6 @@ export class PackageMaterialization {
       draft?: MaterializationSummaryInput["plan"],
       verdicts?: ServeVerdict[],
    ): MaterializationSummary | undefined {
-      const storage = new Map<
-         string,
-         { destinationName: string; tablePath?: string }
-      >();
-      for (const binding of this.binding.storageServeBindings()) {
-         for (const sourceID of binding.sourceIDs ?? []) {
-            storage.set(sourceID, {
-               destinationName: binding.destinationName,
-               tablePath: binding.tablePath,
-            });
-         }
-      }
       const summary = materializationSummary({
          plan: draft ?? {
             plan: this.plan.buildPlan,
@@ -862,10 +746,7 @@ export class PackageMaterialization {
          ...(draft === undefined && {
             verdicts: verdicts ?? this.serveVerdicts(),
          }),
-         bound: {
-            database: this.binding.boundDatabaseEntries() ?? {},
-            storage,
-         },
+         bound: { database: this.binding.boundDatabaseEntries() ?? {} },
          failures: this.buildFailures,
          ...(draft === undefined && this.simulation
             ? { simulatedFacts: this.simulatedFacts(this.simulation) }
@@ -1060,10 +941,8 @@ export class PackageMaterialization {
    warnings(nearMisses: readonly ApiPackageWarning[]): ApiPackageWarning[] {
       return [
          ...this.dataInliningWarnings(),
-         ...this.storedColumnTypeWarnings(),
          ...this.nativeSchemaWarnings(),
          ...this.databaseTableUnreadWarnings(),
-         ...this.storedStringsCompareUnknownWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
@@ -1159,7 +1038,6 @@ export class PackageMaterialization {
       return warnings.repeatedJoinOneKeyWarnings(
          this.plan.buildPlan,
          this.binding.boundDatabaseEntries(),
-         this.binding.storageServeBindings(),
       );
    }
 
@@ -1227,50 +1105,9 @@ export class PackageMaterialization {
 
    servedCopyWarnings(): ApiPackageWarning[] {
       const materialized = this.plan.materializePlans;
-      const buildPlan = this.plan.buildPlan;
-      const planned = buildPlan?.sources ?? {};
-      // Whether the author wrote `storage=` on a source, by sourceID:
-      // undefined for one this package plans no table of.
-      const writes = (sourceID: string): boolean | undefined =>
-         Object.hasOwn(materialized, sourceID)
-            ? materialized[sourceID].persist.storage !== undefined
-            : Object.hasOwn(planned, sourceID)
-              ? planned[sourceID].annotationFields?.storage !== undefined
-              : undefined;
-      // Any source the package stores: a `#(materialize)` one, or a
-      // `#@ persist` one written by its author (not a rollup or a generated
-      // build source, whose `storage=` the planner wrote). With no plan yet,
-      // nothing says the destination was placed, so it is taken as written.
-      const anyWrites = () =>
-         !buildPlan ||
-         Object.values(materialized).some(
-            (m) => m.persist.storage !== undefined,
-         ) ||
-         Object.values(planned).some(
-            (s) =>
-               (s.origin ?? "persist") === "persist" &&
-               s.annotationFields?.storage !== undefined,
-         );
-      return warnings.servedCopyWarnings(
-         this.owner.models(),
-         (sourceID) => Object.hasOwn(materialized, sourceID),
-         (problem) =>
-            (problem.storedSourceID !== undefined
-               ? writes(problem.storedSourceID)
-               : undefined) ?? anyWrites(),
+      return warnings.servedCopyWarnings(this.owner.models(), (sourceID) =>
+         Object.hasOwn(materialized, sourceID),
       );
-   }
-
-   storedColumnTypeWarnings(): ApiPackageWarning[] {
-      return warnings.storedColumnTypeWarnings(
-         this.owner.models(),
-         this.binding.typeFindings(),
-      );
-   }
-
-   /** See {@link BindingLifecycle.storedStringsCompareUnknownWarnings}. */
-   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
-      return this.binding.storedStringsCompareUnknownWarnings();
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

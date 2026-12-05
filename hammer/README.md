@@ -8,8 +8,8 @@ SPDX-License-Identifier: MIT
 Hammer runs **markdown scenarios** against a **real** Publisher server. Each
 scenario is a folder with a `scenario.md` that reads like a story — seed some
 data, write a model, publish, query, assert on the rows — and one command
-executes it end to end: it stands up real infrastructure (a throwaway Postgres,
-a local DuckLake), builds and boots the actual server, runs the steps, prints a
+executes it end to end: it stands up real infrastructure (a throwaway
+Postgres), builds and boots the actual server, runs the steps, prints a
 check report, and tears everything down. No cloud creds; nothing to hand-wire.
 
 It runs **separately** from the `bun test` unit/integration suites: one command,
@@ -54,7 +54,7 @@ the query that reads them and the rows expected back — no loader, no separate
 fixture file to keep in sync.
 
 **Nothing is shared, structurally.** Every scenario gets its own source database,
-its own DuckLake catalog, its own environment, and a publisher started from a
+its own environment, and a publisher started from a
 config naming only its own packages. What that rules out is specifically the
 _mutable_ shared fixture, where adding a row for one test changes three other
 answers — there is nothing shared to add a row to. That is what most of the
@@ -101,7 +101,7 @@ as positive vs. negative. Plenty of good scenarios have negative outcomes:
 
 - `givens-refused` — a given-referencing source is refused. That refusal _is_ the
   contract.
-- `security-user-sql-cannot-mutate-lake` — the boundary is the promise.
+- `a-quoted-persist-name-is-refused-database` — the refusal is the promise.
 - `collision-enforce-refuses-publish` — two sources on one table are refused.
 
 Those read as spec because each says _this is the rule_. A scenario drifts wrong
@@ -329,8 +329,8 @@ job writes to its summary.
 `bun hammer/upgrade/run.ts` checks that a release's stored state survives an
 upgrade to this checkout. The last released server (npm's `latest`, or
 `--from <version>`) builds the fixture package in `hammer/upgrade/fixture`
-(`#@ persist` and `#(materialize)` into a DuckLake destination, a `storage=`
-rollup, and both on the database tier in DuckDB), the source data changes, and
+(`#@ persist`, `#(materialize)` and a `#(rollup)` in the Postgres warehouse,
+and `#@ persist` and `#(materialize)` in DuckDB), the source data changes, and
 the answers are recorded. This checkout's build then starts on the same server
 root and data and must load cleanly, answer every probe from the same tier
 with the same rows, read every run record and manifest, and build again. It
@@ -344,9 +344,9 @@ the differences between releases it deliberately does not assert on.
 This is the property the harness spends most of its complexity on.
 
 1. Build the server if needed; spawn one Postgres for the whole run.
-2. Give **every scenario its own** source database, DuckLake catalog, storage
-   directory and environment — addressed through the same connection names
-   (`orders_pg`, `lake`) so the markdown never mentions the physical layout.
+2. Give **every scenario its own** source database and environment — addressed
+   through the same connection name (`orders_pg`) so the markdown never mentions
+   the physical layout.
 3. Write each scenario's packages, and generate **a config per scenario** naming
    only its own environments, connections and packages.
 4. Run it against **a publisher started for it**, from that config, torn down
@@ -370,7 +370,7 @@ hammer/
   run.ts               # orchestrator / entrypoint
   lib/
     util.ts            # process spawn, polling, logging
-    postgres.ts        # throwaway docker Postgres (DuckLake catalog + source warehouse)
+    postgres.ts        # throwaway docker Postgres (the source warehouse)
     server.ts          # build + spawn a real Publisher server process
     config.ts          # generate publisher.config.json (connections + packages)
     packages.ts        # write generated Malloy packages to disk
@@ -380,7 +380,7 @@ hammer/
   scenarios/
     framework.ts       # Scenario contract + assertion recorder + ServerControl
     index.ts           # recursively discovers */scenario.md
-    mz-storage/        # the current suite (the storage= materialization tier)
+    mz-storage/        # the materialization suite (#@ persist, #(materialize))
       01-flat-source/scenario.md
       02-refinements/scenario.md
       ...                              # (a folder per scenario)
@@ -388,6 +388,6 @@ hammer/
 ```
 
 Scenarios live in **suites** under `scenarios/<suite>/`. The harness itself is
-suite-agnostic. Today the one suite, `mz-storage`, exercises the `storage=`
-materialization tier; a new suite needing the same fixtures is just a new folder,
+suite-agnostic. `mz-storage` exercises materialization in each source's own
+warehouse; a new suite needing the same fixtures is just a new folder,
 one needing different infra extends `run.ts`.

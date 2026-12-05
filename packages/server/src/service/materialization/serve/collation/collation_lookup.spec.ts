@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { equalityOnlyExpr, gateReadsOfQuery } from "../../reads/gate_reads";
 import { resultReadsOfQuery } from "../../reads/result_reads";
 import { catalogIO } from "./catalog_io";
-import { lookupSourceDecline, lookupStoredRefusal } from "../admission_lookup";
+import { lookupStoredRefusal } from "../admission_lookup";
 import {
    readStringCapabilities,
    recordStringCapabilities,
@@ -18,13 +18,6 @@ import { captureDatabaseContract } from "../../run/column_contract_capture";
 import { type Binding, makeSnapshot } from "../../domain/binding";
 import { DUCKDB_COLLATION } from "./duckdb";
 import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
-
-/** The source side's refusal, as text (`lookupSourceDecline`'s). */
-async function lookupSourceRefusal(
-   args: Parameters<typeof lookupSourceDecline>[0],
-): Promise<string | undefined> {
-   return (await lookupSourceDecline(args))?.refusal;
-}
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>
@@ -339,149 +332,6 @@ describe.skipIf(!url)("a Postgres column's collation", () => {
       ).toBe("binary");
    });
 });
-
-/**
- * A gate over a dimension computed from a string column compares that
- * column, so its collation is probed though the gate names only the
- * dimension: through a rename of it, a nested dimension, and a join.
- */
-describe.skipIf(!url)(
-   "a Postgres gate over a dimension computed from a string",
-   () => {
-      const MODEL = (
-         table: string,
-      ) => `##! experimental { givens access_modifiers composite_sources }
-given: FLAG :: boolean
-source: rows is pg.table('public.${table}') extend {
-  primary_key: id
-  dimension:
-    late is region > 'M'
-    is_n is region = 'n'
-    is_n2 is is_n
-}
-#(access_filter) late = $FLAG
-source: g_late is rows extend {}
-#(access_filter) is_n = $FLAG
-source: g_is_n is rows extend {}
-#(access_filter) is_n2 = $FLAG
-source: g_nested is rows extend {}
-#(access_filter) r.is_n = $FLAG
-source: g_join is pg.table('public.${table}') extend {
-  primary_key: id
-  join_one: r is rows on id = r.id
-}
-source: comp is compose(rows, rows extend { except: id })
-source: c_late is comp extend { where: late }
-source: c_is_n is comp extend { where: is_n }
-source: c_nested is comp extend {
-  dimension: l2 is late and id > 0
-  where: l2
-}
-`;
-      const conns: PostgresConnection[] = [];
-      const connect = (db: string | undefined) => {
-         const c = new PostgresConnection(
-            "pg",
-            () => ({}),
-            async () => ({
-               connectionString:
-                  db === undefined ? url : url!.replace(/\/[^/]*$/, `/${db}`),
-            }),
-         );
-         conns.push(c);
-         return c;
-      };
-      let def: PostgresConnection;
-      let cdb: PostgresConnection;
-
-      beforeAll(async () => {
-         def = connect(undefined);
-         await def
-            .runSQL(
-               `CREATE DATABASE gate_cdef LOCALE 'C' ENCODING 'UTF8' TEMPLATE template0`,
-            )
-            .catch(() => {});
-         cdb = connect("gate_cdef");
-         for (const pg of [def, cdb]) {
-            await pg.runSQL(
-               `DO $$ BEGIN CREATE COLLATION IF NOT EXISTS gate_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false); EXCEPTION WHEN others THEN NULL; END $$`,
-            );
-            for (const [t, collate] of [
-               ["gate_der_ci", "gate_ci"],
-               ["gate_der_c", '"C"'],
-            ]) {
-               await pg.runSQL(`DROP TABLE IF EXISTS ${t}`);
-               await pg.runSQL(
-                  `CREATE TABLE ${t} (id int, region text COLLATE ${collate})`,
-               );
-               await pg.runSQL(
-                  `INSERT INTO ${t} VALUES (1,'a'),(2,'B'),(3,'m'),(4,'N'),(5,'z')`,
-               );
-            }
-         }
-      });
-      afterAll(async () => {
-         for (const c of conns) {
-            for (const t of ["gate_der_ci", "gate_der_c"]) {
-               await c.runSQL(`DROP TABLE IF EXISTS ${t}`).catch(() => {});
-            }
-            await c.close();
-         }
-      });
-
-      const refusal = async (
-         pg: PostgresConnection,
-         table: string,
-         source: string,
-      ) => {
-         const runtime = new SingleConnectionRuntime({ connection: pg });
-         const materializer = runtime.loadModel(MODEL(table));
-         const q = materializer.loadQuery(
-            `run: ${source} -> { group_by: id; order_by: id }`,
-         );
-         const reads = await gateReadsOfQuery(q as never);
-         // Looked up over what a bind records of the model.
-         recordStringCapabilities(
-            runtime,
-            await readStringCapabilities({
-               modelDef: (await materializer.getModel())._modelDef,
-               load: (text) => materializer.loadQuery(text),
-               connection: async () => pg,
-               givens: { FLAG: true },
-            }),
-         );
-         return lookupSourceRefusal({ authorRunnable: q as never, reads });
-      };
-
-      it("refuses an equality through a dimension over a nondeterministic column", async () => {
-         for (const s of ["g_is_n", "g_nested", "g_join"]) {
-            expect(await refusal(def, "gate_der_ci", s), s).toBeDefined();
-         }
-      });
-
-      it("refuses an ordering through a dimension over a nondeterministic column, under a C default", async () => {
-         for (const s of ["g_late", "g_nested", "g_join"]) {
-            expect(await refusal(cdb, "gate_der_ci", s), s).toBeDefined();
-         }
-      });
-
-      it("refuses a scope through a composite's dimension, under a C default", async () => {
-         // A composite's field is resolved per member when the query compiles,
-
-         // so its expression names no column a probe could read.
-
-         for (const s of ["c_late", "c_is_n", "c_nested"]) {
-            expect(await refusal(cdb, "gate_der_ci", s), s).toBeDefined();
-         }
-      });
-
-      it("still admits every one over a C column under a C default", async () => {
-         for (const s of ["g_late", "g_is_n", "g_nested", "g_join"]) {
-            expect(await refusal(cdb, "gate_der_c", s), s).toBeUndefined();
-         }
-      });
-   },
-);
 
 /**
  * A database table in Postgres sits in its source's own warehouse: a scope

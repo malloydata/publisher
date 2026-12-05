@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A persisted source is served from its snapshot, not recomputed live
 
-A single aggregate is persisted into DuckLake and served routed at `mode=on`.
+A single aggregate is persisted in its warehouse and served routed.
 This is the baseline: build → serve → correct values → prove it was served from
 the materialized snapshot (not recomputed live).
 
@@ -32,7 +32,7 @@ the materialized snapshot (not recomputed live).
 
 source: orders is orders_pg.table('public.orders')
 
-#@ persist name="d0_daily" storage=lake
+#@ persist name="d0_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:
@@ -43,9 +43,9 @@ source: daily_orders is orders -> {
 
 ## Publish
 
-Build the package — the auto-run materializes `daily_orders` into `lake`.
+Build the package — the auto-run materializes `daily_orders` in its warehouse.
 
-expect binding: daily_orders -> lake
+expect binding: daily_orders -> orders_pg
 
 ## Query daily rollup
 
@@ -88,7 +88,7 @@ Expect:
 ## Query daily rollup (again)
 
 Re-run the query. Even though the source now totals 1150, a **stale** 150 proves
-the query was served from the DuckLake snapshot, not recomputed live.
+the query was served from the stored snapshot, not recomputed live.
 
 Expect:
 

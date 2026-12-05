@@ -4,17 +4,17 @@
 /**
  * A query filter on a computed dimension that compares no string
  * (`visible is restricted = 0 or g.opp_id is not null`, `big is amount >
- * 150`) admits the same rows under any collation, so its `storage=` table is
+ * 150`) admits the same rows under any collation, so its stored table is
  * served, equal to live: in a `where:` and in a filtered measure, on a
  * query-shaped source that joins a stored grant table scoped per caller, on
  * a query-shaped source that joins nothing, and on a SQL source. A computed
- * dimension that orders a string (`late is category > 'M'`) is still judged:
- * on a Postgres warehouse whose default collation is `en_US` it answers
- * live, equal to live.
+ * dimension that orders a string (`late is category > 'M'`) is served too,
+ * equal to live: the table is in the warehouse, whose default collation is
+ * `en_US`, and compares its strings as live does.
  *
  * Through the real path: an Environment whose `warehouse` is the source, a
- * DuckLake `lake` destination on a Postgres catalog, a MaterializationService
- * run, its bind, and the package's own query. Opt-in, with
+ * MaterializationService run that builds each table in it, its bind, and the
+ * package's own query. Opt-in, with
  * PUBLISHER_TEST_POSTGRES_URL.
  */
 
@@ -63,12 +63,12 @@ source: raw_grants is warehouse.sql("""
   ) AS t(org_id, user_id, opp_id)
 """)
 
-#@ persist name="cd_grants" storage="lake"
+#@ persist name="cd_grants"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="cd_opps" storage="lake"
+#@ persist name="cd_opps"
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -78,7 +78,7 @@ source: opps is raw_opps -> { select: * } extend {
     hidden is count() { where: not visible }
 }
 
-#@ persist name="cd_plain" storage="lake"
+#@ persist name="cd_plain"
 source: plain is raw_opps -> { select: * } extend {
   dimension:
     big is amount > 150
@@ -86,7 +86,7 @@ source: plain is raw_opps -> { select: * } extend {
   measure: big_amount is amount.sum() { where: big }
 }
 
-#@ persist name="cd_tab" storage="lake"
+#@ persist name="cd_tab"
 source: tab is raw_opps extend {
   dimension: big is amount > 150
   measure: big_amount is amount.sum() { where: big }
@@ -97,7 +97,6 @@ interface Case {
    name: string;
    query: string;
    givens?: Record<string, unknown>;
-   expected: "served" | "live on Postgres";
 }
 
 const CASES: Case[] = [
@@ -105,44 +104,36 @@ const CASES: Case[] = [
       name: "a grant join, user 7",
       query: "run: opps -> { aggregate: visible_amount, hidden }",
       givens: { ORG_ID: 1, USER_ID: 7 },
-      expected: "served",
    },
    {
       name: "a grant join, user 8",
       query: "run: opps -> { aggregate: visible_amount, hidden }",
       givens: { ORG_ID: 1, USER_ID: 8 },
-      expected: "served",
    },
    {
       name: "a grant join, in a where:",
       query: "run: opps -> { where: visible; select: opp_id; order_by: opp_id }",
       givens: { ORG_ID: 1, USER_ID: 8 },
-      expected: "served",
    },
    {
       name: "a query-shaped source with no join, in a where:",
       query: "run: plain -> { where: big; select: opp_id; order_by: opp_id }",
-      expected: "served",
    },
    {
       name: "a query-shaped source with no join, in a filtered measure",
       query: "run: plain -> { aggregate: big_amount }",
-      expected: "served",
    },
    {
       name: "a SQL source with no join, in a where:",
       query: "run: tab -> { where: big; select: opp_id; order_by: opp_id }",
-      expected: "served",
    },
    {
       name: "a SQL source with no join, in a filtered measure",
       query: "run: tab -> { aggregate: big_amount }",
-      expected: "served",
    },
    {
       name: "a computed dimension that orders a string",
       query: "run: plain -> { where: late; select: opp_id; order_by: opp_id }",
-      expected: "live on Postgres",
    },
 ];
 
@@ -157,10 +148,9 @@ const pgParts = () => {
 };
 
 describe.skipIf(!url)(
-   "a query filter on a computed dimension over storage= tables (Postgres, en_US default)",
+   "a query filter on a computed dimension over stored tables (Postgres, en_US default)",
    () => {
       const token = `${process.pid}_${Date.now().toString(36)}`;
-      const catalog = `cd_lake_${token}`;
       const warehouseDb = `cd_wh_${token}`;
       let admin: PostgresConnection;
       let root: string;
@@ -235,41 +225,19 @@ describe.skipIf(!url)(
             name: "admin",
             connectionString: url!,
          });
-         await admin.runSQL(`CREATE DATABASE ${catalog}`);
          await admin.runSQL(
             `CREATE DATABASE ${warehouseDb} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
          );
-         const bucket = path.join(root, "bucket");
-         fs.mkdirSync(bucket);
-         env = await Environment.create(
-            ENV,
-            envPath,
-            [
-               {
-                  name: "warehouse",
-                  type: "postgres",
-                  postgresConnection: {
-                     ...pgParts(),
-                     databaseName: warehouseDb,
-                  },
-               } as never,
-            ],
-            [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: {
-                           ...pgParts(),
-                           databaseName: catalog,
-                        },
-                     },
-                     storage: { bucketUrl: bucket },
-                  },
-               } as never,
-            ],
-         );
+         env = await Environment.create(ENV, envPath, [
+            {
+               name: "warehouse",
+               type: "postgres",
+               postgresConnection: {
+                  ...pgParts(),
+                  databaseName: warehouseDb,
+               },
+            } as never,
+         ]);
          await env.addPackage(PKG);
          pkg = await env.getPackage(parsePackageName(PKG), false);
          service = serviceOverEnvironment(
@@ -287,7 +255,7 @@ describe.skipIf(!url)(
       afterAll(async () => {
          await env?.closeAllConnections().catch(() => undefined);
          await db?.close();
-         for (const name of [catalog, warehouseDb]) {
+         for (const name of [warehouseDb]) {
             await admin
                ?.runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
                .catch(() => undefined);
@@ -311,14 +279,10 @@ describe.skipIf(!url)(
       });
 
       for (const c of CASES) {
-         it(`${c.name}: answers equal to live, ${c.expected === "served" ? "from its stored table" : "live"}`, () => {
+         it(`${c.name}: answers equal to live, from its stored table`, () => {
             expect(served[c.name].rows).toEqual(live[c.name]);
-            if (c.expected === "served") {
-               expect(served[c.name].kind).not.toBe("live");
-               expect(served[c.name].kind).toBeDefined();
-            } else {
-               expect(served[c.name].kind).toBe("live");
-            }
+            expect(served[c.name].kind).not.toBe("live");
+            expect(served[c.name].kind).toBeDefined();
          });
       }
    },

@@ -57,7 +57,7 @@ source: base is orders_pg.table('public.hbd_orders')
 // Eligible and query-shaped, so it is a build root and really materializes. Its
 // columns match `scoped` below, which is what makes the forged binding compile
 // rather than self-correct through the fallback ladder.
-#@ persist name="hbd_all" storage=lake
+#@ persist name="hbd_all"
 source: all_rows is base -> {
   select: order_id, region, amount
 }
@@ -72,7 +72,7 @@ source: scoped is base extend {
 
 ## Publish (sources=all_rows)
 
-expect binding: all_rows -> lake
+expect binding: all_rows -> orders_pg
 
 ## Build refusals
 
@@ -111,7 +111,7 @@ at the real `hbd_all` table, and binds it. `(unplanned)` says the premise out lo
 the plan has no entry for this source, so the step uses the source name as the
 handle, exactly as a host naming the source directly would.
 
-- scoped -> hbd_all @ lake (unplanned)
+- scoped -> hbd_all (unplanned)
 
 ## Query the given-filtered source
 

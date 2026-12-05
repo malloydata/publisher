@@ -127,18 +127,6 @@ export interface RollupPlan {
     * `<pkg>__<file>__<base>_by_<grain>`.
     */
    prefix?: string;
-   /**
-    * The storage destination this rollup is built into and served from — this
-    * grain's own `#@ preaggregate storage=`, and only ever that. Undefined for a
-    * database rollup built into the base's own warehouse.
-    *
-    * NOT inherited from the base's `#@ persist storage=`; see
-    * {@link basePersistNamespace} for why a destination is not inherited.
-    *
-    * Mutually exclusive with {@link namespace} (refused at publish as
-    * `namespace_with_storage`).
-    */
-   storage?: string;
    /** The one grain, canonically sorted. */
    grainDimensions: string[];
    /** The measures served here, sorted by name. */

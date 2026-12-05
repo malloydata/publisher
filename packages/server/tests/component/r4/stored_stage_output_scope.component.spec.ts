@@ -4,21 +4,21 @@
 /**
  * A stored query-shaped source's stage output that is not a string (a
  * boolean `is_deleted`, `late is region > 'M'`) is a column of its stored
- * table: its build evaluated the stage in the warehouse, as live does, and no
- * collation compares a boolean. So a row scope, a caller's own filter or a
- * gate that reads one beside a string comparison is served, equal to live.
- * Before, any such read made the served copy decline ("an unreadable gate
- * path") and the query answered live: `deals is deals_including_deleted
+ * table: its build evaluated the stage in the warehouse, as live does. So a
+ * row scope, a caller's own filter or a gate that reads one beside a string
+ * comparison is served, equal to live: `deals is deals_including_deleted
  * extend { where: not is_deleted }`, then `pipeline_now is deals extend {
  * where: is_open }` with `is_open` a null test through a string-keyed join.
+ * A table in the warehouse compares its strings as the warehouse does, so a
+ * computed `region > 'M'`, an equality on a column under a case-insensitive
+ * collation and `coalesce(x, '')` are served too, equal to live.
  *
  * What a stored table cannot answer as its source does still answers live,
  * equal to live: a stage output of a query-shaped source over the stored one
  * that is not stored itself (one with a stage of its own, and one whose query
  * is byte-identical to a stored source's), a stored base declared in a file
- * the model does not import, a computed `region > 'M'`,
- * an equality on a column under a case-insensitive collation, a null test
- * through a join whose `on:` compares that column, and `coalesce(x, '')`.
+ * the model does not import, and a null test through a join whose `on:`
+ * compares a case-insensitive column.
  *
  * The data tells them apart: under `en_US` `'b' > 'M'` is false, byte for
  * byte it is true, and a case-insensitive `'d1' = 'D1'` is true.
@@ -27,10 +27,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    type Answer,
-   openPostgresLake,
+   openPostgresWarehouse,
    POSTGRES_URL,
-   type PostgresLake,
-} from "./postgres_lake";
+   type PostgresWarehouse,
+} from "./postgres_warehouse";
 
 const SEED = [
    `CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
@@ -51,15 +51,15 @@ const STAGE = `group_by: deal_id, nid, region, rci, is_deleted is deleted, late 
 
 const BASE = `##! experimental { givens persistence access_modifiers }
 
-#@ persist name="t_first_close" storage="lake"
+#@ persist name="t_first_close"
 source: deal_first_close is warehouse.table('public.closes') -> {
   group_by: deal_id, nid, close_type
 }
 
-#@ persist name="t_close_ci" storage="lake"
+#@ persist name="t_close_ci"
 source: close_ci is warehouse.table('public.closes_ci') -> { select: * }
 
-#@ persist name="t_deals" storage="lake"
+#@ persist name="t_deals"
 source: deals_including_deleted is warehouse.table('public.deals') -> { ${STAGE} }
 
 // Over the stored deals: one stored, its twin and a variant not. What the
@@ -67,7 +67,7 @@ source: deals_including_deleted is warehouse.table('public.deals') -> { ${STAGE}
 // stored deals, so the served copy reaches admission for them. (One rooted
 // on the warehouse never does: the served copy cannot join it to a stored
 // table on another connection, so it answers live before any check.)
-#@ persist name="t_relate" storage="lake"
+#@ persist name="t_relate"
 source: relate is deals_including_deleted -> {
   group_by: deal_id, is_deleted, late_again is region > 'M'
 }
@@ -132,12 +132,12 @@ source: relate_variant_won is relate_variant extend {
 // Malloy imports are not transitive: top.malloy reaches far_deals, declared
 // in far_base.malloy, only through mid.malloy.
 const FAR_BASE = `##! experimental.persistence
-#@ persist name="t_far_deals" storage="lake"
+#@ persist name="t_far_deals"
 source: far_deals is warehouse.table('public.deals') -> { ${STAGE} }
 `;
 const MID = `##! experimental.persistence
 import "far_base.malloy"
-#@ persist name="t_far_close" storage="lake"
+#@ persist name="t_far_close"
 source: far_close is warehouse.table('public.closes') -> { select: * }
 source: far_won is far_deals extend {
   join_one: fc is far_close on deal_id = fc.deal_id
@@ -208,13 +208,13 @@ const CASES: Case[] = [
       name: "a computed region > 'M'",
       query: "run: computed_late -> { aggregate: deal_count }",
       rows: count(2),
-      served: false,
+      served: true,
    },
    {
       name: "an equality on a case-insensitive column",
       query: "run: ci_column -> { aggregate: deal_count }",
       rows: count(2),
-      served: false,
+      served: true,
    },
    {
       name: "a null test through a join on a case-insensitive key",
@@ -226,7 +226,7 @@ const CASES: Case[] = [
       name: "coalesce(x, '') compared to a literal",
       query: "run: coalesced -> { aggregate: deal_count }",
       rows: count(2),
-      served: false,
+      served: true,
    },
    {
       name: "an unstored query-shaped source over a stored one, with a stage of its own",
@@ -250,16 +250,16 @@ const CASES: Case[] = [
 ];
 
 describe.skipIf(!POSTGRES_URL)(
-   "a stored query-shaped source's non-string stage output in a scope that compares a string (Postgres into DuckLake)",
+   "a stored query-shaped source's non-string stage output in a scope that compares a string (Postgres)",
    () => {
-      let lake: PostgresLake;
+      let warehouse: PostgresWarehouse;
       const live: Record<string, Answer> = {};
       const served: Record<string, Answer> = {};
       const ask = (c: Case) =>
-         lake.ask(c.model ?? "m.malloy", c.query, c.givens);
+         warehouse.ask(c.model ?? "m.malloy", c.query, c.givens);
 
       beforeAll(async () => {
-         lake = await openPostgresLake(
+         warehouse = await openPostgresWarehouse(
             "sso",
             {
                "base.malloy": BASE,
@@ -271,12 +271,12 @@ describe.skipIf(!POSTGRES_URL)(
             SEED,
          );
          for (const c of CASES) live[c.name] = await ask(c);
-         await lake.build();
+         await warehouse.build();
          for (const c of CASES) served[c.name] = await ask(c);
       }, 300_000);
 
       afterAll(async () => {
-         await lake?.close();
+         await warehouse?.close();
       });
 
       for (const c of CASES) {

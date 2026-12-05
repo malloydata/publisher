@@ -33,7 +33,7 @@ describe("compactQueryPath", () => {
             servedBy: {
                kind: "materialized",
                origin: "materialize",
-               tier: "storage",
+               tier: "database",
                tableId: "t_used",
                via: "served_copy",
                dataAsOf: "2026-11-01T00:00:00Z",
@@ -63,7 +63,7 @@ describe("compactQueryPath", () => {
          servedBy: {
             kind: "materialized",
             via: "served_copy",
-            tier: "storage",
+            tier: "database",
             tableId: "t_used",
             mode: "simulated",
          },

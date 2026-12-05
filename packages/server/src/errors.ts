@@ -1632,60 +1632,6 @@ export class SchemaIncompatibleError extends Error {
 }
 
 /**
- * A chained build compares strings over a stored upstream whose table records
- * no column contract (built before contracts were recorded), so it cannot
- * tell whether the destination compares those strings as the source does.
- * The source fails with SourceFailure code `upstream_contract_insufficient`
- * (non-terminal, not a refusal), naming the upstreams to rebuild in
- * `staleUpstreams`; once they are rebuilt, it builds.
- */
-export class UpstreamContractInsufficientError extends Error {
-   get kind(): "upstream_contract_insufficient" {
-      return "upstream_contract_insufficient";
-   }
-
-   /** The SourceFailure `code`. */
-   readonly code = "upstream_contract_insufficient";
-
-   constructor(
-      message: string,
-      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
-      readonly staleUpstreams: readonly string[],
-   ) {
-      super(message);
-      this.name = "UpstreamContractInsufficientError";
-   }
-}
-
-/**
- * A chained build compares a string over a stored upstream whose column
- * contract records it compared unlike live only as the fallback of a catalog
- * read that did not complete when that upstream was built (`compareFrom:
- * unread`, or such a verdict recorded by a release before 0.18.5, before
- * `compareFrom` was recorded). The source fails with SourceFailure code
- * `upstream_contract_unread` (non-terminal, not a refusal), naming the
- * upstreams to rebuild in `staleUpstreams`; a rebuild reads the catalog
- * again, and once it records a verdict the build can use, it builds.
- */
-export class UpstreamContractUnreadError extends Error {
-   get kind(): "upstream_contract_unread" {
-      return "upstream_contract_unread";
-   }
-
-   /** The SourceFailure `code`. */
-   readonly code = "upstream_contract_unread";
-
-   constructor(
-      message: string,
-      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
-      readonly staleUpstreams: readonly string[],
-   ) {
-      super(message);
-      this.name = "UpstreamContractUnreadError";
-   }
-}
-
-/**
  * A chained build reads a stored upstream whose manifest entry does not prove
  * it was built on the connection of the source being compiled: the entry
  * names no `connectionName` while another configured connection may share
@@ -2852,8 +2798,6 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    schema_incompatible: SchemaIncompatibleError;
-   upstream_contract_insufficient: UpstreamContractInsufficientError;
-   upstream_contract_unread: UpstreamContractUnreadError;
    upstream_connection_unproven: UpstreamConnectionUnprovenError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
@@ -2965,8 +2909,6 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    schema_incompatible: SchemaIncompatibleError,
-   upstream_contract_insufficient: UpstreamContractInsufficientError,
-   upstream_contract_unread: UpstreamContractUnreadError,
    upstream_connection_unproven: UpstreamConnectionUnprovenError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
@@ -3782,8 +3724,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
-   upstream_contract_insufficient: UNHANDLED,
-   upstream_contract_unread: UNHANDLED,
    upstream_connection_unproven: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,

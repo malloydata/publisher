@@ -48,8 +48,7 @@
     "sources": {
       "high_value_daily@<hammer>/f2b/f2b.malloy": {
         "annotationFields": {
-          "name": "f2b_high_value_daily",
-          "storage": "lake"
+          "name": "f2b_high_value_daily"
         },
         "columns": [
           {

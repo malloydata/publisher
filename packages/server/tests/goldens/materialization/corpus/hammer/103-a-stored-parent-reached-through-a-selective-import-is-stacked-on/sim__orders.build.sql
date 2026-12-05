@@ -46,21 +46,21 @@ FROM built.daily as base
 
 source: orders is orders_pg.table('public.sim_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: weekly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="sim_daily" storage=lake
+#@ persist name="sim_daily"
 source: daily__persist is daily
 
-#@ persist name="sim_weekly" storage=lake
+#@ persist name="sim_weekly"
 source: weekly__persist is weekly
 
 -- ==== <hammer>/sim/orders.malloy (text 2 of 2)
@@ -69,16 +69,16 @@ source: weekly__persist is weekly
 
 source: orders is orders_pg.table('public.sim_orders')
 
-#@ persist name="sim_daily" storage=lake
+#@ persist name="sim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: weekly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="sim_weekly" storage=lake
+#@ persist name="sim_weekly"
 source: weekly__persist is weekly

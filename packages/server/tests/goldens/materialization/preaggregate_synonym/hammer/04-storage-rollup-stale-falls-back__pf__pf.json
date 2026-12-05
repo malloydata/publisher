@@ -1,8 +1,8 @@
 {
   "rollups": [
     {
-      "sourceID": "orders__rollup__category__17b7053b@<root>/pf/pf.malloy.preaggregate.malloy",
-      "name": "orders__rollup__category__17b7053b",
+      "sourceID": "orders__rollup__category__912a97c4@<root>/pf/pf.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__912a97c4",
       "base": "orders",
       "grain": [
         "category"
@@ -10,10 +10,9 @@
       "measures": [
         "total"
       ],
-      "storage": "lake",
       "address": "f950521b89c57ada2bc2659cb944f87cd0bfc564e0df9b81bc5879e8df9a8e0e",
       "key": "f950521b89c57ada2bc2659cb944f87cd0bfc564e0df9b81bc5879e8df9a8e0e",
-      "table": "pa__pf__orders_by_category__pce37e74f"
+      "table": "pa__pf__orders_by_category__p49551ba6"
     }
   ],
   "refused": [],

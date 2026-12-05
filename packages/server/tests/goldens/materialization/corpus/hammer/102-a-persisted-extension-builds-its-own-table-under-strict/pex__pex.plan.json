@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/pex/pex.malloy": {
         "annotationFields": {
-          "name": "pex_daily",
-          "storage": "lake"
+          "name": "pex_daily"
         },
         "columns": [
           {

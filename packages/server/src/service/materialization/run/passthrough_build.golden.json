@@ -10,8 +10,6 @@
       "readCost": null
     },
     "statements": [
-      "SELECT * FROM postgres_query('h''q', 'SELECT MAX(\"amount\") AS \"watermark_max\", CAST(MAX(\"amount\") AS TEXT) AS \"watermark_text\" FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS __w')",
-      "DESCRIBE \"lake\".\"t\"",
       "DESCRIBE (SELECT * FROM postgres_query('h''q', 'SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b'))",
       "SELECT * FROM postgres_query('h''q', 'SELECT (SELECT coalesce(nullif(typbasetype, 0), oid)::regtype::text FROM pg_type WHERE oid = pg_typeof(q.\"amount\")) AS t0 FROM (SELECT 1) AS one LEFT JOIN (SELECT * FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS b LIMIT 0) AS q ON true')",
       "CREATE OR REPLACE TEMP TABLE \"__numeric_text_stage\" AS SELECT * FROM postgres_query('h''q', 'SELECT \"amount\"::text AS \"amount\", \"s\", \"b\" FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS __numeric_text')",
@@ -25,20 +23,8 @@
       "SELECT count(*) AS n FROM \"lake\".\"t\""
     ],
     "incremental": {
-      "windowRows": true,
-      "frontier": {
-        "value": {
-          "bound": {
-            "malloyType": "number",
-            "value": "1.5"
-          }
-        }
-      },
-      "numericStoredAsDouble": {
-        "value": []
-      },
-      "window": {
-        "value": "SELECT * FROM postgres_query('h''q', 'SELECT \"amount\" FROM (SELECT \"amount\", \"s\", \"b\" FROM (SELECT * FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS __d WHERE \"amount\" >= 1 AND \"amount\" < 2) AS __public) AS __c')"
+      "delta": {
+        "value": "SELECT * FROM postgres_query('h''q', 'SELECT * FROM (SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b) AS __d WHERE amount >= 1')"
       }
     }
   },
@@ -121,7 +107,6 @@
       }
     },
     "statements": [
-      "SELECT * FROM bigquery_query('h''q', '/* publisher_build:<uuid> */\nSELECT MAX(`amount`) AS `watermark_max`, CAST(MAX(`amount`) AS STRING) AS `watermark_text` FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS __w')",
       "SELECT job_id FROM bigquery_jobs('h''q', maxResults := 1)",
       "SELECT * FROM bigquery_execute('h''q', 'SET @@query_label = \"team:x,job:nightly\";\n/* publisher_build:<uuid> */\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b;')",
       "\n      SELECT job_id,\n             json_extract_string(configuration, '$.query.destinationTable.projectId') AS project,\n             json_extract_string(configuration, '$.query.destinationTable.datasetId') AS dataset,\n             json_extract_string(configuration, '$.query.destinationTable.tableId')   AS table,\n             \n   total_slot_time_ms,\n   json_extract_string(statistics, '$.query.totalBytesProcessed') AS bytes_processed,\n   json_extract_string(statistics, '$.query.totalBytesBilled')    AS bytes_billed,\n   json_extract_string(statistics, '$.query.cacheHit')            AS cache_hit\n      FROM (SELECT * FROM bigquery_jobs('h''q',\n                                        parentJobId := 'parent-1')\n            WHERE job_type = 'QUERY')\n      ORDER BY creation_time DESC",
@@ -133,14 +118,8 @@
       "SELECT count(*) AS n FROM \"lake\".\"t\""
     ],
     "incremental": {
-      "windowRows": false,
-      "frontier": {
-        "value": {
-          "error": "Parser Error: syntax error at or near \"`\"\n\nLINE 1: SELECT * FROM bigquery_query('h''q', '/* publisher_build:<uuid>...\n                      ^"
-        }
-      },
-      "numericStoredAsDouble": {
-        "value": []
+      "delta": {
+        "value": "SELECT * FROM bigquery_query('h''q', '/* publisher_build:<uuid> */\nSELECT * FROM (SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b) AS __d WHERE amount >= 1')"
       }
     }
   },
@@ -170,7 +149,6 @@
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''WEEK_START'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"Data Eng\",\"Team\":\"x\",\"job\":\"nightly\"}''', 'h''q')",
-      "SELECT * FROM snowflake_query('SELECT MAX(\"amount\") AS \"watermark_max\", CAST(MAX(\"amount\") AS VARCHAR) AS \"watermark_text\" FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS __w', 'h''q')",
       "BEGIN TRANSACTION",
       "CREATE OR REPLACE TABLE \"lake\".\"t\" AS (SELECT * REPLACE (CAST(\"s\" AS VARCHAR) AS \"s\", CAST(\"b\" AS VARCHAR) AS \"b\") FROM (\nSELECT * FROM snowflake_query('SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b', 'h''q')\n) AS __declared_types)",
       "DESCRIBE \"lake\".\"t\"",
@@ -181,20 +159,8 @@
       "SELECT * FROM snowflake_query('ALTER SESSION UNSET QUERY_TAG', 'h''q')"
     ],
     "incremental": {
-      "windowRows": true,
-      "frontier": {
-        "value": {
-          "bound": {
-            "malloyType": "number",
-            "value": "1.5"
-          }
-        }
-      },
-      "numericStoredAsDouble": {
-        "value": []
-      },
-      "window": {
-        "value": "SELECT * FROM snowflake_query('SELECT \"amount\" FROM (SELECT \"amount\", \"s\", \"b\" FROM (SELECT * FROM (\nSELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b\n) AS __d WHERE \"amount\" >= 1 AND \"amount\" < 2) AS __public) AS __c', 'h''q')"
+      "delta": {
+        "value": "SELECT * FROM snowflake_query('SELECT * FROM (SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b) AS __d WHERE amount >= 1', 'h''q')"
       }
     }
   },

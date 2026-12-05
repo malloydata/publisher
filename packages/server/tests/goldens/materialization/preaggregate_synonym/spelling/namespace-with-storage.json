@@ -1,15 +1,29 @@
 {
-  "rollups": [],
-  "refused": [],
-  "gate": [
-    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" names both storage= and namespace=; a destination places its own tables. [rollup-invalid]"
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category__3af33f45@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__3af33f45",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "namespace": "ns_a",
+      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "table": "ns_a.pa__m__orders_by_category__p7312e1a9"
+    }
   ],
+  "refused": [],
+  "gate": [],
   "findings": [
     {
-      "code": "rollup-invalid",
+      "code": "deprecated-rollup-namespace",
       "subject": "orders.total",
-      "tier": "malformed",
-      "message": "#(rollup) on measure \"total\" of source \"orders\" names both storage= and namespace=; a destination places its own tables"
+      "tier": "deprecated",
+      "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"ns_a\": namespace= is deprecated: write name=\"ns_a.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
     }
   ]
 }

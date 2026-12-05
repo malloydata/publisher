@@ -29,18 +29,12 @@ import {
    buildScenario,
    columnsNamed,
    expectLiveColumn,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
    type R4Run,
    type Row,
 } from "./harness";
-
-const PLACEMENTS = [
-   ["database", ""],
-   ["storage=", ` storage="${DESTINATION}"`],
-] as const;
 
 const SETTINGS = {
    env: {},
@@ -119,39 +113,38 @@ const JOIN_ONE_LIVE = [
    ],
 ] as const;
 
-for (const [label, placement] of PLACEMENTS)
-   describe(`R4 #2048: a path grain through a join_one [${label}]`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings(SETTINGS).restore;
-         fixture = await buildScenario({
-            files: {
-               "m.malloy": reproModel(`  dimension: period_month is period.month
-  #(rollup) grain=["account.region", "period_month"]${placement}
+describe(`R4 #2048: a path grain through a join_one`, () => {
+   let restore: () => void;
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      restore = installSettings(SETTINGS).restore;
+      fixture = await buildScenario({
+         files: {
+            "m.malloy": reproModel(`  dimension: period_month is period.month
+  #(rollup) grain=["account.region", "period_month"]
   measure: mrr is amount.sum()
-  #(rollup) grain=["account.region", "period_month"]${placement}
+  #(rollup) grain=["account.region", "period_month"]
   measure: n is count()`),
-            },
-            seedSql: [],
-            preaggregate: true,
-         });
+         },
+         seedSql: [],
+         preaggregate: true,
       });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-      for (const [name, malloy] of JOIN_ONE_CASES) {
-         it(`${name}: served from the rollup, equal to live`, async () => {
-            expectRollup(await fixture.run({ name, malloy }));
-         });
-      }
-      for (const [name, malloy] of JOIN_ONE_LIVE) {
-         it(`${name}: answered live`, async () => {
-            expectLive(await fixture.run({ name, malloy }));
-         });
-      }
    });
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+   for (const [name, malloy] of JOIN_ONE_CASES) {
+      it(`${name}: served from the rollup, equal to live`, async () => {
+         expectRollup(await fixture.run({ name, malloy }));
+      });
+   }
+   for (const [name, malloy] of JOIN_ONE_LIVE) {
+      it(`${name}: answered live`, async () => {
+         expectLive(await fixture.run({ name, malloy }));
+      });
+   }
+});
 
 describe("R4 #2048: a grain dimension that is exactly a path serves the path", () => {
    let restore: () => void;
@@ -195,78 +188,77 @@ describe("R4 #2048: a grain dimension that is exactly a path serves the path", (
    }
 });
 
-for (const [label, placement] of PLACEMENTS)
-   describe(`R4 #2048: an annotated joined dimension [${label}]`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings(SETTINGS).restore;
-         fixture = await buildScenario({
-            files: {
-               "m.malloy": reproModel(
-                  `  dimension: period_month is period.month
-  #(rollup) grain=["account.sales_region", "period_month"]${placement}
+describe(`R4 #2048: an annotated joined dimension`, () => {
+   let restore: () => void;
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      restore = installSettings(SETTINGS).restore;
+      fixture = await buildScenario({
+         files: {
+            "m.malloy": reproModel(
+               `  dimension: period_month is period.month
+  #(rollup) grain=["account.sales_region", "period_month"]
   measure: mrr is amount.sum()
   view: by_sales_region is { group_by: account.sales_region; aggregate: mrr }`,
-                  { accountsDoc: true },
-               ),
-            },
-            seedSql: [],
-            preaggregate: true,
-         });
+               { accountsDoc: true },
+            ),
+         },
+         seedSql: [],
+         preaggregate: true,
       });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-      for (const [name, malloy] of [
-         [
-            "returned as its own column",
-            "run: subs -> { group_by: account.sales_region; aggregate: mrr }",
-         ],
-         [
-            "returned in a nest",
-            "run: subs -> { group_by: period_month; nest: by_r is { group_by: account.sales_region; aggregate: mrr } }",
-         ],
-      ] as const) {
-         it(`${name}: served from the rollup, with live's schema and notes`, async () => {
-            const run = await fixture.run({ name, malloy });
-            expectRollup(run);
-            expectLiveColumn(run, "sales_region");
-            // Live's column carries the notes, so the equality compares them.
-            const text = JSON.stringify(
-               columnsNamed(run.liveSchema, "sales_region"),
-            );
-            expect(text).toContain("The sales region the account belongs to.");
-            expect(text).toContain('label=\\"Sales region\\"');
-         });
-      }
-      for (const [name, malloy] of [
-         [
-            "under another name",
-            "run: subs -> { group_by: r is account.sales_region; aggregate: mrr }",
-         ],
-         [
-            "as a filter",
-            "run: subs -> { where: account.sales_region = 'EU'; aggregate: mrr }",
-         ],
-      ] as const) {
-         it(`${name}: served from the rollup, equal to live`, async () => {
-            expectRollup(await fixture.run({ name, malloy }));
-         });
-      }
-      for (const [name, malloy] of [
-         ["in a view read by name", "run: subs -> by_sales_region"],
-         [
-            "in a view nested by name",
-            "run: subs -> { group_by: period_month; nest: by_sales_region }",
-         ],
-      ] as const) {
-         it(`${name}: answered live, since the view compiled before the notes reached the record`, async () => {
-            expectLive(await fixture.run({ name, malloy }));
-         });
-      }
    });
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+   for (const [name, malloy] of [
+      [
+         "returned as its own column",
+         "run: subs -> { group_by: account.sales_region; aggregate: mrr }",
+      ],
+      [
+         "returned in a nest",
+         "run: subs -> { group_by: period_month; nest: by_r is { group_by: account.sales_region; aggregate: mrr } }",
+      ],
+   ] as const) {
+      it(`${name}: served from the rollup, with live's schema and notes`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expectRollup(run);
+         expectLiveColumn(run, "sales_region");
+         // Live's column carries the notes, so the equality compares them.
+         const text = JSON.stringify(
+            columnsNamed(run.liveSchema, "sales_region"),
+         );
+         expect(text).toContain("The sales region the account belongs to.");
+         expect(text).toContain('label=\\"Sales region\\"');
+      });
+   }
+   for (const [name, malloy] of [
+      [
+         "under another name",
+         "run: subs -> { group_by: r is account.sales_region; aggregate: mrr }",
+      ],
+      [
+         "as a filter",
+         "run: subs -> { where: account.sales_region = 'EU'; aggregate: mrr }",
+      ],
+   ] as const) {
+      it(`${name}: served from the rollup, equal to live`, async () => {
+         expectRollup(await fixture.run({ name, malloy }));
+      });
+   }
+   for (const [name, malloy] of [
+      ["in a view read by name", "run: subs -> by_sales_region"],
+      [
+         "in a view nested by name",
+         "run: subs -> { group_by: period_month; nest: by_sales_region }",
+      ],
+   ] as const) {
+      it(`${name}: answered live, since the view compiled before the notes reached the record`, async () => {
+         expectLive(await fixture.run({ name, malloy }));
+      });
+   }
+});
 
 /**
  * Sub 10 has items of two skus; sub 11 has two items of one sku (several
@@ -290,80 +282,79 @@ source: subs is duckdb.sql("""select * from (values (10,1,DATE '2026-01-01',100.
 }
 `;
 
-for (const [label, placement] of PLACEMENTS)
-   describe(`R4 #2048: a path grain through a join_many [${label}]`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings(SETTINGS).restore;
-         fixture = await buildScenario({
-            files: {
-               "m.malloy": ITEMS_MODEL.replaceAll(
-                  '"period_month"]\n',
-                  `"period_month"]${placement}\n`,
-               ),
-            },
-            seedSql: [],
-            preaggregate: true,
-         });
-      });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-      for (const [name, malloy] of [
-         [
-            "grouped by the path",
-            "run: subs -> { group_by: items.sku; aggregate: mrr, n, top }",
-         ],
-         [
-            "grouped by the path and the other grain dimension",
-            "run: subs -> { group_by: items.sku, period_month; aggregate: mrr, n }",
-         ],
-         [
-            "grouped by the path, filtered on it",
-            "run: subs -> { where: items.sku = 'A'; group_by: items.sku; aggregate: mrr, n }",
-         ],
-         [
-            "a nest under a grouping by the path",
-            "run: subs -> { group_by: items.sku; aggregate: mrr; nest: by_month is { group_by: period_month; aggregate: mrr } }",
-         ],
-      ] as const) {
-         it(`${name}: served from the rollup, equal to live`, async () => {
-            expectRollup(await fixture.run({ name, malloy }));
-         });
-      }
-      for (const [name, malloy] of [
-         [
-            "a query that drops the path",
-            "run: subs -> { group_by: period_month; aggregate: mrr, n }",
-         ],
-         [
-            "a filter on the path without grouping by it",
-            "run: subs -> { where: items.sku = 'A'; aggregate: mrr }",
-         ],
-         [
-            // A field the query defines is not read as the path it reads: an
-            // expression over it could merge two values' groups.
-            "grouped by the path under another name",
-            "run: subs -> { group_by: s is items.sku; aggregate: mrr }",
-         ],
-         ["a total with no grouping", "run: subs -> { aggregate: mrr }"],
-      ] as const) {
-         it(`${name}: answered live`, async () => {
-            expectLive(await fixture.run({ name, malloy }));
-         });
-      }
-      it("holds the null group live computes for a base row with no joined rows", async () => {
-         const run = await fixture.run({
-            name: "null group",
-            malloy: "run: subs -> { group_by: items.sku; aggregate: mrr, n }",
-         });
-         expectRollup(run);
-         expect(run.served).toContainEqual({ sku: null, mrr: 50, n: 1 });
-         expect(run.served).toContainEqual({ sku: "A", mrr: 220, n: 2 });
+describe(`R4 #2048: a path grain through a join_many`, () => {
+   let restore: () => void;
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      restore = installSettings(SETTINGS).restore;
+      fixture = await buildScenario({
+         files: {
+            "m.malloy": ITEMS_MODEL.replaceAll(
+               '"period_month"]\n',
+               `"period_month"]\n`,
+            ),
+         },
+         seedSql: [],
+         preaggregate: true,
       });
    });
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+   for (const [name, malloy] of [
+      [
+         "grouped by the path",
+         "run: subs -> { group_by: items.sku; aggregate: mrr, n, top }",
+      ],
+      [
+         "grouped by the path and the other grain dimension",
+         "run: subs -> { group_by: items.sku, period_month; aggregate: mrr, n }",
+      ],
+      [
+         "grouped by the path, filtered on it",
+         "run: subs -> { where: items.sku = 'A'; group_by: items.sku; aggregate: mrr, n }",
+      ],
+      [
+         "a nest under a grouping by the path",
+         "run: subs -> { group_by: items.sku; aggregate: mrr; nest: by_month is { group_by: period_month; aggregate: mrr } }",
+      ],
+   ] as const) {
+      it(`${name}: served from the rollup, equal to live`, async () => {
+         expectRollup(await fixture.run({ name, malloy }));
+      });
+   }
+   for (const [name, malloy] of [
+      [
+         "a query that drops the path",
+         "run: subs -> { group_by: period_month; aggregate: mrr, n }",
+      ],
+      [
+         "a filter on the path without grouping by it",
+         "run: subs -> { where: items.sku = 'A'; aggregate: mrr }",
+      ],
+      [
+         // A field the query defines is not read as the path it reads: an
+         // expression over it could merge two values' groups.
+         "grouped by the path under another name",
+         "run: subs -> { group_by: s is items.sku; aggregate: mrr }",
+      ],
+      ["a total with no grouping", "run: subs -> { aggregate: mrr }"],
+   ] as const) {
+      it(`${name}: answered live`, async () => {
+         expectLive(await fixture.run({ name, malloy }));
+      });
+   }
+   it("holds the null group live computes for a base row with no joined rows", async () => {
+      const run = await fixture.run({
+         name: "null group",
+         malloy: "run: subs -> { group_by: items.sku; aggregate: mrr, n }",
+      });
+      expectRollup(run);
+      expect(run.served).toContainEqual({ sku: null, mrr: 50, n: 1 });
+      expect(run.served).toContainEqual({ sku: "A", mrr: 220, n: 2 });
+   });
+});
 
 /**
  * A join_one whose key repeats in the data (account 1 twice) repeats the
@@ -384,60 +375,59 @@ const KEY_CASES = [
    ["an unchecked join_one key", {}, false],
 ] as const;
 
-for (const [placementLabel, placement] of PLACEMENTS)
-   for (const [label, body, byRegion] of [
-      [
-         "path grain",
-         `  dimension: period_month is period.month
-  #(rollup) grain=["account.region", "period_month"]${placement}
+for (const [label, body, byRegion] of [
+   [
+      "path grain",
+      `  dimension: period_month is period.month
+  #(rollup) grain=["account.region", "period_month"]
   measure: mrr is amount.sum()`,
-         "run: subs -> { group_by: account.region; aggregate: mrr }",
-      ],
-      [
-         "declared dimension",
-         `  dimension:
+      "run: subs -> { group_by: account.region; aggregate: mrr }",
+   ],
+   [
+      "declared dimension",
+      `  dimension:
     region is account.region
     period_month is period.month
-  #(rollup) grain=["region", "period_month"]${placement}
+  #(rollup) grain=["region", "period_month"]
   measure: mrr is amount.sum()`,
-         "run: subs -> { group_by: region; aggregate: mrr }",
-      ],
-   ] as const)
-      for (const [keyLabel, rows, checks] of KEY_CASES)
-         describe(`R4 #2048: ${keyLabel} [${label}, ${placementLabel}]`, () => {
-            let restore: () => void;
-            let fixture: R4Fixture;
-            beforeAll(async () => {
-               restore = installSettings(SETTINGS).restore;
-               fixture = await buildScenario({
-                  files: { "m.malloy": reproModel(body, rows) },
-                  seedSql: [],
-                  preaggregate: true,
-                  rollupKeyChecks: checks,
-               });
-            });
-            afterAll(async () => {
-               restore();
-               await disposeScenarios();
-            });
-            it("a coarser query that does not read the join answers live, with live's totals", async () => {
-               const run = await fixture.run({
-                  name: "coarser",
-                  malloy:
-                     "run: subs -> { group_by: period_month; aggregate: mrr }",
-               });
-               expectLive(run);
-               // Live's totals: January 100 + 50 + 5 (sub 15 meets no
-               // account), February 120 + 80 + 20; with account 1 twice the
-               // rollup's partials hold its rows twice.
-               expect(run.served.map((r) => r.mrr).sort()).toEqual([155, 220]);
-            });
-            it("a query grouped through the join is served, equal to live", async () => {
-               expectRollup(
-                  await fixture.run({ name: "by region", malloy: byRegion }),
-               );
+      "run: subs -> { group_by: region; aggregate: mrr }",
+   ],
+] as const)
+   for (const [keyLabel, rows, checks] of KEY_CASES)
+      describe(`R4 #2048: ${keyLabel} [${label}]`, () => {
+         let restore: () => void;
+         let fixture: R4Fixture;
+         beforeAll(async () => {
+            restore = installSettings(SETTINGS).restore;
+            fixture = await buildScenario({
+               files: { "m.malloy": reproModel(body, rows) },
+               seedSql: [],
+               preaggregate: true,
+               rollupKeyChecks: checks,
             });
          });
+         afterAll(async () => {
+            restore();
+            await disposeScenarios();
+         });
+         it("a coarser query that does not read the join answers live, with live's totals", async () => {
+            const run = await fixture.run({
+               name: "coarser",
+               malloy:
+                  "run: subs -> { group_by: period_month; aggregate: mrr }",
+            });
+            expectLive(run);
+            // Live's totals: January 100 + 50 + 5 (sub 15 meets no
+            // account), February 120 + 80 + 20; with account 1 twice the
+            // rollup's partials hold its rows twice.
+            expect(run.served.map((r) => r.mrr).sort()).toEqual([155, 220]);
+         });
+         it("a query grouped through the join is served, equal to live", async () => {
+            expectRollup(
+               await fixture.run({ name: "by region", malloy: byRegion }),
+            );
+         });
+      });
 
 /**
  * A gate on the joined source, under each caller's givens. Read through a
@@ -702,53 +692,49 @@ ${body}
 }
 `;
 
-for (const [placementLabel, placement] of PLACEMENTS)
-   for (const [label, body, byOwner] of [
-      [
-         "path grain",
-         `  dimension: period_month is period.month
-  #(rollup) grain=["account.owner_region", "period_month"]${placement}
+for (const [label, body, byOwner] of [
+   [
+      "path grain",
+      `  dimension: period_month is period.month
+  #(rollup) grain=["account.owner_region", "period_month"]
   measure: mrr is amount.sum()`,
-         "run: subs -> { group_by: account.owner_region; aggregate: mrr }",
-      ],
-      [
-         "declared dimension",
-         `  dimension:
+      "run: subs -> { group_by: account.owner_region; aggregate: mrr }",
+   ],
+   [
+      "declared dimension",
+      `  dimension:
     owner_region is account.owner_region
     period_month is period.month
-  #(rollup) grain=["owner_region", "period_month"]${placement}
+  #(rollup) grain=["owner_region", "period_month"]
   measure: mrr is amount.sum()`,
-         "run: subs -> { group_by: owner_region; aggregate: mrr }",
-      ],
-   ] as const)
-      describe(`R4 #2048: a grain read past the join_one, a repeated nested key [${label}, ${placementLabel}]`, () => {
-         let restore: () => void;
-         let fixture: R4Fixture;
-         beforeAll(async () => {
-            restore = installSettings(SETTINGS).restore;
-            fixture = await buildScenario({
-               files: { "m.malloy": OWNER_MODEL(body) },
-               seedSql: [],
-               preaggregate: true,
-               rollupKeyChecks: true,
-            });
-         });
-         afterAll(async () => {
-            restore();
-            await disposeScenarios();
-         });
-         it("a coarser query that does not read the join answers live, with live's totals", async () => {
-            const run = await fixture.run({
-               name: "coarser",
-               malloy:
-                  "run: subs -> { group_by: period_month; aggregate: mrr }",
-            });
-            expectLive(run);
-            expect(run.served.map((r) => r.mrr).sort()).toEqual([155, 220]);
-         });
-         it("a query grouped through the join is served, equal to live", async () => {
-            expectRollup(
-               await fixture.run({ name: "by owner", malloy: byOwner }),
-            );
+      "run: subs -> { group_by: owner_region; aggregate: mrr }",
+   ],
+] as const)
+   describe(`R4 #2048: a grain read past the join_one, a repeated nested key [${label}]`, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings(SETTINGS).restore;
+         fixture = await buildScenario({
+            files: { "m.malloy": OWNER_MODEL(body) },
+            seedSql: [],
+            preaggregate: true,
+            rollupKeyChecks: true,
          });
       });
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
+      it("a coarser query that does not read the join answers live, with live's totals", async () => {
+         const run = await fixture.run({
+            name: "coarser",
+            malloy: "run: subs -> { group_by: period_month; aggregate: mrr }",
+         });
+         expectLive(run);
+         expect(run.served.map((r) => r.mrr).sort()).toEqual([155, 220]);
+      });
+      it("a query grouped through the join is served, equal to live", async () => {
+         expectRollup(await fixture.run({ name: "by owner", malloy: byOwner }));
+      });
+   });

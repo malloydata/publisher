@@ -20,16 +20,13 @@
  *  - the same orchestrated round trip through the HTTP controller: the
  *    ledger entry's `parent` key leaves on the wire and comes back in the
  *    next request's `buildInstructions.ledger`, and the extension deltas;
- *  - a `storage=` extension stacked on its parent in one DuckLake
- *    destination deltas there, and one in another tier or destination
- *    than its parent follows it there.
- * On Postgres, when `PUBLISHER_TEST_POSTGRES_URL` names one: incremental
- * refresh reads its range out of Postgres, Snowflake or BigQuery only.
+ *  - an extension whose delta repeats its own `merge_key=` is rolled back
+ *    and rebuilt in full.
+ * On Postgres, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import * as fs from "fs";
 import * as path from "path";
 import { MaterializationController } from "../../src/controller/materialization.controller";
@@ -50,7 +47,6 @@ import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
-import * as generatedFiles from "../../src/service/materialization/text/generated_files";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
 
 const ENV = "e1";
@@ -89,23 +85,23 @@ const valuesOf = (rows: Row[]) =>
       )
       .join(", ");
 
-/** The model; `__S__` is each table's `storage=`, empty on the database tier. */
+/** The model. */
 const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"__S__
+#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
 source: ev is raw
 
-#(materialize) name="__P__ext_rr" refresh="incremental" watermark="ts"__S__
+#(materialize) name="__P__ext_rr" refresh="incremental" watermark="ts"
 source: ext_rr is ev extend { dimension: big is amt > 5 }
 
-#(materialize) name="__P__ext_mg" refresh="incremental" watermark="ts" merge_key="id"__S__
+#(materialize) name="__P__ext_mg" refresh="incremental" watermark="ts" merge_key="id"
 source: ext_mg is ev extend { dimension: small is amt <= 5 }
 
-#(materialize) name="__P__ext_full"__S__
+#(materialize) name="__P__ext_full"
 source: ext_full is ev extend { dimension: twice is amt * 2 }
 
-#(materialize) name="__P__ext_wm" refresh="incremental" watermark="id"__S__
+#(materialize) name="__P__ext_wm" refresh="incremental" watermark="id"
 source: ext_wm is ev extend { dimension: neg is 0 - amt }
 `;
 
@@ -114,7 +110,6 @@ const EXTENSIONS = ["ext_rr", "ext_mg", "ext_full", "ext_wm"];
 interface Entry {
    sourceName?: string;
    physicalTableName: string;
-   storageDestinationName?: string;
    refresh?: string;
    upstreamReuse?: string;
    builtAt?: string;
@@ -146,10 +141,8 @@ interface Tier {
    raw: string;
    /** A database table's name prefix (Postgres reads qualified names). */
    prefix: string;
-   storage?: string;
    warehouse: () => Promise<{
       config: unknown;
-      destinations: unknown[];
       drop?: () => Promise<void>;
    }>;
 }
@@ -193,54 +186,10 @@ const POSTGRES: Tier = {
             type: "postgres",
             postgresConnection: { ...pgParts(), databaseName: db },
          },
-         destinations: [],
          drop,
       };
    },
 };
-
-/**
- * `storage=` DuckLake destinations over a Postgres warehouse, one catalog
- * and bucket each: `lake`, and any `others` beside it.
- */
-const DUCKLAKE = (root: () => string, others: string[] = []): Tier => ({
-   label: "DuckLake storage=",
-   raw: "public.xc_raw",
-   prefix: "",
-   storage: "lake",
-   warehouse: async () => {
-      const stamp = `${process.pid}_${Date.now()}`;
-      const lakes = ["lake", ...others];
-      const catalogs = lakes.map((l) => `xcl_${l}_${stamp}`);
-      const db = `xcw_${stamp}`;
-      const drop = await pgDatabases([...catalogs, db]);
-      return {
-         config: {
-            name: "warehouse",
-            type: "postgres",
-            postgresConnection: { ...pgParts(), databaseName: db },
-         },
-         destinations: lakes.map((name, i) => {
-            const bucket = path.join(root(), `bucket_${name}`);
-            fs.mkdirSync(bucket, { recursive: true });
-            return {
-               name,
-               type: "ducklake",
-               ducklakeConnection: {
-                  catalog: {
-                     postgresConnection: {
-                        ...pgParts(),
-                        databaseName: catalogs[i],
-                     },
-                  },
-                  storage: { bucketUrl: bucket },
-               },
-            };
-         }),
-         drop,
-      };
-   },
-});
 
 /** One package over one warehouse, and the service that builds it. */
 class Fixture {
@@ -280,12 +229,9 @@ class Fixture {
       );
       const w = await this.tier.warehouse();
       this.drop = w.drop;
-      this.env = await Environment.create(
-         ENV,
-         storage.envPath,
-         [w.config as never],
-         w.destinations as never[],
-      );
+      this.env = await Environment.create(ENV, storage.envPath, [
+         w.config as never,
+      ]);
       await this.sql(
          `CREATE TABLE ${this.tier.raw} AS SELECT * FROM (VALUES ${valuesOf(
             FIRST,
@@ -318,11 +264,7 @@ class Fixture {
    private modelText(model: string): string {
       return model
          .replace("__RAW__", this.tier.raw)
-         .replace(/__P__/g, this.tier.storage ? "" : this.tier.prefix)
-         .replace(
-            /__S__/g,
-            this.tier.storage ? ` storage="${this.tier.storage}"` : "",
-         );
+         .replace(/__P__/g, this.tier.prefix);
    }
 
    /** Replace the model and reload the package. */
@@ -446,9 +388,6 @@ class Fixture {
    async stored(
       entry: Entry,
    ): Promise<{ n: number; total: number; ids: number[] }> {
-      if (entry.storageDestinationName) {
-         throw new Error("read a storage= table through the served query");
-      }
       const warehouse = await this.env.getMalloyConnection("warehouse");
       const sql = `SELECT id FROM ${entry.physicalTableName} ORDER BY id`;
       const result = await warehouse.runSQL(
@@ -474,9 +413,7 @@ class Fixture {
 
 const sumOf = (rows: Row[]) => rows.reduce((s, r) => s + r.amt, 0);
 
-// Incremental refresh reads its range out of Postgres, Snowflake or BigQuery
-// only (a DuckDB source's is refused at plan, and so is every extension over
-// it: extension_chain_verdict.spec.ts), so these run on Postgres.
+// These run on Postgres.
 const databaseTiers = POSTGRES_URL ? [POSTGRES] : [];
 
 for (const tier of databaseTiers) {
@@ -1464,9 +1401,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
 // one that reads its own merge_key= twice is rolled back and rebuilt in full,
 // and the rebuilt table, which repeats the key, records no boundary.
 {
-   let lakeRoot = "";
-   const tiers = POSTGRES_URL ? [POSTGRES, DUCKLAKE(() => lakeRoot)] : [];
-   for (const tier of tiers) {
+   for (const tier of databaseTiers) {
       describe(`an incremental extension whose delta repeats its merge_key= (${tier.label})`, () => {
          const f = new Fixture(tier);
          // Two new rows of one amount: unique on the parent's key (id),
@@ -1478,10 +1413,10 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          const DUP_MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"__S__
+#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
 source: ev is raw
 
-#(materialize) name="__P__ext_amt" refresh="incremental" watermark="ts" merge_key="amt"__S__
+#(materialize) name="__P__ext_amt" refresh="incremental" watermark="ts" merge_key="amt"
 source: ext_amt is ev extend { dimension: big is amt > 5 }
 `;
          let first: Materialization;
@@ -1489,16 +1424,7 @@ source: ext_amt is ev extend { dimension: big is amt > 5 }
          const seedsInSecond: typeof f.seeds = [];
 
          beforeAll(async () => {
-            if (tier.storage) {
-               lakeRoot = fs.realpathSync(
-                  fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "xcl-")),
-               );
-            }
-            await f.open(
-               tier.storage
-                  ? DUP_MODEL.replace(/name="__P__[a-z_]+" /g, "")
-                  : DUP_MODEL,
-            );
+            await f.open(DUP_MODEL);
             first = await f.build({});
             await f.insert(TIED);
             const before = f.seeds.length;
@@ -1507,7 +1433,6 @@ source: ext_amt is ev extend { dimension: big is amt > 5 }
          }, 400_000);
          afterAll(async () => {
             await f.close();
-            if (lakeRoot) fs.rmSync(lakeRoot, { recursive: true, force: true });
          });
 
          it("deltas the parent, and rebuilds the extension in full with merge_key_not_unique", () => {
@@ -1546,326 +1471,6 @@ source: ext_amt is ev extend { dimension: big is amt > 5 }
                (w) => w.code === "persist-incremental-merge-key-not-unique",
             );
             expect(keyWarnings.map((w) => w.subject)).toEqual(["ext_amt"]);
-         });
-      });
-   }
-}
-
-if (POSTGRES_URL) {
-   describe("an incremental storage= extension stacked on its parent in one DuckLake destination", () => {
-      let root = "";
-      const f = new Fixture(DUCKLAKE(() => root));
-      let second: Materialization;
-
-      beforeAll(async () => {
-         root = fs.realpathSync(
-            fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "xcl-")),
-         );
-         await f.open(MODEL.replace(/name="__P__[a-z_]+" /g, ""));
-         await f.build({});
-         await f.insert(SECOND);
-         second = await f.build({});
-      }, 400_000);
-      afterAll(async () => {
-         await f.close();
-         fs.rmSync(root, { recursive: true, force: true });
-      });
-
-      it("deltas in the destination over the parent's table, equal to live", async () => {
-         expect([second.status, (second as { error?: unknown }).error]).toEqual(
-            ["MANIFEST_FILE_READY", null],
-         );
-         const [parentAddress] = entryNamed(second, "ev")!;
-         for (const name of ["ext_rr", "ext_mg"]) {
-            const ext = entryNamed(second, name)![1];
-            expect([name, ext.storageDestinationName, ext.refresh]).toEqual([
-               name,
-               "lake",
-               "delta",
-            ]);
-            expect(ext.upstreamReuse).toBe("reused");
-            expect(ext.builtFrom?.map((b) => b.sourceEntityId)).toEqual([
-               parentAddress,
-            ]);
-         }
-         for (const name of EXTENSIONS) {
-            const served = await f.totals(name);
-            expect([name, served.n, served.total]).toEqual([
-               name,
-               5,
-               sumOf([...FIRST, ...SECOND]),
-            ]);
-         }
-      });
-   });
-
-   describe("an incremental storage= extension stacked on its parent with a column DuckDB computes as HUGEINT", () => {
-      // DuckDB computes a 128-bit integer (a sum of integers, or here an
-      // integer past BIGINT), which the build stores as DECIMAL(38,0): the
-      // delta's HUGEINT is no widening of it, or the extension would rebuild
-      // in full on every run.
-      let root = "";
-      const f = new Fixture(DUCKLAKE(() => root));
-      let second: Materialization;
-      const seedsInSecond: typeof f.seeds = [];
-
-      beforeAll(async () => {
-         root = fs.realpathSync(
-            fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "xcl-")),
-         );
-         await f.open(`##! experimental { persistence }
-source: raw is warehouse.table('__RAW__')
-
-#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"__S__
-source: ev is raw
-
-#(materialize) refresh="incremental" watermark="ts" merge_key="id"__S__
-source: ext_sum is ev extend { dimension: id_big is id + 100000000000000000000 }
-`);
-         await f.build({});
-         await f.insert(SECOND);
-         const before = f.seeds.length;
-         second = await f.build({});
-         seedsInSecond.push(...f.seeds.slice(before));
-      }, 400_000);
-      afterAll(async () => {
-         await f.close();
-         fs.rmSync(root, { recursive: true, force: true });
-      });
-
-      it("deltas on the second run, with no reseed", () => {
-         expect([second.status, (second as { error?: unknown }).error]).toEqual(
-            ["MANIFEST_FILE_READY", null],
-         );
-         expect(entryNamed(second, "ext_sum")![1].refresh).toBe("delta");
-         expect(seedsInSecond).toEqual([]);
-      });
-   });
-
-   describe("an incremental storage= extension stacked on its parent, refreshed after a parent-only run", () => {
-      let root = "";
-      const f = new Fixture(DUCKLAKE(() => root));
-      const late = { id: 6, ts: at(2 * DAY), amt: 19 };
-      let parentOnly: Materialization;
-      let extAfter: Materialization;
-      const seedsInExt: typeof f.seeds = [];
-
-      beforeAll(async () => {
-         root = fs.realpathSync(
-            fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "xcl-")),
-         );
-         await f.open(MODEL.replace(/name="__P__[a-z_]+" /g, ""));
-         await f.build({});
-         await f.insert([...SECOND, late]);
-         parentOnly = await f.build({ sourceNames: ["ev"] });
-         const before = f.seeds.length;
-         extAfter = await f.build({ sourceNames: ["ext_rr", "ext_mg"] });
-         seedsInExt.push(...f.seeds.slice(before));
-      }, 400_000);
-      afterAll(async () => {
-         await f.close();
-         fs.rmSync(root, { recursive: true, force: true });
-      });
-
-      it("deltas in the destination from the parent's recorded history, equal to live", async () => {
-         for (const run of [parentOnly, extAfter]) {
-            expect([run.status, (run as { error?: unknown }).error]).toEqual([
-               "MANIFEST_FILE_READY",
-               null,
-            ]);
-         }
-         expect(entryNamed(parentOnly, "ev")![1].refresh).toBe("delta");
-         expect(seedsInExt).toEqual([]);
-         for (const name of ["ext_rr", "ext_mg"]) {
-            const ext = entryNamed(extAfter, name)![1];
-            expect([name, ext.storageDestinationName, ext.refresh]).toEqual([
-               name,
-               "lake",
-               "delta",
-            ]);
-            const served = await f.totals(name);
-            expect([name, served.n, served.total]).toEqual([
-               name,
-               6,
-               sumOf([...FIRST, ...SECOND, late]),
-            ]);
-         }
-      });
-   });
-
-   describe("a storage= extension over a parent in another destination compiles without that destination attached", () => {
-      let root = "";
-      const f = new Fixture(DUCKLAKE(() => root, ["lake2"]));
-      let built: Materialization;
-      /** Every statement each DuckDB session ran, by session. */
-      const ran = new Map<object, string[]>();
-      /** The sessions a chained build compiled its model in. */
-      const compiledIn = new Set<object>();
-
-      beforeAll(async () => {
-         root = fs.realpathSync(
-            fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "xcc-")),
-         );
-         const model = MODEL.replace(/name="__P__[a-z_]+"/g, "")
-            .replace(/(lookback="7 days")__S__/, `$1 storage="lake"`)
-            .replace(/__S__/g, ` storage="lake2"`);
-         await f.open(model);
-         const run = MalloyDuckDBConnection.prototype.runSQL;
-         const runSpy = spyOn(
-            MalloyDuckDBConnection.prototype,
-            "runSQL",
-         ).mockImplementation(function (
-            this: MalloyDuckDBConnection,
-            sql: string,
-            ...rest: unknown[]
-         ) {
-            ran.set(this, [...(ran.get(this) ?? []), sql]);
-            return (run as (...a: unknown[]) => never).call(this, sql, ...rest);
-         } as never);
-         const compile = generatedFiles.inMemoryRuntime;
-         const compileSpy = spyOn(
-            generatedFiles,
-            "inMemoryRuntime",
-         ).mockImplementation((files, connections) => {
-            void connections
-               .lookupConnection()
-               .then((c) => compiledIn.add(c as object));
-            return compile(files, connections);
-         });
-         try {
-            built = await f.build({});
-         } finally {
-            runSpy.mockRestore();
-            compileSpy.mockRestore();
-         }
-      }, 400_000);
-      afterAll(async () => {
-         await f.close();
-         fs.rmSync(root, { recursive: true, force: true });
-      });
-
-      it("never runs the compile in a session that attached the parent's destination", () => {
-         expect([built.status, (built as { error?: unknown }).error]).toEqual([
-            "MANIFEST_FILE_READY",
-            null,
-         ]);
-         const attachesLake = (session: object) =>
-            (ran.get(session) ?? []).some((sql) =>
-               /ATTACH[\s\S]*\bAS\s+"?lake"?(\s|$)[\s\S]*READ_ONLY/i.test(sql),
-            );
-         // The build that reads it attaches it read-only...
-         expect([...ran.keys()].some(attachesLake)).toBe(true);
-         // ...and every compile ran without it.
-         expect(compiledIn.size).toBeGreaterThan(0);
-         expect([...compiledIn].filter(attachesLake)).toEqual([]);
-      });
-   });
-
-   // Across tiers and destinations (extension chains, cases 1 and 2): the
-   // parent advances by a delta that re-reads a late row, and each
-   // extension follows it over the parent's table, in another tier or
-   // destination than the parent's, nothing missed or counted twice.
-   for (const [label, parentName, parentStorage, extStorage, others] of [
-      [
-         "a database parent, its extensions in a DuckLake destination",
-         `name="public.xc_ev"`,
-         "",
-         ` storage="lake"`,
-         [],
-      ],
-      [
-         "a parent in one DuckLake destination, its extensions in another",
-         "",
-         ` storage="lake"`,
-         ` storage="lake2"`,
-         ["lake2"],
-      ],
-   ] as const) {
-      describe(`an incremental extension across tiers: ${label}`, () => {
-         let root = "";
-         const f = new Fixture(DUCKLAKE(() => root, [...others]));
-         let first: Materialization;
-         let second: Materialization;
-         const seedsInSecond: typeof f.seeds = [];
-         const destination = extStorage.match(/"(.*)"/)![1];
-
-         beforeAll(async () => {
-            root = fs.realpathSync(
-               fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "xct-")),
-            );
-            // The parent on its own tier, every extension on the other.
-            const model = MODEL.replace(`name="__P__ev"`, parentName)
-               .replace(/name="__P__[a-z_]+"/g, "")
-               .replace(/(lookback="7 days")__S__/, `$1${parentStorage}`)
-               .replace(/__S__/g, extStorage);
-            await f.open(model);
-            first = await f.build({});
-            await f.insert(SECOND);
-            const before = f.seeds.length;
-            second = await f.build({});
-            seedsInSecond.push(...f.seeds.slice(before));
-         }, 400_000);
-         afterAll(async () => {
-            await f.close();
-            fs.rmSync(root, { recursive: true, force: true });
-         });
-
-         it("seeds each extension over the parent's table, recording the parent build it read", () => {
-            for (const run of [first, second]) {
-               expect([run.status, (run as { error?: unknown }).error]).toEqual(
-                  ["MANIFEST_FILE_READY", null],
-               );
-            }
-            const [parentAddress, parent] = entryNamed(first, "ev")!;
-            expect(parent.storageDestinationName ?? "").toBe(
-               parentStorage.match(/"(.*)"/)?.[1] ?? "",
-            );
-            for (const name of EXTENSIONS) {
-               const ext = entryNamed(first, name)![1];
-               expect([
-                  name,
-                  ext.storageDestinationName,
-                  ext.builtFrom?.map((b) => b.sourceEntityId),
-               ]).toEqual([name, destination, [parentAddress]]);
-            }
-            expect(entryNamed(first, "ext_rr")![1].ledger?.parent).toEqual({
-               sourceEntityId: parentAddress,
-               advancedBy: first.id,
-               seededBy: first.id,
-               builtAt: parent.builtAt,
-               coveredThrough: parent.ledger?.coveredThrough as string,
-               coveredThroughType: "timestamp",
-            });
-         });
-
-         it("deltas each extension on the parent's watermark after the parent's delta", () => {
-            const [parentAddress, parent] = entryNamed(second, "ev")!;
-            expect(parent.refresh).toBe("delta");
-            for (const name of ["ext_rr", "ext_mg"]) {
-               const ext = entryNamed(second, name)![1];
-               expect([name, ext.refresh]).toEqual([name, "delta"]);
-               expect(ext.ledger?.parent?.sourceEntityId).toBe(parentAddress);
-               expect(ext.ledger?.parent?.advancedBy).toBe(second.id);
-            }
-            // Followed by delta, not reseeded; only the extension on another
-            // watermark is rebuilt, for that reason.
-            expect(
-               seedsInSecond
-                  .filter((s) => s.reasonCode !== undefined)
-                  .map((s) => s.reasonCode),
-            ).toEqual(["upstream_watermark_differs"]);
-            expect(entryNamed(second, "ext_wm")![1].refresh).toBe("full");
-         });
-
-         it("serves every extension equal to live, the late row once", async () => {
-            for (const name of ["ev", ...EXTENSIONS]) {
-               const served = await f.totals(name);
-               expect([name, served.n, served.total]).toEqual([
-                  name,
-                  5,
-                  sumOf([...FIRST, ...SECOND]),
-               ]);
-            }
          });
       });
    }

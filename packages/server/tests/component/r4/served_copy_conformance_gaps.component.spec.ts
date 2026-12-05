@@ -42,13 +42,13 @@ const CASES: Case[] = [
    {
       gap: "a warehouse join beside a stored source (closed on main by #1643; kept as a regression)",
       shape: "a warehouse join beside a stored source",
-      variant: "storage",
+      variant: "database",
       queries: ["the persisted source alone"],
    },
    {
       gap: "a warehouse join beside a stored source (closed on main by #1643; kept as a regression)",
       shape: "a warehouse join beside a stored source",
-      variant: "materialize",
+      variant: "materialize_database",
       queries: ["the persisted source alone"],
    },
    // "through the nested rows" is checked against the truth below: Malloy
@@ -56,54 +56,54 @@ const CASES: Case[] = [
    {
       gap: "nests",
       shape: "query-shaped: a nest",
-      variant: "storage",
+      variant: "database",
       queries: ["the top level"],
    },
    {
       gap: "nests",
       shape: "query-shaped: a nest",
-      variant: "materialize",
+      variant: "materialize_database",
       queries: ["the top level"],
    },
-   { gap: "reserved words", shape: "reserved-word names", variant: "storage" },
+   { gap: "reserved words", shape: "reserved-word names", variant: "database" },
    {
       gap: "reserved words",
       shape: "reserved-word names",
-      variant: "materialize",
+      variant: "materialize_database",
    },
    {
       gap: "#(materialize) with rename:",
       shape: "renames",
-      variant: "materialize",
+      variant: "materialize_database",
    },
    {
       gap: "metadata on a persisted query's output fields (#7089)",
       shape: "multi-line annotations",
-      variant: "storage",
+      variant: "database",
       queries: ["an annotated output field and an annotated measure"],
    },
    {
       gap: "metadata on a persisted query's output fields (#7089)",
       shape: "doc, percent and timeframes carried",
-      variant: "storage",
+      variant: "database",
       queries: ["a stored month, with its doc", "a percent column selected"],
    },
    {
       gap: "a joined persisted source through an index (#6643)",
       shape: "joined persisted source from another file",
-      variant: "storage",
+      variant: "database",
       queries: ["a persisted fact through its join, from the index"],
    },
    {
       gap: "a joined persisted source through an index (#6643)",
       shape: "joined persisted source from another file",
-      variant: "materialize",
+      variant: "materialize_database",
       queries: ["a persisted fact through its join, from the index"],
    },
    {
       gap: "a raw SQL source",
       shape: "persist on a raw SQL source",
-      variant: "storage",
+      variant: "database",
    },
 ];
 
@@ -174,7 +174,7 @@ for (const c of CASES) {
             const l = answerOf(live.get(q.name));
             const s = answerOf(served.get(q.name));
             expect(s.servedBy).toBe("materialized");
-            expect(s.servedFrom).toBe("storage");
+            expect(s.servedFrom).toBe("database");
             expect(s.via).toBe("served_copy");
             expect(rowDifference(l.rows, s.rows)).toBeUndefined();
             expect(comparable(s.fields)).toEqual(comparable(l.fields));
@@ -193,12 +193,7 @@ for (const c of CASES) {
  * This pins both: once Malloy is fixed, live equals the truth again, this
  * fails, and the query goes back to the gap cases above.
  */
-for (const variant of [
-   "storage",
-   "database",
-   "materialize",
-   "materialize_database",
-] as const) {
+for (const variant of ["database", "materialize_database"] as const) {
    describe(`a sum through a stored nest under a NULL parent key, against the truth [${variant}]`, () => {
       const shape = SHAPES.find((s) => s.name === "query-shaped: a nest");
       if (!shape) throw new Error("no conformance shape query-shaped: a nest");
@@ -262,7 +257,7 @@ import "raw.malloy"
 
 given: REGION :: string is 'north'
 
-#@ persist name="customer_dim" storage="lake"
+#@ persist name="customer_dim"
 source: customer_dim is customers_raw -> {
   select: id, segment, home_region
 } extend {
@@ -274,7 +269,7 @@ source: customer_dim is customers_raw -> {
 import "raw.malloy"
 import "dims.malloy"
 
-#@ persist name="order_facts" storage="lake"
+#@ persist name="order_facts"
 source: order_facts is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -374,7 +369,7 @@ describe("served copy gap closed: a raw SQL source whose where: reads a given, t
 
 given: REGION :: string is 'north'
 
-#@ persist name="raw_scoped" storage="lake"
+#@ persist name="raw_scoped"
 source: raw_scoped is duckdb.sql("""
   SELECT region, CAST(amount AS DOUBLE) AS amount
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)

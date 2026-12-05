@@ -41,13 +41,10 @@ import {
    recordStoredColumnTypeMismatch,
    recordTableCollision,
    recordNotRerooted,
-   recordStorageTableRetained,
-   recordChainedStorageBuild,
    recordConnectionDigestSkipped,
    recordDropTables,
    recordEligibilityRefused,
    recordMaterializationRun,
-   recordBuildColumnsLeftOut,
    recordManifestBind,
    recordSourceBound,
    recordServedCopyOutcome,
@@ -154,7 +151,7 @@ describe("materialization_metrics", () => {
       });
       recordBuildOutcome({
          kind: "rollup",
-         tier: "storage",
+         tier: "database",
          outcome: "failed",
          failureClass: "billed_read_lost",
       });
@@ -177,7 +174,7 @@ describe("materialization_metrics", () => {
       expect(
          await harness.collectCounter("publisher_materialization_build_total", {
             kind: "rollup",
-            tier: "storage",
+            tier: "database",
             outcome: "failed",
             failure_class: "billed_read_lost",
          }),
@@ -190,12 +187,12 @@ describe("materialization_metrics", () => {
    it("times builds by kind, tier and method on the spec's buckets", async () => {
       recordBuildDuration(1234, {
          kind: "materialize",
-         tier: "storage",
+         tier: "database",
          method: "delta",
       });
       const histogram = await harness.collectHistogram(
          "publisher_materialization_build_duration_ms",
-         { kind: "materialize", tier: "storage", method: "delta" },
+         { kind: "materialize", tier: "database", method: "delta" },
       );
       expect(histogram).toMatchObject({ count: 1, sum: 1234 });
       expect(histogram.boundaries).toEqual(BUILD_DURATION_BUCKETS_MS);
@@ -216,8 +213,8 @@ describe("materialization_metrics", () => {
    it("records bytes read only when the warehouse reported a positive count", async () => {
       recordBuildReadBytes(5e9, "database");
       recordBuildReadBytes(0, "database");
-      recordBuildReadBytes(null, "storage");
-      recordBuildReadBytes(undefined, "storage");
+      recordBuildReadBytes(null, "database");
+      recordBuildReadBytes(undefined, "database");
 
       const histogram = await harness.collectHistogram(
          "publisher_materialization_build_read_bytes",
@@ -244,7 +241,7 @@ describe("materialization_metrics", () => {
          "query",
          "pair",
       ]);
-      expect([...BUILD_TIERS]).toEqual(["database", "storage"]);
+      expect([...BUILD_TIERS]).toEqual(["database"]);
       expect([...BUILD_METHODS]).toEqual(["full", "delta"]);
       expect([...BUILD_OUTCOMES]).toEqual([
          "built",
@@ -270,26 +267,17 @@ describe("materialization_metrics", () => {
       expect(INCREMENTAL_STEP_REASONS).toHaveLength(19);
 
       // build_total: failure_class is none for the four other outcomes, and
-      // one of the four failure classes when failed: 6 x 2 x (4 + 4) = 96.
+      // one of the four failure classes when failed: 6 x 1 x (4 + 4) = 48.
       const failedClasses = FAILURE_CLASSES.length - 1;
       const notFailed = BUILD_OUTCOMES.length - 1;
       expect(
          BUILD_KINDS.length * BUILD_TIERS.length * (notFailed + failedClasses),
-      ).toBe(96);
-      // build_duration_ms: 6 x 2 x 2 = 24; build_read_bytes: 2.
+      ).toBe(48);
+      // build_duration_ms: 6 x 1 x 2 = 12; build_read_bytes: 1.
       expect(
          BUILD_KINDS.length * BUILD_TIERS.length * BUILD_METHODS.length,
-      ).toBe(24);
-      expect(BUILD_TIERS.length).toBe(2);
-   });
-
-   it("counts a retained storage table with no destination label", async () => {
-      recordStorageTableRetained();
-      expect(
-         await harness.collectAttributes(
-            "publisher_storage_tables_retained_total",
-         ),
-      ).toEqual([{}]);
+      ).toBe(12);
+      expect(BUILD_TIERS.length).toBe(1);
    });
 
    it("labels an incremental step with its closed reason code", async () => {
@@ -395,38 +383,14 @@ describe("materialization_metrics", () => {
       ).toBe(1);
    });
 
-   it("counts chained storage builds labeled by outcome", async () => {
-      recordChainedStorageBuild("parent_reuse");
-      recordChainedStorageBuild("parent_reuse");
-      recordChainedStorageBuild("strict_refused");
-
-      expect(
-         await harness.collectCounter("publisher_storage_chained_build_total", {
-            outcome: "parent_reuse",
-         }),
-      ).toBe(2);
-      expect(
-         await harness.collectCounter("publisher_storage_chained_build_total", {
-            outcome: "strict_refused",
-         }),
-      ).toBe(1);
-   });
-
-   it("counts eligibility refusals and columns a build left out", async () => {
+   it("counts eligibility refusals", async () => {
       recordEligibilityRefused("given");
       recordEligibilityRefused("free_parameter");
-      recordBuildColumnsLeftOut("array");
 
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
             { reason: "given" },
-         ),
-      ).toBe(1);
-      expect(
-         await harness.collectCounter(
-            "publisher_storage_build_columns_left_out_total",
-            { kind: "array" },
          ),
       ).toBe(1);
    });
@@ -450,7 +414,11 @@ const EMISSIONS: Record<string, () => void> = {
          outcome: "built",
       }),
    publisher_materialization_build_duration_ms: () =>
-      recordBuildDuration(1, { kind: "view", tier: "storage", method: "full" }),
+      recordBuildDuration(1, {
+         kind: "view",
+         tier: "database",
+         method: "full",
+      }),
    publisher_materialization_build_read_bytes: () =>
       recordBuildReadBytes(1_000, "database"),
    publisher_annotation_findings_total: () =>
@@ -477,7 +445,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_table_collision_total: () =>
       recordTableCollision(),
    publisher_materialization_not_rerooted_total: () =>
-      recordNotRerooted("storage"),
+      recordNotRerooted("database"),
    publisher_materialization_drop_tables_total: () =>
       recordDropTables("success", "database", "reclaim"),
    publisher_materialization_scheduled_fires_total: () =>
@@ -492,18 +460,13 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_incompatible_detected_total: () =>
       recordIncompatibleDetected("bind", "column_retyped"),
    publisher_materialization_contract_capture_total: () =>
-      recordContractCapture("storage", "unread"),
-   publisher_storage_tables_retained_total: () => recordStorageTableRetained(),
+      recordContractCapture("database", "unread"),
    publisher_storage_build_attribution_skipped_total: () =>
       recordAttributionSkipped("tag_failed"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
-   publisher_storage_build_columns_left_out_total: () =>
-      recordBuildColumnsLeftOut("unrecognized"),
    publisher_storage_column_type_mismatch_total: () =>
       recordStoredColumnTypeMismatch("serve", "number"),
-   publisher_storage_chained_build_total: () =>
-      recordChainedStorageBuild("parent_reuse"),
    publisher_materialization_upstream_read_unchecked_total: () =>
       recordUpstreamReadUnchecked("chained"),
    publisher_materialization_rebind_total: () =>
@@ -511,7 +474,7 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_table_read_total: () =>
       recordTableReads("bind", "database", [{ columns: [] }]),
    publisher_materialization_read_retry_total: () =>
-      recordReadRetry("storage", "scheduled"),
+      recordReadRetry("database", "scheduled"),
    publisher_materialization_plan_omitted_total: () =>
       recordPlanOmissions([{ reason: "projection_failed" }]),
    publisher_materialization_plan_findings_total: () =>
@@ -879,7 +842,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
    });
 
    it("counts each table a read answered: read, unread, or timed out", async () => {
-      recordTableReads("retry", "storage", [
+      recordTableReads("retry", "database", [
          { columns: [] },
          { unread: "timed_out" },
          { unread: "not_found" },
@@ -888,7 +851,7 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       const read = (outcome: string) =>
          harness.collectCounter("publisher_materialization_table_read_total", {
             trigger: "retry",
-            tier: "storage",
+            tier: "database",
             outcome,
          });
       expect(await read("read")).toBe(1);
@@ -1021,11 +984,9 @@ describe("one served-copy outcome per source per compile", () => {
 
 // The annotation finding codes against the source that writes them: a code
 // is `<family>-<words>`, written as a string literal or, where pinned, built
-// by a template. `stored-strings` is the family of the one bound-table
-// warning about how a stored table compares strings, so its code is read
-// here too and must be listed (it is set aside, below).
+// by a template.
 const CODE_FAMILY =
-   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|stored-strings)";
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)";
 
 /** The producers of the findings the metric counts: the readers and the planners. */
 const COUNTED_PRODUCER =
@@ -1051,7 +1012,6 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "deprecated-filter-annotation": DEPRECATION,
    "deprecated-malloynb-notebook": DEPRECATION,
    "materialization-unreachable": SERVE_VERDICT,
-   "materialization-destination-missing": SERVE_VERDICT,
    "materialization-connection-cannot-hold-table": SERVE_VERDICT,
    "materialization-contract-missing": SERVE_VERDICT,
    "materialization-table-incompatible": SERVE_VERDICT,
@@ -1062,7 +1022,6 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-extension-generation-unproven": RUN_CHECK,
    "persist-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
-   "stored-strings-compare-unknown": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
 };
 

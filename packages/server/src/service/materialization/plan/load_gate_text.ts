@@ -100,9 +100,8 @@ export function refusalCodeOf(sourceID: string, name: string): string {
  * Within-package persist-target COLLISIONS: distinct sources (by
  * `sourceEntityId`) an author's `name=` puts on one physical table in one
  * destination (persistTableTarget, tableNamesMeet), where each build would
- * overwrite the other. Imports of the same source are not flagged. The
- * destination comes from the DECLARED annotation, so the storage kill switch
- * never hides a collision. Each carries the not-built code its sources are
+ * overwrite the other. Imports of the same source are not flagged. Each
+ * carries the not-built code its sources are
  * refused under when the deployment opts out.
  */
 export function planCollisions(
@@ -261,9 +260,6 @@ function policySourcesOf(
               : PERSIST_INVALID_CODE,
          ...(source.modelPath ? { modelPath: source.modelPath } : {}),
          ...(source.dialect ? { dialect: source.dialect } : {}),
-         ...(source.annotationFields?.storage
-            ? { storageDestination: source.annotationFields.storage }
-            : {}),
          // So the gate can spot two sources resolving to one table.
          ...(source.sourceEntityId !== undefined
             ? { sourceEntityId: source.sourceEntityId }
