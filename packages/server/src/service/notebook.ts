@@ -334,6 +334,7 @@ export function parseNotebookText(
  * tile's compile, which refuses it.
  */
 export function isOneTileQuery(query: string): boolean {
+   // malloy-text: a report tile's query, the author's Malloy, parsed as it runs
    const { problems, parse } = translateToParse(`run: ${query}`);
    if (problems.some((p) => p.code === "syntax-error")) return true;
    const root = parse?.root as ParseNode | undefined;
