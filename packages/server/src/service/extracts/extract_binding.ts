@@ -3164,7 +3164,7 @@ export class ExtractBinder {
          // one code, never an identity's beside it.
          for (const [c, config] of configs) {
             const found = config
-               ? connectionIdentityOf(c, config.config, this.env.root)
+               ? connectionIdentityOf(c, config.config)
                : undefined;
             if (found && "unsupported" in found) {
                refusals.push({
@@ -3196,7 +3196,7 @@ export class ExtractBinder {
             if (failed.has(c)) continue;
             const config = configs.get(c);
             const found = config
-               ? connectionIdentityOf(c, config.config, this.env.root)
+               ? connectionIdentityOf(c, config.config)
                : { missing: ["a configuration (it does not resolve)"] };
             if ("unsupported" in found) {
                continue;
@@ -3205,6 +3205,11 @@ export class ExtractBinder {
                refusals.push({
                   code: "extract-connection-identity-incomplete",
                   message: `${d.queryName} reads ${c}, whose configuration does not say which dataset it reaches (${fields}): an extract's table name hashes that, so set ${fields} on ${c}`,
+               });
+            } else if ("unread" in found) {
+               refusals.push({
+                  code: "extract-connection-identity-incomplete",
+                  message: `${d.queryName} reads ${c}, ${found.unread}`,
                });
             } else {
                identities[c] = found.identity;

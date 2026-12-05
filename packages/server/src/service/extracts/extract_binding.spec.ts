@@ -1976,6 +1976,42 @@ query: q_extract is bq.table('p.sales.orders') -> { select: * }
          "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
       );
    });
+
+   it("refuses an extract from a DuckDB connection with setupSQL, with no address from it", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "setup",
+            packagePath: writePackage("setup", {
+               "q.malloy": `#(extract) into="credible.q" freshness.window="1h"
+query: q_extract is duck.table('lake.main.orders') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) =>
+            n === "credible"
+               ? managed
+               : (recordConnectionType(answersNothing("duck"), "duckdb", {
+                    config: {
+                       name: "duck",
+                       type: "duckdb",
+                       duckdbConnection: {
+                          setupSQL: "ATTACH 's3://bucket/lake.duckdb' AS lake",
+                       },
+                    },
+                 }) as Connection),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
+      expect(errors.t).toBe(
+         "credible.q: extract-connection-identity-incomplete: q_extract reads duck, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
+      );
+      const [target] = await bound.boundTargets();
+      expect(target.refusal?.code).toBe(
+         "extract-connection-identity-incomplete",
+      );
+      expect(target.target.address).toBe("q__xrefused");
+   });
 });
 
 describe("a declaring file's text a compile on this thread reads", () => {
