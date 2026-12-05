@@ -24,7 +24,10 @@ import { extractTargetFormOf } from "../domain/extract_generation";
 import { PASSTHROUGH_SOURCE_TYPES } from "../domain/source_connection_type";
 import { fromSubselect } from "../subselect";
 import { resultRows } from "./build_read_cost";
-import { ExtractBuildFindingError } from "./extract_build_errors";
+import {
+   ExtractBuildFindingError,
+   ExtractBuildRefusedError,
+} from "./extract_build_errors";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -51,10 +54,29 @@ export interface ExtractOriginRead {
     * own types, never a read's rendering): its columns and any check column.
     */
    wrap(sql: string): string;
-   /** The check columns `wrap` adds: each read, then left out of the copy. */
+   /**
+    * The check columns `wrap` adds, each an integer: 0 on a row holding a
+    * value the copy cannot hold, 1 (or NULL) otherwise. Any other value
+    * fails the build. Read, then left out of the copy.
+    */
    readonly checks: readonly string[];
-   /** The findings the checks' first values (`min` of each) fail the build with. */
+   /**
+    * For a check, the column `wrap` adds that holds the flagged value's text
+    * on a row the check flags (its finding names the value). Left out of the
+    * copy too.
+    */
+   readonly witnesses?: Readonly<Record<string, string>>;
+   /**
+    * The findings the build fails with, from each check's least value (0
+    * when any row is flagged; NULL when none was read) and, by its column
+    * name, each witness's value on a flagged row.
+    */
    findings(row: Record<string, unknown>): ExtractFinding[];
+}
+
+/** Every column `read` adds beside the extract's own: its checks and witnesses. */
+export function addedColumns(read: ExtractOriginRead): string[] {
+   return [...read.checks, ...Object.values(read.witnesses ?? {})];
 }
 
 /**
@@ -175,17 +197,31 @@ export async function refuseOnFindings(
    read: ExtractOriginRead,
 ): Promise<void> {
    if (read.checks.length === 0) return;
+   const q = (name: string) => quoteIdentifier(name, STORAGE_DIALECT);
+   const reads = read.checks.flatMap((c, i) => {
+      const witness = read.witnesses?.[c];
+      return [
+         `min(CAST(${q(c)} AS BIGINT)) AS ${q(c)}`,
+         `bool_and(${q(c)} IS NULL OR CAST(${q(c)} AS BIGINT) IN (0, 1)) AS ${q(`__publisher_valid_${i}`)}`,
+         ...(witness
+            ? [
+                 `min(${q(witness)}) FILTER (WHERE CAST(${q(c)} AS BIGINT) = 0) AS ${q(witness)}`,
+              ]
+            : []),
+      ];
+   });
    const [row] = resultRows(
-      await session.runSQL(
-         `SELECT ${read.checks
-            .map((c) => {
-               const q = quoteIdentifier(c, STORAGE_DIALECT);
-               return `min(${q}) AS ${q}`;
-            })
-            .join(", ")} FROM ${relation}`,
-         { rowLimit: 1_000_000 },
-      ),
+      await session.runSQL(`SELECT ${reads.join(", ")} FROM ${relation}`, {
+         rowLimit: 1,
+      }),
    );
+   read.checks.forEach((c, i) => {
+      if (row?.[`__publisher_valid_${i}`] === false) {
+         throw new ExtractBuildRefusedError(
+            `its origin read's check ${c} holds a value other than 0 and 1`,
+         );
+      }
+   });
    const [finding] = read.findings(row ?? {});
    if (finding) throw new ExtractBuildFindingError(finding);
 }

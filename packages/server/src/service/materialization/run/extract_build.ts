@@ -67,6 +67,7 @@ import {
 } from "./extract_catalog";
 import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
+   addedColumns,
    ORIGIN_BUILDS,
    originReadFor,
    plainRead,
@@ -407,9 +408,9 @@ async function buildFromOrigin(
                order.table,
             );
             await refuseOnFindings(session, target, read);
-            for (const check of read.checks) {
+            for (const added of addedColumns(read)) {
                await session.runSQL(
-                  `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(check, STORAGE_DIALECT)}`,
+                  `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(added, STORAGE_DIALECT)}`,
                );
             }
             await claimGeneration(
@@ -429,7 +430,7 @@ async function buildFromOrigin(
       await settleCommit(error, order, site, nonce, { claimed, committed });
       return undefined;
    });
-   const checks = new Set(read.checks);
+   const checks = new Set(addedColumns(read));
    const snapshot = await withDestinationSession(
       site,
       { purpose: "extract_check", readOnly: true, signal: context.signal },

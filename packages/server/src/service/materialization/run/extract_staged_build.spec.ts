@@ -177,3 +177,77 @@ describe("a staged incremental build under a text-rendering read", () => {
       });
    }
 });
+
+describe("a staged build's check columns", () => {
+   /** A read adding check `c` (and its witness `w`) computed by `check`. */
+   function checked(check: string, witness?: string): ExtractBuildContext {
+      return {
+         ...context([]),
+         originReads: new Map([
+            [
+               "duckdb",
+               () => ({
+                  wrap: (sql: string) =>
+                     `SELECT __t.*, ${check} AS "c"${witness ? `, ${witness} AS "cw"` : ""} FROM (${sql}) AS __t`,
+                  checks: ["c"],
+                  ...(witness ? { witnesses: { c: "cw" } } : {}),
+                  findings: (row: Record<string, unknown>) =>
+                     Number(row.c) === 0
+                        ? [
+                             {
+                                code: "extract-precision-lost" as const,
+                                severity: "error" as const,
+                                location: {
+                                   file: "a.malloy",
+                                   queryName: "chk",
+                                },
+                                message: `chk holds ${String(row.cw)}`,
+                                why: "w",
+                                fix: [],
+                             },
+                          ]
+                        : [],
+               }),
+            ],
+         ]),
+      };
+   }
+
+   beforeEach(async () => {
+      await duck.runSQL("CREATE TABLE chk (id INTEGER, w INTEGER)");
+      await duck.runSQL("INSERT INTO chk VALUES (1, 10), (2, 9), (3, 2)");
+   });
+
+   it("are integers: a flag on any row fails the build, naming its witness's value", async () => {
+      const p = { ...planned("chk", "number"), incremental: undefined };
+      const failed = await build(
+         p,
+         1,
+         checked(
+            `CASE WHEN __t.id = 3 THEN 0 ELSE 1 END`,
+            `CASE WHEN __t.id = 3 THEN CAST(__t.w AS VARCHAR) END`,
+         ),
+      );
+      expect(failed.failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason: "chk holds 2",
+      });
+   });
+
+   it("fail the build on a value other than 0 and 1, never reading it as text", async () => {
+      // As text, '10' sorts below '2' and '9': a check of 10, 9 and 2 would
+      // read 10 as its least value.
+      const p = { ...planned("chk", "number"), incremental: undefined };
+      const failed = await build(p, 1, checked("__t.w"));
+      expect(failed.failure?.reason).toContain(
+         "its origin read's check c holds a value other than 0 and 1",
+      );
+   });
+
+   it("are left out of the copy, witnesses included", async () => {
+      const p = { ...planned("chk", "number"), incremental: undefined };
+      const built = await build(p, 1, checked("1", "CAST(NULL AS VARCHAR)"));
+      expect(built.failure).toBeUndefined();
+      expect(built.entry.schema?.map((c) => c.name)).toEqual(["id", "w"]);
+   });
+});

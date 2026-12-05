@@ -38,6 +38,7 @@ import {
    ExtractReseedError,
 } from "./extract_build_errors";
 import {
+   addedColumns,
    refuseOnFindings,
    type ExtractOriginRead,
 } from "./extract_origin_read";
@@ -212,8 +213,10 @@ export async function commitDelta(
             );
          }
          const without =
-            read.checks.length > 0
-               ? ` EXCLUDE (${read.checks.map((c) => quoteIdentifier(c, STORAGE_DIALECT)).join(", ")})`
+            addedColumns(read).length > 0
+               ? ` EXCLUDE (${addedColumns(read)
+                    .map((c) => quoteIdentifier(c, STORAGE_DIALECT))
+                    .join(", ")})`
                : "";
          await session.runSQL(
             `INSERT INTO ${target} BY NAME SELECT *${without} FROM ${staged}`,
