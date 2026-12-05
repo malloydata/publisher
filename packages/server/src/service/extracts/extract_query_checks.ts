@@ -76,8 +76,14 @@ function startOf(location: unknown): { url: string; line: number } | undefined {
 }
 
 /**
- * The target `query` calls, by the compiler's own record of the call, and
- * the definition it calls in `modelDef`.
+ * The target `query` calls, and the definition it calls in `modelDef`: by
+ * the compiler's own record of the call (the named query target's
+ * declaration as the query's location, or the generated query a view call
+ * is re-rooted on as its name), or, for a call through an alias or another
+ * definition that records neither, by what it compiled to: a query whose
+ * head is a target's copy and whose first stage outputs exactly the
+ * target's outputs, as the target's re-root does, is that target's output
+ * however it was named.
  */
 function calledTarget(
    query: Node,
@@ -108,7 +114,23 @@ function calledTarget(
          return { target: t, def: isNode(def) ? def : undefined };
       }
    }
-   return undefined;
+   const head = structOf(query.structRef, modelDef);
+   const copy = head ? copyTarget(head, targets) : undefined;
+   if (!copy || copy.kind === "source" || !copy.shape) return undefined;
+   const first = pipelineOf(query)[0];
+   const outputs = queryFieldsOf(first).map((f) =>
+      f.type === "fieldref" &&
+      Array.isArray(f.path) &&
+      f.path.length === 1 &&
+      typeof f.path[0] === "string"
+         ? f.path[0]
+         : undefined,
+   );
+   const same =
+      first?.type === "project" &&
+      outputs.length === copy.shape.outputs.length &&
+      outputs.every((o, i) => o === copy.shape!.outputs[i]);
+   return same ? { target: copy, def: undefined } : undefined;
 }
 
 /**

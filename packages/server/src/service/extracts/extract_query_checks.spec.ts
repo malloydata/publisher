@@ -69,6 +69,8 @@ source: reader is z extend {
 source: joined is credible.table('qc_base_copy') extend {
   join_many: zz is z on zz.id = id
 }
+query: q_alias is q
+query: v_alias is __publisher_x_by_name
 `;
 
 let runtime: Runtime;
@@ -286,6 +288,31 @@ describe("a refinement's where: on a target's call", () => {
       });
    });
 
+   it("follows a call through an alias, in the model or the caller's text, by what it compiled to", async () => {
+      for (const [query, field] of [
+         ["run: q_alias + { where: total > 1 }", "total"],
+         ["query: al is q\nrun: al + { where: n > 1 }", "n"],
+         ["query: al2 is q + { where: total > 1 }\nrun: al2", "total"],
+         ["run: v_alias + { where: total > 0 }", "total"],
+      ] as const) {
+         const refusal = await refusalOf(query, assertRefinementWhere);
+         expect([query, refusal?.constructor]).toEqual([
+            query,
+            ExtractRefinementRefusedError,
+         ]);
+         expect(refusal!.message).toContain(`names ${field},`);
+      }
+      for (const query of [
+         "run: q_alias + { where: name = 'a' }",
+         "run: q_alias -> { where: total > 1; select: * }",
+      ]) {
+         expect([
+            query,
+            await refusalOf(query, assertRefinementWhere),
+         ]).toEqual([query, undefined]);
+      }
+   });
+
    it("fails closed when the target's shape could not be read", async () => {
       const unread = targets.map((t) => ({ ...t, shape: undefined }));
       expect(
@@ -297,8 +324,7 @@ describe("a refinement's where: on a target's call", () => {
       ).toBeInstanceOf(ExtractRefinementRefusedError);
    });
 
-   it("is told by the compiler's record of the call, not a name: another query is not the target", async () => {
-      // A query of the same output names over the same copy, not the target.
+   it("is told by what the query compiled to: a query of other outputs over the same copy is its own", async () => {
       expect(
          await refusalOf(
             "run: credible.table('qc_q_copy') -> { select: name, total; where: total > 1 }",

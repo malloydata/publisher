@@ -100,6 +100,8 @@ source: s_src is pg.table('public.orders') -> {
 }
 
 source: s_table is credible.table('s_orders') extend { measure: c is count() }
+
+query: s_daily_alias is s_daily
 `;
 
 /**
@@ -766,6 +768,10 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          for (const malloy of [
             "run: s_daily + { where: n > 0 }",
             "run: s_daily + { where: d > @2024-01-01 }",
+            // Through an alias, in the model or the caller's own text.
+            "run: s_daily_alias + { where: n > 1 }",
+            "query: al is s_daily\nrun: al + { where: n > 1 }",
+            "query: al2 is s_daily + { where: n > 1 }\nrun: al2",
          ]) {
             const refused = await run("surf.malloy", malloy);
             expectRefused(refused, 400, "EXTRACT_REFINEMENT_REFUSED");
