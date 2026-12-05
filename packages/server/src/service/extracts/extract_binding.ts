@@ -146,6 +146,7 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -622,7 +623,20 @@ function unqualifiedRead(
       return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
+   const named =
+      path === undefined
+         ? []
+         : type === "sqlserver"
+           ? (sqlserverTableParts(path) ?? [])
+           : path.split(".");
+   // A four-part SQL Server name reads through a linked server, another
+   // server the connection's identity does not cover.
+   if (type === "sqlserver" && named.length > parts) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection} through the linked server ${named[0]}: an extract's table name hashes the dataset ${connection} reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('${named.slice(1).join(".")}')`,
+      };
+   }
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [

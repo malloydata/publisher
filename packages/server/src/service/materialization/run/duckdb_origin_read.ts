@@ -79,8 +79,8 @@ const NARROWED: readonly Narrowed[] = [
             : name === "UHUGEINT"
               ? `(${e} > ${BIGINT_MAX}::UHUGEINT)`
               : undefined,
-      says: "outside BIGINT's range; the extract stores it as a BIGINT",
-      why: "an extract must hold every value exactly, and a BIGINT holds 64 bits",
+      says: "past the signed 64-bit range; the extract stores it as a BIGINT",
+      why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
    },
    {
       lost: (e, name) => (INFINITE.has(name) ? `isinf(${e})` : undefined),

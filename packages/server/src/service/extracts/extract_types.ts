@@ -185,8 +185,11 @@ export function originColumn(
    };
 }
 
-/** What a cast does to a value: keeps it as text, as a decimal, or as a double. */
-export type CastFamily = "text" | "numeric" | "float";
+/**
+ * What a cast does to a value: keeps it as text, as a decimal, as a double,
+ * or as a timestamp at the cast's precision.
+ */
+export type CastFamily = "text" | "numeric" | "float" | "timestamp";
 
 /** Widest DECIMAL DuckDB holds. */
 export const DUCKDB_MAX_PRECISION = 38;

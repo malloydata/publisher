@@ -27,6 +27,7 @@ import {
    differsOnlyInLockedSetup,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
+   removeRetiredSharedSecretDirectory,
    runAsInternalStatement,
    runInternalSQL,
    sandboxedDuckDBOptions,
@@ -1342,3 +1343,79 @@ describe("the lexer reads characters as DuckDB does", () => {
       expect(differ).toEqual([]);
    });
 });
+
+// POSIX only: with no uid to check ownership against, Windows leaves it.
+describe.skipIf(process.platform === "win32")(
+   "the retired shared secret directory is removed at startup",
+   () => {
+      let restore: () => void;
+      let tempRoot: string;
+      let retired: string;
+
+      beforeAll(() => {
+         tempRoot = fs.realpathSync(
+            fs.mkdtempSync(path.join(os.tmpdir(), "retired-secrets-")),
+         );
+         ({ restore } = installSettings({
+            env: { PUBLISHER_DUCKDB_TEMP_DIRECTORY: tempRoot },
+         }));
+         retired = path.join(
+            tempRoot,
+            "publisher-duckdb",
+            "no-persistent-secrets",
+         );
+      });
+
+      afterAll(() => {
+         restore();
+         fs.rmSync(tempRoot, { recursive: true, force: true });
+      });
+
+      it("removes it, with the secrets in it", () => {
+         fs.mkdirSync(retired, { recursive: true });
+         fs.writeFileSync(path.join(retired, "old.duckdb_secret"), "x");
+         removeRetiredSharedSecretDirectory();
+         expect(fs.existsSync(retired)).toBe(false);
+      });
+
+      it("does nothing when it is missing", () => {
+         expect(fs.existsSync(retired)).toBe(false);
+         expect(() => removeRetiredSharedSecretDirectory()).not.toThrow();
+      });
+
+      it("leaves a symlink, and what it points at, alone", () => {
+         const target = path.join(tempRoot, "elsewhere");
+         fs.mkdirSync(target, { recursive: true });
+         fs.writeFileSync(path.join(target, "keep.txt"), "keep");
+         fs.mkdirSync(path.dirname(retired), { recursive: true });
+         fs.symlinkSync(target, retired);
+         try {
+            removeRetiredSharedSecretDirectory();
+            expect(fs.lstatSync(retired).isSymbolicLink()).toBe(true);
+            expect(fs.readFileSync(path.join(target, "keep.txt"), "utf8")).toBe(
+               "keep",
+            );
+         } finally {
+            fs.unlinkSync(retired);
+         }
+      });
+
+      it("survives a directory it cannot remove", () => {
+         fs.mkdirSync(retired, { recursive: true });
+         fs.writeFileSync(path.join(retired, "locked.duckdb_secret"), "x");
+         fs.chmodSync(retired, 0o500);
+         try {
+            expect(() => removeRetiredSharedSecretDirectory()).not.toThrow();
+            // Root ignores the mode and removes it anyway.
+            if (process.getuid?.() !== 0) {
+               expect(
+                  fs.existsSync(path.join(retired, "locked.duckdb_secret")),
+               ).toBe(true);
+            }
+         } finally {
+            if (fs.existsSync(retired)) fs.chmodSync(retired, 0o700);
+            fs.rmSync(retired, { recursive: true, force: true });
+         }
+      });
+   },
+);

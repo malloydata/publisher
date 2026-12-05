@@ -264,8 +264,8 @@ describe("a DuckDB origin's exact read", () => {
             expect(findings[0]).toMatchObject({
                code: "extract-precision-lost",
                location: { column },
-               message: `q.${column} holds ${shown} on duck, a ${column === "u" ? "UHUGEINT" : column === "hs" ? "HUGEINT[]" : "HUGEINT"} outside BIGINT's range; the extract stores it as a BIGINT`,
-               why: "an extract must hold every value exactly, and a BIGINT holds 64 bits",
+               message: `q.${column} holds ${shown} on duck, a ${column === "u" ? "UHUGEINT" : column === "hs" ? "HUGEINT[]" : "HUGEINT"} past the signed 64-bit range; the extract stores it as a BIGINT`,
+               why: "an extract must hold every value exactly, and a BIGINT holds the signed 64-bit range",
                fix: [],
             });
          }

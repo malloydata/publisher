@@ -14,6 +14,7 @@ import type { components } from "../../../api";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import { DUCKDB } from "../../dialects/duckdb";
 import { POSTGRES } from "../../dialects/postgres";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type {
@@ -29,6 +30,7 @@ import {
    ExtractBuildFindingError,
    ExtractBuildRefusedError,
 } from "./extract_build_errors";
+import { sqlserverOriginRead } from "./sqlserver_origin_read";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -59,7 +61,10 @@ export function refuseReservedOutputs(names: Iterable<string>): void {
  * The origin types a build reads through their Malloy connection and stages
  * (extract_staged_build.ts): those with no passthrough.
  */
-export const STAGED_ORIGINS: ReadonlySet<string> = new Set([DUCKDB.type]);
+export const STAGED_ORIGINS: ReadonlySet<string> = new Set([
+   DUCKDB.type,
+   SQLSERVER.type,
+]);
 
 /**
  * How one origin's rows are read exactly: the SQL the origin runs around a
@@ -192,6 +197,7 @@ function postgresOriginRead(planned: PlannedExtract): ExtractOriginRead {
 const ORIGIN_READS: ExtractOriginReads = new Map([
    [POSTGRES.type, postgresOriginRead],
    [DUCKDB.type, duckdbOriginRead],
+   [SQLSERVER.type, sqlserverOriginRead],
 ]);
 
 /**
