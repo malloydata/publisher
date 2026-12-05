@@ -141,7 +141,7 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, name, amount } 
 source: totals is orders extend { measure: total is amount.sum() }
 `;
 
-/** A named query target, which main plans today; a source target's plan waits on #2199. */
+/** A named query target. */
 const ORDER_ROWS = `#@ persist storage="lake" freshness.window="1h"
 query: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
 `;
@@ -242,9 +242,7 @@ describe("a rewritten storage= declaration, bound", () => {
       ]);
    });
 
-   // Waits on #2199: a query-shaped source target is planned only once its
-   // build SQL is compiled from the extract query's own name.
-   it.skip("plans a rewritten source as a generated extract (waits on #2199)", async () => {
+   it("plans a rewritten source as a generated extract", async () => {
       const binder = binderFor({ "m.malloy": ORDERS });
       await binder.adopt(await binder.scan());
       const [planned] = await binder.planExtracts();

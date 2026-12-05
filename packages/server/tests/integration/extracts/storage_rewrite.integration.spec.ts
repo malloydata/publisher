@@ -269,6 +269,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
    });
 
    let address: string;
+   let firstEntry: Entry;
 
    it('plans a #@ persist storage= query as a generated extract, inferring compare="exact" and a cast', async () => {
       const plan = (await (
@@ -345,6 +346,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          null,
       ]);
       const g1 = built.manifest!.entries![address] as Entry;
+      firstEntry = g1;
       const file = path.join(dirs.retired, "manifest.json");
       fs.writeFileSync(
          file,
@@ -370,22 +372,62 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(answer.rows).toEqual([{ n: 2 }]);
    });
 
-   // Waits on #2199: a query-shaped source target is planned (and so built)
-   // only once its build SQL is compiled from the extract query's own name.
-   it.skip("builds and reads a rewritten #(materialize) storage= source (waits on #2199)", async () => {
+   it("builds and reads a rewritten #(materialize) storage= source", async () => {
       const plan = (await (
          await fetch(`${api("retired")}/build-plan`)
       ).json()) as {
          sources: Record<string, Record<string, unknown>>;
       };
-      expect(plan.sources["orders@retired.malloy"]).toMatchObject({
+      const entry = plan.sources["orders@retired.malloy"];
+      expect(entry).toMatchObject({
          extract: {
+            target: `credible.${table("retired", "orders")}`,
             generatedFrom: {
                annotation: "materialize",
                sourceName: "orders",
             },
          },
       });
+      const ordersAddress = String(entry.sourceEntityId);
+      const built = await run("retired", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: ordersAddress,
+                  materializedTableId: "o1",
+                  physicalTableName: `${ordersAddress}__g1`,
+                  destination: "lake",
+                  extract: { generation: 1 },
+               },
+            ],
+         },
+      });
+      expect([built.status, built.error ?? null]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      const file = path.join(dirs.retired, "manifest.json");
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: {
+               [address]: firstEntry,
+               [ordersAddress]: built.manifest!.entries![ordersAddress],
+            },
+         }),
+      );
+      const bound = await fetch(api("retired"), {
+         method: "PATCH",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "retired", manifestLocation: file }),
+      });
+      expect(bound.status).toBe(200);
+      await origin.runSQL("INSERT INTO public.amounts VALUES (3, 3.30)");
+      const answer = await query("retired", "run: orders -> { aggregate: n }");
+      expect([answer.status, answer.body.message ?? null]).toEqual([200, null]);
+      expect(answer.rows).toEqual([{ n: 2 }]);
    });
 
    it("fails the load of a package whose storage= destination has no managed connection over its catalog", async () => {
@@ -425,7 +467,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
    it("keeps serving its bound generation across a restart when its origin cannot be described", async () => {
       // The built extract's origin table is gone: its query no longer
       // compiles or describes at its origin, which a bound generation
-      // outlasts. (`orders`, never built, reads another table.)
+      // outlasts. (`orders` reads another table, which is still there.)
       await origin.runSQL("ALTER TABLE public.orders RENAME TO orders_gone");
       await server.stop();
       server = await spawnServer(spawnOptions);
