@@ -336,10 +336,8 @@ async function planStaged(args: {
          snapshot.planUnavailable = true;
          return snapshot;
       }
-      const { runPlan, packagePlan } = await compileRunPlan(pkg);
+      const { runPlan } = await compileRunPlan(pkg);
       const incremental = collectIncrementalDeclarations(runPlan.tables);
-      const gateKept = new Set(packagePlan.sourceEligibility?.gateKept ?? []);
-      const ungated = new Set(packagePlan.sourceEligibility?.ungated ?? []);
       const tableNames = autoRunTableNames(runPlan, pkgDir);
       const dependsOn = new Map<string, string[]>();
       for (const graph of wire.graphs ?? []) {
@@ -383,14 +381,8 @@ async function planStaged(args: {
                  }
                : {}),
             queryMetadata: s.queryMetadata ?? null,
-            tier: (s.annotationFields as { storage?: string } | undefined)
-               ?.storage
-               ? "storage"
-               : "database",
-            stringReads: table?.stringReads ?? null,
+            tier: "database",
             incremental: incremental[sourceID] ?? null,
-            gateKept: gateKept.has(sourceID),
-            ungated: ungated.has(sourceID),
             ...(table
                ? {
                     sqlSelect:

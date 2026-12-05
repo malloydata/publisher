@@ -42,11 +42,7 @@ import {
    hardCloseWhenIdle,
 } from "../../service/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
-import {
-   FixedConnectionMap,
-   type GivenValue,
-   MalloyConfig,
-} from "@malloydata/malloy";
+import { type GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -467,14 +463,6 @@ export async function loadFixture(
       await dispose();
       throw error;
    }
-   const wireLake = () => {
-      const lakeConfig = new MalloyConfig({ connections: {} });
-      lakeConfig.wrapConnections(
-         () => new FixedConnectionMap(new Map([[LAKE, lake]]), LAKE),
-      );
-      pkg.materialization().setServeDestinationConfig(() => lakeConfig);
-   };
-   wireLake();
    // The plan a self-instructed run compiles, whose tier gate `buildAll`
    // applies before it builds a table by hand, as a run does. Compiled once
    // per wire plan, here at load, so a bind compiles nothing of its own (the
@@ -503,13 +491,8 @@ export async function loadFixture(
          databasePath: lakePath,
          ...(setupSQL !== undefined ? { setupSQL } : {}),
       });
-      wireLake();
    };
-   // The environment configures no destinations of its own (the lake is wired
-   // straight to the package above), so its deployment facts would call `lake`
-   // unconfigured. Report what this fixture actually wires.
    pkg.materialization().setDeploymentFacts({
-      destinationNames: () => [LAKE],
       connectionCanHoldTable: () => undefined,
    });
 
@@ -1047,7 +1030,7 @@ async function buildAll(
          }
          assertPlacementNamed(planned);
          assertNoUnboundParameter(planned);
-         assertTierEligible(planned, false, gateInputs);
+         assertTierEligible(planned, gateInputs);
          const warehouse = await warehouseFor(entry.connectionName);
          await warehouse.runSQL(
             `CREATE OR REPLACE TABLE ${quoted} AS ${entry.sql}`,
@@ -1070,7 +1053,6 @@ async function buildAll(
             : await captureTableContract({
                  connection: warehouse,
                  tableName: table,
-                 tier: "database",
               });
          database[entry.sourceEntityId] = {
             tableName: table,
