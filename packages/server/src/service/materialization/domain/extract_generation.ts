@@ -352,7 +352,7 @@ export function extractTargetFormOf(
  */
 export function extractOriginOf(
    planned: Pick<PlannedExtract, "targetKind">,
-): "query" | "view" | "persist" {
+): NonNullable<components["schemas"]["RefusedSource"]["origin"]> {
    return planned.targetKind === "view"
       ? "view"
       : planned.targetKind === "source"
