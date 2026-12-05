@@ -1494,7 +1494,7 @@ describe("the extracts contract", () => {
          "Postgres collations read without a temp view (the spike's `CREATE TEMP VIEW`)",
          "URL files through the proxy only by a per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private addresses refused after DNS resolution and on every redirect",
          'a generic error ("could not read <url>") that never echoes the remote\'s response text',
-         "verifying that Malloy's DuckDB dialect reads `HUGEINT` as `bigint`, not a float `number`",
+         "copies as `DECIMAL(p,0)`, which Malloy's DuckDB dialect types `number`, where the origin is `bigint` (accepted for this release; a Malloy dialect change follows)",
       ]) {
          expect(d).toContain(phrase);
       }

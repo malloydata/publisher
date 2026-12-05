@@ -237,7 +237,8 @@ Origin rules the type mapping and the collation reads carry:
   `UNION`, `ENUM`, `BLOB` and `INTERVAL`.
 - **Snowflake integers.** `NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to
   `DECIMAL(p,0)` when it is 19 to 38: DuckLake (on DuckDB 1.5.5) stores a `HUGEINT` as a Parquet
-  DOUBLE, which loses every digit past 2^53 and cannot hold the type's maximum.
+  DOUBLE, which loses every digit past 2^53 and cannot hold the type's maximum. Malloy's DuckDB
+  dialect types that copy `number`, where the origin is `bigint`; every value is held exactly.
 - **Collations are never kept.** DuckLake stores no collation, so the copy always compares exactly.
   An origin column that compares otherwise (a DuckDB column collated `NOCASE` or `NOACCENT`
   included) is handled like any origin's: a hand-written extract declares `compare="exact"` on it,
@@ -1022,9 +1023,10 @@ item is owed by the PR or step named.
   describe a DuckDB-family origin, and with it URL files through the proxy only by a
   per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private
   addresses refused after DNS resolution and on every redirect, with a generic error ("could not read
-  <url>") that never echoes the remote's response text; verifying that Malloy's DuckDB dialect reads
-  `HUGEINT` as `bigint`, not a float `number`, before the `NUMBER(p,0)` mapping is relied on for `p`
-  from 19 to 38; and
+  <url>") that never echoes the remote's response text; a Snowflake
+  `NUMBER(p,0)` with `p` from 19 to 38 copies as `DECIMAL(p,0)`, which Malloy's DuckDB dialect types
+  `number`, where the origin is `bigint` (accepted for this release; a Malloy dialect change follows);
+  and
   `extract-origin-unreachable` for a DuckDB path that matches no file.
 - **the rewrite (release step 8).** Generated extracts (compile, derive, bind, then compile against
   the binding, in every `compile_model` scope and what-if too); `generatedFrom`; the inferred
