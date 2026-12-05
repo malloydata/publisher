@@ -143,7 +143,8 @@ export function removeInstanceSecretDirectory(dir: string): void {
  * Delete the one secret directory every unrestricted instance shared before
  * each had its own: a persistent secret a connection's setupSQL wrote may
  * still be in it. Called once at startup, best effort: only that exact path,
- * only a real directory this process's user owns, one log line, never a throw.
+ * only a real directory this process's user owns, one log line when the
+ * directory exists, never a throw.
  */
 export function removeRetiredSharedSecretDirectory(): void {
    const dir = path.join(lockdownTempRoot(), "no-persistent-secrets");
@@ -154,7 +155,15 @@ export function removeRetiredSharedSecretDirectory(): void {
       } catch {
          return; // Absent: nothing to do.
       }
-      if (!stat.isDirectory() || stat.uid !== process.getuid?.()) {
+      const uid = process.getuid?.();
+      if (uid === undefined) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: cannot check ownership on Windows; delete it by hand",
+            { path: dir },
+         );
+         return;
+      }
+      if (!stat.isDirectory() || stat.uid !== uid) {
          logger.warn(
             "Left the retired shared DuckDB secret directory alone: it is not a directory this server's user owns",
             { path: dir },
