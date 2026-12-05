@@ -246,11 +246,13 @@ Origin rules the type mapping and the collation reads carry:
 - **SQL Server.** No SQL Server collation compares as the copy does: every one ignores trailing
   spaces (`N'a' = N'a '`), a `_BIN2` collation included, so every text column is declared
   `compare="exact"` (the rewrite infers it). `bit`, `tinyint`, `smallint` and `int` map to
-  `INTEGER` and `bigint` to `BIGINT`, as Malloy reads them; `decimal(p,0)` maps as Snowflake's
-  `NUMBER(p,0)` does; `money` and `smallmoney` map to `DECIMAL(19,4)` and `DECIMAL(10,4)`.
+  `INTEGER` and `bigint` to `BIGINT`, as Malloy reads them; `decimal(p,0)` maps to `BIGINT` to 18
+  digits and to `DECIMAL(p,0)` past them; `money` and `smallmoney` map to `DECIMAL(19,4)` and `DECIMAL(10,4)`.
   `datetime2` and `datetimeoffset` declare 100-nanosecond precision and map under the timestamp
   rule above. A `datetime` counts 1/300-second ticks (`.003` is 3.333 ms), which no microsecond
-  timestamp holds, so it is refused (`extract-type-unmapped`) with a cast to `datetime2(3)`. `uniqueidentifier`, `time`, `xml`, `sql_variant` and `hierarchyid` are refused
+  timestamp holds, so it is refused (`extract-type-unmapped`) with a cast to `datetime2(3)`. A four-part
+  name is refused (`extract-table-unqualified`), but a view or synonym that reaches a linked server
+  behind a name of three parts is not detected: an extract reads no view's own definition. `uniqueidentifier`, `time`, `xml`, `sql_variant` and `hierarchyid` are refused
   with a cast to `nvarchar(max)`, and the binary and spatial types with none. A build reads the
   rows through the connection itself, each decimal, `money`, `bigint`, timestamp and date rendered
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
