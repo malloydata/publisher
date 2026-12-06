@@ -50,6 +50,8 @@ const EXTRACT = {
 
 async function lifecycle(
    persistedViews: Record<string, { sourceName: string; viewName: string }>,
+   buildPlan: Partial<BuildPlan> = { sources: { [VIEW.sourceID]: VIEW } },
+   extract: PlannedExtract = EXTRACT,
 ): Promise<PlanLifecycle> {
    const plan = new PlanLifecycle(
       {
@@ -63,12 +65,12 @@ async function lifecycle(
    await plan.load(
       okWorkerPlan(
          makePlanOutcome({
-            plan: makeBuildPlan({ sources: { [VIEW.sourceID]: VIEW } }),
+            plan: makeBuildPlan(buildPlan),
             persistedViews,
          }),
       ),
    );
-   await plan.refreshExtractPlan(async () => [EXTRACT]);
+   await plan.refreshExtractPlan(async () => [extract]);
    return plan;
 }
 
@@ -96,6 +98,45 @@ describe("the plan lifecycle's extract plan", () => {
       expect(plan.extractPlan[0].refusal?.message).toContain("v__by__id__view");
       expect(plan.extractPlan).toEqual(
          withStoredUpstreams([EXTRACT], plan.buildPlan, {
+            persistedViews: {},
+            refusedRollups: {},
+         }),
+      );
+   });
+
+   it("refuses the extract when two views collide on one build name, so the plan names neither, as the join does", async () => {
+      // View a__b -> c beside view a -> b__c: both build as a__b__c__view,
+      // refused under one record, which the plan leaves unnamed.
+      const collided = {
+         name: "a__b__c__view",
+         sourceID: "a__b__c__view@m.malloy",
+         modelPath: "m.malloy",
+         tier: "database",
+         reason: "build_name_collision",
+         message: "refused",
+         origin: "view",
+      } as unknown as NonNullable<BuildPlan["refusedSources"]>[string];
+      const callsOther = {
+         ...EXTRACT,
+         queryExpression: "a -> b__c",
+         reads: [
+            {
+               name: "a",
+               modelPath: "m.malloy",
+               text: "source: a is pg.table('public.orders') extend {}",
+            },
+         ],
+      } as unknown as PlannedExtract;
+      const buildPlan = {
+         sources: {},
+         refusedSources: { [collided.sourceID]: collided },
+      };
+      const plan = await lifecycle({}, buildPlan, callsOther);
+      expect(plan.extractPlan[0].refusal?.code).toBe(
+         "extract-upstream-refused",
+      );
+      expect(plan.extractPlan).toEqual(
+         withStoredUpstreams([callsOther], plan.buildPlan, {
             persistedViews: {},
             refusedRollups: {},
          }),
