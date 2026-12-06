@@ -48,8 +48,7 @@
     "sources": {
       "daily_orders@<hammer>/dop/dop.malloy": {
         "annotationFields": {
-          "name": "dop_daily",
-          "storage": "lake"
+          "name": "dop_daily"
         },
         "columns": [
           {

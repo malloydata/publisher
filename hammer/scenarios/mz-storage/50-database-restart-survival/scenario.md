@@ -10,20 +10,15 @@ SPDX-License-Identifier: MIT
 
 # Serving is re-established after a restart on the DATABASE tier too
 
-The storage-tier analogue is `restart-survival` (12); this pins the same property
-for the **database** (v0, in-warehouse) tier. A plain `#@ persist` source (no
-`storage=`) materializes into its own warehouse and serves from that snapshot.
+A plain `#@ persist` source materializes into its own warehouse and serves from
+that snapshot.
 After a restart that PRESERVES the store (no re-init, no rebuild), serving must be
 re-established on load from the persisted manifest — the query keeps routing to the
 materialized snapshot instead of silently reverting to live-recompute.
 
-Two things this scenario deliberately fixes-and-pins together:
-- **Both tiers now survive restart, symmetrically.** Before, serve routing was
-  in-memory (set only by a build's auto-load), so a restart silently reverted a
-  materialized source to serving live. `rebindServeBindingsFromLocalStore` now
-  re-derives it on load for database too, not just `storage=`.
-- **Database rebinds on its own.** The source declares no `storage=`, so the
-  rebind on load restores a database binding with no storage tier involved.
+Serve routing used to be in-memory (set only by a build's auto-load), so a
+restart silently reverted a materialized source to serving live.
+`rebindServeBindingsFromLocalStore` re-derives it on load.
 
 Proof: build, mutate, re-query. A frozen snapshot
 serves the pre-mutation value (**stale**); a live serve would show the mutation
@@ -41,7 +36,7 @@ serves the pre-mutation value (**stale**); a live serve would show the mutation
 
 ## Model cs.malloy
 
-A plain database `#@ persist` — no `storage=`.
+A plain database `#@ persist`.
 
 ```malloy
 ##! experimental.persistence
@@ -57,8 +52,7 @@ source: daily is orders -> {
 
 ## Publish
 
-`daily` builds in the database tier into its own (source) warehouse. No `storage=`, so no
-storage binding is produced.
+`daily` builds in the database tier into its own (source) warehouse.
 
 ## Query base
 
@@ -101,9 +95,7 @@ Reboot preserving the store — no rebuild, tier still `off`.
 ## Query base (again)
 
 Still `150` ⇒ database serving survived the restart, re-established from the
-persisted manifest on load (not lost, and not silently recomputed live). Same
-durability the `storage=` tier gets in `restart-survival` (12) — now symmetric,
-and holding even with the storage tier off.
+persisted manifest on load (not lost, and not silently recomputed live).
 
 Expect:
 

@@ -24,7 +24,7 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.erb_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -36,5 +36,5 @@ source: daily_with_avg is daily extend {
   dimension: avg_order_value is total_amount / num_orders
 }
 
-#@ persist name="erb_daily" storage=lake
+#@ persist name="erb_daily"
 source: daily__persist is daily

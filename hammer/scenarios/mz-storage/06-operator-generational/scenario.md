@@ -38,7 +38,7 @@ materialized snapshot (a later source mutation is invisible).
 
 source: orders is orders_pg.table('public.dop_orders')
 
-#@ persist name="dop_daily" storage=lake
+#@ persist name="dop_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -49,7 +49,7 @@ source: daily_orders is orders -> {
 
 Generation 1 — the operator assigns the physical name `dop_daily__g001`.
 
-- daily_orders -> dop_daily__g001 @ lake
+- daily_orders -> dop_daily__g001
 
 ## Bind dop
 
@@ -78,7 +78,7 @@ Expect:
 
 Generation 2 captures the mutated source into a NEW physical name `dop_daily__g002`.
 
-- daily_orders -> dop_daily__g002 @ lake
+- daily_orders -> dop_daily__g002
 
 ## Bind dop
 

@@ -99,7 +99,7 @@ export function selectPersistSources(
       } else if (owner === "not_materializable") {
          findings.push({
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code: "persist-not-materializable",
             message: notMaterializableMessage(name),
             subject: name,
@@ -108,7 +108,7 @@ export function selectPersistSources(
       } else if (owner === "ambiguous") {
          findings.push({
             route: "@",
-            tier: "unservable",
+            outcome: "unservable",
             code: PERSIST_NOT_BUILT_CODE,
             message:
                `#@ persist source "${name}" is not built: whether its own ` +
@@ -167,10 +167,8 @@ function unparseableFindings(
 /**
  * The stored upstreams `sourceID`'s build reads, in the compile of
  * `modelDef`: each nearest stored source on a path out of its build that
- * the persist leg owns, or that the materialize leg owns and `materialized`
- * accepts (a `#(materialize)` table in the source's own `storage=`
- * destination, which its build there stacks on). `owns` says which leg owns
- * a source, if any.
+ * the persist leg owns. `owns` says which leg owns a source, if any: a
+ * source the materialize leg owns stops a path without being one.
  *
  * Its build is its query: a source that extends or renames another builds
  * that one's query, so the walk starts at the source whose query it is and
@@ -184,7 +182,6 @@ export function nearestPersistUpstreams(
    modelDef: unknown,
    sourceID: string,
    owns: (sourceID: string) => "persist" | "materialize" | undefined,
-   materialized: (sourceID: string) => boolean = () => false,
 ): string[] {
    const map = SourceMap.of(modelDef);
    /** The stored source `id` stands for, if any: itself, or what it is a chain over. */
@@ -204,13 +201,7 @@ export function nearestPersistUpstreams(
    for (const p of reached.persisted) {
       const stored = storedOf(p.sourceID);
       if (stored === undefined || stored === sourceID) continue;
-      const owner = owns(stored);
-      if (
-         owner === "persist" ||
-         (owner === "materialize" && materialized(stored))
-      ) {
-         out.add(stored);
-      }
+      if (owns(stored) === "persist") out.add(stored);
    }
    return [...out].sort();
 }

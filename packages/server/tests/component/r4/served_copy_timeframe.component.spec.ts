@@ -51,7 +51,7 @@ const baseModel = `source: orders is duckdb.table('ev') extend {
 
 const model = `import "base.malloy"
 
-#(materialize) storage="lake"
+#(materialize)
 source: stored is orders extend {
   dimension:
     order_year is d.year
@@ -72,7 +72,7 @@ source: stored_ext is stored extend {
 const persistModel = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="monthly" storage="lake"
+#@ persist name="monthly"
 source: monthly is ev -> {
   group_by: m is d.month, h is ts.hour
   aggregate: total is amt.sum()
@@ -145,7 +145,7 @@ describe("R4: a stored timeframe truncation keeps its timeframe in the served co
       it(name, async () => {
          const run = await fixture.run({ name, malloy });
          expect(run.servedVia).toBe("served_copy");
-         expect(run.servedFrom).toBe("storage");
+         expect(run.servedFrom).toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          expect(timeframes(run.servedFields)).toEqual(
             timeframes(run.liveFields),

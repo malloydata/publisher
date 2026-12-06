@@ -63,6 +63,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829"
           }
         ],
@@ -79,6 +80,7 @@
           "sourceName": "daily"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -140,6 +142,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829"
           }
         ],
@@ -155,6 +158,7 @@
           "sourceName": "daily"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -216,6 +220,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "b5f87ec0aa79359dd819028840930acbc84c500ea8364a54bb7f54c323188829"
           }
         ],
@@ -231,6 +236,7 @@
           "sourceName": "daily_ext"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

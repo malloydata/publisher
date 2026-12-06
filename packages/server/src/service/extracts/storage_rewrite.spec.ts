@@ -1,0 +1,747 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The retired `storage=` declarations rewritten into generated extracts at
+ * load (docs/extracts.md, "Rewritten `storage=` declarations"): the text the
+ * extract scan reads, each failure that fails the load, what the rewrite
+ * infers from an origin's describe, and its warning.
+ */
+
+import { afterEach, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { scanExtracts } from "./extract_scan";
+import {
+   generatedTableName,
+   inferFromDescribe,
+   storageRewrittenWarning,
+   type StorageRewritten,
+} from "./storage_rewrite";
+import type { SourceRoot } from "../governance/ir/source_root";
+
+const dirs: string[] = [];
+
+function pkg(files: Record<string, string>): string {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-"));
+   dirs.push(dir);
+   for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+   }
+   return dir;
+}
+
+afterEach(() => {
+   for (const dir of dirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+   }
+});
+
+/**
+ * `lake` is a destination over `credible`'s catalog; `orphan` over none.
+ * Each source's compiled root is `roots`' (a binder compiles it; see
+ * storage_rewrite_binding.spec.ts), and a file it names none in did not
+ * compile.
+ */
+const storageOf = (roots: Record<string, Record<string, SourceRoot>> = {}) => ({
+   managedOver: (d: string) => (d === "lake" ? "credible" : undefined),
+   sourceRoots: async (files: readonly { modelPath: string }[]) =>
+      new Map(
+         files
+            .filter((f) => roots[f.modelPath])
+            .map((f) => [
+               f.modelPath,
+               new Map(Object.entries(roots[f.modelPath])),
+            ]),
+      ),
+});
+
+const scan = (
+   files: Record<string, string>,
+   roots?: Record<string, Record<string, SourceRoot>>,
+) => scanExtracts({ packagePath: pkg(files), storage: storageOf(roots) });
+
+const hex = (modelPath: string) =>
+   generatedTableName(modelPath, { name: "x" }).slice(-4);
+
+describe("the storage= rewrite", () => {
+   it("rewrites #(materialize) storage= on a query-shaped source into an extract, in place", async () => {
+      const text = `source: raw is pg.table('public.orders')
+
+#(materialize) storage="lake" freshness.window="1h"
+source: orders is raw -> { select: id, name } extend {
+  measure: n is count()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toHaveLength(1);
+      const [d] = s.declarations;
+      expect(d).toMatchObject({
+         queryName: "orders",
+         targetKind: "source",
+         connection: "credible",
+         target: `m__orders__${hex("m.malloy")}`,
+         freshnessWindow: "1h",
+         generatedFrom: {
+            modelPath: "m.malloy",
+            annotation: "materialize",
+            sourceName: "orders",
+         },
+      });
+      // Never on disk: the scan keeps the file's own text beside it.
+      expect(s.originals?.get("m.malloy")).toBe(text);
+      const rewritten = s.texts?.get("m.malloy") ?? "";
+      expect(rewritten.split("\n")[2]).toBe(
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h"`,
+      );
+      // No line moves.
+      expect(rewritten.split("\n").length).toBe(text.split("\n").length);
+      expect(s.storageRewritten).toEqual([
+         expect.objectContaining({
+            subject: "orders",
+            destination: "lake",
+            into: `credible.m__orders__${hex("m.malloy")}`,
+            notApplied: [],
+         }),
+      ]);
+   });
+
+   it("takes name='s leaf as the table, and rewrites #@ persist storage= on a view and a named query", async () => {
+      const s = await scan({
+         "sub/m.malloy": `source: raw is pg.table('public.orders') extend {
+  #@ persist storage="lake"
+  view: by_name is { group_by: name; aggregate: n is count() }
+}
+
+#@ persist { storage="lake" name="analytics.order_names" }
+query: names is raw -> { group_by: name }
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(
+         s.declarations.map((d) => [d.queryName, d.target, d.generatedFrom]),
+      ).toEqual([
+         [
+            "names",
+            "order_names",
+            {
+               modelPath: "sub/m.malloy",
+               annotation: "persist",
+               queryName: "names",
+            },
+         ],
+         [
+            "raw.by_name",
+            `m__raw__by_name__${hex("sub/m.malloy")}`,
+            {
+               modelPath: "sub/m.malloy",
+               annotation: "persist",
+               sourceName: "raw",
+               viewName: "by_name",
+            },
+         ],
+      ]);
+   });
+
+   it("copies a source rooted on a query as a query over the name it starts from, or over its own .sql() read", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `#(materialize) storage="lake"
+source: orders is pg.sql("select 1 as id") extend {
+  measure: n is count()
+}
+
+#(materialize) storage="lake"
+source: more is orders include { except: n }
+`,
+         },
+         { "m.malloy": { orders: { query: true }, more: { query: true } } },
+      );
+      expect(s.findings).toEqual([]);
+      const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
+      expect(lines[1]).toBe(
+         `source: orders is pg.sql("select 1 as id") -> { select: * } extend {`,
+      );
+      expect(lines[6]).toBe(
+         "source: more is orders -> { select: * } include { except: n }",
+      );
+      expect(s.declarations.map((d) => [d.queryName, d.queryText])).toEqual([
+         ["more", "__publisher_extract_query is orders -> { select: * }"],
+         [
+            "orders",
+            `__publisher_extract_query is pg . sql ( "select 1 as id" ) -> { select: * }`,
+         ],
+      ]);
+      // A chained extract: more's query reads orders' copy, never its query.
+      const [more] = s.declarations;
+      expect(more.compileText).toContain(
+         `source: orders is credible.table('m__orders__${hex("m.malloy")}') extend {`,
+      );
+      expect(more.compileText).not.toContain("pg . sql");
+      expect(more.readsConnections).toEqual(["credible"]);
+   });
+
+   it("never decides from the text: a declaration whose file does not compile fails the load", async () => {
+      const s = await scan({
+         "m.malloy": `#(materialize) storage="lake"
+source: orders is raw extend { measure: n is count() }
+
+#(materialize) storage="lake"
+source: t is pg.table('public.t') extend { measure: n is count() }
+`,
+      });
+      expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
+         "source: orders is raw extend { measure: n is count() }",
+      );
+      expect(s.findings).toEqual(
+         (
+            [
+               [1, "orders"],
+               [4, "t"],
+            ] as const
+         ).map(([line, name]) => ({
+            code: "extract-invalid",
+            modelPath: "m.malloy",
+            line,
+            message: `${name}'s storage="lake" is retired, and m.malloy does not compile as written, so whether ${name} is a query cannot be decided: fix the file, or drop storage=`,
+         })),
+      );
+   });
+
+   it("carries the incremental keys, and names what it does not apply", async () => {
+      const s = await scan({
+         "m.malloy": `#(materialize) storage="lake" refresh="incremental" watermark="updated_at" freshness.window="1h" freshness.fallback="live" queryMetadata.team="x"
+source: orders is pg.table('public.orders') -> { select: id, updated_at }
+
+#@ -persist
+source: fresh is orders extend { dimension: two is id * 2 }
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations[0]).toMatchObject({
+         incrementalBuild: { watermark: "updated_at" },
+         freshnessWindow: "1h",
+      });
+      expect(s.storageRewritten?.[0].notApplied).toEqual([
+         'freshness.fallback="live" is not applied: an extract is never answered live',
+         "queryMetadata= is not applied: an extract's build carries none",
+         "#@ -persist on fresh is not applied: fresh reads the copy",
+      ]);
+   });
+
+   it("fails the load for what it cannot convert, one line per declaration", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: raw is pg.table('public.orders')
+
+#(materialize) storage="orphan"
+source: a is raw -> { select: id }
+
+#(materialize) storage="lake" inline=["c"]
+source: b is raw -> { select: id }
+
+#(materialize) storage="lake"
+source: c is raw extend { measure: n is count() }
+`,
+         },
+         {
+            "m.malloy": {
+               a: { query: true },
+               b: { query: true },
+               c: { connection: "pg", table: "public.orders" },
+            },
+         },
+      );
+      expect(s.declarations).toEqual([]);
+      expect(s.findings).toEqual([
+         {
+            code: "extract-destination-unconfigured",
+            modelPath: "m.malloy",
+            line: 3,
+            message:
+               "orphan has no managed DuckLake connection over its catalog: add one",
+         },
+         {
+            code: "extract-invalid",
+            modelPath: "m.malloy",
+            line: 6,
+            message:
+               'b\'s storage="lake" is retired, and its inline= has no extract form: drop inline= and join the source to an extract of its own, or drop storage=',
+         },
+         {
+            code: "extract-not-query",
+            modelPath: "m.malloy",
+            line: 9,
+            message:
+               "c's storage=\"lake\" is retired, and c is not a query: write it as a query, e.g. source: c is pg.table('public.orders') -> { select: * } extend { … }, or drop storage=",
+         },
+      ]);
+   });
+
+   it("fails the load when two generated targets collide", async () => {
+      const s = await scan({
+         "m.malloy": `#(materialize) storage="lake" name="t"
+source: a is pg.table('public.a') -> { select: id }
+
+#(materialize) storage="lake" name="s.t"
+source: b is pg.table('public.b') -> { select: id }
+`,
+      });
+      expect(s.findings.map((f) => [f.code, f.line])).toEqual([
+         ["extract-target-duplicate", 1],
+         ["extract-target-duplicate", 4],
+      ]);
+   });
+
+   it("refuses a rollup over a rewritten source alone, and drops storage= from one over a source that is not", async () => {
+      const s = await scan({
+         "m.malloy": `#(materialize) storage="lake"
+source: orders is pg.table('public.orders') -> { select: id, amount } extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+source: other is pg.table('public.other') extend {
+  #(rollup) grain=[id] storage="lake"
+  measure: total is amount.sum()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.readerStored).toEqual([
+         {
+            modelPath: "m.malloy",
+            sourceName: "orders",
+            line: 1,
+            message: `orders stores a table over orders, which reads the extract into credible.m__orders__${hex("m.malloy")}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from orders`,
+         },
+      ]);
+      expect(s.texts?.get("m.malloy")?.split("\n")[7]).toBe(
+         `  #(rollup) grain=[id]${" ".repeat(' storage="lake"'.length)}`,
+      );
+      expect(s.storageWarnings).toEqual([
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "other",
+            message:
+               "m.malloy:8: [storage-rewritten] a rollup on other declares storage=, which is retired: it is built in other's own warehouse instead",
+         },
+      ]);
+   });
+
+   // The three preaggregate_synonym_parity spellings whose goldens moved when
+   // the storage tier was removed. That spec plans each model's text as
+   // written, which no load hands the planner any more: at load the rewrite
+   // runs first, and these are what it makes of them.
+   const ORDERS_RAW = `source: orders_raw is pg.table('public.orders')\n`;
+
+   it("drops storage= from a rollup that also names namespace=, keeping namespace= (namespace-with-storage)", async () => {
+      const s = await scan({
+         "m.malloy":
+            ORDERS_RAW +
+            `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a" storage="lake"
+    total is amount.sum()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toEqual([]);
+      expect(s.readerStored ?? []).toEqual([]);
+      expect(s.storageWarnings).toEqual([
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+         },
+      ]);
+      expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+         `    #@ preaggregate grain="category" namespace="ns_a"${" ".repeat(' storage="lake"'.length)}`,
+      );
+   });
+
+   it("drops storage= from each of two rollups at one grain that name different destinations (conflicting-destinations-at-one-grain)", async () => {
+      const s = await scan({
+         "m.malloy":
+            ORDERS_RAW +
+            `source: orders is orders_raw extend {
+  measure:
+    #@ preaggregate grain="category" storage="lake"
+    total is amount.sum()
+    #@ preaggregate grain="category" storage="other"
+    n is count()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toEqual([]);
+      expect(s.readerStored ?? []).toEqual([]);
+      // Each dropped, a destination or not: both are built in the warehouse,
+      // as one rollup at the grain.
+      expect(s.storageWarnings).toEqual([
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+         },
+         {
+            code: "storage-rewritten",
+            modelPath: "m.malloy",
+            subject: "orders",
+            message: `m.malloy:6: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+         },
+      ]);
+      const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
+      expect([lines[3].trimEnd(), lines[5].trimEnd()]).toEqual([
+         `    #@ preaggregate grain="category"`,
+         `    #@ preaggregate grain="category"`,
+      ]);
+   });
+
+   it("rewrites a persisted base with storage= into an extract, and refuses the rollup over it alone (a-base-persisted-with-storage)", async () => {
+      const s = await scan({
+         "m.malloy":
+            ORDERS_RAW +
+            `#@ persist storage="lake"
+source: orders is orders_raw -> { select: * } extend {
+  measure:
+    #@ preaggregate grain="category" namespace="ns_a"
+    total is amount.sum()
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations.map((d) => [d.queryName, d.generatedFrom])).toEqual(
+         [
+            [
+               "orders",
+               {
+                  modelPath: "m.malloy",
+                  annotation: "persist",
+                  sourceName: "orders",
+               },
+            ],
+         ],
+      );
+      expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}"`,
+      );
+      expect(s.readerStored).toEqual([
+         {
+            modelPath: "m.malloy",
+            sourceName: "orders",
+            line: 2,
+            message: `orders stores a table over orders, which reads the extract into credible.m__orders__${hex("m.malloy")}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from orders`,
+         },
+      ]);
+   });
+
+   it("leaves a rollup's storage= that names no destination (a list) for the rollup planner to refuse", async () => {
+      const text = `source: other is pg.table('public.other') extend {
+  #(rollup) grain=[id] storage=["lake"]
+  measure: total is amount.sum()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.storageWarnings ?? []).toEqual([]);
+      expect(s.texts?.get("m.malloy") ?? text).toBe(text);
+   });
+
+   it("names the columns an access gate and a given-reading where: read", async () => {
+      const s = await scan({
+         "m.malloy": `##! experimental.givens
+given: TENANT :: string
+
+#(access_filter) tenant = 'a' and region != 'x'
+#(materialize) storage="lake"
+source: orders is pg.table('public.orders') -> { select: id, tenant, region, code } extend {
+  where: code = $TENANT
+}
+`,
+      });
+      expect(s.findings).toEqual([]);
+      for (const name of ["tenant", "region", "code"]) {
+         expect(s.declarations[0].gateReads).toContain(name);
+      }
+      expect(s.declarations[0].gateReads).not.toContain("id");
+   });
+
+   it("leaves a package with no storage= declaration, and a database-tier one, as they are", async () => {
+      const s = await scan({
+         "m.malloy": `#(materialize) name="t"
+source: a is pg.table('public.a') -> { select: id }
+`,
+      });
+      expect(s.declarations).toEqual([]);
+      expect(s.originals).toBeUndefined();
+   });
+});
+
+describe("what a generated extract infers from its describe", () => {
+   const finding = (
+      code: string,
+      column: string,
+      fix: { kind: string; column: string; expression?: string }[] = [],
+   ) => ({
+      code,
+      message: `${column} says ${code}`,
+      why: `why ${code}`,
+      location: { column },
+      fix: fix.length ? [{ edits: fix }] : [],
+   });
+
+   it('infers compare="exact" on an unacknowledged column, a member path to its column', () => {
+      expect(
+         inferFromDescribe(
+            {
+               findings: [
+                  finding("extract-collation-unacknowledged", "name"),
+                  finding("extract-collation-unacknowledged", "rec.tag"),
+               ],
+               notices: [{ path: "orders.city" }],
+            },
+            "orders",
+         ),
+      ).toEqual({
+         exact: ["name", "rec"],
+         casts: [],
+         orderings: ["city"],
+         refusals: [],
+      });
+   });
+
+   it("casts an unconstrained numeric to the type its describe offers", () => {
+      expect(
+         inferFromDescribe(
+            {
+               findings: [
+                  finding("extract-numeric-unconstrained", "amount", [
+                     {
+                        kind: "set_query_column",
+                        column: "amount",
+                        expression: 'amount::"numeric(38,9)"',
+                     },
+                  ]),
+               ],
+               notices: [],
+            },
+            "orders",
+         ).casts,
+      ).toEqual([{ column: "amount", type: "numeric(38,9)" }]);
+   });
+
+   it("refuses an inferred-exact column an access gate reads, and keeps every other finding", () => {
+      const out = inferFromDescribe(
+         {
+            findings: [
+               finding("extract-collation-unacknowledged", "tenant"),
+               finding("extract-collation-unsupported", "code"),
+               finding("extract-numeric-unconstrained", "avg"),
+            ],
+            notices: [],
+         },
+         "orders",
+         ["tenant"],
+      );
+      expect(out.exact).toEqual([]);
+      expect(out.refusals).toEqual([
+         {
+            code: "extract-collation-unacknowledged",
+            message:
+               "orders's access gate, or one on a source that reads it, reads tenant, which compares differently at the origin, or whose comparison could not be read: extracted, it compares exactly, so a deny-list term over it could fail open. Change tenant's collation at the origin, keep the gate off tenant, or drop storage= from orders",
+            why: "why extract-collation-unacknowledged",
+         },
+         {
+            code: "extract-collation-unsupported",
+            message: "code says extract-collation-unsupported",
+            why: "why extract-collation-unsupported",
+         },
+         // With no cast offered, an unconstrained numeric is refused.
+         {
+            code: "extract-numeric-unconstrained",
+            message: "avg says extract-numeric-unconstrained",
+            why: "why extract-numeric-unconstrained",
+         },
+      ]);
+   });
+});
+
+describe("the storage-rewritten warning", () => {
+   const rewritten: StorageRewritten = {
+      modelPath: "m.malloy",
+      line: 3,
+      name: "orders",
+      subject: "orders",
+      destination: "lake",
+      into: "credible.m__orders__abcd",
+      generatedFrom: {
+         modelPath: "m.malloy",
+         annotation: "materialize",
+         sourceName: "orders",
+      },
+      notApplied: [
+         'freshness.fallback="live" is not applied: an extract is never answered live',
+      ],
+   };
+
+   it("states the retirement alone when nothing else applies", () => {
+      expect(
+         storageRewrittenWarning(
+            { ...rewritten, notApplied: [] },
+            { exact: [], casts: [], orderings: [] },
+         ),
+      ).toBe(
+         'm.malloy:4: [storage-rewritten] orders\'s storage="lake" is retired: it is read only from its extract into credible.m__orders__abcd, never live.',
+      );
+   });
+
+   it("adds each part that applies", () => {
+      expect(
+         storageRewrittenWarning(rewritten, {
+            exact: ["name", "code"],
+            casts: [{ column: "amount", type: "numeric(38,9)" }],
+            orderings: ["city"],
+            projects: [{ table: "sales.orders", project: "acme-data" }],
+         }),
+      ).toBe(
+         [
+            'm.malloy:4: [storage-rewritten] orders\'s storage="lake" is retired: it is read only from its extract into credible.m__orders__abcd, never live.',
+            'compare="exact" is inferred on name, code: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
+            "city orders by code point in the copy, not by the origin's collation.",
+            "amount is cast to numeric(38,9): the origin gives it no fixed scale.",
+            "sales.orders is read in project acme-data, the connection's default.",
+            'freshness.fallback="live" is not applied: an extract is never answered live.',
+         ].join(" "),
+      );
+   });
+});
+
+describe("a hand-written #(extract) source not written as a query", () => {
+   it("copies a .sql() root as a query, by its text alone", async () => {
+      const text = `#(extract) into="credible.raw_orders"
+source: raw_orders is pg.sql("SELECT id, name FROM public.orders") extend {
+  measure: n is count()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toHaveLength(1);
+      expect(s.declarations[0]).toMatchObject({
+         queryName: "raw_orders",
+         targetKind: "source",
+         target: "raw_orders",
+      });
+      expect(s.declarations[0].generatedFrom).toBeUndefined();
+      expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
+         `source: raw_orders is pg.sql("SELECT id, name FROM public.orders") -> { select: * } extend {`,
+      );
+      expect(s.originals?.get("m.malloy")).toBe(text);
+   });
+
+   it("copies a source built on a query-rooted name as a query, when its compiled root is one", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: q is pg.table('public.orders') -> { select: id, name }
+
+#(extract) into="credible.b"
+source: b is q extend {
+  dimension: upper_name is upper(name)
+}
+`,
+         },
+         { "m.malloy": { b: { query: true } } },
+      );
+      expect(s.findings).toEqual([]);
+      expect(s.declarations.map((d) => d.queryName)).toEqual(["b"]);
+      expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+         "source: b is q -> { select: * } extend {",
+      );
+      expect(s.declarations[0].shapeUndecided).toBeUndefined();
+   });
+
+   it("still refuses a source built on a table-rooted name (extract-not-query)", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: t is pg.table('public.orders')
+
+#(extract) into="credible.b"
+source: b is t extend { dimension: x is 1 }
+`,
+         },
+         {
+            "m.malloy": {
+               b: { connection: "pg", table: "public.orders" },
+            },
+         },
+      );
+      expect(s.declarations).toEqual([]);
+      expect(s.findings.map((f) => [f.code, f.line])).toEqual([
+         ["extract-not-query", 3],
+      ]);
+   });
+
+   it("refuses, once, a source whose query-rooted head holds what a copy cannot carry", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: q is pg.table('public.orders') -> { select: id } extend {
+  measure: n is count()
+}
+
+#(extract) into="credible.b"
+source: b is q
+`,
+         },
+         {
+            "m.malloy": {
+               b: { query: true, uncarried: [{ kind: "measures", name: "n" }] },
+            },
+         },
+      );
+      expect(s.declarations).toEqual([]);
+      expect(s.findings).toEqual([
+         {
+            code: "extract-not-query",
+            modelPath: "m.malloy",
+            line: 5,
+            message:
+               "#(extract) on source b: it builds on q, whose measures (n) a copy of its rows cannot carry: write b as a query that selects the columns it needs, then extend it",
+         },
+      ]);
+   });
+
+   it("never fails the load on an origin that could not be reached: copied from its text, undecided", async () => {
+      const s = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: q is pg.table('public.orders') -> { select: id }
+
+#(extract) into="credible.b"
+source: b is q
+`,
+         }),
+         storage: {
+            managedOver: () => undefined,
+            sourceRoots: async () =>
+               new Map([
+                  ["m.malloy", { unreachable: "pg: connect ECONNREFUSED" }],
+               ]),
+         },
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toHaveLength(1);
+      expect(s.declarations[0].shapeUndecided).toEqual({
+         code: "extract-origin-unreachable",
+         message:
+            "pg: connect ECONNREFUSED: whether b, built on q, is a query could not be decided at load",
+      });
+      expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+         "source: b is q -> { select: * }",
+      );
+   });
+});

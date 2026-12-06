@@ -49,7 +49,7 @@ source: keyed is duckdb.table('keyed') extend { primary_key: k }
 source: dkeyed is duckdb.table('dkeyed') extend { primary_key: k }
 
 // Built in every scenario, so the companion compiles when orders is refused.
-#(materialize) storage="lake"
+#(materialize)
 source: keyed_copy is keyed
 `;
 
@@ -60,7 +60,7 @@ function scenario(join: string) {
       fixture = await buildScenario({
          files: {
             "m.malloy": `${JOINED}
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is duckdb.table('orders') extend {
   primary_key: id
   ${join}
@@ -200,13 +200,13 @@ source: items is duckdb.table('items') extend {
   join_many: options on options.item_id = item_id
 }
 
-#(materialize) storage="lake" inline=["items.options"]
+#(materialize) inline=["items.options"]
 source: path_orders is duckdb.table('path_orders') extend {
   primary_key: id
   join_many: items on items.order_id = id
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: options_copy is options
 `,
          },

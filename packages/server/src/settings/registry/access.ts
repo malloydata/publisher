@@ -55,6 +55,14 @@ export const access = [
       aliases: { env: ["PUBLISHER_BYPASS_AUTHORIZE_SECRET"] },
    }),
    setting({
+      key: "authorize.bypassSecretPrevious",
+      type: string(),
+      secret: true,
+      description:
+         "A second secret the bypass header is also accepted with, while the bypass secret rotates.",
+      notes: "Accepted in the `x-publisher-bypass-authorize` header as well as `authorize.bypassSecret`, so the secret can rotate without a window where callers and servers disagree. Set it to the old secret, set `authorize.bypassSecret` to the new one, move callers to the new one, then unset it. Ignored while `authorize.bypassSecret` is unset. Each request it admits counts in `publisher_authorize_bypass_previous_secret_total`. See [authorize-bypass-deployment.md](authorize-bypass-deployment.md#rotating-the-secret).",
+   }),
+   setting({
       key: "logging.level",
       type: oneOf(["error", "warn", "info", "verbose", "debug", "silly"]),
       default: "debug",

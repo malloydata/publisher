@@ -323,6 +323,9 @@ async function failedPackageFindings(
          packageName,
          packageDir,
          () => environment.getEnvironmentMalloyConfig(),
+         // A reader of an extract compiles against its binding, as the
+         // load does, so an unbuilt extract is no compile error here.
+         environment.extractEnvironment(),
       );
       const findings = models.flatMap(({ modelPath, problems }) =>
          problems.map((problem) =>
@@ -393,7 +396,7 @@ export const MAX_NOTE_ANNOTATIONS = 9;
 /**
  * One `note` per materialized item of a loaded package: what it is, where its
  * table lives, its state and whether queries are answered from it, as
- * `<model>: note: <kind> <name> (<tier> on <destination>): <state>;
+ * `<model>: note: <kind> <name> (<tier> on <connection>): <state>;
  * <serves>[, reason <code>] (materialization-summary) [<env>/<package>]`.
  */
 export function materializationNotes(
@@ -404,9 +407,9 @@ export function materializationNotes(
    cwd: string,
 ): CheckFinding[] {
    return summary.items.map((item) => {
-      const where = item.destination
-         ? `${item.tier} on ${item.destination}`
-         : item.tier;
+      // A summary item's `destination` is the connection its table is on.
+      const connection = item.destination;
+      const where = connection ? `${item.tier} on ${connection}` : item.tier;
       const named =
          item.kind === "view" && item.source
             ? `${item.source} -> ${item.name}`

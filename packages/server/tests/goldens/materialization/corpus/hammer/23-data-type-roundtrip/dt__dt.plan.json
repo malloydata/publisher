@@ -48,8 +48,7 @@
     "sources": {
       "all_rows@<hammer>/dt/dt.malloy": {
         "annotationFields": {
-          "name": "dt_all",
-          "storage": "lake"
+          "name": "dt_all"
         },
         "columns": [
           {

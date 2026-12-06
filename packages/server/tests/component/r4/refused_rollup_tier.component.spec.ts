@@ -3,10 +3,8 @@
 
 /**
  * A refused rollup's refusal record and serve verdict say where its table
- * would live, the tier its own `storage=` puts it in, and `origin: rollup`
- * says it is a rollup. A refused `storage=` rollup used to read
- * `tier: colocated` on its verdict (serve_verdict.ts), and its record said
- * `tier: preaggregate`, a mechanism and not a place.
+ * would live, the database tier, and `origin: rollup` says it is a rollup:
+ * never `tier: preaggregate`, a mechanism and not a place.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -42,19 +40,8 @@ describe("a refused rollup's serve verdict", () => {
    });
 
    for (const [label, annotation, tier] of [
-      [
-         "a storage= rollup",
-         '#(rollup) grain=["region"] storage="lake"',
-         "storage",
-      ],
       ["a database rollup", '#(rollup) grain=["region"]', "database"],
-      // `#@ preaggregate` refuses a hidden measure in its own validation, and
-      // its record names the tier its `storage=` puts it in as well.
-      [
-         "a storage= #@ preaggregate",
-         '#@ preaggregate grain="region" storage=lake',
-         "storage",
-      ],
+      // `#@ preaggregate` refuses a hidden measure in its own validation.
       [
          "a database #@ preaggregate",
          '#@ preaggregate grain="region"',

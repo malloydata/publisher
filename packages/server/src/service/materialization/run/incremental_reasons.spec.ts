@@ -9,10 +9,8 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import type { IncrementalDeclaration } from "../domain/incremental";
 import {
    MERGE_KEY_GUARD_MESSAGE,
-   PAIR_GUARD_MESSAGE,
    warehouseDeltaTarget,
    type DeltaTarget,
    type SqlRunner,
@@ -23,14 +21,13 @@ import {
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./incremental_build";
-import { StorageBuildStrategy } from "./storage_build_strategy";
 
 /**
  * The incremental reason codes a refresh falls back on when something it
  * reads or writes fails: an unreadable ledger, a delta that cannot be planned,
- * an unreadable frontier, a pair delta whose parent-row check fails, and a
- * stored source chained on a stored parent. Each one rebuilds (or skips)
- * rather than failing the run, and is counted under its own reason.
+ * an unreadable frontier, and a pair delta whose parent-row check fails. Each
+ * one rebuilds (or skips) rather than failing the run, and is counted under
+ * its own reason.
  */
 
 const NOW = new Date("2024-07-01T00:00:00Z");
@@ -286,34 +283,6 @@ describe("incremental refresh fallback reasons", () => {
       expect(await counted("skip", "frontier_unreadable")).toBe(1);
    });
 
-   it("rebuilds with pair_parent_row when a pair delta's parent-row check fails", async () => {
-      const pair = {
-         ...LINEAGE,
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      } as unknown as typeof LINEAGE;
-      const failing: DeltaTarget = {
-         ...target(pair),
-         runner: async () => {
-            throw new Error(`Invalid Input Error: ${PAIR_GUARD_MESSAGE}`);
-         },
-      };
-      const applied = await applyIncrementalStep({
-         context: context(),
-         lineage: pair,
-         step: {
-            mode: "delta",
-            start: { malloyType: "date", value: "2024-06-01" },
-            end: { malloyType: "date", value: "2024-07-01" },
-            coveredThrough: { malloyType: "date", value: "2024-07-01" },
-            statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
-         } as never,
-         target: failing,
-         sourceName: "orders_all",
-      });
-      expect(applied).toEqual({ applied: false });
-      expect(await counted("seed", "pair_parent_row")).toBe(1);
-   });
-
    it("rebuilds with merge_key_not_unique when a merge's delta repeats a key, and tells the package", async () => {
       const merge = {
          ...LINEAGE,
@@ -553,9 +522,10 @@ describe("incremental refresh fallback reasons", () => {
             target: { ...snowflake, windowRows: undefined },
             sourceName: "daily",
          });
-         // The probe reads only the keys the delta's range wrote.
+         // The probe reads only the keys the delta wrote: its range and its
+         // NULL watermarks.
          expect(probes.find((q) => q.includes("HAVING"))).toContain(
-            `WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'`,
+            `WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
          );
          expect(applied).toMatchObject({ applied: true, refresh: "delta" });
          expect(applied.coveredThrough?.value).toBe(covered);
@@ -564,99 +534,4 @@ describe("incremental refresh fallback reasons", () => {
          expect(noted[0]).toEqual(["sid", `merge_key:${outcome}`]);
       },
    );
-
-   it("fails, rather than rebuilding, when a pair delta fails for any other reason", async () => {
-      const pair = {
-         ...LINEAGE,
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      } as unknown as typeof LINEAGE;
-      const failing: DeltaTarget = {
-         ...target(pair),
-         runner: async () => {
-            throw new Error("disk full");
-         },
-      };
-      await expect(
-         applyIncrementalStep({
-            context: context(),
-            lineage: pair,
-            step: {
-               mode: "delta",
-               start: { malloyType: "date", value: "2024-06-01" },
-               end: { malloyType: "date", value: "2024-07-01" },
-               coveredThrough: { malloyType: "date", value: "2024-07-01" },
-               statements: ["DELETE FROM t", "INSERT INTO t SELECT 1"],
-            } as never,
-            target: failing,
-            sourceName: "orders_all",
-         }),
-      ).rejects.toThrow("disk full");
-      expect(await counted("seed", "pair_parent_row")).toBe(0);
-   });
-
-   it("rebuilds a chained stored source with chained_storage, clearing its boundary first", async () => {
-      const deleted: unknown[] = [];
-      const declaration = {
-         refresh: "incremental",
-         incremental: true,
-         declaredWatermark: true,
-         declaredMergeKey: false,
-         watermark: {
-            name: "order_date",
-            kind: "dimension",
-            malloyType: "date",
-         },
-         watermarkOrderable: true,
-         mergeKeys: [],
-         scopeColumns: [],
-         scopeIncomplete: false,
-         watermarkInMergeKeys: false,
-         strategy: "range_replace",
-         malformed: [],
-         unknownKeys: [],
-         calculateFields: [],
-         outputColumns: ["order_date", "revenue"],
-      } as unknown as IncrementalDeclaration;
-      const incremental = {
-         ...context({
-            deleteIncrementalLedgerEntry: async (_env: string, l: unknown) => {
-               deleted.push(l);
-            },
-         }),
-         declarations: { "daily@m": declaration },
-      } as IncrementalRunContext;
-
-      const strategy = new StorageBuildStrategy() as unknown as {
-         refreshOf(
-            params: unknown,
-            destination: unknown,
-         ): Promise<{ incrementalRefresh: unknown; refresh: unknown }>;
-      };
-      const { incrementalRefresh, refresh } = await strategy.refreshOf(
-         {
-            persistSource: {
-               name: "daily",
-               sourceID: "daily@m",
-               dialectName: "postgres",
-               connectionName: "wh",
-            },
-            instruction: { physicalTableName: "daily_v1", destination: "lake" },
-            dependsOnStorageUpstream: true,
-            incremental,
-            contentSourceEntityId: "addr-1",
-            buildSQL: "SELECT 1",
-         },
-         { name: "lake", type: "ducklake" },
-      );
-
-      expect(incrementalRefresh).toBeDefined();
-      // No delta: the source rebuilds in full.
-      expect(refresh).toBeUndefined();
-      expect(deleted).toHaveLength(1);
-      expect(deleted[0]).toMatchObject({
-         physicalTableName: "daily_v1",
-         storageDestinationName: "lake",
-      });
-      expect(await counted("seed", "chained_storage")).toBe(1);
-   });
 });

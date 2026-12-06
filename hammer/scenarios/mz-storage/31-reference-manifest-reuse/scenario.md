@@ -21,7 +21,7 @@ downstream truly reused the upstream's table it sees the PRE-mutation snapshot
 (`grand_total = 375`); a recompute from the warehouse would see the mutation
 (`1375`). The `reference: daily` clause names the upstream — the harness resolves
 its id + physical table from the latest manifest (the publisher resolves the
-storage fields via resolve-local).
+stored fields via resolve-local).
 
 ## Publisher
 
@@ -41,13 +41,13 @@ storage fields via resolve-local).
 
 source: orders is orders_pg.table('public.rmr_orders')
 
-#@ persist name="rmr_daily" storage=lake
+#@ persist name="rmr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="rmr_rollup" storage=lake
+#@ persist name="rmr_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -57,7 +57,7 @@ source: rollup is daily -> {
 
 Build ONLY the upstream `daily` (auto-run). This is the "prior run".
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Mutate orders_pg.rmr_orders
 
@@ -72,7 +72,7 @@ would pick this up.
 
 Build ONLY the downstream, referencing the already-built `daily` by name.
 
-- rollup -> rmr_rollup__g1 @ lake
+- rollup -> rmr_rollup__g1
   reference: daily
 
 ## Bind rmr

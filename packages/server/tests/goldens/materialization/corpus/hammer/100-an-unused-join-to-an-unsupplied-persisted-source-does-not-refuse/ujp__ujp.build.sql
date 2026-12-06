@@ -71,7 +71,7 @@ source: daily is orders -> {
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {
@@ -84,7 +84,7 @@ source: counts__persist is counts
 #@ persist name="ujp_daily"
 source: daily__persist is daily
 
-#@ persist name="ujp_rollup" storage=lake
+#@ persist name="ujp_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/ujp/ujp.malloy (text 2 of 2)
@@ -105,12 +105,12 @@ source: daily is orders -> {
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="ujp_rollup" storage=lake
+#@ persist name="ujp_rollup"
 source: rollup__persist is rollup

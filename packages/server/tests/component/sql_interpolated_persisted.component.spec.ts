@@ -10,16 +10,16 @@
  *   served from both tables: the served copy compiles with its `virtualMap`,
  *   which the `%{}`'s schema fetch reads, the reach walk follows the `%{}` so
  *   neither table reads `unreachable`, and the path report names both.
- * - In a storage destination the `%{}`'s SQL runs on its own connection, which
- *   cannot reach the destination: the two sources are left as written, live,
- *   with `sql_embed_cross_connection` and a fix, and the file's other stored
- *   source still serves. (A managed catalog read through its destination is
- *   the same rule: `storage_same_catalog_join.component.spec.ts`.)
+ * - A file another file imports selectively still compiles its copy whole,
+ *   and serves both the `%{}`-read source and the file's other stored source.
+ * - A source embedded bare (`%{ x }`) is left as written, live, with
+ *   `sql_embed_bare` and a fix; the file's other stored sources still serve.
+ * - The `.sql()` source persisted itself serves from its own table.
  * - A `%{}` of a gated source refuses the load, before and after a bind
  *   alike (`sql_embed_gates.ts`): the gate is kept exactly as live keeps it.
  *
  * Through a real package (plan, build, bind, the served copy's compile, the
- * router), on DuckDB with a DuckDB `lake` destination.
+ * router), on DuckDB.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -28,7 +28,6 @@ import { QueryPrivileges } from "../../src/service/model_query_request";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -44,22 +43,21 @@ const DATA = {
    "carriers.csv": "code,region\nAA,east\nUA,west\nDL,east\n",
 };
 
-function outreach(storage?: string): string {
-   const at = storage ? ` storage="${storage}"` : "";
+function outreach(): string {
    return `##! experimental { persistence }
-#@ persist name="email_daily"${at}
+#@ persist name="email_daily"
 source: email_daily_rows is duckdb.table('email.csv') -> {
   group_by: d
   aggregate: sent is sent.sum()
 }
 
-#@ persist name="li_daily"${at}
+#@ persist name="li_daily"
 source: linkedin_daily_rows is duckdb.table('linkedin.csv') -> {
   group_by: d
   aggregate: sent is sent.sum()
 }
 
-#@ persist name="carriers_copy"${at}
+#@ persist name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }
@@ -211,74 +209,9 @@ describe("a .sql() source's %{} of stored sources in their own database", () => 
    });
 });
 
-describe("a .sql() source's %{} of stored sources in a storage destination", () => {
-   const s = scenario({
-      "outreach.malloy": outreach(LAKE),
-      "index.malloy": INDEX,
-   });
-
-   it("built every table", () => {
-      expect(s.fixture?.buildErrors).toEqual({});
-   });
-
-   it("answers the union live, equal to live", () => {
-      expect(answer(s.served.outreach)).toEqual({
-         servedBy: "live",
-         rows: answer(s.live.outreach).rows,
-      });
-   });
-
-   it("says why each source the %{} reads is live, with the fix", () => {
-      for (const name of ["email_daily_rows", "linkedin_daily_rows"]) {
-         const v = verdict(s.fixture, name);
-         expect(v).toMatchObject({
-            verdict: "live",
-            reason: "served_copy",
-            tier: "storage",
-            notServedIn: [
-               {
-                  model: "index.malloy",
-                  reasons: ["sql_embed_cross_connection"],
-               },
-               {
-                  model: "outreach.malloy",
-                  reasons: ["sql_embed_cross_connection"],
-               },
-            ],
-         });
-         expect(v.message).toContain(
-            "a `.sql()` source's `%{}` reads it with SQL",
-         );
-         expect(v.fixes?.join(" ")).toContain(
-            "persist the `.sql()` source itself with the same `storage=`",
-         );
-         expect(v.fixes?.join(" ")).toContain("drop `storage=`");
-         expect(v.fixes?.join(" ")).toContain("`.table()`");
-      }
-      const warned = (s.fixture?.warnings ?? []).filter(
-         (w) => w.code === "served-copy-not-served",
-      );
-      expect([...new Set(warned.map((w) => w.subject))].sort()).toEqual([
-         "email_daily_rows",
-         "linkedin_daily_rows",
-      ]);
-      for (const w of warned) {
-         expect(w.message).toContain("`outreach_daily` on `duckdb`");
-      }
-   });
-
-   it("still serves the file's unrelated stored source", () => {
-      expect(verdict(s.fixture, "carriers_copy").verdict).toBe("serves");
-      expect(answer(s.served.carriers)).toEqual({
-         servedBy: "materialized",
-         rows: answer(s.live.carriers).rows,
-      });
-   });
-});
-
-/** `outreach(storage)` with the union's SQL replaced. */
-function withUnion(storage: string | undefined, union: string): string {
-   return outreach(storage).replace(
+/** `outreach()` with the union's SQL replaced. */
+function withUnion(union: string): string {
+   return outreach().replace(
       /source: outreach_daily is duckdb\.sql\(""".*"""\)/,
       () => `source: outreach_daily is duckdb.sql("""${union}""")`,
    );
@@ -287,7 +220,7 @@ function withUnion(storage: string | undefined, union: string): string {
 const BARE_UNION =
    "select * from %{ email_daily_rows } union all by name select * from %{ linkedin_daily_rows -> { select: * } }";
 
-describe("a file another file imports selectively, its %{} union in a storage destination", () => {
+describe("a file another file imports selectively, its %{} union in their own database", () => {
    // `b.malloy` names only `email_daily_rows` and `carriers_copy`, but its
    // copy compiles `outreach.malloy` whole, `outreach_daily` included.
    const B = `import { email_daily_rows, carriers_copy } from "outreach.malloy"
@@ -303,7 +236,7 @@ describe("a file another file imports selectively, its %{} union in a storage de
       },
    };
    const s = scenario(
-      { "outreach.malloy": outreach(LAKE), "b.malloy": B },
+      { "outreach.malloy": outreach(), "b.malloy": B },
       queries,
    );
 
@@ -319,82 +252,65 @@ describe("a file another file imports selectively, its %{} union in a storage de
       ).toEqual([]);
    });
 
-   it("leaves the %{}-read source live in the importer too, for the same reason", () => {
+   it("serves the %{}-read source in the importer too", () => {
       expect(answer(s.served.email)).toEqual({
-         servedBy: "live",
+         servedBy: "materialized",
          rows: answer(s.live.email).rows,
       });
-      expect(verdict(s.fixture, "email_daily_rows").notServedIn).toEqual([
-         { model: "b.malloy", reasons: ["sql_embed_cross_connection"] },
-         { model: "outreach.malloy", reasons: ["sql_embed_cross_connection"] },
-      ]);
+      expect(verdict(s.fixture, "email_daily_rows")).toMatchObject({
+         verdict: "serves",
+      });
+      expect(verdict(s.fixture, "email_daily_rows").notServedIn ?? []).toEqual(
+         [],
+      );
    });
 });
 
-for (const [tier, storage] of [
-   ["their own database", undefined],
-   ["a storage destination", LAKE],
-] as const) {
-   describe(`a bare %{ x } of a stored source, in ${tier}`, () => {
-      const s = scenario({
-         "outreach.malloy": withUnion(storage, BARE_UNION),
-         "index.malloy": INDEX,
-      });
-
-      it("built every table", () => {
-         expect(s.fixture?.buildErrors).toEqual({});
-      });
-
-      it("answers the union equal to live", () => {
-         expect(answer(s.served.outreach).rows).toBe(
-            answer(s.live.outreach).rows,
-         );
-      });
-
-      it("leaves only the source embedded bare as written, with its reason and fix", () => {
-         const v = verdict(s.fixture, "email_daily_rows");
-         expect(v).toMatchObject({ verdict: "live", reason: "served_copy" });
-         expect(
-            new Set(v.notServedIn?.flatMap((n) => n.reasons) ?? []),
-         ).toEqual(new Set(["sql_embed_bare"]));
-         expect(v.message).toContain("whole (`%{ <source> }`)");
-         expect(v.fixes?.join(" ")).toContain(
-            "`%{ <source> -> { select: * } }`",
-         );
-         const warned = warningsOf(s.fixture, "served-copy-not-served").find(
-            (w) => w.subject === "email_daily_rows",
-         );
-         expect(warned?.message).toContain("embedded whole");
-      });
-
-      it("still serves the file's other stored sources", () => {
-         expect(verdict(s.fixture, "carriers_copy").verdict).toBe("serves");
-         expect(answer(s.served.carriers)).toEqual({
-            servedBy: "materialized",
-            rows: answer(s.live.carriers).rows,
-         });
-         // The query embed: served in its own database; elsewhere, the
-         // cross-connection reason.
-         const li = verdict(s.fixture, "linkedin_daily_rows");
-         if (storage) {
-            expect(li.notServedIn?.[0]?.reasons).toEqual([
-               "sql_embed_cross_connection",
-            ]);
-         } else {
-            expect(li.verdict).toBe("serves");
-         }
-      });
+describe("a bare %{ x } of a stored source, in their own database", () => {
+   const s = scenario({
+      "outreach.malloy": withUnion(BARE_UNION),
+      "index.malloy": INDEX,
    });
-}
 
-describe("the fix: the .sql() source persisted with the same storage= as what it reads", () => {
-   const persisted = outreach(LAKE).replace(
+   it("built every table", () => {
+      expect(s.fixture?.buildErrors).toEqual({});
+   });
+
+   it("answers the union equal to live", () => {
+      expect(answer(s.served.outreach).rows).toBe(answer(s.live.outreach).rows);
+   });
+
+   it("leaves only the source embedded bare as written, with its reason and fix", () => {
+      const v = verdict(s.fixture, "email_daily_rows");
+      expect(v).toMatchObject({ verdict: "live", reason: "served_copy" });
+      expect(new Set(v.notServedIn?.flatMap((n) => n.reasons) ?? [])).toEqual(
+         new Set(["sql_embed_bare"]),
+      );
+      expect(v.message).toContain("whole (`%{ <source> }`)");
+      expect(v.fixes?.join(" ")).toContain("`%{ <source> -> { select: * } }`");
+      const warned = warningsOf(s.fixture, "served-copy-not-served").find(
+         (w) => w.subject === "email_daily_rows",
+      );
+      expect(warned?.message).toContain("embedded whole");
+   });
+
+   it("still serves the file's other stored sources", () => {
+      expect(verdict(s.fixture, "carriers_copy").verdict).toBe("serves");
+      expect(answer(s.served.carriers)).toEqual({
+         servedBy: "materialized",
+         rows: answer(s.live.carriers).rows,
+      });
+      // The query embed is served.
+      expect(verdict(s.fixture, "linkedin_daily_rows").verdict).toBe("serves");
+   });
+});
+
+describe("the .sql() source persisted itself, beside what it reads", () => {
+   const persisted = outreach().replace(
       "source: outreach_daily is",
-      `#@ persist name="outreach_rows" storage="${LAKE}"\nsource: outreach_daily is`,
+      `#@ persist name="outreach_rows"\nsource: outreach_daily is`,
    );
-   // Its rows by day. (Its `sent`, a sum the destination stores as DOUBLE,
-   // is a column-type matter of its own, which a `.sql()` source declares no
-   // subtype for: not read here.)
+   // Its rows by day.
    const s = scenario(
       { "outreach.malloy": persisted, "index.malloy": INDEX },
       {

@@ -170,6 +170,19 @@ export function registerLegacyRoutes(
          connectionController.listConnections(req.params.projectName),
       ),
    );
+   // A proxy's extract describe, which db-publisher's connectionUri (the
+   // `/projects` form) reaches here.
+   app.post(
+      `${conn}/extractDescribe`,
+      querySlots.middleware,
+      apiRoute((req) =>
+         connectionController.describeExtract(
+            req.params.projectName,
+            req.params.connectionName,
+            req.body,
+         ),
+      ),
+   );
    app.get(
       conn,
       apiRoute((req) =>

@@ -58,20 +58,19 @@
     "omittedSources": [],
     "refusedSources": {
       "scoped_rollup@<hammer>/rss/rss.malloy": {
-        "message": "Source 'scoped_rollup' cannot be materialized into a storage destination: a given is read while the persisted relation is BUILT, so its value is substituted at build time — from the declaration's default, the only value available then — and every caller is served that one slice. Move the given out of the persisted query and into the source's extend block (`where: …`), where it is left out of the build and applied per caller when the artifact is read.",
+        "message": "Source 'scoped_rollup' cannot be materialized (database '#@ persist'): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
         "modelPath": "rss.malloy",
         "name": "scoped_rollup",
         "origin": "persist",
         "reason": "reads_given",
         "sourceID": "scoped_rollup@<hammer>/rss/rss.malloy",
-        "tier": "storage"
+        "tier": "database"
       }
     },
     "sources": {
       "by_date@<hammer>/rss/rss.malloy": {
         "annotationFields": {
-          "name": "rss_by_date",
-          "storage": "lake"
+          "name": "rss_by_date"
         },
         "columns": [
           {

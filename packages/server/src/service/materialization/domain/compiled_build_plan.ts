@@ -61,10 +61,23 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * Each connection's configured type, by name (`postgres`, `duckdb`,
     * `ducklake`, ...), resolved through the package, so the package's DuckDB
     * sandbox reads `duckdb`. Data, like the digests, so the plan derives the
-    * same in the package-load worker. The `storage=` gate reads it
-    * (materialization_eligibility.ts). Absent: none recorded.
+    * same in the package-load worker. Absent: none recorded.
+    *
+    * A `publisher` proxy the plan plans as the host
+    * (`planProxiesAsHost`, simulated materialization of an unversioned
+    * package) records the type of the host connection it stands for, so
+    * every type-dependent check applies the host's rules to it; it is
+    * listed in {@link proxiedConnections}. Otherwise a proxy records
+    * `publisher`.
     */
    connectionTypes?: Record<string, string>;
+   /**
+    * The `publisher` proxies whose {@link connectionTypes} entry is their
+    * host connection's type, by name, sorted: for a message that says the
+    * host would decide the same. Data, as `connectionTypes` is. Absent:
+    * proxies plan as proxies.
+    */
+   proxiedConnections?: string[];
    /**
     * The connections configured `managed` (a catalog an orchestrator
     * provisions, whose tables are built inside the catalog by SQL Malloy
@@ -90,7 +103,17 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * once the folds are decided; every plan-side reader of an address reads
     * it.
     */
-   addresses?: Readonly<Record<string, string | { unaddressable: string }>>;
+   addresses?: Readonly<
+      Record<
+         string,
+         | string
+         | {
+              unaddressable: string;
+              code?: string;
+              withheld?: readonly string[];
+           }
+      >
+   >;
    /** Findings on the authored `#@` annotations (see annotation_reader). */
    annotationFindings?: Finding[];
    /**
@@ -119,14 +142,6 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    accessReads?: readonly string[];
    /**
-    * What the plan judged each upstream's compared strings by while its
-    * table was not bound, by {@link stringCapabilityKey}: the
-    * `capabilityFingerprint` (`string_reads.ts`) of the source capability it
-    * read. When a later read differs, the plan is derived again. Absent:
-    * none judged.
-    */
-   stringCapabilityReads?: Readonly<Record<string, string>>;
-   /**
     * The container each source refused `container_not_found` was placed in,
     * by sourceID: what a later check reads again to tell whether it exists
     * now (`Package.replanIfContainersAppeared`). Absent: none refused so.
@@ -149,23 +164,6 @@ export interface ServedThroughFreshness {
    owner: string;
    /** Its own effective freshness, source and model-file layers only. */
    freshness: DeclaredFreshness | null;
-}
-
-/** The key {@link CompiledBuildPlan.stringCapabilityReads} holds an upstream in a destination by. */
-export function stringCapabilityKey(
-   sourceID: string,
-   destination: string,
-): string {
-   return JSON.stringify([sourceID, destination]);
-}
-
-/** The upstream and destination a {@link stringCapabilityKey} names. */
-export function stringCapabilityKeyParts(key: string): {
-   sourceID: string;
-   destination: string;
-} {
-   const [sourceID, destination] = JSON.parse(key) as [string, string];
-   return { sourceID, destination };
 }
 
 /**

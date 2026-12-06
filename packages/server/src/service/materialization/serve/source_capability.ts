@@ -22,8 +22,7 @@
  *   tables' types, then each collated dataset's tables). When those are
  *   refused the caller (a dataset-scoped account) and the tables span at
  *   most `MAX_DATASET_READS` datasets, each dataset's own
- *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read, as a
- *   `storage=` build reads it. A view is proved only project-wide.
+ *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read. A view is proved only project-wide.
  * - BigQuery author SQL (a source whose tables Publisher cannot trace: an
  *   `.sql()` source, a raw SQL expression): each string field of each such
  *   source, as Postgres's are, from one compile per source (the probe) and
@@ -55,6 +54,7 @@
  * altered in the warehouse is seen at the next bind.
  */
 
+import { runBounded } from "../domain/bounded_pool";
 import {
    type Connection,
    EMPTY_BUILD_MANIFEST,
@@ -202,16 +202,6 @@ export function fieldKey(path: readonly string[]): string {
 const recorded = new WeakMap<object, StringCapabilities>();
 /** The read {@link refreshStringCapabilities} is making for a runtime, while it runs. */
 const reading = new WeakMap<object, Promise<void>>();
-
-/**
- * What the last read recorded for `runtime`'s model, without waiting for one
- * still running: what a package warning reads of the bind.
- */
-export function recordedStringCapabilities(
-   runtime: object | undefined,
-): StringCapabilities | undefined {
-   return runtime === undefined ? undefined : recorded.get(runtime);
-}
 
 /** Keep `capabilities` for queries compiled by `runtime`. */
 export function recordStringCapabilities(
@@ -736,21 +726,6 @@ const MAX_DRY_RUNS = 100;
  */
 const DRY_RUN_CONCURRENCY = 8;
 
-/** `fn` over `items`, at most `limit` at a time. */
-async function eachLimited<T>(
-   items: readonly T[],
-   limit: number,
-   fn: (item: T) => Promise<void>,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < items.length) await fn(items[next++]);
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, items.length) }, worker),
-   );
-}
-
 /**
  * What `catalog` reads for every table `structs` read, through every join
  * (author SQL is read field by field instead, `bigqueryAuthorFields`):
@@ -901,79 +876,85 @@ async function bigqueryAuthorFields(
    if (authored.length === 0) return out;
    const catalog = new BigQueryCatalog(new Map(), io, connectionName);
    const sent = new Set<string>();
-   await eachLimited(authored, DRY_RUN_CONCURRENCY, async ([name, struct]) => {
-      const fields = new Map<string, FieldCapability>();
-      let gap: BigQueryFieldGap | undefined;
-      try {
-         const leaves = stringLeaves(struct).filter((l) => l.selectable);
-         const [all, ...each] =
-            leaves.length === 0
-               ? [undefined]
-               : await Promise.all(probesOf(args, "dataset", name, leaves));
-         // Each probe text, with the leaves whose columns it selects.
-         const bySql = new Map<
-            string,
-            { leaf: StringLeaf; column: string }[]
-         >();
-         const add = (leaf: StringLeaf, col: { sql: string; column: string }) =>
-            bySql.set(col.sql, [
-               ...(bySql.get(col.sql) ?? []),
-               { leaf, ...col },
-            ]);
-         let probed = 0;
-         if (all) {
-            all.forEach((col, j) => add(leaves[j], col));
-            probed = leaves.length;
-         } else {
-            each.forEach((c, j) => {
-               if (c?.[0]) {
-                  add(leaves[j], c[0]);
-                  probed++;
-               }
-            });
-         }
-         if (probed < leaves.length) gap = "probe_failed";
-         for (const [sql, cols] of bySql) {
-            if (!sent.has(sql) && sent.size >= MAX_DRY_RUNS) {
-               gap ??= "past_limit";
-               continue;
-            }
-            sent.add(sql);
-            const read = await catalog.resultCollations(
-               sql,
-               cols.map((c) => [c.column]),
-            );
-            gap ??= read.gap;
-            for (const c of cols) {
-               const identity = read.identities.get(columnKey([c.column]));
-               if (identity === undefined) continue;
-               fields.set(fieldKey(c.leaf.path), {
-                  collation:
-                     identity === BINARY_COLLATION ? "binary" : "unknown",
-                  identity,
+   await runBounded(
+      authored.map(([name, struct]) => async () => {
+         const fields = new Map<string, FieldCapability>();
+         let gap: BigQueryFieldGap | undefined;
+         try {
+            const leaves = stringLeaves(struct).filter((l) => l.selectable);
+            const [all, ...each] =
+               leaves.length === 0
+                  ? [undefined]
+                  : await Promise.all(probesOf(args, "dataset", name, leaves));
+            // Each probe text, with the leaves whose columns it selects.
+            const bySql = new Map<
+               string,
+               { leaf: StringLeaf; column: string }[]
+            >();
+            const add = (
+               leaf: StringLeaf,
+               col: { sql: string; column: string },
+            ) =>
+               bySql.set(col.sql, [
+                  ...(bySql.get(col.sql) ?? []),
+                  { leaf, ...col },
+               ]);
+            let probed = 0;
+            if (all) {
+               all.forEach((col, j) => add(leaves[j], col));
+               probed = leaves.length;
+            } else {
+               each.forEach((c, j) => {
+                  if (c?.[0]) {
+                     add(leaves[j], c[0]);
+                     probed++;
+                  }
                });
             }
-         }
-      } catch {
-         gap ??= "dry_run_failed";
-      }
-      if (gap !== undefined) {
-         try {
-            args.onDryRunFallback?.({
-               connectionName,
-               sourceName: name,
-               reason: gap,
-            });
+            if (probed < leaves.length) gap = "probe_failed";
+            for (const [sql, cols] of bySql) {
+               if (!sent.has(sql) && sent.size >= MAX_DRY_RUNS) {
+                  gap ??= "past_limit";
+                  continue;
+               }
+               sent.add(sql);
+               const read = await catalog.resultCollations(
+                  sql,
+                  cols.map((c) => [c.column]),
+               );
+               gap ??= read.gap;
+               for (const c of cols) {
+                  const identity = read.identities.get(columnKey([c.column]));
+                  if (identity === undefined) continue;
+                  fields.set(fieldKey(c.leaf.path), {
+                     collation:
+                        identity === BINARY_COLLATION ? "binary" : "unknown",
+                     identity,
+                  });
+               }
+            }
          } catch {
-            // A listener's failure is not the read's.
+            gap ??= "dry_run_failed";
          }
-      }
-      out.set(name, {
-         connectionName,
-         fields,
-         ...(gap !== undefined ? { gap } : {}),
-      });
-   });
+         if (gap !== undefined) {
+            try {
+               args.onDryRunFallback?.({
+                  connectionName,
+                  sourceName: name,
+                  reason: gap,
+               });
+            } catch {
+               // A listener's failure is not the read's.
+            }
+         }
+         out.set(name, {
+            connectionName,
+            fields,
+            ...(gap !== undefined ? { gap } : {}),
+         });
+      }),
+      DRY_RUN_CONCURRENCY,
+   );
    return out;
 }
 

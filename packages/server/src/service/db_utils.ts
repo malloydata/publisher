@@ -393,6 +393,11 @@ export async function listTablesForSchema(
       : withRecordMembers(tables, malloyConnection);
 }
 
+/** Whether a connection reads its tables on another server ({@link Introspector.forwardsTableReads}). */
+export function forwardsTableReads(connection: ApiConnection): boolean {
+   return introspectorFor(connection).forwardsTableReads === true;
+}
+
 /**
  * A table's stats from the server a connection forwards to (the `publisher`
  * type), or undefined for a direct connection, which Publisher's own catalog
@@ -402,9 +407,12 @@ export async function forwardedTableStats(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ApiTableStats | undefined> {
    const forward = introspectorFor(connection).tableStats;
-   return forward ? forward(connection, schemaName, tablePath) : undefined;
+   return forward
+      ? forward(connection, schemaName, tablePath, signal)
+      : undefined;
 }
 
 /**

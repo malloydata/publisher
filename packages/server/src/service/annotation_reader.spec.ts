@@ -22,6 +22,7 @@ import {
    readRouteTag,
    RECOGNIZED_PERSIST_KEYS,
    routeOfNote,
+   sigilLineNames,
    tagPayloadKeys,
 } from "./annotation_reader";
 import { GENERATOR_KEYS } from "./materialization/plan/materialize_plan";
@@ -131,7 +132,7 @@ describe("the #@ route's keys", () => {
          "@",
          RECOGNIZED_PERSIST_KEYS,
       );
-      expect(findings.map((f) => [f.code, f.tier, f.message])).toEqual([
+      expect(findings.map((f) => [f.code, f.outcome, f.message])).toEqual([
          [
             "persist-unknown-key",
             "malformed",
@@ -154,7 +155,7 @@ describe("the #@ route's keys", () => {
       );
       expect(tag.text("name")).toBe("orders");
       expect(
-         findings.map((f) => [f.code, f.tier, f.message.split("`")[1]]),
+         findings.map((f) => [f.code, f.outcome, f.message.split("`")[1]]),
       ).toEqual([
          ["persist-unknown-key", "malformed", "merge_keys="],
          ["persist-retired-key", "malformed", "schedule="],
@@ -184,7 +185,7 @@ describe("a key named after an Object.prototype member", () => {
          annotationsOf([`#(materialize) constructor="x" toString="y"`]),
          "materialize",
       );
-      expect(findings.map((f) => [f.code, f.tier])).toEqual([
+      expect(findings.map((f) => [f.code, f.outcome])).toEqual([
          ["materialize-unknown-key", "malformed"],
          ["materialize-unknown-key", "malformed"],
       ]);
@@ -198,7 +199,7 @@ describe("the retired partition= key", () => {
          "@",
          RECOGNIZED_PERSIST_KEYS,
       );
-      expect(findings.map((f) => [f.code, f.tier])).toEqual([
+      expect(findings.map((f) => [f.code, f.outcome])).toEqual([
          ["persist-retired-key", "malformed"],
       ]);
       expect(findings[0]?.rewrite).toMatch(
@@ -212,9 +213,9 @@ describe("the retired partition= key", () => {
          "@",
          RECOGNIZED_PERSIST_KEYS,
       );
-      expect(findings.map((f) => [f.code, f.tier, f.key, f.nested])).toEqual([
-         ["persist-retired-key", "malformed", "partition", true],
-      ]);
+      expect(findings.map((f) => [f.code, f.outcome, f.key, f.nested])).toEqual(
+         [["persist-retired-key", "malformed", "partition", true]],
+      );
    });
 
    it("is retired on #(materialize), not a key it accepts", () => {
@@ -266,7 +267,7 @@ describe("the materialization v2 routes", () => {
          ["preaggregate", '#(preaggregate) grian=["a"]', "grian=", "grain"],
       ] as const) {
          const { findings } = readRouteTag(annotationsOf([line]), route);
-         expect(findings.map((f) => [f.code, f.tier])).toEqual([
+         expect(findings.map((f) => [f.code, f.outcome])).toEqual([
             [
                `${route === "materialize" ? "materialize" : "rollup"}-unknown-key`,
                "malformed",
@@ -328,14 +329,14 @@ describe("persist annotation findings", () => {
       );
       expect(planned.message).toContain('#@ persist source "daily"');
       expect(planned.message).toContain("does not parse");
-      expect(planned.tier).toBe("malformed");
+      expect(planned.outcome).toBe("malformed");
       expect(planned.subject).toBe("daily");
       const dropped = persistUnparseableFinding(
          { message: "unterminated string" },
          "m.malloy",
       );
       expect(dropped.message).toContain("Fix the annotation's syntax");
-      expect(dropped.tier).toBe("malformed");
+      expect(dropped.outcome).toBe("malformed");
    });
 
    it("checks a persist source against the persist keys, not the preaggregate ones", () => {
@@ -347,7 +348,7 @@ describe("persist annotation findings", () => {
       expect(findings).toEqual([
          expect.objectContaining({
             code: "persist-unknown-key",
-            tier: "malformed",
+            outcome: "malformed",
             subject: "daily",
             model: "m.malloy",
          }),
@@ -372,7 +373,7 @@ describe("persist annotation findings", () => {
       );
       expect(finding).toMatchObject({
          code: "persist-unparseable",
-         tier: "malformed",
+         outcome: "malformed",
          model: "m.malloy",
       });
       expect(finding.message).toContain("line 5");
@@ -589,5 +590,21 @@ describe("codesOfLines", () => {
       expect(codesOfLines("the model does not compile [see the log]")).toEqual(
          [],
       );
+   });
+});
+
+describe("sigilLineNames", () => {
+   it.each([
+      ['#@ name="t" preaggregate', true],
+      ["#@ {preaggregate}", true],
+      ["  #@ x preaggregate", true],
+      ["#@ preaggregate", true],
+      ["#@preaggregate", false],
+      ["#@ preaggregated", false],
+      ["#@ x\npreaggregate", true],
+      ["# x preaggregate", false],
+      ["##@ x preaggregate", false],
+   ] as const)("%p: %p", (text, names) => {
+      expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
    });
 });

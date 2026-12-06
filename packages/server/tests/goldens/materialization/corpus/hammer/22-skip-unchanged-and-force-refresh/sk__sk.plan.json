@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/sk/sk.malloy": {
         "annotationFields": {
-          "name": "sk_daily",
-          "storage": "lake"
+          "name": "sk_daily"
         },
         "columns": [
           {

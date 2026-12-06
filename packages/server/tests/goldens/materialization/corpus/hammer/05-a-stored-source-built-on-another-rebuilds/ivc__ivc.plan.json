@@ -66,7 +66,6 @@
         "annotationFields": {
           "name": "ivc_batches",
           "refresh": "incremental",
-          "storage": "lake",
           "watermark": "batch"
         },
         "columns": [
@@ -102,7 +101,6 @@
         "annotationFields": {
           "name": "ivc_doubled",
           "refresh": "incremental",
-          "storage": "lake",
           "watermark": "batch"
         },
         "columns": [

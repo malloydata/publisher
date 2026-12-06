@@ -32,7 +32,7 @@ async function planOf(model: string) {
 /** `orders` inlining `name`, the joins written in `body`. */
 const inlining = (name: string, body: string) => `
 ${ARGS_AND_TYPES}
-#(materialize) storage="lake" inline=["${name}"]
+#(materialize) inline=["${name}"]
 source: orders is base extend {
   primary_key: id
 ${body}
@@ -372,7 +372,7 @@ describe("inline= join_one key types", () => {
             const { plans, refused } = await planOf(`
 ${ARGS_AND_TYPES}
 source: big_n is big extend { dimension: kn is k::number }
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is base extend {
   primary_key: id
   ${join}
@@ -391,7 +391,7 @@ source: orders is base extend {
       async () => {
          const { plans, refused } = await planOf(`
 ${ARGS_AND_TYPES}
-#(materialize) storage="lake" inline=["j"]
+#(materialize) inline=["j"]
 source: orders is base extend {
   primary_key: id
   join_many: j is big on j.k = kf
@@ -419,7 +419,7 @@ ${ARGS_AND_TYPES}
 source: big_lines is big extend {
   join_many: lines is base on lines.kf = k
 }
-#(materialize) storage="lake" inline=["j.lines"]
+#(materialize) inline=["j.lines"]
 source: orders is base extend {
   primary_key: id
   join_many: j is big_lines on j.k = kb

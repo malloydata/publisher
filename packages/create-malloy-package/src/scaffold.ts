@@ -301,15 +301,13 @@ const BIND_HOST = "127.0.0.1";
  * ago boots today, and what happens the day `--host` moves.
  *
  * THE VALUE BELOW IS A DEV DEFAULT, NOT PUBLISHED TRUTH. What a `bun run` from a
- * clone boots, and nothing more. create-malloy-package-npm.yml's "Resolve
- * SERVER_VERSION for publishing" step substitutes npm's current
- * @malloy-publisher/server `latest` into this line in the runner's working tree
- * at publish time, the same way it de-workspaces the skills dependency, so the
- * published scaffolder always pins the server that release just shipped. There is
- * nothing to bump by hand any more, and a stale value here cannot reach a user;
- * that workflow also re-reads the line back and confirms the published server
- * still documents --host. A generated workspace can move itself off the pin by
- * editing the scripts in its own package.json.
+ * clone boots, and nothing more. At publish time, scripts/release/pin-scaffolder.mjs
+ * writes the server version of the commit being published into this line in the
+ * runner's working tree, and the scaffolder is released with every Publisher
+ * release, so the published scaffolder always pins the server released beside it.
+ * There is nothing to bump by hand, and a stale value here cannot reach a user. A
+ * generated workspace can move itself off the pin by editing the scripts in its
+ * own package.json.
  */
 export const SERVER_VERSION = "0.18.7";
 

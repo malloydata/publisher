@@ -156,22 +156,35 @@ describe("the wait for a session, apart from the run", () => {
    it("is about zero with no contention, and the rest is the run", async () => {
       const session = fakeSession();
       let bodyStart = 0;
+      let bodyEnd = 0;
       const { timing, result } = withStatementTiming(() =>
          withStatementGate(session, () => {
             bodyStart = performance.now();
-            return new Promise((resolve) => setTimeout(resolve, 40));
+            return new Promise((resolve) =>
+               setTimeout(() => {
+                  bodyEnd = performance.now();
+                  resolve(undefined);
+               }, 40),
+            );
          }),
       );
+      // Uncontended, the gate grants at once: the body has begun by the next
+      // turn of the event loop, long before its own 40 ms timer fires.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(bodyStart).toBeGreaterThan(0);
       await result;
       const duration = performance.now() - timing.startedAt;
       const fields = timingFields(timing, duration)!;
       // Nothing queued ahead: the wait is the gate's bookkeeping alone.
       expect(fields.sessionInFlight).toBe(0);
-      expect(fields.gateWaitMs).toBeLessThan(fields.execMs);
       // The wait ended at the grant, before the body began.
       expect(timing.startedAt + fields.gateWaitMs).toBeLessThanOrEqual(
          bodyStart,
       );
+      // So the whole run is exec, however long the process stalled before
+      // the grant: compared by order, not by a wall-clock bound, which a
+      // stall on a loaded runner can exceed (a 58 ms wait before a 42 ms run).
+      expect(fields.execMs).toBeGreaterThanOrEqual(bodyEnd - bodyStart);
       expect(fields.gateWaitMs + fields.execMs).toBeCloseTo(duration, 6);
    });
 

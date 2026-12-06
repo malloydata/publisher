@@ -217,7 +217,7 @@ describe("DuckDB declared-column reconcile", () => {
       await db.close();
    });
 
-   it("refuses to add a declared NOT NULL column rather than adding it unconstrained", async () => {
+   it("refuses the store, naming a declared NOT NULL column it cannot add, rather than adding it unconstrained", async () => {
       const db = new DuckDBConnection(path.join(TEST_DB_DIR, "notnull.duckdb"));
       await db.initialize();
       await seedPreManifestSchema(db);
@@ -232,15 +232,15 @@ describe("DuckDB declared-column reconcile", () => {
          )
       `);
 
-      await initializeSchema(db);
+      // No migration can add it, so the boot is refused and names it, rather
+      // than starting on a store that disagrees with its own declaration.
+      const refused = initializeSchema(db);
+      await expect(refused).rejects.toThrow("PUBLISHER_STORE_SCHEMA_MISMATCH");
+      await expect(refused).rejects.toThrow("themes.payload");
 
       expect(await columnNames(db, "themes")).not.toContain("payload");
-      // The reconcile continues past the refusal: the unrelated column it CAN
-      // add still lands in the same boot. Note this exercises the PLANNER's
-      // refusal, not the per-column try/catch around the ALTER — a refused
-      // column never becomes an add, so it never reaches that catch. The catch
-      // is a backstop for DuckDB rejecting an ALTER the screen approved, which
-      // nothing here constructs.
+      // The migrations before the check still ran and are recorded: the
+      // column 0004 adds is there.
       expect(await columnNames(db, "materializations")).toContain("manifest");
 
       await db.close();
@@ -305,7 +305,7 @@ describe("planColumnReconcile", () => {
 
    const existingTable = [col("t", "id", "VARCHAR")];
 
-   it("carries a declared DEFAULT onto the added column", () => {
+   it("names a missing column with its declared DEFAULT", () => {
       const plan = planColumnReconcile(
          [
             ...existingTable,
@@ -318,33 +318,10 @@ describe("planColumnReconcile", () => {
          new Map(),
       );
       expect(plan.adds).toHaveLength(1);
-      expect(plan.adds[0].sql).toBe(
-         `ALTER TABLE "t" ADD COLUMN "flag" BOOLEAN DEFAULT CAST('t' AS BOOLEAN)`,
+      expect(plan.adds[0].description).toBe(
+         "t.flag BOOLEAN DEFAULT CAST('t' AS BOOLEAN)",
       );
       expect(plan.needsMigration).toEqual([]);
-   });
-
-   it("never emits IF NOT EXISTS, which DuckDB 1.5.0-1.5.3 turns into a silent overwrite", () => {
-      // duckdb/duckdb#23209: `ADD COLUMN IF NOT EXISTS ... DEFAULT` against a
-      // column that already exists re-applies the default to every row rather
-      // than doing nothing. Reproduced on the pinned engine for BOOLEAN and
-      // TIMESTAMP. The plan's own absence check is the guard, so the clause is
-      // pure downside — pinned here because re-adding it looks like a harmless
-      // safety improvement.
-      const plan = planColumnReconcile(
-         [
-            ...existingTable,
-            col("t", "plain", "VARCHAR"),
-            col("t", "stamped", "TIMESTAMP", { column_default: "now()" }),
-         ],
-         existingTable,
-         new Map(),
-         new Map(),
-      );
-      expect(plan.adds).toHaveLength(2);
-      for (const add of plan.adds) {
-         expect(add.sql).not.toContain("IF NOT EXISTS");
-      }
    });
 
    it("refuses a UNIQUE column, which reports as nullable and would otherwise be added bare", () => {

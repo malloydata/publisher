@@ -64,8 +64,8 @@ describe("executeInstructedBuild", () => {
       hostInstructed = false,
       signal: AbortSignal = new AbortController().signal,
    ): Promise<ExecuteResult> {
-      // A stub BuildEnvironment. The `storage=` branch reads it, and so does the
-      // per-source failure path, which redacts against the connection's CONFIG.
+      // A stub BuildEnvironment. The per-source failure path reads it, and
+      // redacts against the connection's CONFIG.
       // Left unsupplied it throws, as the real one does for an unknown name --
       // which is the fallback these tests want to exercise.
       const environment = {
@@ -367,67 +367,6 @@ describe("executeInstructedBuild", () => {
       ).toContain("Permission denied while writing to dataset analytics");
    });
 
-   it("gates a host-instructed rollup over a stored base as any storage rollup, never for its base being stored", async () => {
-      const runSQL = sinon.stub().resolves();
-      const orders = fakeSource({
-         name: "orders",
-         sourceEntityId: "b0r0r0r0r0r0r0r0",
-         annotationFields: { storage: "lake" },
-      });
-      const rollup = fakeSource({
-         name: "orders__preagg__category",
-         sourceEntityId: "brollrollrollroll",
-         annotationFields: { storage: "lake" },
-      });
-      const compiled = {
-         builds: [
-            {
-               connectionName: "duckdb",
-               order: ["orders", "orders__preagg__category"],
-               dependsOn: {},
-            },
-         ],
-         tables: {
-            ...persistTables({ orders }),
-            orders__preagg__category: {
-               kind: "rollup" as const,
-               source: rollup,
-               rollup: {
-                  variant: true,
-                  baseSourceName: "orders",
-                  baseSourceID: "orders",
-                  grainDimensions: ["category"],
-                  measures: [],
-               },
-            },
-         },
-         connectionDigests: { duckdb: "dig" },
-         connections: new Map([
-            ["duckdb", { runSQL } as unknown as MalloyConnection],
-         ]),
-      };
-      // Only the rollup instructed, with no destination: refused for that,
-      // as a storage rollup over any base is, so the run has nothing to build.
-      const err = await callExecute(
-         compiled,
-         [
-            {
-               sourceEntityId: "brollrollrollroll",
-               materializedTableId: "mt-r",
-               physicalTableName: "r_v1",
-               realization: "COPY",
-            },
-         ],
-         {},
-      ).then(
-         () => undefined,
-         (e: unknown) => e as Error,
-      );
-      expect(err?.message).toContain("instructed with no storage destination");
-      expect(err?.message).not.toContain("cannot build or serve yet");
-      expect(runSQL.called).toBe(false);
-   });
-
    describe("classifying a failure as retryable", () => {
       function instruction(id: string, table: string): BuildInstruction {
          return {
@@ -705,7 +644,7 @@ describe("executeInstructedBuild", () => {
       );
    });
 
-   it("keeps a failed source's entry out of the storage tables it reclaims", async () => {
+   it("keeps the tables a partly failed run built reachable through its manifest", async () => {
       // Reclaim exists for a build that records nothing, because manifest-driven
       // collection only drops names a manifest carries. A partial failure now
       // does record its sources, so the tables that built stay reachable and must
@@ -982,12 +921,7 @@ describe("executeInstructedBuild", () => {
       ).toHaveLength(1);
       expect(entries["bsharedaaaaaaaa"].physicalTableName).toBe("rollup_v1");
       // The entry is attributed to the source that DECLARED the persist, not to
-      // the extension that inherited it. This decides the `storage=` serve path:
-      // deriveServeBindings emits one binding per entry keyed on
-      // `entry.sourceName`, so whoever owns the entry is the source that routes to
-      // the table — and the other serves LIVE. Before the dedupe, each source
-      // overwrote the entry in turn, so the winner was whoever built LAST and the
-      // declared source could silently lose its own routing.
+      // the extension that inherited it, whichever built last.
       expect(entries["bsharedaaaaaaaa"].sourceName).toBe("base");
    });
 
@@ -1243,8 +1177,7 @@ describe("executeInstructedBuild", () => {
    it("refuses that collision, before any write", async () => {
       // The refusal has to land before the first CTAS: a mid-loop throw would
       // leave the pair's first table already replaced, and nothing puts the
-      // overwritten rows back — the failure path reclaims storage tables only,
-      // and a reclaim cannot restore data.
+      // overwritten rows back, and a reclaim cannot restore data.
       const { restore } = installSettings({
          env: {},
       });
@@ -1386,11 +1319,10 @@ describe("executeInstructedBuild", () => {
       );
    });
 
-   // ms2data/service#7087: a source moved to `storage=` keeps its content
-   // address, and a stored table's reference names the WAREHOUSE connection, so
-   // a reference to it (or to the table from before the move) read as a
-   // warehouse table, and its bare name was rendered into warehouse SQL.
-   describe("an upstream declared `storage=` is never a warehouse table", () => {
+   // ms2data/service#7087: an upstream entry the build cannot read (a table in
+   // a storage destination, or one built on another connection) is never
+   // rendered into warehouse SQL by its bare name.
+   describe("an upstream entry a build cannot read is never rendered into warehouse SQL", () => {
       /** One render Malloy is handed, as the specs below read it. */
       type Rendered = {
          buildManifest?: {
@@ -1399,7 +1331,6 @@ describe("executeInstructedBuild", () => {
       };
 
       async function downstreamSees(opts: {
-         upStorage?: string;
          seed: Record<string, unknown>;
          hostInstructed?: boolean;
          /** The downstream does not read `up` (default: it does). */
@@ -1428,9 +1359,6 @@ describe("executeInstructedBuild", () => {
          const up = fakeSource({
             name: "up",
             sourceEntityId: "up",
-            ...(opts.upStorage
-               ? { annotationFields: { storage: opts.upStorage } }
-               : {}),
          });
          const down = fakeSource({
             name: "down",
@@ -1465,10 +1393,15 @@ describe("executeInstructedBuild", () => {
                if (m?.entries?.up) return "SELECT * FROM up_table";
             },
          });
+         // A second connection a table may be built on, which `up` is not
+         // read on.
          const compiled = compiledWith(
             { up, down },
             [["up"], ["down"]],
-            new Map([["duckdb", connection]]),
+            new Map([
+               ["duckdb", connection],
+               ["duckdb2", connection],
+            ]),
          );
          const { restore } = installSettings({});
          try {
@@ -1508,64 +1441,64 @@ describe("executeInstructedBuild", () => {
          return { seen: renders[0], reason };
       }
 
-      it("does not render a stored upstream's unlabeled reference into warehouse SQL, and refuses the build", async () => {
-         // The reference the control plane sends today: the stored table's
-         // name on the warehouse connection, no destination.
-         const { seen, reason } = await refusedHaving({
-            upStorage: "lake",
-            seed: {
-               up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "up__g004__e9c3ad40",
-                  connectionName: "duckdb",
-               },
-            },
-         });
-         expect(seen).toBeDefined();
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-         expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
+      const reasonOf = (p: Promise<unknown>) =>
+         p.then(
+            () => "",
+            (err: unknown) =>
+               err instanceof Error ? err.message : String(err),
          );
-      });
 
-      it("does not render the warehouse table from before the upstream moved to storage", async () => {
-         const { seen, reason } = await refusedHaving({
-            upStorage: "lake",
-            seed: {
-               up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "analytics.up_v1",
-                  connectionName: "duckdb",
-               },
-            },
-         });
-         expect(seen).toBeDefined();
-         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
-         expect(reason).toContain("supplied at the wrong tier");
-      });
-
-      const oldWarehouseTable = {
+      // A table an older release built in a storage destination.
+      const lakeTable = {
          up: {
             sourceEntityId: "up",
-            physicalTableName: "analytics.up_v1",
+            physicalTableName: "up__g004__e9c3ad40",
             connectionName: "duckdb",
+            storageDestinationName: "lake",
          },
       };
 
-      it("refuses a database build whose upstream was supplied at the wrong tier, naming both tiers", async () => {
+      it("does not render an upstream's table in a storage destination into warehouse SQL, and refuses the build", async () => {
+         const { seen, reason } = await refusedHaving({ seed: lakeTable });
+         expect(seen).toBeDefined();
+         expect(seen?.buildManifest?.entries?.up).toBeUndefined();
+         expect(reason).toContain(
+            "its persisted upstream 'up' has no table this build can read",
+         );
+         expect(reason).not.toContain("the host supplied an upstream entry");
+      });
+
+      it("refuses a host-instructed build over it as a table it cannot read, never the host's wrong tier", async () => {
+         const reason = await reasonOf(
+            downstreamSees({ hostInstructed: true, seed: lakeTable }),
+         );
+         expect(reason).toContain(
+            "its persisted upstream 'up' has no table this build can read",
+         );
+         expect(reason).not.toContain("the host supplied an upstream entry");
+      });
+
+      // A table built on a connection `up` is not read on.
+      const otherConnectionTable = {
+         up: {
+            sourceEntityId: "up",
+            physicalTableName: "analytics.up_v1",
+            connectionName: "duckdb2",
+         },
+      };
+
+      it("refuses a database build whose upstream's table was built on another connection, naming both", async () => {
          // The only instructed source fails, so the run itself fails, with it.
          const reason = await downstreamSees({
-            upStorage: "lake",
-            seed: oldWarehouseTable,
+            seed: otherConnectionTable,
          }).then(
             () => "",
             (err: unknown) =>
                err instanceof Error ? err.message : String(err),
          );
          expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
+            "'up' is read on 'duckdb', but its manifest entry was built on 'duckdb2'",
          );
-         expect(reason).toContain("supplied at the wrong tier");
          expect(reason).toContain("strict upstreams forbid");
          expect(reason).not.toContain("not found in manifest");
       });
@@ -1574,76 +1507,37 @@ describe("executeInstructedBuild", () => {
       // (two workers with separate stores sharing one config) is a case the
       // host must prevent, so a host-instructed build refuses it by name
       // rather than recomputing the upstream across that boundary.
-      const reasonOf = (p: Promise<unknown>) =>
-         p.then(
-            () => "",
-            (err: unknown) =>
-               err instanceof Error ? err.message : String(err),
-         );
-
-      const unlabeledUp = {
-         up: {
-            sourceEntityId: "up",
-            physicalTableName: "up__g004__e9c3ad40",
-            connectionName: "duckdb",
-         },
-      };
 
       it("refuses the host-supplied wrong-tier upstream even when a strict render reports another miss first", async () => {
          const reason = await reasonOf(
             downstreamSees({
-               upStorage: "lake",
                hostInstructed: true,
                alsoMissing: true,
-               seed: unlabeledUp,
+               seed: otherConnectionTable,
             }),
          );
          expect(reason).toContain("the host supplied an upstream entry");
          expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
+            "'up' is read on 'duckdb', but its manifest entry was built on 'duckdb2'",
          );
       });
 
       it("does not refuse a host-instructed build for a wrong-tier entry it does not read", async () => {
          const reason = await reasonOf(
             downstreamSees({
-               upStorage: "lake",
                hostInstructed: true,
                downIgnoresUp: true,
-               seed: unlabeledUp,
+               seed: otherConnectionTable,
             }),
          );
          expect(reason).not.toContain("the host supplied an upstream entry");
       });
 
-      it("refuses a host-instructed build whose upstream's unlabeled reference is at the wrong tier", async () => {
-         const reason = await reasonOf(
-            downstreamSees({
-               upStorage: "lake",
-               hostInstructed: true,
-               seed: {
-                  up: {
-                     sourceEntityId: "up",
-                     physicalTableName: "up__g004__e9c3ad40",
-                     connectionName: "duckdb",
-                  },
-               },
-            }),
-         );
-         expect(reason).toContain("the host supplied an upstream entry");
-         expect(reason).toContain(
-            "'up' is declared in storage destination 'lake'",
-         );
-         expect(reason).toContain("a reference that does not say where");
-         expect(reason).not.toContain("not found in manifest");
-      });
-
       it("refuses a host-instructed build with the host-supplied message", async () => {
          const reason = await reasonOf(
             downstreamSees({
-               upStorage: "lake",
                hostInstructed: true,
-               seed: oldWarehouseTable,
+               seed: otherConnectionTable,
             }),
          );
          expect(reason).toContain("the host supplied an upstream entry");
@@ -1664,43 +1558,23 @@ describe("executeInstructedBuild", () => {
          ).toBe(false);
       });
 
-      it("treats an entry built into the source's own database as current in a host-instructed build", async () => {
-         // No `storage=`, and a destination that is the source's own
-         // connection: the same database, so the entry is current and the host
-         // build refuses nothing at the wrong tier (#1619's review fix). Its
-         // stored table is still not warehouse SQL, so the strict render misses
-         // it rather than recomputing it.
-         const { reason } = await refusedHaving({
-            hostInstructed: true,
-            seed: {
-               up: {
-                  sourceEntityId: "up",
-                  physicalTableName: "analytics.up_v1",
-                  connectionName: "duckdb",
-                  storageDestinationName: "duckdb",
-               },
-            },
-         });
-         expect(reason).not.toContain("the host supplied an upstream entry");
-         expect(reason).toContain(
-            "its persisted upstream 'up' has no table this build can read",
-         );
-         expect(reason).not.toContain("not found in manifest");
-      });
-
       // A failed or refused upstream's entry is mirrored into the run's
-      // entries (the `ManifestEntry.error` deprecation window) with no
-      // destination: a downstream that reads it fails as its upstream
-      // having failed in this run, never as a host-supplied wrong tier.
-      it("fails a host-instructed downstream of a storage= upstream that failed in this run as that failure, not the wrong tier", async () => {
+      // entries (the `ManifestEntry.error` deprecation window), replacing the
+      // one the host supplied: a downstream that reads it fails as its
+      // upstream having failed in this run, never as a host-supplied wrong
+      // tier.
+      it("fails a host-instructed downstream of an upstream that failed in this run as that failure, not the wrong tier", async () => {
          const connection = {
-            runSQL: sinon.stub().resolves(),
+            runSQL: sinon.stub().callsFake(async (sql: string) => {
+               if (String(sql).includes("up__g005")) {
+                  throw new Error("the warehouse went away");
+               }
+            }),
             dialectName: "duckdb",
          } as unknown as MalloyConnection;
          const up = fakeSource({
             name: "up",
             sourceEntityId: "up",
-            annotationFields: { storage: "lake" },
          });
          const down = fakeSource({
             name: "down",
@@ -1726,7 +1600,10 @@ describe("executeInstructedBuild", () => {
          const compiled = compiledWith(
             { up, down },
             [["up"], ["down"]],
-            new Map([["duckdb", connection]]),
+            new Map([
+               ["duckdb", connection],
+               ["duckdb2", connection],
+            ]),
          );
          const { restore } = installSettings({
             env: {},
@@ -1741,7 +1618,6 @@ describe("executeInstructedBuild", () => {
                         materializedTableId: "mt-u",
                         physicalTableName: "up__g005",
                         realization: "COPY",
-                        destination: "lake",
                      },
                      {
                         sourceEntityId: "bdownaaaaaaaaaa",
@@ -1751,24 +1627,21 @@ describe("executeInstructedBuild", () => {
                      },
                   ],
                   {
-                     // The previous generation's stored table, as the host
-                     // supplies it.
+                     // A table on a connection `up` is not read on, which
+                     // this build would refuse as the host's wrong tier.
                      up: {
                         sourceEntityId: "up",
                         physicalTableName: "up__g004",
-                        connectionName: "duckdb",
-                        storageDestinationName: "lake",
+                        connectionName: "duckdb2",
                      },
                   },
                   undefined,
                   true,
                ),
             );
-            // The upstream's storage build fails (the fake declares no
-            // columns); its mirror in the run's entries has no destination.
-            expect(reason).toContain("up: Source 'up' cannot be materialized");
+            expect(reason).toContain("up: the warehouse went away");
             expect(reason).toContain(
-               "down: Failed to materialize source 'down': its persisted upstream 'up' failed to build in this run: Source 'up' cannot be materialized",
+               "down: Failed to materialize source 'down': its persisted upstream 'up' failed to build in this run: the warehouse went away",
             );
             expect(reason).not.toContain("the host supplied an upstream entry");
             expect(reason).not.toContain("supplied at the wrong tier");

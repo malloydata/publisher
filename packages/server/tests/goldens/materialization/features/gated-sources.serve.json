@@ -4,7 +4,7 @@
     "built": [
       {
         "name": "gated_mat",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "by_column__rollup__region_status__5f704d70",
@@ -78,6 +78,7 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "by_column",
             "tableId": "39eda9310e4be81c33824b2ad31f408ba67139cd58a825e6023c8abbd56e0d60"
           }
         ],
@@ -110,6 +111,7 @@
           "sourceName": "by_column"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -179,6 +181,7 @@
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "by_lock",
             "tableId": "938641dc81f1620e036cdeb2408fe5eb9c87bb833bf074a38a84d1ae3406ec20"
           }
         ],
@@ -211,6 +214,7 @@
           "sourceName": "by_lock"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -298,6 +302,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "gated_mat",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -331,20 +336,21 @@
           "sourceName": "gated_mat"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "sha256:8a926b785329d68a",
-          "tier": "storage",
+          "tableSql": "sha256:f71272f51d89913a",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a row filter over a materialized source",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -401,6 +407,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "locked_mat",
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           }
         ],
@@ -433,20 +440,21 @@
           "sourceName": "locked_mat"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb",
-          "tableSql": "sha256:f009f007e8934c86",
-          "tier": "storage",
+          "tableSql": "sha256:6d63e0ff97b20744",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a lock over a materialized source",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     }
   ]

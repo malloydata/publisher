@@ -8,9 +8,8 @@
  * `lines_raw`). Annotations are written as they are, not rendered per
  * variant. The models follow the R4 specs that test each feature; these
  * freeze the plan, the generated text and the path reports, not the rows,
- * which the R4 specs assert.
- *
- * `storage="lake"` names the destination the package harness wires.
+ * which the R4 specs assert. Every stored table builds in the source's own
+ * connection.
  */
 
 import { RAW_MODEL } from "../r4/conformance/data";
@@ -27,42 +26,6 @@ export interface FeatureShape {
 }
 
 const raw = { "raw.malloy": RAW_MODEL };
-
-/** A `storage=""` on each route that reads a destination. */
-const EMPTY_STORAGE: [string, string][] = [
-   [
-      "a v1 persist",
-      `#@ persist storage=""
-source: p_empty is orders_raw -> { group_by: region; aggregate: n is count() }`,
-   ],
-   [
-      "a materialize",
-      `#(materialize) storage=""
-source: m_empty is orders_raw extend { measure: n is count() }`,
-   ],
-   [
-      "a persisted view",
-      `source: views is orders_raw extend {
-  measure: n is count()
-  #@ persist storage=""
-  view: v_empty is { group_by: region; aggregate: n }
-}`,
-   ],
-   [
-      "a v2 rollup",
-      `source: rollups is orders_raw extend {
-  #(rollup) grain=["status"] storage=""
-  measure: r_empty is amount.max()
-}`,
-   ],
-   [
-      "a v1 rollup",
-      `source: v1_rollups is orders_raw extend {
-  #@ preaggregate grain="region" storage=""
-  measure: v1_empty is amount.min()
-}`,
-   ],
-];
 
 /** Gates over rollups and materialized sources, under G3. */
 const GATED: Pick<FeatureShape, "files" | "queries"> = {
@@ -86,7 +49,7 @@ source: by_lock is orders_raw extend {
 }
 
 #(access_filter) region = $REGION
-#(materialize) storage="lake"
+#(materialize)
 source: gated_mat is orders_raw extend {
   measure:
  n is count()
@@ -94,7 +57,7 @@ source: gated_mat is orders_raw extend {
 }
 
 #(authorize) 'admin' = $ROLE
-#(materialize) storage="lake"
+#(materialize)
 source: locked_mat is orders_raw extend {
   measure: n is count()
 }
@@ -174,13 +137,13 @@ source: orders is orders_raw extend {
   measure:
     n is count()
     total is amount.sum()
-  #@ persist storage="lake"
+  #@ persist
   view: by_region is { group_by: region; aggregate: n, total }
   #@ persist name="orders_by_status"
   view: by_status is { group_by: status; aggregate: n }
-  #@ persist storage="lake"
+  #@ persist
   view: two_stage is { group_by: region; aggregate: n } -> { select: region, n; where: n > 1 }
-  #@ persist storage="lake"
+  #@ persist
   view: recent is { where: created_at > now - 30 days; group_by: region; aggregate: n }
   view: plain is { group_by: status; aggregate: total }
 }
@@ -192,8 +155,8 @@ source: north_orders is orders extend {
          ...raw,
       },
       queries: [
-         { name: "a storage= view", malloy: "run: orders -> by_region" },
-         { name: "a database view", malloy: "run: orders -> by_status" },
+         { name: "a persisted view", malloy: "run: orders -> by_region" },
+         { name: "a named persisted view", malloy: "run: orders -> by_status" },
          { name: "a two-stage view", malloy: "run: orders -> two_stage" },
          { name: "a rolling-window view", malloy: "run: orders -> recent" },
          { name: "an unpersisted view", malloy: "run: orders -> plain" },
@@ -217,7 +180,7 @@ source: customers is customers_raw extend {
   measure: customer_count is count()
 }
 
-#(materialize) storage="lake" inline=["customers"]
+#(materialize) inline=["customers"]
 source: orders_wide is orders_raw extend {
   join_one: customers with customer_id
   dimension: customer_region is customers.home_region
@@ -243,7 +206,7 @@ source: orders_wide_local is orders_raw extend {
       },
       queries: [
          {
-            name: "a joined dimension, storage=",
+            name: "a joined dimension",
             malloy:
                "run: orders_wide -> { group_by: customers.segment; aggregate: order_count, total }",
          },
@@ -259,7 +222,7 @@ source: orders_wide_local is orders_raw extend {
                "run: orders_wide -> { group_by: region; aggregate: customers.customer_count }",
          },
          {
-            name: "a joined dimension, database",
+            name: "a joined dimension, name=",
             malloy:
                "run: orders_wide_local -> { group_by: customers.loud_name; aggregate: total }",
          },
@@ -277,7 +240,7 @@ source: region_day is orders_raw -> {
   aggregate: day_total is amount.sum(), day_orders is count()
 }
 
-#(materialize) storage="lake" inline=["d"]
+#(materialize) inline=["d"]
 source: orders_day is orders_raw extend {
   join_one: d is region_day on
     region = d.region
@@ -286,7 +249,7 @@ source: orders_day is orders_raw extend {
 }
 
 // Refused: a term that is not an equality between two fields.
-#(materialize) storage="lake" inline=["d"]
+#(materialize) inline=["d"]
 source: orders_day_filtered is orders_raw extend {
   join_one: d is region_day on region = d.region and d.day_orders > 1
   measure: n is count()
@@ -321,21 +284,21 @@ source: orders_in(s::string is 'placed') is orders_raw extend {
 }
 
 // Refused: its check would read the default, s = 'placed'.
-#(materialize) storage="lake" inline=["shipped"]
+#(materialize) inline=["shipped"]
 source: customers_shipped is customers_raw extend {
   join_one: shipped is orders_in(s is 'shipped') on shipped.customer_id = id
   measure: n is count()
 }
 
 // Refused: a bigint key compared to a double.
-#(materialize) storage="lake" inline=["customers"]
+#(materialize) inline=["customers"]
 source: orders_by_amount is orders_raw extend {
   join_one: customers is customers_raw on customers.id = amount
   measure: n is count()
 }
 
 // Built: an integer compared to a bigint key, an exact widening.
-#(materialize) storage="lake" inline=["customers"]
+#(materialize) inline=["customers"]
 source: orders_by_int is orders_raw extend {
   dimension: customer_int is customer_id::"INTEGER"
   join_one: customers is customers_raw on customers.id = customer_int
@@ -343,7 +306,7 @@ source: orders_by_int is orders_raw extend {
 }
 
 // Built: the key compared to a dimension of its own type.
-#(materialize) storage="lake" inline=["customers"]
+#(materialize) inline=["customers"]
 source: orders_by_cast is orders_raw extend {
   dimension: amount_id is amount::"BIGINT"
   join_one: customers is customers_raw on customers.id = amount_id
@@ -385,7 +348,7 @@ source: lines is lines_raw extend {
 }
 
 // One join_many: a one-hop pair table.
-#(materialize) storage="lake" inline=["lines"]
+#(materialize) inline=["lines"]
 source: orders_pair is orders_raw extend {
   join_many: lines on lines.order_id = id
   measure:
@@ -400,7 +363,7 @@ source: orders_with_lines is orders_raw extend {
 }
 
 // A path of two join_manys: one table, a row flag per level.
-#(materialize) storage="lake" inline=["orders", "orders.lines"]
+#(materialize) inline=["orders", "orders.lines"]
 source: customers_path is customers_raw extend {
   join_many: orders is orders_with_lines on orders.customer_id = id
   measure:
@@ -410,7 +373,7 @@ source: customers_path is customers_raw extend {
 }
 
 // A path and another join_many: two blocks of one table.
-#(materialize) storage="lake" inline=["orders.lines", "big_orders"]
+#(materialize) inline=["orders.lines", "big_orders"]
 source: customers_blocks is customers_raw extend {
   join_many: orders is orders_with_lines on orders.customer_id = id
   join_many: big_orders is orders_raw on big_orders.customer_id = id
@@ -475,7 +438,7 @@ source: base is duckdb.table('data/orders.csv') include { private: id; internal:
 }
 
 #(access_filter) region in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   private dimension: secret is amount * 2
   dimension: north is region_code = 'NORTH'
@@ -485,7 +448,7 @@ source: orders is base extend {
     secret_total is secret.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is duckdb.table('data/orders.csv') include { private: amount; public: * } extend {
   measure: amt is amount.sum()
 }
@@ -525,7 +488,7 @@ given:
 import "raw.malloy"
 
 // Its own given-reading where:.
-#(materialize) storage="lake"
+#(materialize)
 source: own is orders_raw extend {
   where: region = $REGION
   measure:
@@ -539,7 +502,7 @@ source: base is orders_raw extend {
 }
 
 // A where: it inherits from its base.
-#(materialize) storage="lake"
+#(materialize)
 source: inherited is base extend {
   measure:
     n is count()
@@ -547,14 +510,14 @@ source: inherited is base extend {
 }
 
 // A where: on a base's given-reading dimension.
-#(materialize) storage="lake"
+#(materialize)
 source: by_base_dimension is base extend {
   where: at_least
   measure: n is count()
 }
 
 // Both: an inherited term and one of its own.
-#(materialize) storage="lake"
+#(materialize)
 source: both is base extend {
   where: amount >= $MIN_AMT
   measure: n is count()
@@ -596,21 +559,21 @@ source: both is base extend {
          "m.malloy": `import "raw.malloy"
 
 // Lower bound: rows newer than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: recent is orders_raw extend {
   where: created_at >= now - 30 days
   measure: n is count()
 }
 
 // Upper bound: rows older than a moving instant.
-#(materialize) storage="lake"
+#(materialize)
 source: older is orders_raw extend {
   where: created_at < now - 30 days
   measure: n is count()
 }
 
 // Two-sided.
-#(materialize) storage="lake"
+#(materialize)
 source: between is orders_raw extend {
   where: created_at >= now - 60 days and created_at < now - 30 days
   measure: n is count()
@@ -621,7 +584,7 @@ source: older_base is orders_raw extend {
 }
 
 // Inherited from a base.
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend {
   measure: n is count()
 }
@@ -667,27 +630,27 @@ source: orders is orders_raw extend {
     total is amount.sum()
 }
 
-#(materialize) storage="lake" name="stored_t"
+#(materialize) name="stored_t"
 source: stored is orders extend {
   dimension: is_big is amount > 100
 }
 
-#(materialize) storage="lake" name="east_t"
+#(materialize) name="east_t"
 source: east is stored extend {
   where: region = 'east'
 }
 
-#(materialize) storage="lake" name="east_big_t"
+#(materialize) name="east_big_t"
 source: east_big is east extend {
   where: is_big
 }
 
-#(materialize) storage="lake" name="by_given_t"
+#(materialize) name="by_given_t"
 source: by_given is stored extend {
   where: region = $REGION
 }
 
-#(materialize) storage="lake" name="renamed_t"
+#(materialize) name="renamed_t"
 source: renamed is stored extend {
   rename: order_id is id
   measure: id_total is order_id.sum()
@@ -745,7 +708,7 @@ source: orders is orders_raw extend {
   dimension: m is created_at.month
   #(rollup) grain=["region"]
   measure: total is amount.sum()
-  #(rollup) grain=["region", "m"] storage="lake"
+  #(rollup) grain=["region", "m"]
   measure: n is count()
   view: by_region is { group_by: region; aggregate: total }
 }
@@ -754,11 +717,11 @@ source: orders is orders_raw extend {
       },
       queries: [
          {
-            name: "a database rollup",
+            name: "a rollup by region",
             malloy: "run: orders -> { group_by: region; aggregate: total }",
          },
          {
-            name: "a storage= rollup",
+            name: "a rollup by region and month",
             malloy: "run: orders -> { group_by: m; aggregate: n }",
          },
          { name: "a declared view", malloy: "run: orders -> by_region" },
@@ -843,20 +806,20 @@ source: orders_typed is orders_raw extend {
       ],
    },
    {
-      // A `storage=` rollup read through a join_many keyed on the query
+      // A rollup read through a join_many keyed on the query
       // source's primary key: the join-to-rollup branch reads the query source's
       // stored table beside it, so the plan checks each stored source's key at
       // its own build (the plan's stored-table key checks).
-      name: "a storage= rollup read through a join_many",
+      name: "a rollup read through a join_many",
       files: {
          "m.malloy": `import "raw.malloy"
 
 source: lines is lines_raw extend {
-  #(rollup) grain=["order_id"] storage="lake"
+  #(rollup) grain=["order_id"]
   measure: qty_total is qty.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend {
   join_many: lines on lines.order_id = id
   measure: n is count()
@@ -896,13 +859,13 @@ source: zoned is orders_raw extend {
 
 source: rezoned is orders extend { timezone: 'America/New_York' }
 
-#(materialize) storage="lake"
+#(materialize)
 source: mat is orders_raw extend {
   dimension: created_day is created_at.day
   measure: n is count()
 }
 
-#(materialize) storage="lake" inline=["customers"]
+#(materialize) inline=["customers"]
 source: wide is orders_raw extend {
   join_one: customers is customers_raw with customer_id
   measure: n is count()
@@ -951,76 +914,6 @@ source: wide is orders_raw extend {
    },
    { name: "gated sources", ...GATED },
    {
-      // Every way a declaration names its destination, on every route that
-      // reads one: `storage=` beside the route's key (`#@ persist
-      // storage=`), inside it (`#@ persist { storage= }`), and on a v1 and a
-      // v2 pre-aggregate. Frozen so one placement rule can be shown to read
-      // each as it was read before; an empty one, per route, follows.
-      name: "storage placement",
-      files: {
-         "m.malloy": `##! experimental { persistence composite_sources }
-import "raw.malloy"
-
-#@ persist storage="lake"
-source: p_sibling is orders_raw -> { group_by: region; aggregate: n is count() }
-
-#@ persist { storage="lake" }
-source: p_nested is orders_raw -> { group_by: region; aggregate: n is count() }
-
-#@ persist name="p_named" storage="lake"
-source: p_named_sibling is orders_raw -> { group_by: status; aggregate: n is count() }
-
-#@ persist { name="p_named_nested" storage="lake" }
-source: p_named_nested is orders_raw -> { group_by: status; aggregate: n is count() }
-
-#(materialize) storage="lake"
-source: m_storage is orders_raw extend { measure: n is count() }
-
-source: views is orders_raw extend {
-  measure: n is count()
-  #@ persist storage="lake"
-  view: v_sibling is { group_by: region; aggregate: n }
-  #@ persist { storage="lake" }
-  view: v_nested is { group_by: status; aggregate: n }
-}
-
-source: rollups is orders_raw extend {
-  #(rollup) grain=["region"] storage="lake"
-  measure: r_storage is amount.sum()
-}
-
-source: v1_rollups is orders_raw extend {
-  #@ preaggregate grain="region" storage="lake"
-  measure: v1_sibling is amount.sum()
-  #@ preaggregate { grain="status" storage="lake" }
-  measure: v1_nested is amount.max()
-}
-`,
-         ...raw,
-      },
-      queries: [
-         { name: "sibling persist", malloy: "run: p_sibling -> { select: * }" },
-         { name: "nested persist", malloy: "run: p_nested -> { select: * }" },
-         { name: "sibling view", malloy: "run: views -> v_sibling" },
-         { name: "nested view", malloy: "run: views -> v_nested" },
-         {
-            name: "a v2 rollup with a destination",
-            malloy:
-               "run: rollups -> { group_by: region; aggregate: r_storage }",
-         },
-         {
-            name: "a v1 rollup, sibling",
-            malloy:
-               "run: v1_rollups -> { group_by: region; aggregate: v1_sibling }",
-         },
-         {
-            name: "a v1 rollup, nested",
-            malloy:
-               "run: v1_rollups -> { group_by: status; aggregate: v1_nested }",
-         },
-      ],
-   },
-   {
       // Texts two readings of Malloy tell apart, where the rewriters read
       // them: non-ASCII names and a `"""` block with a `%{ … }`, each on a
       // stored source the served copy re-roots. (A backtick name with an
@@ -1030,18 +923,18 @@ source: v1_rollups is orders_raw extend {
          "m.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist storage="lake"
+#@ persist
 source: café is orders_raw -> { group_by: region; aggregate: größe is count() } extend {
   measure: summe is größe.sum()
 }
 
-#(materialize) storage="lake" name="orders_cjk"
+#(materialize) name="orders_cjk"
 source: 注文 is orders_raw extend {
   dimension: 地域 is region
   measure: 件数 is count()
 }
 
-#@ persist storage="lake"
+#@ persist
 source: via_sql is duckdb.sql("""select * from %{ orders_raw -> { select: region, amount } }""") -> { group_by: region; aggregate: total is amount.sum() }
 `,
          ...raw,
@@ -1061,16 +954,4 @@ source: via_sql is duckdb.sql("""select * from %{ orders_raw -> { select: region
          },
       ],
    },
-   ...EMPTY_STORAGE.map(([route, declaration]) => ({
-      name: `storage placement, an empty destination on ${route}`,
-      files: {
-         "m.malloy": `##! experimental { persistence composite_sources }
-import "raw.malloy"
-
-${declaration}
-`,
-         ...raw,
-      },
-      queries: [],
-   })),
 ];

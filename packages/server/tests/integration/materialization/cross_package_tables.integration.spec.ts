@@ -22,11 +22,10 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
- * Two environments, two packages each, all on ONE Postgres schema and ONE
- * DuckLake storage destination, every package declaring the same four
- * sources with its own rows: a database `#@ persist` named after its
- * source, a `#@ persist name=`, a `#(materialize) storage=` named after its
- * source, and a `#(materialize) storage= name=`. Built and queried through a
+ * Two environments, two packages each, all on ONE Postgres schema, every
+ * package declaring the same four sources with its own rows: a `#@ persist`
+ * named after its source, a `#@ persist name=`, a `#(materialize)` named
+ * after its source, and a `#(materialize) name=`. Built and queried through a
  * real server: every package must answer every source with its own rows,
  * from its own table or live. Before package-owned table names, all four
  * packages served whichever package built last (12 of 16 answers wrong).
@@ -49,9 +48,9 @@ function model(who: string): string {
       `source: summary is pg.sql("SELECT '${who}' AS who, 's1' AS k") -> { select: who }`,
       '#@ persist name="named_t"',
       `source: named is pg.sql("SELECT '${who}' AS who, 's2' AS k") -> { select: who }`,
-      '#(materialize) storage="lake"',
+      "#(materialize)",
       `source: stored is pg.sql("SELECT '${who}' AS who, 's3' AS k") extend { primary_key: who }`,
-      '#(materialize) storage="lake" name="stored_named"',
+      '#(materialize) name="stored_named"',
       `source: stored_named_src is pg.sql("SELECT '${who}' AS who, 's4' AS k") extend { primary_key: who }`,
       "",
    ].join("\n");
@@ -60,7 +59,6 @@ function model(who: string): string {
 describe.skipIf(!url)("tables of packages that share a schema", () => {
    const token = Math.random().toString(36).slice(2, 8);
    const warehouse = `xpkg_wh_${token}`;
-   const catalog = `xpkg_lake_${token}`;
    let admin: PostgresConnection;
    let wh: PostgresConnection;
    let server: SpawnedServer;
@@ -122,7 +120,6 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
    beforeAll(async () => {
       admin = new PostgresConnection({ name: "admin", connectionString: url! });
       await admin.runSQL(`CREATE DATABASE ${warehouse}`);
-      await admin.runSQL(`CREATE DATABASE ${catalog}`);
       const parsed = new URL(url!);
       const pg = {
          host: parsed.hostname,
@@ -134,8 +131,6 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
          name: "wh",
          connectionString: `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouse}`,
       });
-      const lake = tempDir("xpkg-lake-");
-      dirs.push(lake);
       const environments = ENVS.map((env) => ({
          name: env,
          packages: PKGS.map((pkg) => {
@@ -162,18 +157,6 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
                postgresConnection: { ...pg, databaseName: warehouse },
             },
          ],
-         storageDestinations: [
-            {
-               name: "lake",
-               type: "ducklake",
-               ducklakeConnection: {
-                  catalog: {
-                     postgresConnection: { ...pg, databaseName: catalog },
-                  },
-                  storage: { bucketUrl: lake.dir },
-               },
-            },
-         ],
       }));
       server = await spawnServer({
          config: { frozenConfig: false, environments },
@@ -185,11 +168,9 @@ describe.skipIf(!url)("tables of packages that share a schema", () => {
    afterAll(async () => {
       await server?.stop();
       await wh?.close().catch(() => undefined);
-      for (const db of [warehouse, catalog]) {
-         await admin
-            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
-            .catch(() => undefined);
-      }
+      await admin
+         ?.runSQL(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
+         .catch(() => undefined);
       await admin?.close().catch(() => undefined);
       for (const dir of dirs) dir.cleanup();
    });

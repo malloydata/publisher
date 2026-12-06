@@ -96,8 +96,6 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
-   "persist.addressIncludesDestination":
-      "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
@@ -108,6 +106,8 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "allow.unverifiedSshHostKey": "PUBLISHER_ALLOW_UNVERIFIED_SSH_HOST_KEY",
    "allow.s3CredentialChain": "PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN",
    "authorize.bypassSecret": "PUBLISHER_AUTHORIZE_BYPASS_SECRET",
+   "authorize.bypassSecretPrevious":
+      "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
    "logging.level": "PUBLISHER_LOGGING_LEVEL",
    "logging.responseBodiesEnabled": "PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED",
    "shutdown.drainDurationSeconds": "PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS",
@@ -435,7 +435,7 @@ describe("flags", () => {
       }
    });
 
-   it("warns about each setting retired with storage serving, collision enforcement and gated sources", () => {
+   it("warns about each setting retired with storage serving, storage addresses, collision enforcement and gated sources", () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "retired-"));
       try {
          fs.writeFileSync(
@@ -452,14 +452,16 @@ describe("flags", () => {
             env: Object.fromEntries([
                ["PERSIST_STORAGE_MODE", "on"],
                ["PERSIST_COLLISION_ENFORCE", "false"],
+               ["PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION", "true"],
             ]),
             cwd: dir,
          }).warnings.map((warning) => warning.message);
          expect(warnings).toEqual([
-            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
-            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= source is always built into its destination and served from it (see the release notes).",
+            "PERSIST_STORAGE_MODE is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
+            "--persist-storage-mode is ignored: persist.storageMode was removed, and a storage= declaration is rewritten at load into an extract (see the release notes).",
             "PERSIST_COLLISION_ENFORCE is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).",
             `"persist.collisionEnforcementEnabled" in ${path.join(dir, "publisher.config.json")} is ignored: persist.collisionEnforcementEnabled was removed, and two persist sources resolving to the same table always fail the publish and the load (see the release notes).`,
+            "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION is ignored: persist.addressIncludesDestination was removed, and no table is built in a storage destination but an extract, whose address is its own (see the release notes).",
             "--materialize-gated-sources is ignored: materialize.gatedSources was removed, and it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate (see the release notes).",
          ]);
       } finally {

@@ -25,9 +25,7 @@ On the comment-carrying backends the bag is part of the statement text, so it sh
 
 Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last.
 
-**One path is the exception, and it is exempt from that reasoning rather than in spite of it.** A `storage=` build reads its source through DuckDB's native query-passthrough, where no Malloy connector is in the call path to apply a per-statement tag — so the choice there is a session tag or no attribution at all. What makes it safe is that the session is not pooled: each build runs on its own private DuckDB instance, created and disposed for that build, so "whichever one set it last" is always this build. The tag is cleared before the session is released, so a session the driver may hand over pre-tagged cannot leave a stale attribution behind either.
-
-It does not escape the problem entirely, and the residue is worth knowing before reading a bill. The Snowflake driver issues its own connection probes (`SELECT 1`) around each passthrough call, and those run on the tagged session — so they carry the build's bag into `QUERY_HISTORY` alongside the read itself. They scan nothing, so cost grouped by `class` or `run_id` is unaffected; a COUNT of statements grouped the same way reads high.
+**An extract's build carries none.** It reads its origin through DuckDB's native query-passthrough, where no Malloy connector is in the call path to apply a per-statement tag, and Publisher sets no session tag in its place.
 
 ## What Publisher adds by itself
 
@@ -165,6 +163,6 @@ Two things worth knowing:
 
 - **Schema fetches.** The bag is attached per query and Malloy's schema fetch takes no query options, so package-load introspection carries no attribution.
 - **`POST …/sqlTemporaryTable`.** It issues a real `CREATE TEMPORARY TABLE AS`, through a driver call that takes no query options.
-- **A `storage=` build's destination statements.** The DuckDB/DuckLake session path issues its own SQL; the warehouse-side read that the build's cost lives in is tagged.
+- **An extract's build.** Neither its origin read, issued through DuckDB's query-passthrough, nor its destination statements carry the bag.
 
 Put no secrets or personal data in a tag — it is visible to anyone who can read the backend's query history, and on the comment-carrying backends it is visible in the query text itself.

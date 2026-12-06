@@ -33,6 +33,7 @@ import {
    ModelServing,
    type ModelServingHost,
    querySpanAttributes,
+   servedByExtracts,
 } from "./model_serving";
 import type { QueryPrivileges } from "./model_query_request";
 
@@ -42,11 +43,11 @@ const virtualMap = new Map() as unknown as VirtualMap;
 const binding = (sourceName: string, extra: Partial<Binding> = {}): Binding =>
    ({
       kind: "persist",
-      tier: "storage",
+      tier: "database",
       sourceName,
-      destinationName: "lake",
+      connectionName: "pg",
       virtualHandle: `eid-${sourceName}`,
-      tablePath: `lake.t_${sourceName}`,
+      tablePath: `pg.t_${sourceName}`,
       schema: [],
       ...extra,
    }) as unknown as Binding;
@@ -166,7 +167,7 @@ const prepared = {
       ...runnable("live"),
       // The author's compile the router reads a source's gates and row
       // scope from: an ungated source with no `where:`, so a leg reading a
-      // storage table is judged on nothing it scopes.
+      // stored table is judged on nothing it scopes.
       getPreparedQuery: async () => ({
          _query: { structRef: "orders", pipeline: [] },
          _modelDef: {
@@ -363,19 +364,19 @@ describe("the query pipeline over a fake leg list", () => {
    it("span: names how a query was served as the metrics do, with what it was measured on", () => {
       expect(
          querySpanAttributes({
-            servedFrom: "storage",
+            servedFrom: "database",
             mode: "local",
             measuredOn: "table",
          }),
       ).toEqual({
-         "malloy.model.query.served_from": "storage",
+         "malloy.model.query.served_from": "database",
          "malloy.materialization.mode": "local",
          "malloy.model.query.measured_on": "table",
       });
       // A simulated answer is never a stored hit: no served_from.
       expect(
          querySpanAttributes({
-            servedFrom: "storage",
+            servedFrom: "database",
             mode: "simulated",
             measuredOn: "live",
          }),
@@ -635,18 +636,92 @@ describe("the query pipeline over a fake leg list", () => {
          runFailed: false,
          databaseRead: new Set(),
       });
-      const database = binding("orders", { tier: "database" });
       expect(servedFromOf(LIVE_ANSWER)).toBeUndefined();
       expect(
          servedFromOf(routed("served", { tablesRead: [binding("orders")] })),
-      ).toBe("storage");
-      expect(servedFromOf(routed("served", { tablesRead: [database] }))).toBe(
-         "database",
-      );
+      ).toBe("database");
       expect(servedFromOf(routed("rollup", {}))).toBe("database");
       expect(
          servedFromOf({ ...LIVE_ANSWER, databaseRead: new Set(["a"]) }),
       ).toBe("database");
-      expect(servedFromOf(routed("view", { virtualMap }))).toBe("storage");
+      expect(servedFromOf(routed("view", { virtualMap }))).toBe("database");
+   });
+
+   it("is extract whenever the run read an extract: alone, beside a database table, or after a stored run fell back", () => {
+      expect(servedFromOf(LIVE_ANSWER, true)).toBe("extract");
+      expect(
+         servedFromOf({ ...LIVE_ANSWER, databaseRead: new Set(["a"]) }, true),
+      ).toBe("extract");
+      const served: Answer = {
+         leg: "served",
+         considered: [],
+         answer: answer({ tablesRead: [binding("orders")] }),
+         pastEntryPointGate: false,
+         runFailed: true,
+         databaseRead: new Set(),
+      };
+      expect(servedFromOf(served)).toBe("live_fallback");
+      expect(servedFromOf(served, true)).toBe("extract");
+      expect(servedFromOf(LIVE_ANSWER, false)).toBeUndefined();
+   });
+});
+
+describe("the path report of a query that read extracts", () => {
+   const read = {
+      target: "credible.orders",
+      address: "orders__x0000000000000001",
+      physicalTableName: "orders__x0000000000000001__g1",
+      generation: 1,
+      snapshot: 7,
+   } as never;
+
+   it("lists the database table that answered beside the extracts, without its dataAsOf or what it was measured on", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               origin: "materialize",
+               dataAsOf: "2026-12-04T00:00:00.000Z",
+               via: "served_copy",
+               measuredOn: "table",
+               tableSql: "SELECT * FROM kept",
+            },
+            [read],
+            "published",
+         ),
+      ).toEqual({
+         kind: "extract",
+         extracts: [read],
+         tableId: "database:credible.main.kept",
+         tier: "database",
+         origin: "materialize",
+         via: "served_copy",
+         tableSql: "SELECT * FROM kept",
+         mode: "published",
+      });
+   });
+
+   it("is the extract report alone when a stored attempt fell back live", () => {
+      expect(
+         servedByExtracts(
+            {
+               kind: "materialized",
+               tableId: "database:credible.main.kept",
+               tier: "database",
+               measuredOn: "live",
+               tableSql: "SELECT * FROM kept",
+            },
+            [read],
+            undefined,
+         ),
+      ).toEqual({ kind: "extract", extracts: [read] });
+   });
+
+   it("is the report as it was when no extract was read", () => {
+      const live = { kind: "live" as const };
+      expect(servedByExtracts(live, [], undefined)).toBe(live);
+      expect(servedByExtracts(live, undefined, undefined)).toBe(live);
    });
 });

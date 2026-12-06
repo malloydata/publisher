@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/nop/nop.malloy": {
         "annotationFields": {
-          "name": "nop_daily",
-          "storage": "lake"
+          "name": "nop_daily"
         },
         "columns": [
           {

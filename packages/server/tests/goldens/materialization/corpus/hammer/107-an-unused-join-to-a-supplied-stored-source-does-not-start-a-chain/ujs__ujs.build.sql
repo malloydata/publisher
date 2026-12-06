@@ -59,7 +59,7 @@ FROM built.daily as base
 
 source: orders is orders_pg.table('public.ujs_orders')
 
-                                         
+                            
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -71,20 +71,20 @@ source: daily is orders -> {
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="ujs_counts" storage=lake
+#@ persist name="ujs_counts"
 source: counts__persist is counts
 
 #@ persist name="ujs_daily"
 source: daily__persist is daily
 
-#@ persist name="ujs_rollup" storage=lake
+#@ persist name="ujs_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/ujs/ujs.malloy (text 2 of 2)
@@ -93,7 +93,7 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.ujs_orders')
 
-#@ persist name="ujs_counts" storage=lake
+#@ persist name="ujs_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -105,12 +105,12 @@ source: daily is orders -> {
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="ujs_rollup" storage=lake
+#@ persist name="ujs_rollup"
 source: rollup__persist is rollup

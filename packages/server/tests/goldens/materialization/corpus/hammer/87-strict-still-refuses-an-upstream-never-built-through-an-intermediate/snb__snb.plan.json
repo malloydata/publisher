@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/snb/snb.malloy": {
         "annotationFields": {
-          "name": "snb_daily",
-          "storage": "lake"
+          "name": "snb_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "rollup@<hammer>/snb/snb.malloy": {
         "annotationFields": {
-          "name": "snb_rollup",
-          "storage": "lake"
+          "name": "snb_rollup"
         },
         "columns": [
           {

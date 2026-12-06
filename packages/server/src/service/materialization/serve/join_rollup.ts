@@ -39,13 +39,6 @@
  * computed dimension such as `coalesce(kind, 'p')`), whose own key is then
  * not NULL. The branch declines both (`COUNT_SEMANTICS`).
  *
- * A rollup in a `storage=` destination is joined there, so only for a query
- * source the served copy reads from the same destination: the variant is
- * then compiled over the served copy's files
- * (`RollupVariantServe.answerJoinInDestination`); any other query source
- * reads its own connection, and Malloy joins only within one
- * (`CROSS_CONNECTION`).
- *
  * Fan-out grains and join-level measures: a rollup row is
  * one group of the joined rows, so a partial re-summed across groups that
  * share a joined row counts it twice. {@link checkJoinCoverage} holds each
@@ -60,12 +53,10 @@
  * (`ROW_LEVEL_GATE`), since the rollup carries none. A gated query source is
  * answered from a rollup of an ungated joined source when its gate reads
  * only its own plain columns: the variant redeclares it in its own
- * declaring file with its gates (in a storage destination, the served
- * copy's copy of that file), where `govern()` grafts and proves them
- * (`joinGateDecline`, `compileJoinGated`, `compileJoinInDestinationGated`
- * in rollup_variants.ts; the ungated-rows rule for rollups). In a storage
- * destination the answer keeps the gate only when every table it reads is a
- * gate-keeping table. Any other gate declines (`ROW_LEVEL_GATE`).
+ * declaring file with its gates, where `govern()` grafts and proves them
+ * (`joinGateDecline`, `compileJoinGated` in rollup_variants.ts; the
+ * ungated-rows rule for rollups). Any other gate declines
+ * (`ROW_LEVEL_GATE`).
  */
 
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
@@ -365,6 +356,11 @@ export function unmatchedRowProblem(
    for (const m of branch.plan.rollupMeasures) {
       if (!read.has(m.name)) continue;
       for (const { leaf } of m.partials) {
+         // Not yet proven through a join: the merge counts stored values
+         // over the rows a LEFT JOIN meets, which no parity test covers.
+         if (leaf.aggregate === "distinct") {
+            return `\`${branch.join.name}.${m.name}\` is a distinct count, which a rollup answers only on its own source, not through a join`;
+         }
          if (leaf.aggregate === "min" || leaf.aggregate === "max") {
             const operand = bareOperand(leaf.expr);
             if (operand === undefined || !isColumn(operand)) {

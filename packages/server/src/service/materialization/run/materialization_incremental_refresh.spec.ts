@@ -219,14 +219,18 @@ describe("buildOneSource: incremental refresh", () => {
       // together.
       const script = statements.find((s) => s.startsWith("BEGIN;"));
       expect(script).toBeDefined();
-      expect(script).toContain(`DELETE FROM "orders_v1" WHERE "order_date" >=`);
+      expect(script).toContain(
+         `DELETE FROM "orders_v1" WHERE (("order_date" >=`,
+      );
       expect(script).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
       );
       // The INSERT reads the SEED's own SQL, filtered. Not a compiled query's
       // SQL, which on Postgres would arrive wrapped in row_to_json and make this
       // INSERT fail on the first column it names — see deltaSelect.
-      expect(script).toContain(`FROM (SELECT * FROM (SELECT * FROM t) AS __d`);
+      expect(script).toContain(
+         `FROM (SELECT * FROM (\nSELECT * FROM t\n) AS __d`,
+      );
       expect(script).toContain("COMMIT;");
       // And nothing rebuilt the table.
       expect(statements.some((s) => s.startsWith("CREATE TABLE"))).toBe(false);
@@ -320,7 +324,9 @@ describe("buildOneSource: incremental refresh", () => {
          s.startsWith("EXECUTE IMMEDIATE $$"),
       );
       expect(block).toBeDefined();
-      expect(block).toContain(`DELETE FROM "orders_v1" WHERE "order_date" >=`);
+      expect(block).toContain(
+         `DELETE FROM "orders_v1" WHERE (("order_date" >=`,
+      );
       expect(block).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
       );
@@ -446,7 +452,7 @@ describe("buildOneSource: incremental refresh", () => {
    });
 
    it("leaves the build alone on a dialect the delta path does not support", async () => {
-      // Same declaration, DuckDB instead of Postgres: no probe, no delta, no
+      // Same declaration, Trino instead of Postgres: no probe, no delta, no
       // ledger write — the gate rejects this at publish, and a package that
       // predates the gate simply builds full.
       const runSQL = sinon.stub().resolves({ rows: [] });
@@ -455,7 +461,7 @@ describe("buildOneSource: incremental refresh", () => {
          name: "orders",
          sourceEntityId: "abcdef1234567890",
          sql: "SELECT * FROM t",
-         dialectName: "duckdb",
+         dialectName: "trino",
       });
       await (
          ctx.service.collaborators as unknown as {
@@ -482,9 +488,14 @@ describe("buildOneSource: incremental refresh", () => {
          incremental: context,
          contentSourceEntityId: "abcdef1234567890",
       });
-      // The staging drop, the CTAS, the one-transaction swap, and the read of
-      // the built table's column types.
-      expect(runSQL.getCalls().map((c) => c.args[0])).toHaveLength(4);
+      // A full build and its swap: no watermark probe and no delta DML.
+      const statements = runSQL.getCalls().map((c) => String(c.args[0]));
+      expect(statements.some((s) => /CREATE TABLE/i.test(s))).toBe(true);
+      expect(
+         statements.filter((s) =>
+            /\bMAX\(|\bMERGE\b|\bDELETE\b|\bINSERT\b/i.test(s),
+         ),
+      ).toEqual([]);
       expect(upsert.called).toBe(false);
    });
 

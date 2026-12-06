@@ -29,11 +29,11 @@ source: high_value(min_amount::number) is orders extend {
   where: amount >= min_amount
 }
 
-                                                   
+                                      
 source: high_value_daily is high_value(min_amount is 100) -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-#@ persist name="f2b_high_value_daily" storage=lake
+#@ persist name="f2b_high_value_daily"
 source: high_value_daily__persist is high_value_daily

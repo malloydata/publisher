@@ -40,7 +40,6 @@ import {
    joinOneKeysOf,
    joinedKeyNeedsOf,
    parentKeyNeedsOf,
-   storedKeyChecksOf,
    type JoinedKeyNeed,
    type ParentKeyNeed,
 } from "./rollup_plan";
@@ -146,8 +145,7 @@ function addKeyCheckInputs(
  * base for nothing), a query source read through a join_many keyed on its
  * primary key, a rollup's base reached by a join on another column, and the
  * key of each join_one a rollup's grain reads, are checked by the rollup's
- * build, and a `storage=` rollup read that way has
- * each stored source's key checked at its own build instead. Compiles
+ * build. Compiles
  * queries, so only a run's plan pays for it: no load reads any of it.
  */
 async function compileRunKeyChecks(
@@ -182,17 +180,6 @@ async function compileRunKeyChecks(
          ),
       ),
    );
-   const storedKeyChecks = storedKeyChecksOf(
-      rollupPlans,
-      inputs.parentKeyNeeds.map(({ need }) => need),
-      (sourceID) => inputs.primaryKeys.get(sourceID),
-      Object.keys(parts.tables).filter(
-         (sourceID) => !parts.tables[sourceID].rollup,
-      ),
-   );
-   for (const [sourceID, keyColumn] of Object.entries(storedKeyChecks)) {
-      parts.tables[sourceID].storedKeyCheck = keyColumn;
-   }
 }
 
 /**
@@ -296,6 +283,8 @@ export async function compilePackageBuildPlan(
    return finishPackagePlan(parts, {
       getMalloyConnection: (name) => pkg.getMalloyConnection(name),
       versionScoped: versionOwnsTables(pkg),
+      planProxiesAsHost: pkg.plansProxiesAsHost?.() === true,
+      extractReaderStored: (await pkg.extractReaderStored?.()) ?? [],
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
@@ -326,6 +315,8 @@ export async function computeLoadPlan(
       const compiled = await finishPackagePlan(parts, {
          getMalloyConnection: (name) => pkg.getMalloyConnection(name),
          versionScoped: versionOwnsTables(pkg),
+         planProxiesAsHost: pkg.plansProxiesAsHost?.() === true,
+         extractReaderStored: (await pkg.extractReaderStored?.()) ?? [],
          ...upstreamReaderOf(pkg, "load"),
       });
       return derivePackagePlan(compiled, pkg.getMaterializationConfig());

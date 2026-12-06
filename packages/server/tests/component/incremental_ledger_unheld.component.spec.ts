@@ -5,7 +5,7 @@
  * A delta advances an incremental table only when the run's pre-run read held
  * that very table to its contract. The ledger alone never licenses one: it
  * outlives a run that seeded the table and then failed before it committed,
- * and a table the source left for another destination, and in neither case
+ * and a table the source left for another table, and in neither case
  * did any read look at the table. Both reseed (`ledger_unheld`), so a column
  * retyped out of band (`numeric(10,1)` to `numeric(10,0)`, still a number)
  * never takes the delta's rows rounded. The served answer equals live's.
@@ -13,16 +13,15 @@
  * - A seed whose run never committed: run 1 seeds `a` and fails at commit, so
  *   no committed entry names `a`; `a` is retyped and a row lands; run 2
  *   reseeds it.
- * - A `storage=` destination switch, A to B and back to A: A's ledger
- *   survives the move to B; back at A, the table there is retyped and a row
- *   lands, and the run reseeds it.
+ * - A `name=` switch, A to B and back to A: A's ledger survives the move to
+ *   B; back at A, the table there is retyped and a row lands, and the run
+ *   reseeds it.
  * - A forced run (`forceRefresh`, as every scheduled fire sends) is held
  *   too: it carries nothing, but its incremental sources still take a delta,
  *   so it reads the tables those advance. The uncommitted seed above, and a
  *   committed table retyped out of band, both reseed under one.
  *
- * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one: incremental
- * refresh reads its range out of Postgres, Snowflake or BigQuery only.
+ * Postgres only, when `PUBLISHER_TEST_POSTGRES_URL` names one.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -74,10 +73,10 @@ const rows = (r: [number, number, number][]) =>
       )
       .join(", ");
 
-const model = (storage: string) => `##! experimental.persistence
+const model = (table: string) => `##! experimental.persistence
 source: raw is warehouse.table('public.raw')
 
-#@ persist name="a" refresh="incremental" watermark="ts" merge_key="id"${storage}
+#@ persist name="${table}" refresh="incremental" watermark="ts" merge_key="id"
 source: a is raw -> { select: id, ts, amt }
 
 source: live_a is raw -> { select: id, ts, amt }
@@ -86,7 +85,6 @@ source: live_a is raw -> { select: id, ts, amt }
 interface Entry {
    sourceName?: string;
    physicalTableName: string;
-   storageDestinationName?: string;
    refresh?: string;
    ledger?: { seededBy?: string; advancedBy?: string };
 }
@@ -101,7 +99,6 @@ describe.skipIf(!POSTGRES_URL)(
    () => {
       let token = "";
       let warehouse = "";
-      let catalog = "";
       let admin: PostgresConnection;
       let wh: PostgresConnection;
       let root: string;
@@ -137,9 +134,9 @@ describe.skipIf(!POSTGRES_URL)(
          }
       }
 
-      /** Point `a` at a destination (`storage=` or none) and reload. */
-      async function placeAt(storage: string): Promise<void> {
-         fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), model(storage));
+      /** Point `a` at the table `table` and reload. */
+      async function placeAt(table: string): Promise<void> {
+         fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), model(table));
          await env!.getPackage(parsePackageName(PKG), true);
       }
 
@@ -176,7 +173,6 @@ describe.skipIf(!POSTGRES_URL)(
          unheld = [];
          token = Math.random().toString(36).slice(2, 8);
          warehouse = `unheld_wh_${token}`;
-         catalog = `unheld_lake_${token}`;
          restore = installSettings({
             env: {},
          }).restore;
@@ -189,12 +185,9 @@ describe.skipIf(!POSTGRES_URL)(
             name: "admin",
             connectionString: POSTGRES_URL!,
          });
-         // A binary (`C`) warehouse: a `storage=` copy orders a string as
-         // live does only under a binary collation.
          await admin.runSQL(
             `CREATE DATABASE ${warehouse} LOCALE 'C' ENCODING 'UTF8' TEMPLATE template0`,
          );
-         await admin.runSQL(`CREATE DATABASE ${catalog}`);
          const parsed = new URL(POSTGRES_URL!);
          const pg = {
             host: parsed.hostname,
@@ -215,34 +208,16 @@ describe.skipIf(!POSTGRES_URL)(
          envPath = path.join(root, "env");
          writePackageFiles(
             path.join(envPath, PKG),
-            { "m.malloy": model("") },
+            { "m.malloy": model("a") },
             { manifest: { name: PKG, description: "ledger unheld" } },
          );
-         const bucket = path.join(root, "bucket");
-         fs.mkdirSync(bucket);
-         env = await Environment.create(
-            ENV,
-            envPath,
-            [
-               {
-                  name: "warehouse",
-                  type: "postgres",
-                  postgresConnection: { ...pg, databaseName: warehouse },
-               } as never,
-            ],
-            [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: { ...pg, databaseName: catalog },
-                     },
-                     storage: { bucketUrl: bucket },
-                  },
-               } as never,
-            ],
-         );
+         env = await Environment.create(ENV, envPath, [
+            {
+               name: "warehouse",
+               type: "postgres",
+               postgresConnection: { ...pg, databaseName: warehouse },
+            } as never,
+         ]);
          await env.addPackage(PKG);
          service = serviceOverEnvironment(
             () => repo,
@@ -268,11 +243,9 @@ describe.skipIf(!POSTGRES_URL)(
          await env?.closeAllConnections().catch(() => undefined);
          await wh?.close().catch(() => undefined);
          if (db) await disposeTempStorage({ db, root });
-         for (const name of [warehouse, catalog]) {
-            await admin
-               ?.runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
-               .catch(() => undefined);
-         }
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${warehouse} WITH (FORCE)`)
+            .catch(() => undefined);
          await admin?.close().catch(() => undefined);
          restore();
          await freshLoadPool();
@@ -367,16 +340,16 @@ describe.skipIf(!POSTGRES_URL)(
          expect(served).toEqual(live);
       });
 
-      it("reseeds a table the source left for another destination and came back to", async () => {
+      it("reseeds a table the source left for another table and came back to", async () => {
          const first = await build();
-         expect(entryOfA(first)?.storageDestinationName).toBeUndefined();
+         expect(entryOfA(first)?.physicalTableName).toBe("a");
 
-         await placeAt(' storage="lake"');
+         await placeAt("a_moved");
          const second = await build();
          expect(second.status).toBe("MANIFEST_FILE_READY");
-         expect(entryOfA(second)?.storageDestinationName).toBe("lake");
+         expect(entryOfA(second)?.physicalTableName).toBe("a_moved");
 
-         await placeAt("");
+         await placeAt("a");
          // The warehouse table A left behind, if the move reclaimed it, is
          // put back as it stood: the ledger at A still describes it.
          const exists = await wh.runSQL(
@@ -391,7 +364,7 @@ describe.skipIf(!POSTGRES_URL)(
          const third = await build();
          expect(third.status).toBe("MANIFEST_FILE_READY");
          const a = entryOfA(third)!;
-         expect(a.storageDestinationName).toBeUndefined();
+         expect(a.physicalTableName).toBe("a");
          expect(a.refresh).toBe("full");
          expect(a.ledger?.seededBy).toBe(third.id);
          expect(unheld.length).toBe(1);

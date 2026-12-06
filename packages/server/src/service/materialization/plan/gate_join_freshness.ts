@@ -27,8 +27,8 @@
  * Every database table plan admitted is judged
  * (`databaseSourceEligibility`): plan never builds a table over a gated
  * source that cannot be read past that source's own gate, so an admitted
- * one is read past it. A `storage=` table, a rollup and a persisted view's
- * or query's table are left out: none is read past such a gate today.
+ * one is read past it. A rollup and a persisted view's or query's table are
+ * left out: none is read past such a gate today.
  */
 
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
@@ -93,8 +93,8 @@ interface AdmittedTable {
 /**
  * The database tables plan admitted: a `#(materialize)` table under the
  * source it materializes, with its `inline=`; a v1 `#@ persist` source as
- * itself, inlining nothing. A rollup, a persisted view's or query's table
- * and a `storage=` table are left out.
+ * itself, inlining nothing. A rollup and a persisted view's or query's table
+ * are left out.
  */
 function admittedDatabaseTables(
    eligibility: DatabaseSourceEligibility | undefined,

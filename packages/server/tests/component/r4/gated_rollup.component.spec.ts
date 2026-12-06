@@ -311,12 +311,9 @@ function expectLive(run: R4Run): void {
    expect(rowDifference(run.live, run.served)).toBeUndefined();
 }
 
-// Database only: `storage=` is G3 through the bind's mark, which this harness
-// does not run; storage_rollup_gates.component.spec.ts takes it through the
-// real package path.
 // G3: only a base's own gates are kept.
 const cases = CASES.filter((c) => c.source !== "by_inherited");
-describe("R4: gated queries on database rollups (G3)", () => {
+describe("R4: gated queries on rollups (G3)", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
@@ -418,6 +415,33 @@ describe("R4: gated queries on database rollups (G3)", () => {
                (served.audit.summary?.gates.accessFilter.length ?? 0),
          ).toBeGreaterThan(0);
       }
+   });
+
+   it("names no grain for a gated rollup, used or skipped: a gate's fields are grain dimensions", async () => {
+      fixture.setBindings(fixture.bindings);
+      const reports = [];
+      for (const c of cases) {
+         const { path } = await fixture.runAsIs(
+            `run: ${c.source} -> { group_by: category; aggregate: total }`,
+            c.callers[0].givens,
+         );
+         expect(path?.servedBy?.kind).toBe("rollup");
+         reports.push(path);
+      }
+      // Past a gate on an extension of the rolled-up source.
+      reports.push(
+         (
+            await fixture.runAsIs(
+               "run: ext_gated -> { group_by: category; aggregate: total }",
+               { ...EAST.givens, CARRIER: "AA" },
+            )
+         ).path,
+      );
+      const rollups = reports.flatMap((p) =>
+         (p?.considered ?? []).filter((c) => c.kind === "rollup"),
+      );
+      expect(rollups.length).toBeGreaterThan(0);
+      for (const c of rollups) expect(c.grain).toBeUndefined();
    });
 
    it("redeclares an internal gate field internal on the rollup's variant", async () => {

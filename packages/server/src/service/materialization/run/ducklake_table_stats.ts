@@ -73,23 +73,19 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
-import {
-   METADATA_CATALOG_PREFIX,
-   metadataCatalogRef,
-} from "../../dialects/ducklake_catalog";
-import { escapeSQL } from "../../duckdb_session_setup";
 import { DUCKLAKE } from "../../dialects/ducklake";
-import { POSTGRES } from "../../dialects/postgres";
-import { quoteIdentifier } from "../../quoting";
+import {
+   metadataReader,
+   tableIdSql,
+   type CatalogRows,
+   type MetadataReader,
+} from "./ducklake_metadata";
 import {
    catalogInstant,
    catalogNumber,
    duckdbNameMatch,
    type StatsNumbers,
 } from "./warehouse_sql";
-
-/** Runs one of Publisher's own catalog statements on the table's connection. */
-type CatalogRows = (sql: string) => Promise<Record<string, unknown>[]>;
 
 /** A DuckLake answer: the numbers, or why the catalog cannot give them. */
 type DuckLakeStats = StatsNumbers | { unsupported: string };
@@ -104,92 +100,6 @@ function lakeTableSql(parts: readonly string[]): string {
       "SELECT database_name, schema_name, table_name FROM duckdb_tables() " +
       `WHERE NOT internal AND ${duckdbNameMatch([...parts], "table_name")} ` +
       `AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type = '${DUCKLAKE.type}')`
-   );
-}
-
-/** The kind of database DuckLake catalog `catalog` keeps its metadata in. */
-function catalogTypeSql(catalog: string): string {
-   return `SELECT catalog_type FROM ducklake_settings('${escapeSQL(catalog)}')`;
-}
-
-/**
- * How statements reach one catalog's metadata tables: `ref` names a table,
- * `run` runs a statement written in the SQL both engines read. On a
- * Postgres catalog it runs in Postgres whole; on any other, in DuckDB over
- * the attached metadata catalog.
- */
-interface MetadataReader {
-   ref(table: string): string;
-   /** A string literal the engine the statement runs in reads. */
-   lit(value: string): string;
-   run(sql: string): Promise<Record<string, unknown>[]>;
-}
-
-/**
- * A Postgres string literal that reads the same whatever
- * `standard_conforming_strings` is: an escape string, `\` and `'` doubled.
- */
-export function postgresLiteral(value: string): string {
-   return `E'${value.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
-}
-
-/** A DuckDB string literal, where a backslash is never an escape. */
-function duckdbLiteral(value: string): string {
-   return `'${value.replace(/'/g, "''")}'`;
-}
-
-/**
- * The reader of DuckLake catalog `catalog`'s metadata tables, kept in
- * `metadataSchema` when the connection configures one. That schema is the
- * connection's own lake's: another lake attached on the connection with a
- * different metadata schema fails to read, and answers unsupported.
- */
-function metadataReader(
-   rows: CatalogRows,
-   catalog: string,
-   catalogType: string,
-   metadataSchema: string | undefined,
-   dialect: string,
-): MetadataReader {
-   // `ducklake_settings` names a Postgres catalog by the connection type's name.
-   if (catalogType === POSTGRES.type) {
-      const database = `${METADATA_CATALOG_PREFIX}${catalog}`;
-      // What `postgres_query` runs is Postgres SQL, quoted as Postgres quotes.
-      const pg = POSTGRES.attributes?.dialectName ?? POSTGRES.type;
-      const ident = (name: string) => quoteIdentifier(name, pg);
-      return {
-         ref: (table) =>
-            metadataSchema
-               ? `${ident(metadataSchema)}.${ident(table)}`
-               : ident(table),
-         lit: postgresLiteral,
-         run: (sql) =>
-            rows(
-               `SELECT * FROM postgres_query('${escapeSQL(database)}', '${escapeSQL(sql)}')`,
-            ),
-      };
-   }
-   // In process, the statement runs in the connection's own engine.
-   const meta = metadataCatalogRef(catalog, metadataSchema);
-   return {
-      ref: (table) => `${meta}.${quoteIdentifier(table, dialect)}`,
-      lit: duckdbLiteral,
-      run: rows,
-   };
-}
-
-/**
- * The live table `schema`.`table`'s id, its creation snapshot, and the
- * catalog's format.
- */
-function tableIdSql(m: MetadataReader, schema: string, table: string): string {
-   return (
-      "SELECT t.table_id, " +
-      `(SELECT min(c.begin_snapshot) FROM ${m.ref("ducklake_table")} c WHERE c.table_id = t.table_id) AS created, ` +
-      `(SELECT value FROM ${m.ref("ducklake_metadata")} WHERE key = 'version' AND scope IS NULL) AS format ` +
-      `FROM ${m.ref("ducklake_table")} t JOIN ${m.ref("ducklake_schema")} s ON s.schema_id = t.schema_id ` +
-      `WHERE s.schema_name = ${m.lit(schema)} AND t.table_name = ${m.lit(table)} ` +
-      "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL"
    );
 }
 
@@ -356,14 +266,7 @@ export async function readDuckLakeTableStats(
    let m: MetadataReader;
    let table: Record<string, unknown> | undefined;
    try {
-      const [settings] = await rows(catalogTypeSql(catalog));
-      m = metadataReader(
-         rows,
-         catalog,
-         String(settings?.catalog_type ?? ""),
-         metadataSchema,
-         dialect,
-      );
+      m = await metadataReader(rows, catalog, metadataSchema, dialect);
       [table] = await m.run(
          tableIdSql(m, String(located.schema_name), String(located.table_name)),
       );

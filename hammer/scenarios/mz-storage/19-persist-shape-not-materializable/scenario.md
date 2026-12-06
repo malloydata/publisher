@@ -38,7 +38,7 @@ load.
 
 source: orders is orders_pg.table('public.pd_orders')
 
-#@ persist name="pd_high_value" storage=lake
+#@ persist name="pd_high_value"
 source: high_value is orders extend {
   where: amount >= 100
 }

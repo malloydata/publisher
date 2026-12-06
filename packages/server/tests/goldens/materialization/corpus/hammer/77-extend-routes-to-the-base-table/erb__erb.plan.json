@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/erb/erb.malloy": {
         "annotationFields": {
-          "name": "erb_daily",
-          "storage": "lake"
+          "name": "erb_daily"
         },
         "columns": [
           {

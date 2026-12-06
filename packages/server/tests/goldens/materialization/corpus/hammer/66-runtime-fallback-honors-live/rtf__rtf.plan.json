@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/rtf/rtf.malloy": {
         "annotationFields": {
-          "name": "rtf_daily",
-          "storage": "lake"
+          "name": "rtf_daily"
         },
         "columns": [
           {

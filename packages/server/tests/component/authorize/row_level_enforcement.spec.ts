@@ -49,7 +49,6 @@ import {
    type MetricsHarness,
 } from "../../../src/test_helpers/metrics_harness";
 import { installSettings } from "../../../src/test_helpers/settings_env";
-import { duckdbMalloyConfig } from "../../../src/test_helpers/temp_package";
 import { governorOf } from "../../../src/test_helpers/governor";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
 
@@ -1481,13 +1480,13 @@ run: joiner -> { aggregate: n is count() }
 // Storage routing — a row-level gated query must not route to storage
 // ---------------------------------------------------------------------------
 
-describe("row-level authorize — storage routing", () => {
-   it("CRITICAL — a row-level gated query does not route to storage", async () => {
+describe("row-level authorize — stored-table routing", () => {
+   it("CRITICAL — a row-level gated query does not route to a stored table", async () => {
       const { restore: restoreSettings } = installSettings({
          env: {},
       });
       const duckdb = await seededDuckdb();
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-storage-"));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-stored-"));
       try {
          // Model.create (not buildGatedModel): the routing pre-check's cheap
          // pre-filter (`hasAuthorize()`) reads `this.sources`, which only a
@@ -1519,21 +1518,19 @@ source: X is duckdb.table('parent') extend {
             .compilationError;
          expect(err).toBeUndefined();
 
-         // A storage binding for X that, if routed to, would answer with a
+         // A stored binding for X that, if routed to, would answer with a
          // value ("999") the live, gate-filtered query could never produce —
-         // proof the observed result did not come from the storage tier even
+         // proof the observed result did not come from the stored table even
          // without reading `servedFrom`.
          await duckdb.runSQL(
             "CREATE OR REPLACE TABLE mz_real AS SELECT 999 AS n",
          );
-         const serveConfig = duckdbMalloyConfig(duckdb).malloyConfig;
-         model.setServeDestinationConfig(() => serveConfig);
          model.setServeBindings([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                sourceName: "X",
-               destinationName: "duckdb",
+               connectionName: "duckdb",
                virtualHandle: "h",
                tablePath: "mz_real",
                schema: [{ name: "n", type: "BIGINT" }],
@@ -1551,9 +1548,9 @@ source: X is duckdb.table('parent') extend {
          );
          // The observable a caller actually reads — not an internal
          // implementation detail like whether `serveVirtualMap` was set.
-         expect(result.servedFrom).not.toBe("storage");
+         expect(result.servedFrom ?? null).toBeNull();
          // The row-level gate's own filtering still applied: org_id=1 rows
-         // are ids 1,2, so the live count is 2 — not the storage stub's 999,
+         // are ids 1,2, so the live count is 2 — not the stub table's 999,
          // and not the unfiltered live count of 4.
          const rows = result.compactResult as unknown as { n: number }[];
          expect(rows[0].n).toBe(2);
@@ -1564,7 +1561,7 @@ source: X is duckdb.table('parent') extend {
       }
    });
 
-   it("CRITICAL — a row-level gated query does not route to storage when `this.sources` is unavailable (`hasAuthorize()` is not a safe gate for this decision)", async () => {
+   it("CRITICAL — a row-level gated query does not route to a stored table when `this.sources` is unavailable (`hasAuthorize()` is not a safe gate for this decision)", async () => {
       // `queryEntryPointHasRowLevelGate` used to short-circuit on
       // `!this.hasAuthorize()`, which reads `this.sources` — populated only
       // by a full `Model.create`/`fromSerialized` compile. `buildGatedModel`
@@ -1597,19 +1594,17 @@ source: X is duckdb.table('parent') extend {
          // could not be relied on to keep the routing pre-check sound.
          expect(model.hasAuthorize()).toBe(false);
 
-         // A storage binding for X that, if routed to, would answer with a
+         // A stored binding for X that, if routed to, would answer with a
          // value ("999") the live, gate-filtered query could never produce.
          await duckdb.runSQL(
             "CREATE OR REPLACE TABLE mz_real AS SELECT 999 AS n",
          );
-         const serveConfig = duckdbMalloyConfig(duckdb).malloyConfig;
-         model.setServeDestinationConfig(() => serveConfig);
          model.setServeBindings([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                sourceName: "X",
-               destinationName: "duckdb",
+               connectionName: "duckdb",
                virtualHandle: "h",
                tablePath: "mz_real",
                schema: [{ name: "n", type: "BIGINT" }],
@@ -1625,9 +1620,9 @@ source: X is duckdb.table('parent') extend {
             },
             QueryPrivileges.of({ bypassFilters: true }),
          );
-         expect(result.servedFrom).not.toBe("storage");
+         expect(result.servedFrom ?? null).toBeNull();
          // org_id=1 rows are ids 1,2 — the live, gate-filtered count is 2,
-         // not the storage stub's 999 and not the unfiltered live count of 4.
+         // not the stub table's 999 and not the unfiltered live count of 4.
          const rows = result.compactResult as unknown as { n: number }[];
          expect(rows[0].n).toBe(2);
       } finally {
@@ -1636,17 +1631,15 @@ source: X is duckdb.table('parent') extend {
       }
    });
 
-   it("CRITICAL — a derivation that inherits a row gate through `->` does not route to storage: it answers live, its base filtered first", async () => {
+   it("CRITICAL — a derivation that inherits a row gate through `->` does not route to a stored table: it answers live, its base filtered first", async () => {
       const { restore: restoreSettings } = installSettings({
          env: {},
       });
       const duckdb = await seededDuckdb();
-      const dir = fs.mkdtempSync(
-         path.join(os.tmpdir(), "rla-storage-derived-"),
-      );
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-stored-derived-"));
       try {
          // `W` drops the gate column; the gate filters `X`'s rows before `W`
-         // groups them. A storage table for `W` would be built from every
+         // groups them. A stored table for `W` would be built from every
          // org's rows, so it must never answer a gated caller.
          fs.writeFileSync(
             path.join(dir, "m.malloy"),
@@ -1676,14 +1669,12 @@ source: W is X -> { group_by: id, val; aggregate: n is count() }
          await duckdb.runSQL(
             "CREATE OR REPLACE TABLE mz_derived AS SELECT 999 AS n",
          );
-         const serveConfig = duckdbMalloyConfig(duckdb).malloyConfig;
-         model.setServeDestinationConfig(() => serveConfig);
          model.setServeBindings([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                sourceName: "W",
-               destinationName: "duckdb",
+               connectionName: "duckdb",
                virtualHandle: "h",
                tablePath: "mz_derived",
                schema: [{ name: "n", type: "BIGINT" }],
@@ -1698,7 +1689,7 @@ source: W is X -> { group_by: id, val; aggregate: n is count() }
             },
             QueryPrivileges.of({ bypassFilters: true }),
          );
-         expect(result.servedFrom).not.toBe("storage");
+         expect(result.servedFrom ?? null).toBeNull();
          // org 1 holds ids 1 and 2: two groups, not the stub's 999 and not
          // the four groups of every org.
          expect(JSON.stringify(result.compactResult)).toBe('[{"c":2}]');
@@ -1709,12 +1700,12 @@ source: W is X -> { group_by: id, val; aggregate: n is count() }
       }
    });
 
-   it("CRITICAL — an entry point whose gate resolves to `deny` does not route to storage (`queryEntryPointHasRowLevelGate` used to admit routing for any non-`row_level` resolution, including `deny`)", async () => {
+   it("CRITICAL — an entry point whose gate resolves to `deny` does not route to a stored table (`queryEntryPointHasRowLevelGate` used to admit routing for any non-`row_level` resolution, including `deny`)", async () => {
       const { restore: restoreSettings } = installSettings({
          env: {},
       });
       const duckdb = await seededDuckdb();
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-storage-deny-"));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-stored-deny-"));
       try {
          // `W_except` is a query-source over a base that `except:`s the
          // gate column: the gate has no base copy to filter, so
@@ -1746,20 +1737,18 @@ source: W_except is X extend { except: org_id } -> { group_by: id, val; aggregat
             .compilationError;
          expect(err).toBeUndefined();
 
-         // A storage binding for W_except that, if routed to, would answer
+         // A stored binding for W_except that, if routed to, would answer
          // with a value ("999") no correctly-denied request could ever
          // produce.
          await duckdb.runSQL(
             "CREATE OR REPLACE TABLE mz_real AS SELECT 999 AS n",
          );
-         const serveConfig = duckdbMalloyConfig(duckdb).malloyConfig;
-         model.setServeDestinationConfig(() => serveConfig);
          model.setServeBindings([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                sourceName: "W_except",
-               destinationName: "duckdb",
+               connectionName: "duckdb",
                virtualHandle: "h",
                tablePath: "mz_real",
                schema: [{ name: "n", type: "BIGINT" }],
@@ -1778,7 +1767,7 @@ source: W_except is X extend { except: org_id } -> { group_by: id, val; aggregat
             )
             .catch((e) => e);
          // `W_except`'s own gate resolution denies this request regardless of
-         // storage routing (a second, independent defense — see the surface-
+         // stored-table routing (a second, independent defense — see the surface-
          // syntax early gate at `runQuery`' `earlySource` check, which
          // also resolves this same `deny` before compilation). This assertion
          // is the OBSERVABLE the finding calls for; it is NOT, on its own,
@@ -1828,19 +1817,19 @@ source: W_except is X extend { except: org_id }
       }
    });
 
-   it("CRITICAL — a gate whose condition references no row field still blocks storage routing (there is no more given-only escape)", async () => {
+   it("CRITICAL — a gate whose condition references no row field still blocks stored-table routing (there is no more given-only escape)", async () => {
       // Before the given_only/row_level split collapsed to one concept, a
       // gate like `$ROLE = 'analyst'` (no field reference at all) was exempt
       // from this routing block — safe under the OLD design because it was
       // enforced by a whole-source boolean probe that ran regardless of
-      // routing. That escape is gone: EVERY gate blocks storage now, whether
+      // routing. That escape is gone: EVERY gate blocks stored-table routing now, whether
       // or not its condition happens to mention a column.
       const { restore: restoreSettings } = installSettings({
          env: {},
       });
       const duckdb = await seededDuckdb();
       const dir = fs.mkdtempSync(
-         path.join(os.tmpdir(), "rla-storage-given-only-"),
+         path.join(os.tmpdir(), "rla-stored-given-only-"),
       );
       try {
          fs.writeFileSync(
@@ -1867,19 +1856,17 @@ source: X is duckdb.table('parent') extend {
             .compilationError;
          expect(err).toBeUndefined();
 
-         // A storage binding for X that, if routed to, would answer with a
+         // A stored binding for X that, if routed to, would answer with a
          // value ("999") the live, gate-filtered query could never produce.
          await duckdb.runSQL(
             "CREATE OR REPLACE TABLE mz_real AS SELECT 999 AS n",
          );
-         const serveConfig = duckdbMalloyConfig(duckdb).malloyConfig;
-         model.setServeDestinationConfig(() => serveConfig);
          model.setServeBindings([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                sourceName: "X",
-               destinationName: "duckdb",
+               connectionName: "duckdb",
                virtualHandle: "h",
                tablePath: "mz_real",
                schema: [{ name: "n", type: "BIGINT" }],
@@ -1895,9 +1882,9 @@ source: X is duckdb.table('parent') extend {
             },
             QueryPrivileges.of({ bypassFilters: true }),
          );
-         expect(result.servedFrom).not.toBe("storage");
+         expect(result.servedFrom ?? null).toBeNull();
          // The live, unfiltered count (no row field is gated) is 4 — not the
-         // storage stub's 999.
+         // stub table's 999.
          const rows = result.compactResult as unknown as { n: number }[];
          expect(rows[0].n).toBe(4);
       } finally {
@@ -1907,17 +1894,17 @@ source: X is duckdb.table('parent') extend {
       }
    });
 
-   // The storage serve-shape re-emits a plain author `where:` verbatim onto
+   // The served shape re-emits a plain author `where:` verbatim onto
    // its own transient struct, so `assertNoMisboundInheritedFilters` still
    // sees and denies a genuinely misbound one even after `runQuery`
    // swaps `runnable` for the shape and routing succeeds. A regression pin,
    // not a gap: a misbound plain `where:` must still deny, routed or not.
-   it("CRITICAL — a plain (unannotated) where:-filtered source's misbound derivation still denies under storage routing", async () => {
+   it("CRITICAL — a plain (unannotated) where:-filtered source's misbound derivation still denies under stored-table routing", async () => {
       const { restore: restoreSettings } = installSettings({
          env: {},
       });
       const duckdb = await seededDuckdb();
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-storage-plain-"));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rla-stored-plain-"));
       try {
          fs.writeFileSync(
             path.join(dir, "m.malloy"),
@@ -1936,20 +1923,18 @@ source: X is duckdb.table('parent') extend {
             .compilationError;
          expect(err).toBeUndefined();
 
-         // A storage binding for X that, if routed to, would answer with a
+         // A stored binding for X that, if routed to, would answer with a
          // value the live query could never produce — proof of routing
          // independent of whether the misbind is caught.
          await duckdb.runSQL(
             "CREATE OR REPLACE TABLE mz_real AS SELECT * FROM parent",
          );
-         const serveConfig = duckdbMalloyConfig(duckdb).malloyConfig;
-         model.setServeDestinationConfig(() => serveConfig);
          model.setServeBindings([
             {
                kind: "persist",
-               tier: "storage",
+               tier: "database",
                sourceName: "X",
-               destinationName: "duckdb",
+               connectionName: "duckdb",
                virtualHandle: "h",
                tablePath: "mz_real",
                schema: [
@@ -1966,7 +1951,7 @@ source: X is duckdb.table('parent') extend {
          // to a different physical column (`val`) — the same misbind
          // `tests/component/filter_binding_guard.component.spec.ts`'s "a plain where:
          // filter with NO access_filter annotation" tests prove denies with
-         // storage routing off.
+         // stored-table routing off.
          await expect(
             model.runQuery(
                unrecordedAudit(),

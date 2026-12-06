@@ -3,9 +3,9 @@
 
 /**
  * R4 for joins through the served copy (materialization v2, phase 3 PR 4):
- * reference joins (the default), an inlined join_one, a reference join the
- * re-root moves across connections (question 11), and a served-copy answer
- * retried live. Every answer equals live, or, where live cannot answer, a
+ * reference joins (the default), an inlined join_one, a reference join to
+ * a source left unmaterialized on the same connection, and a served-copy
+ * answer retried live. Every answer equals live, or, where live cannot answer, a
  * hand-computed truth.
  */
 
@@ -32,7 +32,7 @@ const seedSql = [
     ) AS t(seg_id, flight_id, miles)`,
 ];
 
-const model = `#(materialize) storage="lake"
+const model = `#(materialize)
 source: carriers is duckdb.table('carriers') extend {
   primary_key: code
   dimension: loud_name is upper(nickname)
@@ -43,7 +43,7 @@ source: segments is duckdb.table('segments') extend {
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
@@ -60,7 +60,7 @@ source: flights is duckdb.table('flights') extend {
   }
 }
 
-#(materialize) storage="lake" inline=["carriers"]
+#(materialize) inline=["carriers"]
 source: flights_wide is duckdb.table('flights') extend {
   primary_key: id
   join_one: carriers with carrier
@@ -113,95 +113,21 @@ describe("R4: joins through the served copy answer equal to live", () => {
       });
    }
 
-   // `segments` is not materialized, so it stays on the origin connection
-   // while `flights` moves to the destination (question 11).
-   it("leaves out a reference join the re-root moves across connections, and answers its queries live", async () => {
+   // `segments` is not materialized: it stays on the source's own
+   // connection, beside `flights`'s table, so the re-root keeps the join.
+   it("keeps a reference join to an unmaterialized source and serves its queries from the table", async () => {
       const malloy =
          "run: flights -> { group_by: long_haul; aggregate: flight_count, segments.seg_miles }";
       const run = await fixture.run({ name: "join_many", malloy });
-      expect(run.servedVia).toBeUndefined();
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
-   });
-
-   it("still serves the table for a query that does not use the left-out join", async () => {
-      const run = await fixture.run({
-         name: "no join",
-         malloy:
-            "run: flights -> { group_by: long_haul; aggregate: flight_count }",
-      });
       expect(run.servedVia).toBe("served_copy");
+      expect(run.live.length).toBeGreaterThan(0);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("names the left-out join in a package warning", async () => {
-      const problems = await fixture.servedCopyProblems();
-      expect(problems.map((p) => [p.sourceName, p.reason, p.join])).toEqual([
-         ["flights", "cross_connection_join", "segments"],
-      ]);
+   it("leaves no problem on the served copy", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
    });
 });
-
-// The same through a v1 `#@ persist storage=` source, whose table the path
-// report places on the query's chain: the skipped table carries
-// `CROSS_CONNECTION`.
-const persistModel = `##! experimental { persistence }
-source: segments is duckdb.table('segments') extend {
-  primary_key: seg_id
-  measure: seg_miles is miles.sum()
-}
-
-#@ persist name="fl" storage="lake"
-source: fl is duckdb.table('flights') -> { select: * } extend {
-  primary_key: id
-  join_many: segments on segments.flight_id = id
-  measure: flight_count is count()
-}
-`;
-
-describe("R4: a reference join across connections in the path report", () => {
-   let fixture: R4Fixture;
-   beforeAll(async () => {
-      fixture = await buildScenario({
-         files: { "m.malloy": persistModel },
-         seedSql,
-      });
-   });
-   afterAll(async () => {
-      await disposeScenarios();
-   });
-
-   it("skips the table with reason CROSS_CONNECTION for a query through the join", async () => {
-      const malloy =
-         "run: fl -> { group_by: carrier; aggregate: flight_count, segments.seg_miles }";
-      const run = await fixture.run({ name: "through", malloy });
-      expect(run.servedVia).toBeUndefined();
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
-      fixture.setBindings(fixture.bindings);
-      const { path } = await fixture.runAsIs(malloy);
-      expect(path?.considered?.map((c) => c.reason)).toContain(
-         "CROSS_CONNECTION",
-      );
-   });
-
-   it("serves a query that does not use the join from the table", async () => {
-      const run = await fixture.run({
-         name: "not through",
-         malloy: "run: fl -> { group_by: carrier; aggregate: flight_count }",
-      });
-      expect(run.servedVia).toBe("served_copy");
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
-   });
-});
-
-// The origin connections of the live retry below.
-const crossOrigin = {
-   crm: [
-      `CREATE TABLE accounts AS SELECT * FROM (VALUES (1, 'acme'), (2, 'globex'), (3, 'initech')) AS t(id, account_name)`,
-   ],
-   product: [
-      `CREATE TABLE usage AS SELECT * FROM (VALUES (1, 5), (1, 7), (2, 1), (9, 4)) AS t(account_id, events)`,
-   ],
-};
 
 // A served-copy answer that fails at run time is retried live
 // (freshnessFallback=live), and the retry is governed again with live's
@@ -225,8 +151,8 @@ describe("R4: a served-copy answer retried live", () => {
       const fixture = await buildScenario({
          files: {
             "m.malloy": `##! experimental.access_modifiers
-#(materialize) storage="lake"
-source: accounts is crm.table('accounts') include {
+#(materialize)
+source: accounts is duckdb.table('accounts') include {
   #(classification) "none"
   public: id
   #(classification) "phi"
@@ -240,13 +166,14 @@ source: capped is accounts extend {
 }
 `,
          },
-         seedSql: [],
-         origins: crossOrigin,
+         seedSql: [
+            `CREATE TABLE accounts AS SELECT * FROM (VALUES (1, 'acme'), (2, 'globex'), (3, 'initech')) AS t(id, account_name)`,
+         ],
          materialize: true,
       });
       liveFallback(fixture);
       const clean = "run: capped -> { group_by: id; aggregate: n }";
-      expect((await fixture.runAsIs(clean)).servedFrom).toBe("storage");
+      expect((await fixture.runAsIs(clean)).servedFrom).toBe("database");
       // The stored table goes, so the served copy fails at run time.
       await fixture.storedSQL((table) => `DROP TABLE ${table("accounts")}`);
       const retried = await fixture.runAsIs(clean);
@@ -267,10 +194,9 @@ source: capped is accounts extend {
    });
 });
 
-// A curating index that exports a source whose join the served copy leaves
-// out. Before the join is left out, the importer cannot export what its
-// import failed to define (`export-name-not-defined`); that follows from the
-// refusal, so the join is left out and the export compiles.
+// A curating index that exports stored sources, one with a reference join to
+// an unmaterialized source: the exports compile over the re-rooted sources,
+// and every query on them is served from their tables.
 const exportedFiles = {
    "index.malloy": `##! experimental { persistence }
 import "a.malloy"
@@ -282,21 +208,21 @@ source: segments is duckdb.table('segments') extend {
   measure: seg_miles is miles.sum()
 }
 
-#@ persist name="fl" storage="lake"
+#@ persist name="fl"
 source: fl is duckdb.table('flights') -> { select: * } extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()
 }
 
-#@ persist name="carriers_copy" storage="lake"
+#@ persist name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers') -> { select: * } extend {
   measure: carrier_count is count()
 }
 `,
 };
 
-describe("R4: an index that exports a source whose join is left out", () => {
+describe("R4: an index that exports stored sources", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({ files: exportedFiles, seedSql });
@@ -324,20 +250,18 @@ describe("R4: an index that exports a source whose join is left out", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("answers a query through the left-out join live, equal to live", async () => {
+   it("serves a query through the exported source's join from its table", async () => {
       const run = await fixture.run({
          name: "through",
          malloy:
             "run: fl -> { group_by: carrier; aggregate: flight_count, segments.seg_miles }",
       });
-      expect(run.servedVia).toBeUndefined();
+      expect(run.servedVia).toBe("served_copy");
+      expect(run.live.length).toBeGreaterThan(0);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("names the left-out join, and the copy compiles", async () => {
-      const problems = await fixture.servedCopyProblems();
-      expect(problems.map((p) => [p.sourceName, p.reason, p.join])).toEqual([
-         ["fl", "cross_connection_join", "segments"],
-      ]);
+   it("leaves no problem on the served copy", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
    });
 });

@@ -11,11 +11,13 @@
  * package_case.ts for the four goldens it writes). The corpus:
  *
  *  - `conformance/`: every conformance fixture shape (ms2data/service#7098),
- *    in each variant it renders (`storage`, `database`, `materialize`);
+ *    in each variant that builds in the source's own connection (`database`,
+ *    `materialize_database`);
  *  - `features/`: one package per feature the fixture does not reach
  *    (feature_shapes.ts): pair tables, hidden fields, given terms, rolling
  *    windows, extension tables, rollups, persisted views, gates;
- *  - `fixtures/`: the persist fixture packages under `tests/fixtures/persist-*`.
+ *  - `fixtures/`: the persist fixture packages under `tests/fixtures/`
+ *    that `FIXTURE_SOURCES` names.
  *
  * The goldens live under `packages/server/tests/goldens/materialization/`.
  * A golden changes only in a commit that says why. To regenerate after an
@@ -45,6 +47,19 @@ import {
 import { type CaseGoldens, type GoldenCase, runCase } from "./package_case";
 
 const FIXTURES = path.resolve(__dirname, "../../fixtures");
+/**
+ * The persist fixture packages under {@link FIXTURES}, each served with a
+ * count over each of its persisted sources.
+ */
+const FIXTURE_SOURCES: Record<string, string[]> = {
+   "persist-advisory-test": ["daily_orders"],
+   "persist-chained-hidden": ["customers_hidden", "west_spend"],
+   "persist-incremental-test": ["daily_orders"],
+   "persist-multi-level": ["orders_base", "orders_rollup"],
+   "persist-schedule-test": ["order_summary"],
+   "persist-schedule-warn-test": ["order_summary"],
+   "persist-test": ["order_summary"],
+};
 const SUFFIXES: (keyof CaseGoldens)[] = [
    "plan.json",
    "build.sql",
@@ -87,12 +102,7 @@ function readTree(dir: string): Record<string, string> {
 function conformanceCases(): GoldenCase[] {
    const out: GoldenCase[] = [];
    for (const shape of SHAPES) {
-      // The database `#(materialize)` variant is checked against live by the
-      // conformance specs; its plan and build text are the database v1
-      // variant's and the `materialize` variant's, so it adds no golden.
-      for (const variant of (shape.variants ?? VARIANTS).filter(
-         (v) => v !== "materialize_database",
-      )) {
+      for (const variant of shape.variants ?? VARIANTS) {
          const entry = Object.keys(shape.files)[0];
          out.push({
             stem: `conformance/${slug(shape.name)}.${variant}`,
@@ -125,8 +135,7 @@ function featureCases(): GoldenCase[] {
 
 function fixtureCases(): GoldenCase[] {
    const out: GoldenCase[] = [];
-   for (const dir of fs.readdirSync(FIXTURES).sort()) {
-      if (!dir.startsWith("persist-")) continue;
+   for (const [dir, sources] of Object.entries(FIXTURE_SOURCES)) {
       const files = readTree(path.join(FIXTURES, dir));
       const manifest = JSON.parse(files["publisher.json"] ?? "{}");
       files["publisher.json"] = JSON.stringify({ ...manifest, name: "pkg" });
@@ -138,26 +147,13 @@ function fixtureCases(): GoldenCase[] {
          title: `fixture: ${dir}`,
          files,
          entry,
-         queries: fixtureQueries(dir),
+         queries: sources.map((source) => ({
+            name: `count ${source}`,
+            malloy: `run: ${source} -> { aggregate: n is count() }`,
+         })),
       });
    }
    return out;
-}
-
-/** The queries each persist fixture is served with: a count over each persisted source. */
-function fixtureQueries(dir: string): GoldenCase["queries"] {
-   const sources: Record<string, string[]> = {
-      "persist-advisory-test": ["daily_orders"],
-      "persist-incremental-test": ["daily_orders"],
-      "persist-multi-level": ["orders_base", "orders_rollup"],
-      "persist-schedule-test": ["order_summary"],
-      "persist-schedule-warn-test": ["order_summary"],
-      "persist-test": ["order_summary"],
-   };
-   return (sources[dir] ?? []).map((source) => ({
-      name: `count ${source}`,
-      malloy: `run: ${source} -> { aggregate: n is count() }`,
-   }));
 }
 
 const CASES: GoldenCase[] = [

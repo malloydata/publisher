@@ -70,9 +70,6 @@
     "rowGroupSizeBytes": null,
     "targetFileSizeBytes": null
   },
-  "persist": {
-    "addressIncludesDestination": false
-  },
   "materialization": {
     "schedulerEnabled": false,
     "schedulerIntervalMs": 60000
@@ -84,7 +81,8 @@
     "s3CredentialChain": "any"
   },
   "authorize": {
-    "bypassSecret": null
+    "bypassSecret": null,
+    "bypassSecretPrevious": null
   },
   "logging": {
     "level": "debug",

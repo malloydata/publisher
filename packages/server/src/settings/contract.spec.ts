@@ -1718,19 +1718,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
-   "persist.addressIncludesDestination": [
-      { name: "unset", expect: value(false) },
-      {
-         name: "PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION",
-         env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true" },
-         expect: value(true),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "sometimes" },
-         expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
-      },
-   ],
    "materialize.simulate": [
       { name: "unset", expect: value(false) },
       {
@@ -1923,6 +1910,26 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "whitespace only is unset",
          env: { PUBLISHER_BYPASS_AUTHORIZE_SECRET: "   " },
+         expect: value(false),
+      },
+   ],
+   "authorize.bypassSecretPrevious": [
+      {
+         name: "unset: only the current secret is accepted",
+         env: { PUBLISHER_AUTHORIZE_BYPASS_SECRET: "new" },
+         expect: value(false),
+      },
+      {
+         name: "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS",
+         env: {
+            PUBLISHER_AUTHORIZE_BYPASS_SECRET: "new",
+            PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS: "old",
+         },
+         expect: value(true),
+      },
+      {
+         name: "ignored while the current secret is unset",
+         env: { PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS: "old" },
          expect: value(false),
       },
    ],
