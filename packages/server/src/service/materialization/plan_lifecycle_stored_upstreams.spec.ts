@@ -142,4 +142,55 @@ describe("the plan lifecycle's extract plan", () => {
          }),
       );
    });
+
+   it("refuses an extract that reads a stored view through a nest or a join, as the join does", async () => {
+      const views = {
+         [VIEW.sourceID]: { sourceName: "v", viewName: "by__id" },
+      };
+      const viewText =
+         "v is pg.table('t') extend { view: by__id is { group_by: id } }";
+      const joinText =
+         "s2 is pg.table('t') extend { join_one: j is v -> by__id on id = j.id }";
+      for (const queryExpression of [
+         // A nest, then a regroup.
+         "v -> { nest: by__id } -> { group_by: id is by__id.id }",
+         // A join to the view.
+         "s2 -> { group_by: id, jid is j.id }",
+      ]) {
+         const reading = {
+            ...EXTRACT,
+            queryExpression,
+            reads: [
+               { name: "v", modelPath: "m.malloy", text: viewText },
+               { name: "s2", modelPath: "m.malloy", text: joinText },
+            ],
+            // The compiled query reaches the view, but not as a call at its
+            // head (extract_view_reads.ts).
+            viewReads: [
+               {
+                  modelPath: "m.malloy",
+                  source: "v",
+                  view: "by__id",
+                  head: false,
+                  other: true,
+               },
+            ],
+         } as unknown as PlannedExtract;
+         const plan = await lifecycle(
+            views,
+            { sources: { [VIEW.sourceID]: VIEW } },
+            reading,
+         );
+         expect({
+            queryExpression,
+            code: plan.extractPlan[0].refusal?.code,
+         }).toEqual({ queryExpression, code: "extract-upstream-refused" });
+         expect(plan.extractPlan).toEqual(
+            withStoredUpstreams([reading], plan.buildPlan, {
+               persistedViews: views,
+               refusedRollups: {},
+            }),
+         );
+      }
+   });
 });
