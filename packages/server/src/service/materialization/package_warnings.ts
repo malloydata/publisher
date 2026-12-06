@@ -49,6 +49,7 @@ import type {
    LateRows,
    UnreadReason,
 } from "./domain/types";
+import { entryDestination } from "./domain/types";
 import {
    SERVED_COPY_WARNING_CODE,
    type ServedCopyProblem,
@@ -343,7 +344,8 @@ const CHECK_DOES: Record<IncrementalCheck, string> = {
  *  - `persist-incremental-merge-key-not-unique`: a refresh read one
  *    `merge_key=` value on more than one row of the source. No merge leaves
  *    its table equal to live, so the source is rebuilt in full, as it is on
- *    every refresh that reads a repeated key.
+ *    every refresh that reads a repeated key. Every delta reads the rows
+ *    whose watermark is NULL, so a key repeated among them fails each one.
  *  - `persist-incremental-check-failed`: a check could not run (named with
  *    its error's code, never its message), so the source is rebuilt in full
  *    on every refresh until it can, which would otherwise show only as a
@@ -380,7 +382,9 @@ export function incrementalCheckWarnings(
                      `than one row of the source. A merge cannot store both ` +
                      `rows, so the refresh was rolled back and the table ` +
                      `rebuilt in full (reason merge_key_not_unique), as it will ` +
-                     `be on every refresh that reads a repeated key. Declare a ` +
+                     `be on every refresh that reads a repeated key. Every ` +
+                     `refresh reads the rows whose watermark is NULL, so a key ` +
+                     `repeated among them fails every refresh. Declare a ` +
                      `merge_key= the source holds once per row in its ` +
                      `${annotation} annotation, or drop merge_key= to refresh ` +
                      `by watermark range.`,
@@ -457,8 +461,9 @@ export function keptTableWarnings(
          source?.preaggregate?.baseSourceName ??
          source?.name ??
          table.sourceName;
-      const where = table.storageDestinationName
-         ? `in storage destination \`${table.storageDestinationName}\``
+      const destination = entryDestination(table);
+      const where = destination
+         ? `in storage destination \`${destination}\``
          : `on connection \`${table.connectionName}\``;
       return {
          ...(source?.modelPath ? { model: source.modelPath } : {}),

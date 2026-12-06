@@ -342,7 +342,7 @@ describe("routeQuery metrics", () => {
       ).toBe(1);
    });
 
-   it("counts a query whose run read an extract as extract used, never live, beside the legs it considered", async () => {
+   it("counts a query whose run read an extract as extract used, in place of live, beside the legs it considered", async () => {
       const missed = await routeQuery(
          [variant("served", "misses", [])],
          async () => false,
@@ -370,6 +370,28 @@ describe("routeQuery metrics", () => {
          }),
       ).toBe(1);
       expect(await count({ leg: "live" })).toBe(0);
+   });
+
+   it("counts a mixed answer whose chosen leg failed at run time as fallback, extract used and live used", async () => {
+      const decision = await routeQuery(
+         [variant("served", "answers", [])],
+         async () => false,
+         { recordMetrics: false },
+      );
+      recordVariantRouting(decision.considered, true, true);
+      expect(
+         await count({
+            leg: "served",
+            outcome: "fallback",
+            reason: "READ_FAILED",
+         }),
+      ).toBe(1);
+      expect(
+         await count({ leg: "extract", outcome: "used", reason: "NONE" }),
+      ).toBe(1);
+      expect(
+         await count({ leg: "live", outcome: "used", reason: "NONE" }),
+      ).toBe(1);
    });
 
    it("counts a gated skip as ROW_LEVEL_GATE, nothing for an inapplicable leg or a hypothetical route", async () => {

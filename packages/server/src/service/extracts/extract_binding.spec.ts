@@ -17,7 +17,7 @@ import {
    Runtime,
    type Connection,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, test } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -1363,11 +1363,10 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, extract: { ...good.extract, generation: 0 } },
          { ...good, destination: "elsewhere" },
          { ...good, destination: undefined },
-         // The retired field name, on an extract's entry, names no destination.
          {
             ...good,
             destination: undefined,
-            storageDestinationName: "credible",
+            storageDestinationName: "elsewhere",
          },
          { ...good, extract: { ...good.extract, generation: 2 ** 53 } },
          // A dataAsOf that is not ISO 8601, or is ahead of this server's
@@ -1379,6 +1378,14 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          manifest.splice(0, manifest.length, bad);
          expect([bad, await reason()]).toEqual([bad, "EXTRACT_AWAITING_BUILD"]);
       }
+      // The field's earlier name, still accepted on input for one release,
+      // names the destination.
+      manifest.splice(0, manifest.length, {
+         ...good,
+         destination: undefined,
+         storageDestinationName: "credible",
+      });
+      expect(await reason()).toBeUndefined();
       // Two entries for one target bind neither.
       manifest.splice(0, manifest.length, good, good);
       expect(await reason()).toBe("EXTRACT_AWAITING_BUILD");
@@ -2584,9 +2591,17 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
       await binder.adopt(failed.scan);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const [status] = await bound.statuses();
-      return status.state === "refused"
-         ? `refused ${status.finding?.code}`
-         : status.state;
+      if (status.state === "refused") return `refused ${status.finding?.code}`;
+      // A held extract shows its finding on its status and as a warning.
+      const warned = binder
+         .noticeWarnings()
+         .filter((w) => w.code.startsWith("extract-"))
+         .map((w) => w.code);
+      return [
+         status.state,
+         ...(status.finding ? [`finding ${status.finding.code}`] : []),
+         ...warned.map((c) => `warns ${c}`),
+      ].join(" ");
    }
 
    it("gives one package the same outcome in every row, standalone and hosted", async () => {
@@ -2648,7 +2663,27 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
             "origin_state",
             [entryOf("credible.p_state", stateAddress, 1)],
             false,
-            "bound",
+            "bound finding extract-type-unmapped warns extract-type-unmapped",
+         ],
+         // An author's finding leaves the extract no address, so nothing it
+         // could bind is at one; an entry at the name its readers compile to
+         // binds nothing, and the load still fails.
+         [
+            "an author's finding, an entry at its refused name",
+            "author",
+            [entryOf("credible.p_author", "p_author__xrefused", 1)],
+            false,
+            "fails_load extract-table-unqualified",
+         ],
+         // With no address it last had here, an unreachable origin's extract
+         // has none: an entry at the name its readers compile to holds
+         // nothing.
+         [
+            "an unreachable origin, an entry at its refused name",
+            "reachable",
+            [entryOf("credible.p_ok", "p_ok__xrefused", 1)],
+            true,
+            "refused extract-origin-unreachable",
          ],
          [
             "an unreachable origin, nothing bound",
@@ -2682,4 +2717,41 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
          }
       }
    });
+
+   // The rule holds an unreachable origin's extract on a bound generation.
+   // A fresh process has no address the extract last had (lastAddresses is
+   // in memory), so it is refused instead. Which of the two is intended
+   // awaits a decision; this row records the rule as written.
+   test.failing(
+      "holds an unreachable origin's extract on a generation bound at its address, on a fresh process",
+      async () => {
+         const dir = writePackage("parity_unreachable_bound", {
+            "p.malloy": `#(extract) into="credible.p_down"
+query: p_down is pg.table('main.src_orders') -> { select: id }
+`,
+         });
+         const address = [
+            ...(
+               (await mappingBinderFor("parity_unreachable_bound", dir).lookup(
+                  "credible",
+               )) as ExtractBoundConnection
+            ).addresses,
+         ][0];
+         await generation(address, 1, "SELECT 1::BIGINT AS id");
+         const entries = [entryOf("credible.p_down", address, 1)];
+         for (const mode of ["standalone", "hosted"] as const) {
+            expect(
+               await outcome(
+                  mode,
+                  "parity_unreachable_bound",
+                  dir,
+                  entries,
+                  true,
+               ),
+            ).toBe(
+               "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+            );
+         }
+      },
+   );
 });

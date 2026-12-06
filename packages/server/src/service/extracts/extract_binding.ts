@@ -117,6 +117,7 @@ import {
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
 import { extractKeepsGate } from "../materialization/domain/gate_policy";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
+import { entryDestination } from "../materialization/domain/types";
 import {
    watermarkLookback,
    watermarkType,
@@ -988,6 +989,8 @@ interface ExtractTableFacts {
 export interface ExtractManifestEntry {
    physicalTableName?: string;
    destination?: string;
+   /** The name this release still accepts for `destination` on input. */
+   storageDestinationName?: string;
    dataAsOf?: string;
    extract?: {
       target?: string;
@@ -1092,9 +1095,10 @@ export function generationOf(
       }
       table = entry.physicalTableName!;
    }
-   if ((entry.destination ?? "").toLowerCase() !== destination.toLowerCase()) {
+   const namedDestination = entryDestination(entry);
+   if ((namedDestination ?? "").toLowerCase() !== destination.toLowerCase()) {
       return {
-         problem: `its entry's destination ${String(entry.destination)} is not ${destination}, the storage destination over the target's catalog`,
+         problem: `its entry's destination ${String(namedDestination)} is not ${destination}, the storage destination over the target's catalog`,
       };
    }
    if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
@@ -1243,8 +1247,11 @@ export class ExtractBoundConnection implements Connection {
          return {
             declaration: target.declaration,
             ...(finding ? { finding } : {}),
+            // An unaddressable target's refusal fails the load or refuses it
+            // whatever is bound (its one origin-state code is
+            // extract-origin-unreachable, which never fails a load), so
+            // whether its refused name binds decides nothing.
             generationBound:
-               !target.unaddressable &&
                !!this.args.destination &&
                "table" in
                   generationOf(entries, target, this.args.destination.name),

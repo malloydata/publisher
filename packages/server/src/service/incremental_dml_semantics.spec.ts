@@ -31,6 +31,7 @@ import {
    deltaSelect,
    deltaStatements,
    isMergeKeyGuardFailure,
+   MERGE_KEY_GUARD_MESSAGE,
    planIncrementalStep,
    probeRepeatedKeyInRange,
    warehouseDeltaTarget,
@@ -565,6 +566,85 @@ describe("a NULL watermark after a refresh", () => {
       });
       expect(stored).toEqual(live);
       expect(ids(stored)).toEqual([1, 2, 4, 5]);
+   });
+
+   // Range replace assumes an incremental source's rows do not change after
+   // their watermark: it reads and deletes only its range and the NULL rows,
+   // so a row whose watermark moves out of the range it was stored under
+   // keeps its old copy beside the new one. merge_key= is for such sources.
+   it.each([
+      ["becomes NULL", "NULL"],
+      ["moves to a later date the delta reads", "DATE '2024-07-15'"],
+   ])(
+      "range replace: a row whose watermark %s keeps its old copy",
+      async (_label, moved) => {
+         const { stored, live } = await refreshed([], async (t) => {
+            await duckdb.runSQL(
+               `UPDATE "${t}" SET "order_date" = ${moved}, "revenue" = 41 WHERE "order_id" = 4`,
+            );
+         });
+         expect(ids(live)).toEqual([1, 2, 3, 4]);
+         const fours = stored.filter(
+            (r) => (r as { order_id: number }).order_id === 4,
+         );
+         expect(
+            fours.map((r) => (r as { revenue: number }).revenue).sort(),
+         ).toEqual([40, 41]);
+         expect(stored).not.toEqual(live);
+      },
+   );
+
+   it("merge: a key two NULL-watermark rows share fails every refresh", async () => {
+      // Every delta reads the NULL-watermark rows, whatever its range, so a
+      // merge_key= they repeat is repeated in every delta: the guard fails
+      // each refresh, not only one whose range holds both rows.
+      const live = `live_${table++}`;
+      await duckdb.runSQL(
+         `CREATE TABLE "${live}" AS ${rowsSQL([[1, "2024-06-01", 10]])}`,
+      );
+      await duckdb.runSQL(
+         `INSERT INTO "${live}" VALUES (6, NULL, 60), (6, NULL, 61)`,
+      );
+      const stored = `stored_${table++}`;
+      await duckdb.runSQL(
+         `CREATE TABLE "${stored}" AS SELECT * FROM "${live}"`,
+      );
+      for (const [from, to] of [
+         ["2024-07-01", "2024-08-01"],
+         ["2024-08-01", "2024-09-01"],
+      ]) {
+         const start = { malloyType: "date" as const, value: from };
+         const end = { malloyType: "date" as const, value: to };
+         let err: unknown;
+         try {
+            await applyDeltaScript(
+               runner,
+               "duckdb",
+               deltaStatements({
+                  dialect: "duckdb",
+                  quotedTablePath: `"${stored}"`,
+                  deltaSQL: deltaSelect({
+                     dialect: "duckdb",
+                     sourceSQL: `SELECT * FROM "${live}"`,
+                     watermarkName: "order_date",
+                     start,
+                     end,
+                  }),
+                  columns: COLUMNS,
+                  mergeKeys: ["order_id"],
+                  watermarkName: "order_date",
+                  start,
+                  end,
+               }),
+            );
+         } catch (e) {
+            err = e;
+         }
+         expect(isMergeKeyGuardFailure(err)).toBe(true);
+         expect(String((err as Error).message)).toContain(
+            MERGE_KEY_GUARD_MESSAGE,
+         );
+      }
    });
 
    it("merge: a new NULL row arrives and one whose watermark became NULL is updated", async () => {

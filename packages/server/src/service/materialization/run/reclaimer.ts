@@ -102,12 +102,10 @@ import {
 import { capabilitiesOf } from "../domain/dialect";
 import { type RunLifecycle } from "./run_lifecycle";
 import {
-   entryTable,
    leafKey,
    mayBeSameTable,
    recordedTableKey,
-   type TableRecord,
-   tableKey,
+   referencedTableKey,
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
@@ -459,16 +457,6 @@ async function dropStorageTable(
 }
 
 /**
- * The key {@link tablesStillReferenced} holds a referenced table under, in its
- * place: case-folded in a destination (DuckDB folds), exactly as written on a
- * connection, whose dialect is not known here. A case variant on a folding
- * warehouse is still kept, by its table segment ({@link leafReferenceKey}).
- */
-function referenceKey(entry: TableRecord): string {
-   return tableKey(entryTable(entry), !!entry.storageDestinationName);
-}
-
-/**
  * The key {@link tablesStillReferenced} holds a table segment under, so a
  * reclaim keeps any table a committed run names anywhere under that segment.
  */
@@ -494,7 +482,7 @@ function tablesStillReferenced(
       if (other.status !== "MANIFEST_FILE_READY") continue;
       for (const e of Object.values(other.manifest?.entries ?? {})) {
          if (e.physicalTableName) {
-            stillReferenced.add(referenceKey(e));
+            stillReferenced.add(referencedTableKey(e));
             stillReferenced.add(leafReferenceKey(e.physicalTableName));
          }
       }
@@ -520,7 +508,7 @@ async function keptInPlace(
    const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
-         referenceKey({ ...entry, connectionName, physicalTableName }),
+         referencedTableKey({ ...entry, connectionName, physicalTableName }),
       ),
       referencedByLeaf: stillReferenced.has(
          leafReferenceKey(physicalTableName),
