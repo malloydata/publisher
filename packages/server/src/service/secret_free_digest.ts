@@ -66,69 +66,87 @@ export function withoutSecrets(text: string): string {
 
 /**
  * A Postgres connection string with the value of each secret-named parameter
- * masked, read as libpq reads it: a URL's query parameter by its
- * percent-decoded name (`pass%77ord` is `password`), and inside `options`,
- * in either form, each `-c name=value` or `--name=value` switch that sets a
- * secret-named setting. Anything else is kept exactly as written.
+ * masked, each parameter read as node-postgres reads it
+ * (`pg-connection-string`, which parses any string not starting with `/` as
+ * a URL, scheme or not): its name and value decoded as `URLSearchParams`
+ * decodes them (`pass%77ord` is `password`, `+` is a space), after the same
+ * re-encoding of spaces and malformed escapes. Inside `options`, in the query
+ * or in the keyword form, each `-c name=value` or `--name=value` switch that
+ * sets a secret-named setting is masked too. Anything else is kept exactly as
+ * written.
  */
 export function postgresParametersWithoutSecrets(
    connectionString: string,
 ): string {
-   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(connectionString)) {
-      // The keyword form: `options='-c app.secret=x'` or `options=-capp.secret=x`.
-      return connectionString.replace(
-         /(\boptions\s*=\s*)('(?:\\.|[^'\\])*'|\S+)/gi,
-         (_whole, prefix: string, value: string) =>
-            prefix + optionsWithoutSecrets(value),
-      );
-   }
-   const query = connectionString.indexOf("?");
-   if (query < 0) return connectionString;
-   const fragment = connectionString.indexOf("#", query);
-   const end = fragment < 0 ? connectionString.length : fragment;
-   const parameters = connectionString
+   const text = /^[a-z][a-z0-9+.-]*:\/\//i.test(connectionString)
+      ? connectionString
+      : // The keyword form: `options='-c app.secret=x'`, `options=-c\ app.secret=x`.
+        connectionString.replace(
+           /(\boptions\s*=\s*)('(?:\\.|[^'\\])*'|(?:\\.|\S)+)/gi,
+           (_whole, prefix: string, value: string) =>
+              prefix + optionsWithoutSecrets(value),
+        );
+   // A socket path, which node-postgres does not read parameters from.
+   if (text.startsWith("/")) return text;
+   const query = text.indexOf("?");
+   if (query < 0) return text;
+   const fragment = text.indexOf("#", query);
+   const end = fragment < 0 ? text.length : fragment;
+   // pg-connection-string re-encodes a string with a space or a malformed
+   // escape before parsing it.
+   const reencode = / |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(connectionString);
+   const parameters = text
       .slice(query + 1, end)
       .split("&")
       .map((parameter) => {
          const eq = parameter.indexOf("=");
          if (eq < 0) return parameter;
-         const name = percentDecoded(parameter.slice(0, eq));
-         const value = parameter.slice(eq + 1);
-         if (SECRET_SETTING.test(name)) {
-            return `${parameter.slice(0, eq)}=${MARK}`;
+         const written = parameter.slice(0, eq);
+         const read = searchParameter(parameter, reencode);
+         if (read === undefined || isSecretName(read.name)) {
+            return `${written}=${MARK}`;
          }
-         if (name.toLowerCase() === "options") {
-            const decoded = percentDecoded(value);
-            const masked = optionsWithoutSecrets(decoded);
-            return masked === decoded
+         if (read.name.toLowerCase() === "options") {
+            const masked = optionsWithoutSecrets(read.value);
+            return masked === read.value
                ? parameter
-               : `${parameter.slice(0, eq)}=${encodeURIComponent(masked)}`;
+               : `${written}=${encodeURIComponent(masked)}`;
          }
          return parameter;
       });
-   return (
-      connectionString.slice(0, query + 1) +
-      parameters.join("&") +
-      connectionString.slice(end)
-   );
+   return text.slice(0, query + 1) + parameters.join("&") + text.slice(end);
+}
+
+/** One `name=value` query parameter as `URLSearchParams` reads it; undefined when it cannot be read. */
+function searchParameter(
+   parameter: string,
+   reencode: boolean,
+): { name: string; value: string } | undefined {
+   try {
+      const text = reencode
+         ? encodeURI(parameter).replace(/%25(\d\d)/g, "%$1")
+         : parameter;
+      const entry = new URLSearchParams(text).entries().next();
+      return entry.done
+         ? undefined
+         : { name: entry.value[0], value: entry.value[1] };
+   } catch {
+      return undefined;
+   }
+}
+
+/** Whether a parameter or setting name names a credential; Postgres reads `-` in a switch's name as `_`. */
+function isSecretName(name: string): boolean {
+   return SECRET_SETTING.test(name.replace(/-/g, "_"));
 }
 
 /** libpq `options` with the value of each switch that sets a secret-named setting masked. */
 function optionsWithoutSecrets(options: string): string {
    return options.replace(
-      /((?:-c\s*|--)([\w.-]+)\s*=\s*)((?:\\.|[^\s'])+)/g,
+      /((?:-c(?:\\?\s)*|--)([\w.-]+)\s*=\s*)((?:\\.|[^\s'])+)/g,
       (whole, prefix: string, name: string) =>
-         SECRET_SETTING.test(name) ? `${prefix}${MARK}` : whole,
+         isSecretName(name) ? `${prefix}${MARK}` : whole,
    );
-}
-
-/** `text` percent-decoded, or as written when it does not decode. */
-function percentDecoded(text: string): string {
-   try {
-      return decodeURIComponent(text);
-   } catch {
-      return text;
-   }
 }
 
 function secretFree(part: DigestPart): DigestPart {

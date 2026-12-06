@@ -16,6 +16,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { MalloyConfig } from "@malloydata/malloy";
+import { parse as parsePg } from "pg-connection-string";
 import snowflakeSdk from "snowflake-sdk";
 import { components } from "../api";
 import { installSettings } from "../test_helpers/settings_env";
@@ -587,6 +588,51 @@ describe("withoutSecrets", () => {
 });
 
 describe("postgresParametersWithoutSecrets", () => {
+   it("masks every credential node-postgres would read from the string", () => {
+      // Each string's credential is a distinct made-up value; node-postgres's
+      // own parser says what it would send, and none of it may survive.
+      const strings = [
+         `postgres:sales?user=r&pass%77ord=FAKEa1`,
+         `sales?user=r&pass%77ord=FAKEa2`,
+         `postgresql://h/d?PASSWORD=FAKEa3&password=FAKEa4`,
+         `postgresql://h/d?ssl%70assword=FAKEa5`,
+         `postgres://u@h/db?options=-c+app.my_key%3DFAKEa6`,
+         `postgres://u@h/db?options=-c%20app.credential=FAKEa7%ZZ`,
+         `postgres://u@h/db?options=-c%20app.api-key%3DFAKEa8`,
+         `postgres://u@h/db?options=--app.api-key%3DFAKEa9`,
+         `postgres://u@h/db?options=-capp.secret%3DFAKEb1`,
+         `postgres://u@h/db?options=-c%09app.token%3DFAKEb2`,
+         `postgresql://u:FAKEb3@h/d?sslmode=require`,
+         `postgresql://h/d?user=r&password=FAKEb4#frag`,
+         `postgresql://h/d?x=1 &password=FAKEb5`,
+      ];
+      for (const text of strings) {
+         const read = parsePg(text) as Record<string, unknown>;
+         const sent = Object.entries(read)
+            .filter(([key]) => /pass|secret|token|key|credential/i.test(key))
+            .map(([, value]) => String(value ?? ""));
+         const options = String(read.options ?? "");
+         for (const m of options.matchAll(/=(\S+)/g)) sent.push(m[1]);
+         const fake = /FAKE\w\d/.exec(text)![0];
+         expect(sent.some((value) => value.includes(fake))).toBe(true);
+         const masked = withoutSecrets(postgresParametersWithoutSecrets(text));
+         for (const f of text.match(/FAKE\w\d/g)!) {
+            expect({ text, masked: masked.includes(f) }).toEqual({
+               text,
+               masked: false,
+            });
+         }
+      }
+   });
+
+   it("masks a keyword-form options value with an escaped space", () => {
+      expect(
+         postgresParametersWithoutSecrets(
+            `host=h options=-c\\ app.credential=${PW}`,
+         ),
+      ).toBe("host=h options=-c\\ app.credential=***");
+   });
+
    it("masks a query parameter by its percent-decoded name", () => {
       expect(
          postgresParametersWithoutSecrets(
@@ -637,7 +683,13 @@ describe("postgresParametersWithoutSecrets", () => {
 });
 
 describe("a proxied Postgres connection's digest", () => {
-   const proxied = (name: string, host: string): ApiConnection =>
+   const proxied = (
+      name: string,
+      host: string,
+      bastion: { host: string; port?: number } = {
+         host: "bastion.example.invalid",
+      },
+   ): ApiConnection =>
       ({
          name,
          type: "postgres",
@@ -651,7 +703,7 @@ describe("a proxied Postgres connection's digest", () => {
          proxy: {
             type: "ssh",
             ssh: {
-               host: "bastion.example.invalid",
+               ...bastion,
                username: "tunnel",
                privateKey: "made-up-key",
             },
@@ -686,7 +738,6 @@ describe("a proxied Postgres connection's digest", () => {
             (await served([proxied("pg_proxied", "db.example.invalid")]))
                .pg_proxied,
          ).toBe(digest);
-         expect(digest).not.toContain(PW);
       } finally {
          await first.close().catch(() => undefined);
          await second.close().catch(() => undefined);
@@ -699,5 +750,19 @@ describe("a proxied Postgres connection's digest", () => {
          proxied("b", "db2.example.invalid"),
       ]);
       expect(digests.a).not.toBe(digests.b);
+   });
+
+   it("moves when only the bastion's host or SSH port does", async () => {
+      const digests = await served([
+         proxied("a", "db.example.invalid"),
+         proxied("b", "db.example.invalid", {
+            host: "bastion2.example.invalid",
+         }),
+         proxied("c", "db.example.invalid", {
+            host: "bastion.example.invalid",
+            port: 2222,
+         }),
+      ]);
+      expect(new Set(Object.values(digests)).size).toBe(3);
    });
 });

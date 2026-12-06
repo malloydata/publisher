@@ -1278,7 +1278,7 @@ export function resolveProxiedTls(
 /**
  * A proxied Postgres connection's digest: the database it reaches (the
  * configured host, port, user and database), the bastion it is reached
- * through, and Publisher's own setupSQL. Never the tunnel's local endpoint,
+ * through (its host and SSH port), and Publisher's own setupSQL. Never the tunnel's local endpoint,
  * whose port is chosen afresh each time the tunnel opens, and never a
  * credential. Read from config, so a digest read opens no tunnel.
  */
@@ -1293,7 +1293,7 @@ export function proxiedPostgresDigest(
       pg.port === undefined ? undefined : String(pg.port),
       pg.userName,
       pg.databaseName,
-      `ssh:${metadata.proxy?.ssh?.host ?? ""}`,
+      `ssh:${metadata.proxy?.ssh?.host ?? ""}:${metadata.proxy?.ssh?.port ?? 22}`,
       statementTimeoutSetupSQL(name, pg),
    );
 }
