@@ -852,5 +852,42 @@ run: doubled -> { group_by: twice }
             at: { range: { start: { line: 2 } } },
          });
       });
+
+      it("refuses a notebook the load refuses with the load's own reason", async () => {
+         // Not a Malloy compile error: the cells compile, and the load then
+         // refuses a sql() that reads a gated source.
+         await writeNotebook(
+            "leak.malloynb",
+            `>>>malloy
+##! experimental.givens
+given: ROLE :: string
+#(authorize) 'a' = $ROLE
+source: s is duckdb.sql("select 1 as n")
+run: duckdb.sql("""select * from (%{ s -> { select: * } })""") -> { select: * }
+`,
+         );
+         const compiled = await compile(
+            "leak.malloynb",
+            "run: s -> { select: n }",
+            "append",
+         ).then(
+            () => undefined,
+            (error: Error) => error,
+         );
+         expect(compiled).toBeInstanceOf(CompileRefusedError);
+         const reason = "A sql() embeds a gated source";
+         expect(compiled?.message).toContain(reason);
+         expect(compiled?.message).not.toContain("could not be loaded");
+
+         // /query answers from the package load, which refuses the
+         // notebook with the same reason.
+         const loadError = await env
+            .getPackage(parsePackageName("pkg"), true)
+            .then(
+               () => undefined,
+               (error: Error) => error,
+            );
+         expect(loadError?.message).toContain(reason);
+      });
    });
 });

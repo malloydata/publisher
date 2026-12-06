@@ -36,6 +36,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
+import { redactStorageUrls } from "../pg_helpers";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
@@ -1102,6 +1103,17 @@ async function loadAppendBase(
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. Problems: ` +
                error.problems.map((p) => p.message).join("; "),
+         );
+      }
+      if (error instanceof ModelCompilationError) {
+         // A notebook's own refusal, such as a cell whose sql() embeds a
+         // gated source. /query on the same notebook answers with this
+         // message, redacted the same way, so it is safe to show here.
+         throw new CompileRefusedError(
+            `Cannot validate the submitted source: the model ` +
+               `"${modelName}" does not compile, so there is nothing ` +
+               `to check the submitted source against. ` +
+               redactStorageUrls(error.message),
          );
       }
       // Missing file, permission, anything else: the caller named a
