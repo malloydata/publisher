@@ -693,6 +693,17 @@ what the build wrote, not a change: a column a DuckLake table holds as a `DOUBLE
 built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding the table
 clears it.
 
+### What moves an address
+
+A stored table's content address hashes its connection's digest and its build's SQL. The digest
+names the dataset the connection reaches (host, port, database, user, path, catalog) and never a
+credential: a password in a Postgres connection string is masked before hashing, and a DuckDB or
+Databricks connection's `setupSQL`, which can hold one, is not hashed at all. So rotating a
+credential or editing `setupSQL` moves no address. An edit to `setupSQL` that changes the data the
+connection reads (a different `ATTACH`, a secret, a search path) leaves the old tables at their
+addresses: run a full build after it. A connection with a `fingerprint` is digested by the
+fingerprint alone.
+
 **A column retyped upstream re-addresses the sources that read it.** A source's content address
 folds in the native column types of every table its build reads (its plan entry's `reads`, each
 with its `upstreamSchemas`: `NUMERIC(12,4)`, `FLOAT64`, `DOUBLE`, read from the warehouse's catalog,

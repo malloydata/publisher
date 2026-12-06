@@ -216,9 +216,17 @@ source: misplaced is orders extend {
    });
 });
 
-/** An environment DuckDB connection; its setupSQL is part of its digest. */
-function duck(setupSQL: string) {
-   return { name: "duck", type: "duckdb", duckdbConnection: { setupSQL } };
+/**
+ * An environment DuckDB connection whose digest is `fingerprint`: an edit to
+ * it is an edit that changes the data the connection reaches.
+ */
+function duck(fingerprint: string) {
+   return {
+      name: "duck",
+      type: "duckdb",
+      fingerprint,
+      duckdbConnection: { setupSQL: "SELECT 1" },
+   };
 }
 
 const DUCK_MODEL = `##! experimental.persistence
@@ -248,7 +256,7 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
 describe("serving after a connection edit and a rebuild", () => {
    it("serves from the table built under the new address", async () => {
       const { env, pkg } = await loadPackage({ "model.malloy": DUCK_MODEL }, [
-         duck("SELECT 1"),
+         duck("data-1"),
       ]);
       const before = await buildDaily(pkg, "built_before");
       const first = await run(
@@ -261,10 +269,10 @@ describe("serving after a connection edit and a rebuild", () => {
       );
       expect(JSON.stringify(first)).toContain("built_before");
 
-      // The edit moves the address: setupSQL is part of the connection digest.
+      // The edit moves the address: the fingerprint is the connection's digest.
       await env.update({
          name: "testEnv",
-         connections: [duck("SELECT 2")],
+         connections: [duck("data-2")],
       } as never);
       await pkg.whenBuildPlanCurrent();
       const after = await buildDaily(pkg, "built_after");
