@@ -1150,41 +1150,21 @@ source: joined_many is credible.table('customers') extend {
       // Each refused alone, never a load-failing finding.
       expect(scan.findings).toEqual([]);
       expect(
-         (scan.readerStored ?? []).map((f) => [
-            "extract-reader-stored",
-            f.modelPath,
-            f.message,
-         ]),
+         (scan.readerStored ?? []).map((f) => [f.modelPath, f.message]),
       ).toEqual([
-         ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
-         ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],
-         ["extract-reader-stored", "b.malloy", message("by_conn", "by_conn")],
-         ["extract-reader-stored", "b.malloy", message("by_full", "by_full")],
-         ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
-         ["extract-reader-stored", "b.malloy", message("rolled", "st_reader")],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("preaggregated", "st_reader"),
-         ],
-         ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
+         ["b.malloy", message("over", "st_reader")],
+         ["b.malloy", message("by_table", "by_table")],
+         ["b.malloy", message("by_conn", "by_conn")],
+         ["b.malloy", message("by_full", "by_full")],
+         ["b.malloy", message("joins", "st_reader")],
+         ["b.malloy", message("rolled", "st_reader")],
+         ["b.malloy", message("preaggregated", "st_reader")],
+         ["b.malloy", message("viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("parens_join", "st_reader"),
-         ],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("composed", "st_reader"),
-         ],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("joined_many", "st_reader"),
-         ],
+         ["b.malloy", message("parens_join", "st_reader")],
+         ["b.malloy", message("composed", "st_reader")],
+         ["b.malloy", message("joined_many", "st_reader")],
       ]);
    });
 

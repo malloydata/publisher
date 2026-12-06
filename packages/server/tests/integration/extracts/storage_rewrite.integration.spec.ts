@@ -681,7 +681,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             .filter(
                (w) =>
                   w.code === "storage-rewritten" ||
-                  w.code === "extract-reader-stored",
+                  (w.code === "rollup-not-built" &&
+                     w.message.includes("reads the extract into")),
             )
             .map((w) => [w.code, w.message.split(", never live.")[0]]),
       ).toEqual([
@@ -693,8 +694,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["storage-rewritten", dropped("split", 16)],
          ["storage-rewritten", dropped("split", 18)],
          [
-            "extract-reader-stored",
-            `spellings.malloy:2: [extract-reader-stored] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
+            "rollup-not-built",
+            `spellings.malloy:2: [rollup-not-built] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
          ],
       ]);
    });

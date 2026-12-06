@@ -723,6 +723,11 @@ source: st_over is st_reader extend { primary_key: id }
 
 #@ persist
 query: pq is st_reader -> { group_by: name }
+
+source: st_rolled is st_reader extend {
+  #(rollup) grain=[name]
+  measure: n is count()
+}
 `,
          },
          // An extract, database rollups, a persisted view and a persisted
@@ -1762,7 +1767,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             ]);
          });
 
-         it("refuses a stored source over an extract's reader alone (extract-reader-stored), and answers it from the copy", async () => {
+         it("refuses a stored source over an extract's reader alone, under its own mechanism's not-built code and route, and answers it from the copy", async () => {
             // The package loads: only that source is refused.
             expect(await loadErrorsOf("stored_over")).toEqual([]);
             const message =
@@ -1784,14 +1789,28 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             };
             const queryMessage =
                "pq stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
+            const rolledMessage =
+               "st_rolled stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
             const refused = Object.values(plan.refusedSources ?? {});
             expect(
                refused
-                  .map((r) => [r.name, r.reason, r.modelPath, r.message])
+                  .map((r) => [
+                     // A rollup's table name ends in its definition's hash.
+                     r.name.replace(/__[0-9a-f]{8}$/, ""),
+                     r.reason,
+                     r.modelPath,
+                     r.message,
+                  ])
                   .sort(),
             ).toEqual([
                ["pq__query", "extract_reader_stored", "b.malloy", queryMessage],
                ["st_over", "extract_reader_stored", "b.malloy", message],
+               [
+                  "st_rolled__rollup__name",
+                  "extract_reader_stored",
+                  "b.malloy",
+                  rolledMessage,
+               ],
             ]);
             const pkg = (await (
                await fetch(
@@ -1804,12 +1823,27 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   severity?: string;
                }[];
             };
-            const warning = (pkg.warnings ?? []).filter(
-               (w) => w.code === "extract-reader-stored",
+            const warning = (pkg.warnings ?? []).filter((w) =>
+               w.message.includes("an extract's refresh would not rebuild it"),
             );
-            expect(warning.map((w) => [w.severity, w.message]).sort()).toEqual([
-               ["warn", `b.malloy:5: [extract-reader-stored] ${message}`],
-               ["warn", `b.malloy:8: [extract-reader-stored] ${queryMessage}`],
+            expect(
+               warning.map((w) => [w.code, w.severity, w.message]).sort(),
+            ).toEqual([
+               [
+                  "materialize-not-built",
+                  "warn",
+                  `b.malloy:5: [materialize-not-built] ${message}`,
+               ],
+               [
+                  "persist-query-not-built",
+                  "warn",
+                  `b.malloy:8: [persist-query-not-built] ${queryMessage}`,
+               ],
+               [
+                  "rollup-not-built",
+                  "warn",
+                  `b.malloy:10: [rollup-not-built] ${rolledMessage}`,
+               ],
             ]);
             // Not stored: it runs over the extract's copy, never the origin.
             const call = "run: st_over -> { group_by: name; order_by: name }";

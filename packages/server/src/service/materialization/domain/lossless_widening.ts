@@ -8,10 +8,9 @@
  * refresh judges a delta's column types against its stored table's
  * ({@link widenedColumns}). No I/O.
  *
- * The two callers read type spellings differently, and judge an
- * unconstrained `numeric` differently, as each did before they shared this
- * rule: a keyed load reads every spelling below, and a delta only the number
- * spellings Postgres and DuckDB report ({@link deltaNumberType}).
+ * The two callers read type spellings differently, as each did before they
+ * shared this rule: a keyed load reads every spelling below, and a delta only
+ * the number spellings Postgres and DuckDB report ({@link deltaNumberType}).
  */
 
 /** A stored type, parsed as far as {@link losslessWidening} compares one. */
@@ -54,12 +53,17 @@ const INTEGER_DIGITS = {
    unsigned: [0, 3, 5, 10, 20, 39],
 };
 
+/** The digits a decimal holds left of its point: every one, when unconstrained. */
+function integerDigits(d: { precision: number; scale: number }): number {
+   return d.precision === Infinity ? Infinity : d.precision - d.scale;
+}
+
 function parsedType(type: string): ParsedType {
    const t = type.trim().replace(/\s+/g, " ").toLowerCase();
    const width = INTEGER_WIDTHS[t];
    if (width) return { kind: "int", ...width };
    const decimal =
-      /^(decimal|numeric|number|dec)\s*(?:\((\d+)\s*(?:,\s*(\d+))?\))?$/.exec(
+      /^(decimal|numeric|number|dec)\s*(?:\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?$/.exec(
          t,
       );
    if (decimal) {
@@ -156,28 +160,6 @@ function deltaNumberType(type: string): ParsedType {
    return { kind: "other", spelling: t };
 }
 
-/** How an unconstrained decimal's integer digits are counted. */
-type Unconstrained = "unbounded" | "subtracted";
-
-/**
- * The integer digits a decimal holds in full. An unconstrained one's
- * precision and scale are both unbounded: a delta's check counts its digits
- * as unbounded, and a keyed load subtracts them (`Infinity - Infinity`,
- * NaN), so no move into or out of one is lossless there.
- *
- * TODO(PR1): count them as unbounded on both paths (an unconstrained
- * `numeric` holds every integer and decimal); the keyed load then accepts
- * INTEGER -> numeric and numeric -> numeric.
- */
-function integerDigitsOf(
-   d: { precision: number; scale: number },
-   unconstrained: Unconstrained,
-): number {
-   return unconstrained === "unbounded" && d.precision === Infinity
-      ? Infinity
-      : d.precision - d.scale;
-}
-
 /**
  * Whether a column moved from `built` to `now` holds every value it held
  * exactly as before: the same type, or a widening that loses nothing (a
@@ -189,15 +171,11 @@ function integerDigitsOf(
  * value, so it is never read as is.
  */
 export function losslessWidening(built: string, now: string): boolean {
-   return widens(parsedType(built), parsedType(now), "subtracted");
+   return widens(parsedType(built), parsedType(now));
 }
 
 /** {@link losslessWidening} over parsed types. */
-function widens(
-   from: ParsedType,
-   to: ParsedType,
-   unconstrained: Unconstrained,
-): boolean {
+function widens(from: ParsedType, to: ParsedType): boolean {
    if (from.kind === "int") {
       if (to.kind === "int") {
          return from.unsigned
@@ -206,7 +184,7 @@ function widens(
       }
       if (to.kind === "decimal") {
          return (
-            integerDigitsOf(to, unconstrained) >=
+            integerDigits(to) >=
             INTEGER_DIGITS[from.unsigned ? "unsigned" : "signed"][from.rank]
          );
       }
@@ -218,8 +196,7 @@ function widens(
       return (
          to.kind === "decimal" &&
          to.scale >= from.scale &&
-         integerDigitsOf(to, unconstrained) >=
-            integerDigitsOf(from, unconstrained)
+         integerDigits(to) >= integerDigits(from)
       );
    }
    if (from.kind === "float") {
@@ -264,7 +241,7 @@ export function widenedColumns(
       if (sameSpelling(storedType, deltaType)) continue;
       const s = deltaNumberType(storedType);
       const d = deltaNumberType(deltaType);
-      if (!isNumber(s) || !isNumber(d) || widens(d, s, "unbounded")) continue;
+      if (!isNumber(s) || !isNumber(d) || widens(d, s)) continue;
       widened.push(`"${column}" (${storedType} → ${deltaType})`);
    }
    return widened;

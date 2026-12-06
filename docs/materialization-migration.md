@@ -557,7 +557,7 @@ source: sales is orders extend {
 
 A rollup builds in its base's warehouse: a `storage=` on either spelling is dropped, with a
 `storage-rewritten` warning (a rollup over a base whose own `storage=` is rewritten into an extract
-is refused, `extract-reader-stored`). `namespace="x"` is deprecated on both spellings: write
+is refused, `rollup-not-built` with reason `extract_reader_stored`). `namespace="x"` is deprecated on both spellings: write
 `name="x.<table>"`, whose container places the table where `namespace=` did and whose leaf
 starts its name (`x.<table>__p<hash>`). A `#(rollup)` with no `name=` takes its base's
 `name=` container, as `#@ preaggregate` does. A query the rollup

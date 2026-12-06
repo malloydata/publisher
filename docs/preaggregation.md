@@ -299,7 +299,7 @@ A rollup is built in its base's warehouse, beside the base. A `storage=` on a ro
 (`#(rollup) storage=`, `#@ preaggregate storage=`) is dropped, with a `storage-rewritten`
 warning, and the rollup builds there all the same. A rollup over a base whose own `storage=`
 is rewritten into an extract ([Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations))
-is refused alone (`extract-reader-stored`): an extract's refresh would not rebuild it. Drop the
+is refused alone (`rollup-not-built`, reason `extract_reader_stored`): an extract's refresh would not rebuild it. Drop the
 rollup, or drop `storage=` from the base.
 
 ## What a rollup stores

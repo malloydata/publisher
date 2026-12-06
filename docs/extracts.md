@@ -135,7 +135,10 @@ A `storage=` source does not build as one: the load rewrites it into an extract
 copies an explicit column list, so nothing is copied by accident. A note nothing can bind (on a
 `run:`, an import, a join, a field, a query stage, a view inside a query, or on the model as
 `##(extract)`) fails the load too (`extract-invalid`), rather than leaving its target's readers on
-the managed connection's own table.
+the managed connection's own table. A misspelled route that reaches for it, within one edit
+(`#(extrct)`, `#(Extract)`, `# (extract)`, `#(extracts)`, or a malformed `#(extract into=…)`),
+fails the load as every materialization route's near miss does (`materialization-near-miss`, naming
+`#(extract)`). A word two edits away (`#(exact)`, `#(extra)`) is left to whatever app reads it.
 
 | Target | Extract query | Running it |
 |---|---|---|
@@ -192,7 +195,7 @@ upstream's target by name (`query: d is up -> { … }`, a view target's call `s 
 on a query-shaped target) or
 through its table (`<connection>.table('<name>')`): either way it is built from the upstream's copy,
 never from the upstream's origin, with `extract.upstreams` and the upstream generation's
-`dataAsOf`, and is not a stored table over a reader, so `extract-reader-stored` does not apply to it.
+`dataAsOf`, and is not a stored table over a reader, so the stored-source refusal (`extract_reader_stored`) does not apply to it.
 
 **An extract over a stored source is pending.** An extract whose query reads a `#(materialize)`
 source, a `#(rollup)`, or a `#@ persist` view or named query should read that stored table, never
@@ -532,10 +535,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   no bound generation it fails the load, except an origin that cannot be reached
   (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its
   readers answer 409. Findings from the text alone always fail the load.
-- **Rollups.** A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading. A
+- **Rollups.** A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading. A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a base that is not rewritten drops
   `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
-- **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (`extract-reader-stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
+- **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
 - **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
   and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy.
@@ -597,7 +600,7 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     <column> may be one of them, which compares differently at the origin, …` with the same rest.
   - Any other describe finding that refuses the extract: the finding's message, then `: change <q>'s
     own query, or drop storage= from it`.
-  - `extract-reader-stored`, for a rollup on a rewritten source (refused alone, a warning, not a
+  - `rollup-not-built` (reason `extract_reader_stored`), for a rollup on a rewritten source (refused alone, a warning, not a
     load line): `<q> stores a table over <q>, which reads the extract into <target>: an extract's
     refresh would not rebuild it. Drop the rollup, or drop storage= from <q>`.
 
@@ -1040,17 +1043,21 @@ A refused extract appears in `BuildPlan.refusedSources` with `reason` `extract_f
 | `extract-generation-unconfirmed` | build failure | `EXTRACT_GENERATION_UNCONFIRMED` | `generation <n> of <address> committed, but its snapshot could not be confirmed: build generation <n+1> next, and never build <n> again` | builds the next generation; never retries generation N, which may exist |
 | `extract-build-conflict` | build failure | `EXTRACT_BUILD_CONFLICT` | `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again` | builds again: nothing was written, and the build that committed first holds the address's head |
 
-**Refused stored sources.** One code refuses a stored source, not an extract, and never fails the
-load: the annotation is valid, but the table cannot be built, so only that source is refused and
-the package keeps loading and serving everything else. It appears in `BuildPlan.refusedSources`
-with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1) and the message below,
-and the package gets a load warning line, `<file>:<line>: [extract-reader-stored] <message>`
-(severity `warn`, 1-based line). The refused source is not stored: a query on it runs over the
+**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails
+the load: the annotation is valid, but the table cannot be built, so only that source is refused
+and the package keeps loading and serving everything else. It appears in `BuildPlan.refusedSources`
+with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1) and the message below.
+Its warning code and route are the stored source's own mechanism's, as any other refusal of it:
+`materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built`
+on route `rollup` for a rollup (`#(rollup)` or `#@ preaggregate`), `persist-view-not-built` or
+`persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on
+route `@` for a `#@ persist` source. The package gets a load warning line,
+`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line). The refused source is not stored: a query on it runs over the
 extract's copy, never the origin.
 
 | Code | Class | v0 / v1 `reason` | Message |
 |---|---|---|---|
-| `extract-reader-stored` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. A rollup on a source rewritten from `storage=`: `<q> stores a table over <q>, which reads the extract into <target>: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from <q>` |
+| the mechanism's `*-not-built` | stored-source refusal | `extract_reader_stored` / `EXTRACT_READER_STORED` | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source`, in model names, as `st_over stores a table over st_reader, which reads the extract into credible.st_q: …`. It covers a `#(materialize)`, `#(rollup)`, `#@ persist` or `#@ preaggregate` source that builds on, derives from or joins a definition reading an extract's target, by name or through `.table()`, and is decided from the text, before any catalog read. A rollup on a source rewritten from `storage=`: `<q> stores a table over <q>, which reads the extract into <target>: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from <q>` |
 
 ### The path report
 

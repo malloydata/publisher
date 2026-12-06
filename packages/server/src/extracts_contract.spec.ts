@@ -779,7 +779,7 @@ describe("the extracts contract", () => {
          "`<file>:<line>: [extract-refinement-filters-output] <view or query> uses <construct>: a refinement of it filters the stored output, not <source>'s rows, so it can answer differently from live.`",
          "`view: w is v + { … }` and `view: w is { nest: v }` are views on `s` that would run `v` live, and fail the load. Both are `extract-refined`.",
          "An extract may read another extract of its own package",
-         "so `extract-reader-stored` does not apply to it",
+         "so the stored-source refusal (`extract_reader_stored`) does not apply to it",
          "a call of an extract's target included, reports `servedBy.kind: extract`",
       ]) {
          expect(d).toContain(phrase);
@@ -952,7 +952,7 @@ describe("the extracts contract", () => {
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
@@ -2450,15 +2450,15 @@ source: orders is pg.table('public.orders') -> {
       }
    });
 
-   it("extract-reader-stored refuses only the stored source, never the load", () => {
+   it("a stored source over an extract's reader is refused alone, under its own mechanism's code, never the load", () => {
       const d = flat(docs);
       const row = flat(
          docs
             .split("\n")
-            .find((l) => l.startsWith("| `extract-reader-stored`")),
+            .find((l) => l.startsWith("| the mechanism's `*-not-built` |")),
       );
       expect(row).toMatch(
-         /^\| `extract-reader-stored` \| stored-source refusal \|/,
+         /^\| the mechanism's `\*-not-built` \| stored-source refusal \|/,
       );
       expect(row).toContain(
          "`extract_reader_stored` / `EXTRACT_READER_STORED`",
@@ -2472,12 +2472,13 @@ source: orders is pg.table('public.orders') -> {
          expect(row).toContain(phrase);
       }
       for (const phrase of [
-         "**Refused stored sources.** One code refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
+         "**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
+         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a rollup (`#(rollup)` or `#@ preaggregate`), `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
-         "`<file>:<line>: [extract-reader-stored] <message>` (severity `warn`, 1-based line)",
+         "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",
-         "over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
-         "A stored table that is not an extract over a rewritten source is refused alone (`extract-reader-stored`); the package keeps loading.",
+         "over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
+         "A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading.",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -2510,6 +2511,8 @@ source: orders is pg.table('public.orders') -> {
       );
       expect(v0.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
       expect(v1.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
+      // The retired code is named nowhere.
+      expect(d).not.toContain("extract-reader-stored");
    });
 
    it("a .table() path names an extract target in main, however it is spelled", () => {
@@ -2542,7 +2545,6 @@ source: orders is pg.table('public.orders') -> {
          "extract-and-stored",
          "extract-raw-sql",
          "extract-destination-unconfigured",
-         "extract-reader-stored",
          "extract-merge-key-invalid",
          "extract-generation-unconfirmed",
          "extract-build-conflict",
