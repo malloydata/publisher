@@ -1367,8 +1367,11 @@ export class ExtractBoundConnection implements Connection {
          return {
             declaration: target.declaration,
             ...(finding ? { finding } : {}),
+            // An unaddressable target's refusal fails the load or refuses it
+            // whatever is bound (its one origin-state code is
+            // extract-origin-unreachable, which never fails a load), so
+            // whether its refused name binds decides nothing.
             generationBound:
-               !target.unaddressable &&
                !!this.args.destination &&
                "table" in
                   generationOf(entries, target, this.args.destination.name),
