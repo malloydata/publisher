@@ -19,6 +19,12 @@ export const DEFAULT_DESCRIBE_TIMEOUT_MS = 30_000;
  */
 export const WHAT_IF_DESCRIBE_TIMEOUT_MS = 5_000;
 
+/**
+ * How many extracts a load (or a compile check) describes at once. Each
+ * describe's deadline starts when it starts, never while it waits its turn.
+ */
+export const LOAD_DESCRIBE_CONCURRENCY = 4;
+
 /** The describe ran out of time: `what` had not answered. */
 export class DescribeTimeoutError extends Error {
    constructor(what: string, ms: number) {

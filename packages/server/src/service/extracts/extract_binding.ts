@@ -172,7 +172,13 @@ import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
-import { WHAT_IF_DESCRIBE_TIMEOUT_MS } from "./describe_timeout";
+import {
+   DEFAULT_DESCRIBE_TIMEOUT_MS,
+   DescribeDeadline,
+   DescribeTimeoutError,
+   LOAD_DESCRIBE_CONCURRENCY,
+   WHAT_IF_DESCRIBE_TIMEOUT_MS,
+} from "./describe_timeout";
 import { readPreparedQuery } from "../governance/ir/prepared_query";
 import { readQueryFieldReads } from "../classification";
 import {
@@ -3419,7 +3425,11 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
-      const describes: Describes = { whatIf, memo: new Map() };
+      const describes: Describes = {
+         whatIf,
+         memo: new Map(),
+         opened: new Map(),
+      };
       // A compile check describes every extract it must at once, so the
       // ones its text adds or changes wait on their origins together.
       if (whatIf) {
@@ -3745,9 +3755,25 @@ export class ExtractBinder {
       const handWritten = scan.declarations.filter(
          (d) => !d.generatedFrom && !d.shapeUndecided,
       );
-      const results = await Promise.all(
-         handWritten.map((d) =>
-            this.describeAtOrigin(d, scan, into, describes),
+      // At most LOAD_DESCRIBE_CONCURRENCY at once, each timed from when it
+      // starts, so one waiting its turn is never timed out by the wait.
+      const results: (GeneratedDescription | undefined)[] = [];
+      let next = 0;
+      const worker = async () => {
+         while (next < handWritten.length) {
+            const i = next++;
+            results[i] = await this.describeAtOrigin(
+               handWritten[i],
+               scan,
+               into,
+               describes,
+            );
+         }
+      };
+      await Promise.all(
+         Array.from(
+            { length: Math.min(LOAD_DESCRIBE_CONCURRENCY, handWritten.length) },
+            worker,
          ),
       );
       for (const [i, d] of handWritten.entries()) {
@@ -3978,6 +4004,24 @@ export class ExtractBinder {
    }
 
    /**
+    * Connection `name`, opened within `deadline` (a describe's), once per
+    * scan: a later describe in the scan reads how the first open went.
+    */
+   private openWithin(
+      name: string,
+      deadline: DescribeDeadline,
+      describes: Describes,
+   ): Promise<Connection> {
+      let open = describes.opened.get(name);
+      if (!open) {
+         open = deadline.bound(name, this.base(name));
+         open.catch(() => undefined);
+         describes.opened.set(name, open);
+      }
+      return open;
+   }
+
+   /**
     * An extract's describe at its origin, hand-written or generated, or
     * undefined when it has none: a chained extract, read from a copy, which
     * compares exactly, or a binding with no describe.
@@ -3991,10 +4035,18 @@ export class ExtractBinder {
       if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
          return undefined;
       }
-      // A connection that cannot be opened now (its lookup failing, a DuckDB
-      // attach failing) is an outage: unreachable, whatever its error says.
+      // One deadline for the whole describe, opening its connections
+      // included: a compile check's short one, or a load's.
+      const deadline = new DescribeDeadline(
+         describes.whatIf
+            ? WHAT_IF_DESCRIBE_TIMEOUT_MS
+            : DEFAULT_DESCRIBE_TIMEOUT_MS,
+      );
+      // A connection that cannot be opened now (its lookup failing or not
+      // answering in time, a DuckDB attach failing) is an outage:
+      // unreachable, whatever its error says.
       for (const c of d.readsConnections) {
-         const opened = await this.base(c).then(
+         const opened = await this.openWithin(c, deadline, describes).then(
             () => undefined,
             (error: unknown) => error,
          );
@@ -4037,13 +4089,13 @@ export class ExtractBinder {
             describes.memo.get(key) ??
             (describes.whatIf ? this.loadDescribes.get(key) : undefined);
          if (known) return await known;
-         const pending = (async () =>
-            describe(await this.base(connection), asked, {
+         const pending = (async () => {
+            const base = await this.openWithin(connection, deadline, describes);
+            return describe(base, asked, {
                ...options,
-               ...(describes.whatIf
-                  ? { timeoutMs: WHAT_IF_DESCRIBE_TIMEOUT_MS }
-                  : {}),
-            }))();
+               timeoutMs: deadline.left(connection),
+            });
+         })();
          describes.memo.set(key, pending);
          return await pending;
       } catch (error) {
@@ -4056,9 +4108,11 @@ export class ExtractBinder {
             notices: [],
             findings: [
                {
-                  code: unreachableError(error)
-                     ? "extract-origin-unreachable"
-                     : "extract-origin-incompatible",
+                  code:
+                     error instanceof DescribeTimeoutError ||
+                     unreachableError(error)
+                        ? "extract-origin-unreachable"
+                        : "extract-origin-incompatible",
                   message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
                   why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
                   location: {},
@@ -4980,6 +5034,12 @@ const EXTRACT_BUILD_SOURCE = "__publisher_extract_build";
 interface Describes {
    whatIf: boolean;
    memo: Map<string, Promise<GeneratedDescription | undefined>>;
+   /**
+    * Each connection a describe opened in this scan, as the open went: one
+    * open per connection, so a connection that does not answer is waited on
+    * once, not once per extract.
+    */
+   opened: Map<string, Promise<Connection>>;
 }
 
 /**
