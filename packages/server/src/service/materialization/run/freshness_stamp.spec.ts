@@ -11,6 +11,7 @@ import type { BuildPlan, ManifestEntry } from "../domain/types";
 import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
+   stampDataAsOf,
    stampDeclaredFreshness,
 } from "./freshness_stamp";
 import { deriveSelfInstructions } from "./run_instructions";
@@ -213,8 +214,9 @@ describe("stampDeclaredFreshness", () => {
          new Set(["A"]),
          STARTED,
       );
-      // Through an undeclared table, which itself carries no facts.
-      expect(stamped.B).toEqual(entry("B"));
+      // Through an undeclared table, which itself carries no facts but its
+      // anchor.
+      expect(stamped.B).toEqual(entry("B", { dataAsOf: earlier }));
       expect(stamped.C.dataAsOf).toBe(earlier);
    });
 
@@ -270,7 +272,56 @@ describe("stampDeclaredFreshness", () => {
          new Set(["A"]),
          STARTED,
       );
-      expect(stamped.A).toEqual(entry("A"));
+      expect(stamped.A).toEqual(
+         entry("A", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+      );
+   });
+
+   it("anchors every database entry whether or not it declares a window, keeping a carried one's anchor", () => {
+      const index = declaredFreshnessIndex(
+         planOf({ a: { address: "A" }, b: { address: "B" } }),
+      );
+      const stamped = stampDeclaredFreshness(
+         {
+            A: entry("A"),
+            B: entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+         },
+         index,
+         new Set(["B"]),
+         STARTED,
+      );
+      expect(stamped.A).toEqual(
+         entry("A", { dataAsOf: STARTED.toISOString() }),
+      );
+      expect(stamped.B).toEqual(
+         entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+      );
+   });
+
+   it("keeps the anchor of a table an earlier run built, so a later extract over it reads its age", () => {
+      // The first run builds A, which declares nothing and no extract reads
+      // yet; the next run carries it unchanged.
+      const index = declaredFreshnessIndex(planOf({ a: { address: "A" } }));
+      const first = stampDeclaredFreshness(
+         { A: entry("A") },
+         index,
+         new Set(),
+         STARTED,
+      );
+      const later = new Date("2026-11-17T12:00:00.000Z");
+      const next = stampDeclaredFreshness(first, index, new Set(["A"]), later);
+      expect(next.A.dataAsOf).toBe(STARTED.toISOString());
+   });
+
+   it("leaves an entry from before every entry carried an anchor without one", () => {
+      const index = declaredFreshnessIndex(planOf({ a: { address: "A" } }));
+      const stamped = stampDeclaredFreshness(
+         { A: entry("A") },
+         index,
+         new Set(["A"]),
+         STARTED,
+      );
+      expect(stamped.A.dataAsOf).toBeUndefined();
    });
 });
 
@@ -402,5 +453,43 @@ describe("a standalone run's carry-forward", () => {
          "b1aaaaaaaaaaaaaa",
       ]);
       expect(Object.keys(carried)).toEqual(["b2bbbbbbbbbbbbbb"]);
+   });
+});
+
+describe("stampDataAsOf", () => {
+   it("stamps a host's run's database entries with their anchor and nothing else", () => {
+      const index = declaredFreshnessIndex(
+         planOf({
+            a: { address: "A", freshness: { window: "1h" } },
+            b: { address: "B" },
+         }),
+      );
+      const extract = {
+         ...entry("X"),
+         extract: {
+            target: "lake.x",
+            address: "X",
+            generation: 1,
+            snapshot: 1,
+         },
+         dataAsOf: "2026-11-15T00:00:00.000Z",
+      } as ManifestEntry;
+      const stamped = stampDataAsOf(
+         {
+            A: entry("A"),
+            B: entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+            X: extract,
+         },
+         index,
+         new Set(["B"]),
+         STARTED,
+      );
+      expect(stamped.A).toEqual(
+         entry("A", { dataAsOf: STARTED.toISOString() }),
+      );
+      expect(stamped.B).toEqual(
+         entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+      );
+      expect(stamped.X).toBe(extract);
    });
 });

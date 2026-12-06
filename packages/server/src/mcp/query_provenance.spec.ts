@@ -27,13 +27,54 @@ function report(overrides: Partial<ApiQueryPath>): ApiQueryPath {
 }
 
 describe("compactQueryPath", () => {
+   it("gives an extract answer the oldest dataAsOf of the extracts it read", () => {
+      const extract = (target: string, dataAsOf: string) => ({
+         target,
+         physicalTableName: `${target}__x0123456789abcdef__g1`,
+         generation: 1,
+         snapshot: 3,
+         dataAsOf,
+      });
+      const compact = compactQueryPath(
+         report({
+            servedBy: {
+               kind: "extract",
+               extracts: [
+                  extract("lake.orders", "2026-11-03T00:00:00Z"),
+                  extract("lake.items", "2026-11-01T06:00:00+02:00"),
+                  extract("lake.users", "2026-11-02T00:00:00Z"),
+               ],
+            },
+         }),
+      );
+      expect(compact.servedBy).toEqual({
+         kind: "extract",
+         dataAsOf: "2026-11-01T06:00:00+02:00",
+      });
+   });
+
+   it("adds no dataAsOf to an answer that read no extract", () => {
+      const compact = compactQueryPath(
+         report({
+            servedBy: {
+               kind: "materialized",
+               origin: "materialize",
+               tier: "database",
+               tableId: "t",
+               dataAsOf: "2026-11-01T00:00:00Z",
+            },
+         }),
+      );
+      expect(compact.servedBy.dataAsOf).toBeUndefined();
+   });
+
    it("keeps what answered, and only that, for a stored answer", () => {
       const compact = compactQueryPath(
          report({
             servedBy: {
                kind: "materialized",
                origin: "materialize",
-               tier: "storage",
+               tier: "database",
                tableId: "t_used",
                via: "served_copy",
                dataAsOf: "2026-11-01T00:00:00Z",
@@ -63,7 +104,7 @@ describe("compactQueryPath", () => {
          servedBy: {
             kind: "materialized",
             via: "served_copy",
-            tier: "storage",
+            tier: "database",
             tableId: "t_used",
             mode: "simulated",
          },

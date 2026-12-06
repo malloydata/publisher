@@ -38,22 +38,12 @@ import type {
 } from "../domain/incremental";
 import type { IncrementalStrategy } from "../domain/types";
 import { durationSeconds } from "../domain/freshness";
+import { STORED_WATERMARK_TYPES } from "../domain/watermark";
 import { deriveColumns } from "./persist_source_fields";
 import { readTimeDynamicTerms } from "./persist_dynamic_terms";
 
 /** The `refresh=` values the publisher recognizes; unset means "full". */
 const REFRESH_MODES = ["full", "incremental"] as const;
-
-/**
- * Malloy types a `<`/`>=` range can be built over. Struct/array columns never
- * reach the output schema, so they fail name resolution instead.
- */
-const ORDERABLE_TYPES: ReadonlySet<string> = new Set([
-   "number",
-   "string",
-   "date",
-   "timestamp",
-]);
 
 /** The source's `#@` tag, or undefined when it does not parse. */
 function safeTag(source: PersistSource): Tag | undefined {
@@ -309,7 +299,7 @@ export function resolveIncrementalDeclaration(
    const watermarkOrderable =
       watermark !== undefined &&
       watermark.kind !== "unresolved" &&
-      ORDERABLE_TYPES.has(watermark.malloyType);
+      STORED_WATERMARK_TYPES.has(watermark.malloyType);
    const mergeKeys = written.mergeKeyNames.map((name) =>
       resolveName(name, columns, aggregates),
    );

@@ -36,20 +36,20 @@ ORDER BY 2 desc NULLS LAST
 
 source: orders is orders_pg.table('public.mspb_orders')
 
-                                           
+                              
 source: by_date is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                             
+                                
 source: by_region is orders -> {
   group_by: region
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="mspb_by_date" storage=lake
+#@ persist name="mspb_by_date"
 source: by_date__persist is by_date
 
-#@ persist name="mspb_by_region" storage=lake
+#@ persist name="mspb_by_region"
 source: by_region__persist is by_region

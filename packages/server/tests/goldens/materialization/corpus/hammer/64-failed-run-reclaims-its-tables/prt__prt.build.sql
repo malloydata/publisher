@@ -46,21 +46,21 @@ FROM built.a as base
 
 source: orders is orders_pg.table('public.prt_orders')
 
-                                    
+                       
 source: a is orders -> {
   group_by: k
   aggregate: total is amount.sum()
 }
 
-                                    
+                       
 source: b is a -> {
   aggregate: grand is total.sum()
 }
 
-#@ persist name="prt_a" storage=lake
+#@ persist name="prt_a"
 source: a__persist is a
 
-#@ persist name="prt_b" storage=lake
+#@ persist name="prt_b"
 source: b__persist is b
 
 -- ==== <hammer>/prt/prt.malloy (text 2 of 2)
@@ -69,16 +69,16 @@ source: b__persist is b
 
 source: orders is orders_pg.table('public.prt_orders')
 
-#@ persist name="prt_a" storage=lake
+#@ persist name="prt_a"
 source: a is orders -> {
   group_by: k
   aggregate: total is amount.sum()
 }
 
-                                    
+                       
 source: b is a -> {
   aggregate: grand is total.sum()
 }
 
-#@ persist name="prt_b" storage=lake
+#@ persist name="prt_b"
 source: b__persist is b

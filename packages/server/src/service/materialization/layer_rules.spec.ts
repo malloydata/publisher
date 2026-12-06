@@ -11,8 +11,10 @@
  *  - H4: every export has a production use: a production module imports it,
  *    or production code in its own module uses it (a spec may then test it
  *    through the export), or it is a listed test seam.
- *  - The five ratchets: annotation payload reads outside the declaration
- *    reader, reads of the compiler's IR outside governance/ir, clock reads in
+ *  - The five ratchets: annotation payload reads (a tag parse, or a regular
+ *    expression asking whether a note is on a materialization route) outside
+ *    the declaration reader, in materialization and service/extracts, reads
+ *    of the compiler's IR outside governance/ir (in both again), clock reads in
  *    serve/ and domain/, a registered dialect spelled as a string literal
  *    or an object key (or a dialect compared to any literal), a connection
  *    type spelled the same way (in materialization and the connection
@@ -57,6 +59,9 @@ const isSpec = (f: string) => /\.spec\.tsx?$/.test(f);
 const srcRel = (f: string) =>
    path.relative(SRC_DIR, f).split(path.sep).join("/");
 const mzFiles = () => walk(MZ_DIR).filter((f) => !isSpec(f));
+/** The extracts' production modules, which share the annotation ratchet. */
+const extractsFiles = () =>
+   walk(path.join(SRC_DIR, "service/extracts")).filter((f) => !isSpec(f));
 
 /** Compare a computed list with its seed, both ways. */
 function expectExact(
@@ -552,6 +557,91 @@ function codeLines(file: string): string[] {
    return chars.join("").split("\n");
 }
 
+/**
+ * The annotation reads in one file's `code`: each tag parse, and each
+ * regular expression that asks whether a note is on a materialization route,
+ * any spelling of `#@` (`/^#@\s*persist\b/`, `/#@ persist/`, `/#@[ \t]/`)
+ * or a bracketed route (`/#\(extract\)/`), whether a literal or built by
+ * `new RegExp(...)` or `RegExp(...)` from a string, rather than asking
+ * declaresRoute or sigilLineOpens.
+ */
+function annotationReads(code: string, file: string): number {
+   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (
+         node.kind === ts.SyntaxKind.RegularExpressionLiteral &&
+         /#@|\\\((?:extract|materialize|rollup|preaggregate)\\\)/.test(
+            node.getText(sf),
+         )
+      ) {
+         n++;
+      }
+      const built =
+         (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+         ts.isIdentifier(node.expression) &&
+         node.expression.text === "RegExp"
+            ? node.arguments?.[0]
+            : undefined;
+      if (
+         built &&
+         (ts.isStringLiteral(built) ||
+            ts.isNoSubstitutionTemplateLiteral(built) ||
+            ts.isTemplateExpression(built)) &&
+         /#@|#\\*\(/.test(built.getText(sf))
+      ) {
+         n++;
+      }
+      const callee = ts.isCallExpression(node) ? node.expression : undefined;
+      const name =
+         callee && ts.isIdentifier(callee)
+            ? callee.text
+            : callee && ts.isPropertyAccessExpression(callee)
+              ? callee.name.text
+              : undefined;
+      if (name !== undefined && TAG_PARSES.has(name)) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/**
+ * The fields of a compiled query or source read by destructuring
+ * (`const { structRef, pipeline } = query`): each `pipeline` or `structRef`
+ * a binding pattern names, which a `.pipeline` text match does not see.
+ */
+function destructuredIRWalks(code: string, file: string): number {
+   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+         const key = node.propertyName ?? node.name;
+         if (
+            ts.isIdentifier(key) &&
+            (key.text === "pipeline" || key.text === "structRef")
+         ) {
+            n++;
+         }
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/** The tag parsers only the declaration reader calls. */
+const TAG_PARSES = new Set([
+   "parseRouteTag",
+   "routeHasKey",
+   "parseMotly",
+   "motlyTag",
+   "tagText",
+   "tagNumeric",
+]);
+
 /** How many times `pattern` matches in `lines`. */
 function matchesIn(lines: string[], pattern: RegExp): number {
    let n = 0;
@@ -706,17 +796,42 @@ function expectCounts(
 
 describe("the ratchets", () => {
    it("annotation payloads are read only by the declaration reader", () => {
-      const files = mzFiles().filter(
+      const files = [...mzFiles(), ...extractsFiles()].filter(
          (f) => srcRel(f) !== "service/materialization/plan/declaration.ts",
       );
-      expectCounts(
-         "annotation reads",
-         countMatches(
-            files,
-            /\b(parseRouteTag|routeHasKey|parseMotly|motlyTag|tagText|tagNumeric)\(/,
-         ),
-         lists.RATCHET_ANNOTATION_READS,
-      );
+      const actual: Record<string, number> = {};
+      for (const file of files) {
+         const n = annotationReads(fs.readFileSync(file, "utf8"), file);
+         if (n > 0) actual[srcRel(file)] = n;
+      }
+      expectCounts("annotation reads", actual, lists.RATCHET_ANNOTATION_READS);
+   });
+
+   it("counts a route regex however its sigil is written", () => {
+      const reads = (code: string) => annotationReads(code, "fixture.ts");
+      for (const code of [
+         "const A = /^#@\\s*persist\\b/;",
+         "const A = /^#@ persist\\b/;",
+         "const A = /^#@[ \\t]*persist/;",
+         "const A = /^#@persist/;",
+         "const A = /#\\(extract\\)/;",
+         "const A = tagText(note);",
+         "const A = tag.tagText(note);",
+         'const A = new RegExp("^#@\\\\s*persist\\\\b");',
+         'const A = RegExp("^#@\\\\s*persist");',
+         "const A = new RegExp(`#\\\\(${route}\\\\)`);",
+         'const A = new RegExp("#\\\\(extract\\\\)", "m");',
+      ]) {
+         expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
+      }
+      for (const code of [
+         // A message, a comment and a regex over something else.
+         'const M = "write #@ persist on the source";',
+         "// a #@ persist line\nconst A = /^\\s*x/;",
+         'const A = new RegExp("^\\\\s*x");',
+      ]) {
+         expect({ code, reads: reads(code) }).toEqual({ code, reads: 0 });
+      }
    });
 
    it("Malloy runtimes are made only by the Compiler port", () => {
@@ -733,9 +848,42 @@ describe("the ratchets", () => {
    it("the compiler's IR is read only under governance/ir", () => {
       expectCounts(
          "IR reads",
-         countMatches(mzFiles(), /\._(modelDef|query|sourceDef|explore)\b/),
+         countMatches(
+            [...mzFiles(), ...extractsFiles()],
+            /\._(modelDef|query|sourceDef|explore)\b/,
+         ),
          lists.RATCHET_IR_READS,
       );
+   });
+
+   it("the compiled IR is walked only under governance/ir and reads/", () => {
+      // reads/ is the layer that walks what an expression reads; every other
+      // walk over a compiled query or source belongs in governance/ir.
+      const files = [...mzFiles(), ...extractsFiles()].filter(
+         (f) => !/^service\/materialization\/reads\//.test(srcRel(f)),
+      );
+      const actual = countMatches(files, /\.(pipeline|structRef)\b/);
+      for (const file of files) {
+         const n = destructuredIRWalks(fs.readFileSync(file, "utf8"), file);
+         if (n > 0) actual[srcRel(file)] = (actual[srcRel(file)] ?? 0) + n;
+      }
+      expectCounts("IR walks", actual, lists.RATCHET_IR_WALKS);
+   });
+
+   it("counts a compiled walk however its fields are read", () => {
+      const walks = (code: string) =>
+         destructuredIRWalks(code, "fixture.ts") +
+         (code.match(/\.(pipeline|structRef)\b/g) ?? []).length;
+      for (const [code, n] of [
+         ["const p = q.pipeline;", 1],
+         ["const { pipeline } = q;", 1],
+         ["const { structRef, pipeline } = query as Q;", 2],
+         ["const { pipeline: stages } = q;", 1],
+         ["function f({ structRef }: Q) {}", 1],
+         ["const { fields, name } = q;", 0],
+      ] as const) {
+         expect({ code, walks: walks(code) }).toEqual({ code, walks: n });
+      }
    });
 
    it("serve/ and domain/ read no clock", () => {
@@ -1006,13 +1154,8 @@ describe("the domain model's ratchets", () => {
       );
    });
 
-   it("a tier is decided only by domain/placement.ts", () => {
-      const files = [
-         ...mzFiles(),
-         ...SHELLS.map((f) => path.join(SRC_DIR, f)),
-      ].filter(
-         (f) => srcRel(f) !== "service/materialization/domain/placement.ts",
-      );
+   it("no code chooses between tiers", () => {
+      const files = [...mzFiles(), ...SHELLS.map((f) => path.join(SRC_DIR, f))];
       expectCounts(
          "tier decisions",
          countTextMatches(files, TIER_DECISION),
@@ -1241,7 +1384,7 @@ describe("the domain model's ratchets", () => {
       expect(
          vocabularyRestatements(
             sf(
-               `type T = "database" | "storage";\nconst K = ["view", "query"] as const;`,
+               `type T = "persist" | "materialize";\nconst K = ["view", "query"] as const;`,
             ),
          ),
       ).toBe(2);

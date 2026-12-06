@@ -27,9 +27,11 @@ import {
    differsOnlyInLockedSetup,
    lockDownDuckDBSession,
    networkedDuckDBOptions,
+   removeRetiredSharedSecretDirectory,
    runAsInternalStatement,
    runInternalSQL,
    sandboxedDuckDBOptions,
+   tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
 import { unrecordedAudit } from "./access_record";
 import { QueryPrivileges } from "./model_query_request";
@@ -176,6 +178,38 @@ async function expectCommonVectorsRefused(
       "SELECT * FROM query_table('duckdb_' || 'logs')",
    ]) {
       expect(await refused(connection, statement)).toContain("locked down");
+   }
+   // Whitespace as DuckDB reads it.
+   const spaceDir = await fs.promises.mkdtemp(path.join(root, "import-"));
+   for (const space of [
+      "\t",
+      "\v",
+      "\f",
+      "\r",
+      "\u00a0",
+      "\u2000",
+      "\u2005",
+      "\u200a",
+      "\u200b",
+      "\u202f",
+      "\u205f",
+      "\u2060",
+      "\u3000",
+      "\ufeff",
+   ]) {
+      for (const statement of [
+         "CREATE SECRET x (TYPE http, BEARER_TOKEN 't')",
+         "CREATE OR REPLACE TEMPORARY SECRET x (TYPE http, BEARER_TOKEN 't')",
+         "DROP SECRET IF EXISTS x",
+         "CALL enable_logging()",
+         "PRAGMA enable_profiling",
+         "SELECT * FROM duckdb_secrets()",
+         `IMPORT DATABASE '${spaceDir}'`,
+      ]) {
+         expect(
+            await refused(connection, statement.replace(/ /g, space)),
+         ).toContain("locked down");
+      }
    }
    // Catalog and settings introspection, and the functions that reach an
    // attached database beyond its tables, in any casing, quoting or position.
@@ -899,6 +933,155 @@ describe("environment duckdb with an attached bucket: setup, then lock", () => {
    });
 });
 
+describe("secrets a connection's setupSQL creates stay with that connection", () => {
+   let restore: () => void;
+   const releases: (() => Promise<void>)[] = [];
+   let ownerConnection: DuckDBConnection;
+   let otherConnection: DuckDBConnection;
+   let neighbour: DuckDBConnection;
+
+   /** A secret for `scope`, signing with `key`, on the spec's endpoint. */
+   const secretSQL = (kind: string, name: string, key: string, scope: string) =>
+      `CREATE ${kind} SECRET ${name} (TYPE s3, KEY_ID '${key}', SECRET 'x', ` +
+      `ENDPOINT '${origin.replace("http://", "")}', URL_STYLE 'path', ` +
+      `USE_SSL false, SCOPE '${scope}')`;
+
+   /** An environment of its own with one networked connection, `bucket_db`. */
+   async function environment(
+      name: string,
+      key: string,
+      setupSQL?: string,
+   ): Promise<DuckDBConnection> {
+      const envDir = path.join(root, name);
+      fs.mkdirSync(envDir, { recursive: true });
+      const built = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "bucket_db",
+               type: "duckdb",
+               duckdbConnection: {
+                  ...(setupSQL ? { setupSQL } : {}),
+                  attachedDatabases: [
+                     {
+                        name: "lake_files",
+                        type: "s3",
+                        s3Connection: {
+                           accessKeyId: key,
+                           secretAccessKey: `${key}-secret`,
+                           region: "us-east-1",
+                           endpoint: origin,
+                        },
+                     },
+                  ],
+               },
+            },
+         ],
+         envDir,
+      );
+      releases.push(built.releaseConnections);
+      return (await built.malloyConfig.connections.lookupConnection(
+         "bucket_db",
+      )) as DuckDBConnection;
+   }
+
+   /** The key each request for `object` was signed with. */
+   const signers = (object: string) =>
+      requestsTo(object).map(
+         (request) =>
+            /Credential=([^/]+)\//.exec(
+               String(request.headers.authorization ?? ""),
+            )?.[1],
+      );
+
+   const secretDirectory = async (connection: DuckDBConnection) =>
+      String(
+         rowsOf(
+            await runInternalSQL(
+               connection,
+               "SELECT current_setting('secret_directory') AS dir",
+            ),
+         )[0]?.dir,
+      );
+
+   beforeAll(async () => {
+      ({ restore } = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }));
+      ownerConnection = await environment(
+         "env_secret_owner",
+         "owner-attach-key",
+         [
+            secretSQL(
+               "PERSISTENT",
+               "pss_owned",
+               "owner-persistent",
+               "s3://pss-bucket",
+            ),
+            secretSQL(
+               "TEMPORARY",
+               "pss_temp",
+               "owner-temporary",
+               "s3://pss-temp",
+            ),
+         ].join(";\n"),
+      );
+      otherConnection = await environment("env_secret_other", "other-key");
+      // Another connection in the owner's own environment.
+      neighbour = await environment("env_secret_owner_2", "neighbour-key");
+   });
+
+   afterAll(async () => {
+      for (const release of releases) await release();
+      restore();
+   });
+
+   it("reads through its own persistent and temporary secrets", async () => {
+      for (const [object, key] of [
+         ["/pss-bucket/data/x.csv", "owner-persistent"],
+         ["/pss-temp/data/x.csv", "owner-temporary"],
+      ]) {
+         expect(
+            rowsOf(
+               await ownerConnection.runSQL(
+                  `SELECT * FROM read_csv('s3:/${object}')`,
+               ),
+            ),
+         ).toEqual([{ a: "7", b: "8" }]);
+         expect(signers(object)).toContain(key);
+      }
+   });
+
+   it("is never read by another connection", async () => {
+      for (const connection of [otherConnection, neighbour]) {
+         const names = rowsOf(
+            await runInternalSQL(
+               connection,
+               "SELECT name FROM duckdb_secrets()",
+            ),
+         ).map((row) => row.name);
+         expect(names).not.toContain("pss_owned");
+         expect(names).not.toContain("pss_temp");
+      }
+      seen.length = 0;
+      await otherConnection.runSQL(
+         "SELECT * FROM read_csv('s3://pss-bucket/data/y.csv')",
+      );
+      const keys = signers("/pss-bucket/data/y.csv");
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.every((key) => key === "other-key")).toBe(true);
+   });
+
+   it("keeps a secret directory per instance, removed when it closes", async () => {
+      const owned = await secretDirectory(ownerConnection);
+      expect(owned).not.toBe(await secretDirectory(otherConnection));
+      expect(fs.readdirSync(owned)).toEqual(["pss_owned.duckdb_secret"]);
+      const later = await environment("env_secret_later", "later-key");
+      expect(fs.readdirSync(await secretDirectory(later))).toEqual([]);
+      await releases[0]();
+      expect(fs.existsSync(owned)).toBe(false);
+   });
+});
+
 describe("a networked instance with a DuckLake catalog: setup, then lock", () => {
    let connection: DuckDBConnection;
    let lake: string;
@@ -1068,3 +1251,171 @@ describe("azureAllowPrefix", () => {
       expect(azureAllowPrefix(undefined)).toBeUndefined();
    });
 });
+
+describe("dollar-quoted strings", () => {
+   it("never open on a digit-led tag, which DuckDB reads as a parameter", () => {
+      expect(
+         tokenizeDuckDBSQL("SELECT $1$ ; CALL x() ; $1$").map((t) => t.value),
+      ).toEqual([
+         "select",
+         "$",
+         "1",
+         "$",
+         ";",
+         "call",
+         "x",
+         "(",
+         ")",
+         ";",
+         "$",
+         "1",
+         "$",
+      ]);
+      expect(
+         tokenizeDuckDBSQL("SELECT $a1$ ; x $a1$").map((t) => t.kind),
+      ).toEqual(["word", "string"]);
+   });
+});
+
+describe("the lexer reads characters as DuckDB does", () => {
+   let instance: DuckDBInstance;
+   let duck: Awaited<ReturnType<DuckDBInstance["connect"]>>;
+
+   beforeAll(async () => {
+      instance = await DuckDBInstance.create(":memory:");
+      duck = await instance.connect();
+   });
+
+   afterAll(() => {
+      duck.closeSync();
+      instance.closeSync();
+   });
+
+   const runs = async (sql: string) => {
+      try {
+         await duck.run(sql);
+         return true;
+      } catch {
+         return false;
+      }
+   };
+
+   /** Every space DuckDB reads, those JavaScript's `\s` adds, and a sample of the rest. */
+   const candidates = (): string[] => {
+      const codes = new Set<number>();
+      for (let cp = 1; cp < 0x100; cp++) codes.add(cp);
+      for (let cp = 0x2000; cp < 0x2070; cp++) codes.add(cp);
+      for (const cp of [0x1680, 0x180e, 0x3000, 0x3001, 0xfeff, 0xfffd]) {
+         codes.add(cp);
+      }
+      for (let cp = 0x100; cp < 0xd800; cp += 251) codes.add(cp);
+      return [...codes].map((cp) => String.fromCharCode(cp));
+   };
+
+   it("whitespace", async () => {
+      const differ: string[] = [];
+      for (const c of candidates()) {
+         if (/[!-~]/.test(c)) continue;
+         const tokens = tokenizeDuckDBSQL(`SELECT${c}1`);
+         const lexer = tokens.length === 2 && tokens[0].value === "select";
+         const duckdb =
+            c === "\v" ? await runs(`\vSELECT 1`) : await runs(`SELECT${c}1`);
+         if (lexer !== duckdb) differ.push(c.charCodeAt(0).toString(16));
+      }
+      expect(differ).toEqual([]);
+   });
+
+   it("identifier characters", async () => {
+      const differ: string[] = [];
+      for (const c of candidates()) {
+         if (c < "\u0080") continue;
+         const tokens = tokenizeDuckDBSQL(`x${c}y`);
+         const lexer = tokens.length === 1 && tokens[0].kind === "word";
+         let duckdb = false;
+         try {
+            const reader = await duck.runAndReadAll(`SELECT 1 AS x${c}y`);
+            duckdb = reader.columnNames()[0] === `x${c}y`;
+         } catch {
+            duckdb = false;
+         }
+         if (lexer !== duckdb) differ.push(c.charCodeAt(0).toString(16));
+      }
+      expect(differ).toEqual([]);
+   });
+});
+
+// POSIX only: with no uid to check ownership against, Windows leaves it.
+describe.skipIf(process.platform === "win32")(
+   "the retired shared secret directory is removed at startup",
+   () => {
+      let restore: () => void;
+      let tempRoot: string;
+      let retired: string;
+
+      beforeAll(() => {
+         tempRoot = fs.realpathSync(
+            fs.mkdtempSync(path.join(os.tmpdir(), "retired-secrets-")),
+         );
+         ({ restore } = installSettings({
+            env: { PUBLISHER_DUCKDB_TEMP_DIRECTORY: tempRoot },
+         }));
+         retired = path.join(
+            tempRoot,
+            "publisher-duckdb",
+            "no-persistent-secrets",
+         );
+      });
+
+      afterAll(() => {
+         restore();
+         fs.rmSync(tempRoot, { recursive: true, force: true });
+      });
+
+      it("removes it, with the secrets in it", () => {
+         fs.mkdirSync(retired, { recursive: true });
+         fs.writeFileSync(path.join(retired, "old.duckdb_secret"), "x");
+         removeRetiredSharedSecretDirectory();
+         expect(fs.existsSync(retired)).toBe(false);
+      });
+
+      it("does nothing when it is missing", () => {
+         expect(fs.existsSync(retired)).toBe(false);
+         expect(() => removeRetiredSharedSecretDirectory()).not.toThrow();
+      });
+
+      it("leaves a symlink, and what it points at, alone", () => {
+         const target = path.join(tempRoot, "elsewhere");
+         fs.mkdirSync(target, { recursive: true });
+         fs.writeFileSync(path.join(target, "keep.txt"), "keep");
+         fs.mkdirSync(path.dirname(retired), { recursive: true });
+         fs.symlinkSync(target, retired);
+         try {
+            removeRetiredSharedSecretDirectory();
+            expect(fs.lstatSync(retired).isSymbolicLink()).toBe(true);
+            expect(fs.readFileSync(path.join(target, "keep.txt"), "utf8")).toBe(
+               "keep",
+            );
+         } finally {
+            fs.unlinkSync(retired);
+         }
+      });
+
+      it("survives a directory it cannot remove", () => {
+         fs.mkdirSync(retired, { recursive: true });
+         fs.writeFileSync(path.join(retired, "locked.duckdb_secret"), "x");
+         fs.chmodSync(retired, 0o500);
+         try {
+            expect(() => removeRetiredSharedSecretDirectory()).not.toThrow();
+            // Root ignores the mode and removes it anyway.
+            if (process.getuid?.() !== 0) {
+               expect(
+                  fs.existsSync(path.join(retired, "locked.duckdb_secret")),
+               ).toBe(true);
+            }
+         } finally {
+            if (fs.existsSync(retired)) fs.chmodSync(retired, 0o700);
+            fs.rmSync(retired, { recursive: true, force: true });
+         }
+      });
+   },
+);

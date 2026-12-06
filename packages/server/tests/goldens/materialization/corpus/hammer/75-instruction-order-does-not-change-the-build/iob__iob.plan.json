@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/iob/iob.malloy": {
         "annotationFields": {
-          "name": "iob_daily",
-          "storage": "lake"
+          "name": "iob_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "rollup@<hammer>/iob/iob.malloy": {
         "annotationFields": {
-          "name": "iob_rollup",
-          "storage": "lake"
+          "name": "iob_rollup"
         },
         "columns": [
           {

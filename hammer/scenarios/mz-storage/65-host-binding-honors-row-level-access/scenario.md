@@ -53,7 +53,7 @@ bind path enforces it without the recompile the tier-split exists to avoid. A re
 binding is dropped rather than fatal: that source serves live, which is always
 correct, and every other binding in the manifest still applies.
 
-Note what the refusal does NOT rest on. A refused `storage=` source is not in
+Note what the refusal does NOT rest on. A refused source is not in
 `BuildPlan.sources` at all — constructing a plan entry needs `getSQL()` and a content
 address, which a given-referencing source cannot reliably produce, so the plan diverts
 it to `BuildPlan.refusedSources` instead. It therefore has no serve handle a host
@@ -84,7 +84,7 @@ given: REGION :: filter<string> is f'US'
 source: base is orders_pg.table('public.hbi_orders')
 
 // Eligible: no given anywhere in its lineage. This one really materializes.
-#@ persist name="hbi_all" storage=lake
+#@ persist name="hbi_all"
 source: all_rollup is base -> {
   group_by: region
   aggregate: t is amount.sum()
@@ -92,7 +92,7 @@ source: all_rollup is base -> {
 
 // INELIGIBLE: the persisted query READS `scoped`'s given-filtered `where:`, so the
 // build would bake `$REGION`'s value into the artifact. Annotated, and query-shaped,
-// so it is a build root Malloy hands to the plan — but the storage-tier eligibility
+// so it is a build root Malloy hands to the plan — but the eligibility
 // gate refuses it there (`givens-refused` pins the same refusal on the build path),
 // so it lands in `refusedSources` and never reaches `sources`. No honest manifest
 // can carry this source.
@@ -100,7 +100,7 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="hbi_scoped" storage=lake
+#@ persist name="hbi_scoped"
 source: scoped_rollup is scoped -> {
   group_by: region
   aggregate: t is amount.sum()
@@ -112,7 +112,7 @@ source: scoped_rollup is scoped -> {
 Build ONLY the eligible source. `scoped_rollup` is refused rather than built —
 building it is exactly what the eligibility gate refuses, so the run would fail.
 
-expect binding: all_rollup -> lake
+expect binding: all_rollup -> orders_pg
 
 ## Build targets
 
@@ -139,11 +139,11 @@ Expect:
 
 | source        | tier    | reason                   |
 | ------------- | ------- | ------------------------ |
-| scoped_rollup | storage | reads_given |
+| scoped_rollup | database | reads_given |
 
 ## Query the eligible source
 
-The legitimate source serves from storage — both regions, unfiltered, which is
+The legitimate source serves from its table — both regions, unfiltered, which is
 correct for a source with no given in its lineage.
 
 ```malloy
@@ -164,7 +164,7 @@ source the build gate refuses — at the real `hbi_all` table, and binds it.
 `(unplanned)` says the premise out loud: the plan issued no handle for this source,
 so the step names it the way a host working from its own records would.
 
-- scoped_rollup -> hbi_all @ lake (unplanned)
+- scoped_rollup -> hbi_all (unplanned)
 
 ## Query the given-filtered source
 

@@ -76,7 +76,7 @@
         "origin": "persist",
         "reason": "free_parameter",
         "sourceID": "by_region_unbound@<hammer>/ppd/ppd.malloy",
-        "tier": "storage"
+        "tier": "database"
       }
     },
     "sources": {
@@ -115,8 +115,7 @@
       },
       "by_region_lake@<hammer>/ppd/ppd.malloy": {
         "annotationFields": {
-          "name": "ppd_lake",
-          "storage": "lake"
+          "name": "ppd_lake"
         },
         "columns": [
           {
@@ -143,7 +142,7 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "f6384e21435f4c83f3fb3b47e8ba6c92366627d2b6d796f63c7e670923dff47d",
+        "sourceEntityId": "22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133",
         "sourceID": "by_region_lake@<hammer>/ppd/ppd.malloy",
         "sql": "sha256:c30312edb117871b"
       }

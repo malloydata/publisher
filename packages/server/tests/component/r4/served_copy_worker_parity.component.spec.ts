@@ -16,7 +16,7 @@ import {
    loadFixture,
 } from "../../../src/test_helpers/conformance/package_runner";
 import { installSettings } from "../../../src/test_helpers/settings_env";
-import { G3_DATABASE_MODEL, G3_STORAGE_MODEL } from "./g3_models";
+import { G3_DATABASE_MODEL, G3_PERSIST_MODEL } from "./g3_models";
 import { compareModels, emptyTally } from "./served_copy_parity";
 
 const tally = emptyTally();
@@ -28,9 +28,10 @@ afterAll(async () => {
 
 /**
  * The G3 models (a source's own row filter, its own lock, both, and the
- * inherited and joined gates G3 refuses), database and `storage=`, each
- * query asked by callers whose givens differ, run end to end: the gate is
- * grafted on the copy the worker compiled exactly as on the inline one.
+ * inherited and joined gates G3 refuses), every table built in the origin
+ * warehouse, each query asked by callers whose givens differ, run end to
+ * end: the gate is grafted on the copy the worker compiled exactly as on the
+ * inline one.
  */
 const G3_CALLERS: Record<string, unknown>[] = [
    { REGIONS: ["north"], ROLE: "admin", STATUS: "placed" },
@@ -44,7 +45,7 @@ const G3_CASES: {
    sources: string[];
 }[] = [
    {
-      name: "database",
+      name: "#(materialize)",
       model: G3_DATABASE_MODEL,
       sources: [
          "gated",
@@ -59,8 +60,8 @@ const G3_CASES: {
       ],
    },
    {
-      name: "storage=",
-      model: G3_STORAGE_MODEL,
+      name: "#(materialize) and #@ persist, inherited gates",
+      model: G3_PERSIST_MODEL,
       sources: [
          "mz_gated",
          "v1_gated",

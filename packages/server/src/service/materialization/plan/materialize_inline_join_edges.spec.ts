@@ -9,7 +9,7 @@
  * share, so its own targets drop a persisted source the `#(materialize)`
  * build alone reads through an inlined join. The plan adds that edge, and
  * every consumer of the plan's edges sees it: the wire graph, freshness
- * stamping (`declaredFreshnessIndex`), and the placement refusal. A
+ * stamping (`declaredFreshnessIndex`). A
  * reference join, read only at query time, and an inlined `#(materialize)`
  * source, whose warehouse SQL the build inlines, add none.
  */
@@ -18,7 +18,6 @@ import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { declaredFreshnessIndex } from "../run/freshness_stamp";
 import { derivePackagePlan } from "./build_plan";
-import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 
 const RAW = `##! experimental { persistence }
 source: raw is duckdb.sql("""SELECT 1 AS id, 'A' AS c""") extend { primary_key: id }
@@ -27,8 +26,8 @@ source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""") extend { primary_key:
 source: pa is raw -> { group_by: id, c }
 `;
 
-/** `pb`, a persisted source, placed by `placement` (empty for the warehouse). */
-const pb = (placement = "") => `#@ persist name="pb"${placement}
+/** `pb`, a persisted source. */
+const pb = () => `#@ persist name="pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
 `;
 
@@ -99,27 +98,10 @@ source: ma is pa extend {
       );
       expect(reads).toEqual(["pa"]);
    });
-
-   it("refuses a warehouse #(materialize) source inlining a storage= persisted source, at plan", async () => {
-      const { c } = await packages.plan({
-         "m.malloy": `${RAW}${pb(' storage="lake"')}${MA_INLINING_PB}`,
-      });
-      const refused = Object.values(
-         derivePackagePlan(c, null).plan!.refusedSources ?? {},
-      ).filter((r) => r.name === "ma");
-      expect(refused).toHaveLength(1);
-      expect(refused[0].reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
-      expect(refused[0].message).toContain(
-         "its upstream 'pb' is stored in the storage= destination 'lake'",
-      );
-      expect(Object.values(c.tables).map((t) => t.source.name)).not.toContain(
-         "ma",
-      );
-   });
 });
 
 /** `pc`, a persisted source the inlined ones are built over. */
-const pc = (placement = "") => `#@ persist name="pc"${placement}
+const pc = () => `#@ persist name="pc"
 source: pc is raw2 -> { group_by: id, e } extend { primary_key: id }
 `;
 
@@ -178,50 +160,25 @@ ${ma(["pb3"], "  join_one: pb3 on pb3.id = id\n  dimension: x is pb3.e")}`,
          expect(reads).toEqual(shape.reads);
       });
    }
-
-   it("refuses a warehouse source inlining a storage= chain, naming the table it reads", async () => {
-      const { c } = await packages.plan({
-         "m.malloy": `${RAW}${pc(' storage="lake"')}#@ persist name="pb" storage="lake"
-source: pb is pc extend { dimension: e9 is e } -> { group_by: id, e9 } extend { primary_key: id }
-${ma(["pb"], "  join_one: pb on pb.id = id\n  dimension: x is pb.e9")}`,
-      });
-      const refused = Object.values(
-         derivePackagePlan(c, null).plan!.refusedSources ?? {},
-      ).filter((r) => r.name === "ma");
-      expect(refused).toHaveLength(1);
-      expect(refused[0].message).toContain("its upstream 'pb'");
-   });
 });
 
 describe("a #(materialize) source inlining a persisted source with a same-SQL twin", () => {
-   // Twins share a compiler key, so the render cannot tell them apart; a run
-   // hands a warehouse build the warehouse twin under it, and either
-   // same-placement twin's table answers it.
-   const twin = (placement: string) => `#@ persist name="pb"
+   // Twins share a compiler key, so the render cannot tell them apart; either
+   // twin's table answers it.
+   const twin = () => `#@ persist name="pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
-#@ persist name="pb2"${placement}
+#@ persist name="pb2"
 source: pb2 is raw2 -> { group_by: id, e } extend { primary_key: id }
 ${ma(["pb"], "  join_one: pb on pb.id = id\n  join_one: pb2 on pb2.id = id\n  dimension: x is pb.e")}`;
 
-   it("plans a warehouse source over the warehouse twin when it references the storage= one", async () => {
-      const { c, reads } = await edgesOf(
-         `${RAW}${twin(' storage="lake"')}`,
-         "ma",
-      );
-      expect(reads).toEqual(["pa", "pb"]);
-      expect(
-         Object.values(derivePackagePlan(c, null).plan!.refusedSources ?? {}),
-      ).toEqual([]);
-   });
-
    // A run fills the shared key with whichever reached twin it files last,
    // so the build may read either: both are upstreams.
-   it("names every same-placement twin it reaches, inlined or referenced", async () => {
-      const { reads } = await edgesOf(`${RAW}${twin("")}`, "ma");
+   it("names every twin it reaches, inlined or referenced", async () => {
+      const { reads } = await edgesOf(`${RAW}${twin()}`, "ma");
       expect(reads).toEqual(["pa", "pb", "pb2"]);
    });
 
-   it("names every same-placement twin it reaches when it inlines the one under another name", async () => {
+   it("names every twin it reaches when it inlines the one under another name", async () => {
       const { reads } = await edgesOf(
          `${RAW}#@ persist name="pb"
 source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
@@ -233,9 +190,9 @@ ${ma(["pb2"], "  join_one: pb2 on pb2.id = id\n  join_one: pb on pb.id = id\n  d
       expect(reads).toEqual(["pa", "pb", "pb2"]);
    });
 
-   it("plans a source extending pa that references pa's storage= twin", async () => {
+   it("plans a source extending pa that references pa's twin", async () => {
       const { c } = await packages.plan({
-         "m.malloy": `${RAW}#@ persist name="pa2" storage="lake"
+         "m.malloy": `${RAW}#@ persist name="pa2"
 source: pa2 is raw -> { group_by: id, c }
 #(materialize) name="ma"
 source: ma is pa extend { join_one: pa2 on pa2.id = id }

@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/shadow/persisted.malloy": {
         "annotationFields": {
-          "name": "shadow_daily",
-          "storage": "lake"
+          "name": "shadow_daily"
         },
         "columns": [
           {

@@ -217,9 +217,6 @@ export function rollupBaseAlias(baseDeclaredName: string): string {
 
 /** One rollup's `#@ persist` line. */
 function persistLine(plan: RollupVariantPlan): string {
-   if (plan.storage !== undefined) {
-      return `#@ persist storage=${annotationValue(plan.storage)}`;
-   }
    if (plan.namespace !== undefined) {
       return `#@ persist name=${annotationValue(`${plan.namespace}.${plan.rollupSourceName}`)}`;
    }

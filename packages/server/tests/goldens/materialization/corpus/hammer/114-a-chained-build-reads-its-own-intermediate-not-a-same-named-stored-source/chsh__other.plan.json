@@ -90,8 +90,7 @@
     "sources": {
       "daily@<hammer>/chsh/report.malloy": {
         "annotationFields": {
-          "name": "chsh_daily",
-          "storage": "lake"
+          "name": "chsh_daily"
         },
         "columns": [
           {
@@ -124,8 +123,7 @@
       },
       "mid@<hammer>/chsh/other.malloy": {
         "annotationFields": {
-          "name": "chsh_other_mid",
-          "storage": "lake"
+          "name": "chsh_other_mid"
         },
         "columns": [
           {
@@ -158,8 +156,7 @@
       },
       "rollup@<hammer>/chsh/report.malloy": {
         "annotationFields": {
-          "name": "chsh_rollup",
-          "storage": "lake"
+          "name": "chsh_rollup"
         },
         "columns": [
           {

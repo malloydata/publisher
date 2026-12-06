@@ -41,7 +41,7 @@ given: REGION :: filter<string> is f'US'
 source: base is orders_pg.table('public.hbi_orders')
 
 // Eligible: no given anywhere in its lineage. This one really materializes.
-                                      
+                         
 source: all_rollup is base -> {
   group_by: region
   aggregate: t is amount.sum()
@@ -49,7 +49,7 @@ source: all_rollup is base -> {
 
 // INELIGIBLE: the persisted query READS `scoped`'s given-filtered `where:`, so the
 // build would bake `$REGION`'s value into the artifact. Annotated, and query-shaped,
-// so it is a build root Malloy hands to the plan — but the storage-tier eligibility
+// so it is a build root Malloy hands to the plan — but the eligibility
 // gate refuses it there (`givens-refused` pins the same refusal on the build path),
 // so it lands in `refusedSources` and never reaches `sources`. No honest manifest
 // can carry this source.
@@ -57,14 +57,14 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-                                         
+                            
 source: scoped_rollup is scoped -> {
   group_by: region
   aggregate: t is amount.sum()
 }
 
-#@ persist name="hbi_all" storage=lake
+#@ persist name="hbi_all"
 source: all_rollup__persist is all_rollup
 
-#@ persist name="hbi_scoped" storage=lake
+#@ persist name="hbi_scoped"
 source: scoped_rollup__persist is scoped_rollup

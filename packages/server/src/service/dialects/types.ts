@@ -220,6 +220,13 @@ export type FileCleanup = "deleteDuckDBConnection";
 
 /** How one connection type lists its schemas and the tables in one schema. */
 export interface Introspector {
+   /**
+    * Whether a connection of this type reads its tables on another server
+    * (the `publisher` type, whose remote Publisher reads and quotes a table
+    * path itself), so a table read hands it the path as given rather than
+    * quoted for its dialect. Absent on a direct connection.
+    */
+   readonly forwardsTableReads?: true;
    schemas(
       connection: ApiConnection,
       malloyConnection: Connection,

@@ -376,6 +376,13 @@ export interface GovernorHost {
    readonly modelPath: string;
    /** See `ModelState.gateRuntime`: absent, every row-level gate denies. */
    readonly gateRuntime: HydrationRuntime | undefined;
+   /**
+    * Whether a compiled entry point is a table the package's extracts bind
+    * (`<connection>:<path>` of a declared target): the copy is built for no
+    * caller (a gated extract query is refused at load), so reading it is
+    * model-declared, not a request laundering a gated source.
+    */
+   isExtractTable?(entryPoint: string): boolean;
    modelDef(): ModelDef | undefined;
    modelMaterializer(): ModelMaterializer | undefined;
    sources(): ApiSource[] | undefined;
@@ -1927,6 +1934,8 @@ export class QueryGovernor {
       // A key here means the author declared the source, and its gates were
       // already folded in by name.
       if (this.entryPointGatesBySource.has(entryPoint)) return;
+      // A re-rooted extract target reads its copy, which no gate covers.
+      if (this.host.isExtractTable?.(entryPoint)) return;
       // Ephemeral: denied unless the chain is positively proven.
       const proof = this.requestChainGates(entryPoint, query);
       if (proof.proven) {

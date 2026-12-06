@@ -36,20 +36,20 @@ ORDER BY 2 desc NULLS LAST
 
 source: orders is orders_pg.table('public.coe_orders')
 
-                                      
+                         
 source: alpha is orders -> {
   group_by: order_date
   aggregate: n is count()
 }
 
-                                      
+                         
 source: beta is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-#@ persist name="coe_dup" storage=lake
+#@ persist name="coe_dup"
 source: alpha__persist is alpha
 
-#@ persist name="coe_dup" storage=lake
+#@ persist name="coe_dup"
 source: beta__persist is beta

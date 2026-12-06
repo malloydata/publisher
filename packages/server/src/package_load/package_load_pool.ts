@@ -103,6 +103,11 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
+import { extractBinderOf } from "../service/extracts/extract_binding";
+import {
+   boundExtractFiles,
+   withGeneratedNamesMapped,
+} from "../service/extracts/extract_scan";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -257,6 +262,8 @@ type QueuedJob =
    | {
         kind: "load";
         request: LoadPackageJob;
+        /** The job's connections: the package's, its extracts bound for this compile. */
+        connections: LookupConnection<InfoConnection>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
@@ -324,10 +331,22 @@ export interface LoadPackageJob {
    targetContainers?: TargetContainerReader;
    /** Optional buildManifest passed through to Malloy Runtime. */
    buildManifest?: unknown;
+   /**
+    * The package installs what this compile produces (a load, a reload), so
+    * the extract binding it compiled under serves the package's queries once
+    * it settles (extracts/extract_binding.ts).
+    */
+   adoptExtracts?: boolean;
    /** Optional in-memory model replacement for a package compile dry-run. */
    replacement?: { modelPath: string; source: string };
    /** More in-memory files for a package compile dry-run (a request's `files` overlay). */
    overlay?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.rewrites}. */
+   rewrites?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.extractReaderStored}. */
+   extractReaderStored?: LoadPackageRequest["extractReaderStored"];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -368,6 +387,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -410,6 +431,8 @@ export interface LoadPackageOutcome {
    timings: LoadPackageResult["timings"];
    /** See {@link LoadPackageResult.buildPlan}. */
    buildPlan?: LoadPackageResult["buildPlan"];
+   /** See {@link LoadPackageResult.indexReach}. */
+   indexReach?: LoadPackageResult["indexReach"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.sourceContentSha}. */
@@ -520,21 +543,31 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
-      return new Promise<LoadPackageOutcome>((resolve, reject) => {
-         this.queue.push({
-            kind: "load",
-            request,
-            resolve,
-            reject,
-            enqueuedAt: Date.now(),
-            // When it is asked for, not when a worker takes it, so loads
-            // queued behind one worker share each other's refetches.
-            ...(request.refreshSchemas
-               ? { refreshRequestedAt: performance.now() }
-               : {}),
-         });
-         this.tryDispatch();
+      const compiled = await compileConnections(request);
+      const { connections, adopt, mapNames } = compiled;
+      request = compiled.request;
+      const outcome = await new Promise<LoadPackageOutcome>(
+         (resolve, reject) => {
+            this.queue.push({
+               kind: "load",
+               request,
+               connections,
+               resolve,
+               reject,
+               enqueuedAt: Date.now(),
+               // When it is asked for, not when a worker takes it, so loads
+               // queued behind one worker share each other's refetches.
+               ...(request.refreshSchemas
+                  ? { refreshRequestedAt: performance.now() }
+                  : {}),
+            });
+            this.tryDispatch();
+         },
+      ).catch((error: unknown) => {
+         throw mapNames ? withNamesMapped(error, mapNames) : error;
       });
+      await adopt?.();
+      return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
 
    /**
@@ -676,6 +709,9 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.extractBound
+               ? { extractBound: qj.request.extractBound }
+               : {}),
             ...(qj.request.virtualMap
                ? {
                     virtualMap: [...qj.request.virtualMap].map(
@@ -694,7 +730,7 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
-         connections: qj.request.malloyConfig.connections,
+         connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -730,6 +766,13 @@ export class PackageLoadPool {
          buildManifest: qj.request.buildManifest,
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
+         ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
+         ...(qj.request.extractReaderStored
+            ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
+         ...(qj.request.extractBound
+            ? { extractBound: qj.request.extractBound }
+            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
@@ -1778,6 +1821,114 @@ function buildFetchOptions(options: {
    return out;
 }
 
+/**
+ * The connections a load compiles against: the package's own, with the
+ * extracts it declares bound as its files say now. Every compile reads the
+ * targets again (extracts/extract_binding.ts), so a reload or a what-if after
+ * an edit binds the edit's targets, never the first load's. A compile of the
+ * files on disk that installs what it compiled (`adoptExtracts`) is what
+ * the package then serves, so its binding is adopted for the package's
+ * queries once it compiled; any other compile's (a what-if, a build-plan
+ * refresh) is its own. A declaration that cannot be bound fails the load.
+ */
+async function compileConnections(request: LoadPackageJob): Promise<{
+   connections: LookupConnection<InfoConnection>;
+   adopt?: () => Promise<void>;
+   /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
+   mapNames?: (text: string) => string;
+   /** The request, with each extract target it declares re-rooted on its table. */
+   request: LoadPackageJob;
+}> {
+   const binder = extractBinderOf(request.malloyConfig);
+   if (!binder) {
+      return { connections: request.malloyConfig.connections, request };
+   }
+   const overlay = new Map<string, string>();
+   for (const file of request.overlay ?? []) {
+      overlay.set(file.modelPath, file.source);
+   }
+   if (request.replacement) {
+      overlay.set(request.replacement.modelPath, request.replacement.source);
+   }
+   const scan = await binder.scan(overlay);
+   // Running an extract's target answers from its stored copy, never live:
+   // the compile reads each declaring file with its targets re-rooted on
+   // their tables (extracts/extract_binding.ts, rerootedFiles).
+   // Applied below the text a compile records (`rewrites`), so a model's
+   // source text and file digests stay the file's own.
+   const rewrites = await binder.rerootedFiles(scan);
+   const readerStored = scan.readerStored ?? [];
+   return {
+      request: {
+         ...request,
+         ...(rewrites.length > 0 ? { rewrites } : {}),
+         extractBound: boundExtractFiles(scan),
+         ...(readerStored.length > 0
+            ? { extractReaderStored: readerStored }
+            : {}),
+      },
+      connections: binder.connectionsFor(scan),
+      mapNames: (text) => withGeneratedNamesMapped(scan, text),
+      ...(request.adoptExtracts && overlay.size === 0
+         ? { adopt: () => binder.adopt(scan) }
+         : {}),
+   };
+}
+
+/**
+ * `value` with every string in it, at any depth, read through `mapNames`;
+ * its structure, and every other value, as they were.
+ */
+function stringsMapped<T>(value: T, mapNames: (text: string) => string): T {
+   if (typeof value === "string") return mapNames(value) as T;
+   if (Array.isArray(value)) {
+      return value.map((v) => stringsMapped(v, mapNames)) as T;
+   }
+   if (value !== null && typeof value === "object") {
+      return Object.fromEntries(
+         Object.entries(value).map(([k, v]) => [k, stringsMapped(v, mapNames)]),
+      ) as T;
+   }
+   return value;
+}
+
+/**
+ * `outcome` with every model's diagnostics (its problems and compile
+ * error) read through `mapNames`, string by string: a load error never
+ * names the query a view target's call is re-rooted on. The compiled
+ * models are unchanged.
+ */
+export function withDiagnosticNamesMapped(
+   outcome: LoadPackageOutcome,
+   mapNames: (text: string) => string,
+): LoadPackageOutcome {
+   const mapped = <T>(value: T): T => stringsMapped(value, mapNames);
+   return {
+      ...outcome,
+      models: outcome.models.map((m) => ({
+         ...m,
+         ...(m.problems !== undefined ? { problems: mapped(m.problems) } : {}),
+         ...(m.compilationError !== undefined
+            ? { compilationError: mapped(m.compilationError) }
+            : {}),
+      })),
+   };
+}
+
+/** `error`, a whole-package failure, with its message and problems read through `mapNames`. */
+function withNamesMapped(
+   error: unknown,
+   mapNames: (text: string) => string,
+): unknown {
+   if (!(error instanceof Error)) return error;
+   error.message = mapNames(error.message);
+   const problems = (error as { problems?: { message?: string }[] }).problems;
+   for (const p of problems ?? []) {
+      if (typeof p?.message === "string") p.message = mapNames(p.message);
+   }
+   return error;
+}
+
 const connectionGenerations = new WeakMap<object, number>();
 let lastConnectionGeneration = 0;
 
@@ -1831,6 +1982,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       loadDurationMs: result.loadDurationMs,
       timings: result.timings,
       buildPlan: result.buildPlan,
+      ...(result.indexReach ? { indexReach: result.indexReach } : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
       ...(result.sourceContentSha !== undefined
          ? { sourceContentSha: result.sourceContentSha }

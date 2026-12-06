@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/mzv1/mzv1.malloy": {
         "annotationFields": {
-          "name": "v1.daily",
-          "storage": "lake"
+          "name": "v1.daily"
         },
         "columns": [
           {

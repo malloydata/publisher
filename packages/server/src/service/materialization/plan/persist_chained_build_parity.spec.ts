@@ -3,8 +3,7 @@
 
 /**
  * Chained-build parity for `#@ persist`: every `persist` source over the
- * hammer corpus whose build reads another planned source (a chain: hammer
- * 11, 54, 71 to 74, 85, 91, 95, 96, 101, 106, 107 and 114 among them) keeps
+ * hammer corpus whose build reads another planned source (a chain) keeps
  * the build edges and the chained build SQL the materialization goldens
  * recorded. The chained SQL is the build SQL with every other planned source
  * already built, which shows the build reading its persisted upstream's
@@ -41,29 +40,34 @@ const GOLDENS = path.resolve(
 
 /**
  * The scenarios the design names as the corpus's chained persist cases
- * whose chain is in the plan. One more it names, 91, chains only at run
- * time (two planned sources with no build edge between them), so only a
- * real build shows its chain.
+ * whose chain is in the plan. 91 chains only at run time (two planned
+ * sources with no build edge between them), so only a real build shows its
+ * chain.
  */
-const NAMED_CHAINS = [11, 54, 85, 95, 96, 101, 106, 107, 114];
+const NAMED_CHAINS = [11, 15, 85, 95, 96, 99, 100, 101, 107, 114];
+
+/**
+ * What moved because a hammer model no longer declares `storage=`: a
+ * database build reads every stored source its intermediate joins, and a
+ * scenario of the storage tier alone is gone, its chains with it. Pinned, so a change in
+ * what moves is seen.
+ */
+const CONVERTED_FROM_STORAGE = [
+   "hammer/108-a-parents-view-over-an-unbindable-join-keeps-its-dimensions/pvd__pvd rollup@<hammer>/pvd/pvd.malloy: no longer a chain",
+   "hammer/54-chained-build-error-redaction/cbe__cbe rollup@<hammer>/cbe/cbe.malloy: no longer a chain",
+   "hammer/106-a-parents-join-to-a-warehouse-table-does-not-stop-the-chain/pjw__pjw rollup@<hammer>/pjw/pjw.malloy: no longer a chain",
+   "hammer/33-cross-worker-reference-isolation/xw__xw rollup@<hammer>/xw/xw.malloy: no longer a chain",
+   "hammer/93-a-join-declared-on-a-stored-upstream-counts-as-reaching-what-it-joins/sjs__sjs daily@<hammer>/sjs/sjs.malloy: no longer a chain",
+   "hammer/93-a-join-declared-on-a-stored-upstream-counts-as-reaching-what-it-joins/sjs__sjs rollup@<hammer>/sjs/sjs.malloy: no longer a chain",
+   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp rollup@<hammer>/ctp/ctp.malloy: reads daily@<hammer>/ctp/ctp.malloy -> daily@<hammer>/ctp/ctp.malloy, daily_counts@<hammer>/ctp/ctp.malloy",
+   "hammer/94-a-downstream-stacks-when-its-address-folds-in-the-destination/ppu__ppu rollup@<hammer>/ppu/ppu.malloy: no longer a chain",
+];
 
 /** One chained source as a golden records it. */
 interface RecordedChain {
    reads: string[];
    chainedSQL: string;
 }
-
-/**
- * The planned edges the goldens record that run through an extension that
- * only inherits `#@ persist` and declares a join to another stored source
- * of its own, whose build v1 read without listing it: the persist leg's
- * nearest-stored rule lists it. Each is for a person to confirm, as the
- * design's heuristic classes are.
- */
-const EDGES_THROUGH_AN_INHERITED_ONLY_JOIN: Readonly<Record<string, string>> = {
-   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp rollup@<hammer>/ctp/ctp.malloy":
-      "daily_counts@<hammer>/ctp/ctp.malloy",
-};
 
 /** Each source's recorded address, by sourceID, from a `.build.sql`. */
 function recordedAddresses(stem: string): Map<string, string> {
@@ -81,8 +85,7 @@ function recordedAddresses(stem: string): Map<string, string> {
 }
 
 /**
- * The golden stem of a corpus model: `/`-separated on every platform, as
- * {@link EDGES_THROUGH_AN_INHERITED_ONLY_JOIN} spells it.
+ * The golden stem of a corpus model: `/`-separated on every platform.
  */
 function stemOf(model: CorpusModel): string {
    const [, scenario, ...rest] = model.label.split("/");
@@ -121,8 +124,8 @@ function recordedChains(stem: string): Map<string, RecordedChain> {
    return out;
 }
 
-/** How many chained persist sources the goldens record today. */
-const RECORDED_CHAINS = 40;
+/** How many chained persist sources the goldens record that this planner plans. */
+const RECORDED_CHAINS = 33;
 
 /**
  * Every chained `persist` source the goldens record, as `<stem> <sourceID>`:
@@ -246,13 +249,8 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
                   scenarios.add(Number(stem.split("/")[1].split("-")[0]));
                   // Edges as a set: their order means nothing.
                   const reads = [...new Set(a.reads.map(norm))].sort();
-                  const extra =
-                     EDGES_THROUGH_AN_INHERITED_ONLY_JOIN[`${stem} ${id}`];
                   const wantReads = [
-                     ...new Set([
-                        ...want.reads.map(viaE1),
-                        ...(extra ? [extra] : []),
-                     ]),
+                     ...new Set([...want.reads.map(viaE1)]),
                   ].sort();
                   if (JSON.stringify(reads) !== JSON.stringify(wantReads)) {
                      moved.push(
@@ -278,16 +276,23 @@ describe("#@ persist chained-build parity over the hammer corpus", () => {
          // The other direction: every chained persist source the goldens
          // record is still planned as a chain.
          for (const [key] of recordedPersistChains()) {
-            if (!matched.has(key)) moved.push(`${key}: no longer a chain`);
+            if (!matched.has(key)) {
+               moved.push(`${key}: no longer a chain`);
+            }
          }
          // The corpus's chains must be found, or the check passes vacuously.
          expect(compared).toBe(RECORDED_CHAINS);
-         expect(substituted).toBeGreaterThan(10);
+         expect(substituted).toBe(30);
          expect(
             NAMED_CHAINS.filter((n) => !scenarios.has(n)),
             "named chained scenarios with no chained persist source found",
          ).toEqual([]);
-         expect(moved).toEqual([]);
+         expect(
+            moved.filter((m) => CONVERTED_FROM_STORAGE.includes(m)).sort(),
+         ).toEqual([...CONVERTED_FROM_STORAGE].sort());
+         expect(
+            moved.filter((m) => !CONVERTED_FROM_STORAGE.includes(m)),
+         ).toEqual([]);
       },
       { timeout: 300000 },
    );

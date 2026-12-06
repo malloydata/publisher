@@ -259,17 +259,21 @@ it is the merge base and not the tag.
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
   `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
-  `main` that ships something (its `paths-ignore` mirrors `scripts/release/paths.mjs`) and on
+  `main` that ships something or changes a test it runs (its `paths-ignore` is
+  `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
   dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
-  about an hour the next one tests the newest commit.
+  about an hour the next one tests the newest commit. When a run on `main` ends, **`preview`**
+  rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
+  `release.yml`'s `release-preview` group, so neither its failure nor a cancellation reads as the
+  gates'.
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
   |---|---|
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
-  | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only once npm's names the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
+  | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
   | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
@@ -320,8 +324,10 @@ was staged).
 - **`mark-release`** marks the commit `publisher/npm` and `publisher/docker` for the steps that
   finished, and `publisher/release` success, or failure with the run's link when the release is
   tagged but not finished.
-- **`clean-release`** removes `plan.json` and `notes.md` from the release once it is marked
-  finished. Until then they stay: a run that resumes the release reads them from it.
+
+The release keeps `plan.json` and `notes.md` beside its tarballs: a run that resumes it reads them
+from there, and a published release is immutable (the repository's release setting), so none of its
+files can be removed afterwards. Publishing a resumed release that is already published is a no-op.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
 a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
@@ -374,7 +380,8 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
   admit only `main`, so no other branch's copy of a workflow can read them, and no other branch can
   post a mark that counts.
-- The "Next release" issue is written with `GITHUB_TOKEN`.
+- The "Next release" issue is written with `GITHUB_TOKEN`, which reads the gate runs (`actions: read`) and
+  marks (`statuses: read`) it shows.
 - **npm is trusted publishing.** There is no npm token.
 
 ### Rules that bite (not guessable from the YAML)
@@ -401,7 +408,8 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   runs racing through that check can leave `canary` one prerelease behind until the next hour. The
   Docker `latest` and `0.N` tags and GitHub's latest release follow `forward.mjs`: only a version
   newer than every `v` tag moves them. The image's `canary` follows npm's: `canary-image-tag` moves it
-  only when npm's `canary` names the image's version.
+  only when `canary-npm` gave npm's `canary` the image's version, which `publish-npm.mjs` reports as
+  `tagged`. It does not read npm back: the registry can lag a publish by several minutes.
 - **The tag exists before npm has the version.** The published server fetches its bundled examples
   at its own tag, so `tag` runs before `publish-npm`. That is why staging comes first: once the tag
   claims a version, only the registries and GitHub can fail the release.

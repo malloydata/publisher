@@ -17,15 +17,12 @@
  * (the serve verdict's `not_rerooted`, "for no named reason").
  *
  * Through a real package (plan, build, bind, the served copy's compile, the
- * router), on DuckDB with a DuckDB `lake` destination: `#@ persist` and
- * `#(materialize)`, `storage=` and the database tier, through a direct import
- * and a transitive one, under gated entry points, and through a query stage
- * (`s is q -> { … }`), all served, equal to live. A join one source over the
- * stored source cannot keep across connections is left out of that source
- * alone: the others over it are served. A namesake the entry model declares
- * itself, a source with its own gate reached transitively, a failed
- * `#(authorize)`, the left-out join, a column whose collation changed after
- * the build and a stale table still answer as live does.
+ * router), on DuckDB: `#@ persist` and `#(materialize)`, through a direct
+ * import and a transitive one, under gated entry points, and through a query
+ * stage (`s is q -> { … }`), all served, equal to live. A namesake the entry
+ * model declares itself, a source with its own gate reached transitively, a
+ * failed `#(authorize)`, a column whose collation changed after the build and
+ * a stale table still answer as live does.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -34,7 +31,6 @@ import { contractFor } from "../../src/test_helpers/contract_fixture";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -42,25 +38,14 @@ import {
 
 const DATA = {
    "deals.csv": "deal_id,region,amt\n1,a,10\n2,b,20\n3,a,30\n",
-   "regions.csv": "rid,label\na,Alpha\nb,Beta\n",
 };
 
 // Every stored shape, in the file only `mid.malloy` and `direct.malloy`
 // import.
 const BASE = `##! experimental { persistence givens }
 given: REGION :: string
-#@ persist name="q_lake" storage="${LAKE}"
-source: q_lake is duckdb.table('deals.csv') -> {
-  group_by: region
-  aggregate: n is count()
-}
 #@ persist name="q_db"
 source: q_db is duckdb.table('deals.csv') -> {
-  group_by: region
-  aggregate: n is count()
-}
-#(materialize) name="m_q_lake" storage="${LAKE}"
-source: m_q_lake is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
 }
@@ -75,19 +60,8 @@ source: qf_db is duckdb.table('deals.csv') -> {
   aggregate: n is count()
 } extend { where: n > 1 }
 #(access_filter) region = $REGION
-#@ persist name="qg_lake" storage="${LAKE}"
-source: qg_lake is duckdb.table('deals.csv') -> {
-  group_by: region
-  aggregate: n is count()
-}
-#(access_filter) region = $REGION
 #@ persist name="qg_db"
 source: qg_db is duckdb.table('deals.csv') -> {
-  group_by: region
-  aggregate: n is count()
-}
-#@ persist name="qq_lake" storage="${LAKE}"
-source: qq_lake is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
 }
@@ -104,21 +78,12 @@ source: m_t_db is duckdb.table('deals.csv') extend {
 
 const MID = `##! experimental { persistence }
 import "base.malloy"
-source: v_q_lake is q_lake extend { dimension: twice is n * 2 }
 source: v_q_db is q_db extend { dimension: twice is n * 2 }
-source: v_m_q_lake is m_q_lake extend { dimension: twice is n * 2 }
 source: v_m_q_db is m_q_db extend { dimension: twice is n * 2 }
 source: v_m_t_db is m_t_db extend { dimension: x is 1 }
 source: v_qf_db is qf_db extend { dimension: twice is n * 2 }
-source: v_qg_lake is qg_lake extend { dimension: twice is n * 2 }
 source: v_qg_db is qg_db extend { dimension: twice is n * 2 }
-// A join the copy cannot keep across connections (\`regions.csv\` stays on
-// the warehouse, \`q_lake\` moves to the lake): left out of this source alone.
-source: x_q_lake is q_lake extend {
-  join_one: r is duckdb.table('regions.csv') on region = r.rid
-}
-// The only sources over \`qq_*\` are query stages.
-source: s_qq_lake is qq_lake -> { group_by: region; aggregate: t is n.sum() }
+// The only source over \`qq_db\` is a query stage.
 source: s_qq_db is qq_db -> { group_by: region; aggregate: t is n.sum() } extend {
   dimension: z is 1
 }
@@ -126,32 +91,30 @@ source: s_qq_db is qq_db -> { group_by: region; aggregate: t is n.sum() } extend
 
 // Imports `mid.malloy` only: every stored source is an import of an import.
 // It declares a namesake of `q_db` of its own (no import brings base's into
-// this file), and gated entry points over a `storage=` table.
+// this file), and gated entry points over a stored table.
 const TOP = `##! experimental { persistence givens }
 import "mid.malloy"
 given: REGION :: string
 given: ROLE :: string
-source: w_q_lake is v_q_lake extend { dimension: thrice is n * 3 }
+source: w_q_db is v_q_db extend { dimension: thrice is n * 3 }
 source: q_db is duckdb.table('deals.csv') -> {
   group_by: deal_id
   aggregate: n is count()
 }
 #(access_filter) region = $REGION
-source: g_q_lake is v_q_lake extend { dimension: y is 1 }
+source: g_q_db is v_q_db extend { dimension: y is 1 }
 #(authorize) $ROLE = 'admin'
-source: a_q_lake is v_q_lake extend {}
+source: a_q_db is v_q_db extend {}
 `;
 
 // The control: extensions in a file that imports the declaring file.
 const DIRECT = `##! experimental { persistence givens }
 import "base.malloy"
-source: d_q_lake is q_lake extend { dimension: twice is n * 2 }
 source: d_q_db is q_db extend { dimension: twice is n * 2 }
 source: d_qf_db is qf_db extend { dimension: twice is n * 2 }
-source: d_qg_lake is qg_lake extend { dimension: twice is n * 2 }
 source: d_qg_db is qg_db extend { dimension: twice is n * 2 }
 #(access_filter) region = $REGION
-source: g_d_q_lake is d_q_lake extend { dimension: y is 1 }
+source: g_d_q_db is d_q_db extend { dimension: y is 1 }
 `;
 
 const BY_REGION =
@@ -173,52 +136,38 @@ function inDirect(query: string, givens?: Record<string, string>): Case {
 
 /** Served from a table, equal to live. */
 const SERVED: Record<string, Case> = {
-   "transitive, #@ persist, storage=": inTop(`run: v_q_lake ${BY_REGION}`),
    "transitive, #@ persist, database": inTop(`run: v_q_db ${BY_REGION}`),
    "transitive, #@ persist with its own where:, database": inTop(
       `run: v_qf_db ${BY_REGION}`,
-   ),
-   "transitive, #(materialize), storage=": inTop(
-      `run: v_m_q_lake ${BY_REGION}`,
    ),
    "transitive, #(materialize), database": inTop(`run: v_m_q_db ${BY_REGION}`),
    "transitive, table-backed #(materialize), database": inTop(
       "run: v_m_t_db -> { group_by: big; aggregate: c is count(); order_by: big }",
    ),
-   "transitive, a sibling whose join is left out across connections, its own fields":
-      inTop(`run: x_q_lake ${BY_REGION}`),
-   "transitive, a query stage over a storage= table": inTop(
-      "run: s_qq_lake -> { group_by: region; aggregate: x is t.sum(); order_by: region }",
-   ),
    "transitive, a query stage over a database table, extended": inTop(
       "run: s_qq_db -> { group_by: region, z; aggregate: x is t.sum(); order_by: region }",
    ),
    "transitive, extended again in the entry model": inTop(
-      "run: w_q_lake -> { group_by: region, thrice; aggregate: c is count(); order_by: region }",
+      "run: w_q_db -> { group_by: region, thrice; aggregate: c is count(); order_by: region }",
    ),
    "transitive, under an #(access_filter) entry point": inTop(
-      `run: g_q_lake ${BY_REGION}`,
+      `run: g_q_db ${BY_REGION}`,
       { REGION: "a" },
    ),
    "transitive, under an #(authorize) entry point it passes": inTop(
-      `run: a_q_lake ${BY_REGION}`,
+      `run: a_q_db ${BY_REGION}`,
       { ROLE: "admin" },
    ),
-   "one import, #@ persist, storage=": {
+   "one import, #@ persist, database": {
       model: "mid.malloy",
-      query: `run: v_q_lake ${BY_REGION}`,
+      query: `run: v_q_db ${BY_REGION}`,
    },
-   "direct, #@ persist, storage=": inDirect(`run: d_q_lake ${BY_REGION}`),
    "direct, #@ persist, database": inDirect(`run: d_q_db ${BY_REGION}`),
    "direct, #@ persist with its own where:, database": inDirect(
       `run: d_qf_db ${BY_REGION}`,
    ),
    "direct, under an #(access_filter) entry point": inDirect(
-      `run: g_d_q_lake ${BY_REGION}`,
-      { REGION: "a" },
-   ),
-   "direct, a source with its own gate, storage=": inDirect(
-      `run: d_qg_lake ${BY_REGION}`,
+      `run: g_d_q_db ${BY_REGION}`,
       { REGION: "a" },
    ),
    "direct, a source with its own gate, database": inDirect(
@@ -238,20 +187,11 @@ const DECLINED: Record<string, Case> = {
    ),
    // Fail-closed: the gate's proof does not reach the stored source through
    // a file the entry model does not import (a direct import serves it).
-   "transitive, a source with its own gate, storage=": inTop(
-      `run: v_qg_lake ${BY_REGION}`,
-      { REGION: "a" },
-   ),
    "transitive, a source with its own gate, database": inTop(
       `run: v_qg_db ${BY_REGION}`,
       { REGION: "a" },
    ),
-   [REFUSED]: inTop(`run: a_q_lake ${BY_REGION}`, { ROLE: "viewer" }),
-   // The join the copy left out: declined for this query only, while the
-   // other sources over `q_lake` (above) are served.
-   "transitive, a join left out across connections": inTop(
-      "run: x_q_lake -> { group_by: r.label; aggregate: total is n.sum(); order_by: label }",
-   ),
+   [REFUSED]: inTop(`run: a_q_db ${BY_REGION}`, { ROLE: "viewer" }),
 };
 
 // A scope a case-insensitive collation would widen: no stored region is `A`.
@@ -319,15 +259,11 @@ describe("a stored query-shaped source reached through an import of an import", 
       expect(fixture?.buildErrors).toEqual({});
       expect(fixture?.built.map((b) => b.name).sort()).toEqual([
          "m_q_db",
-         "m_q_lake",
          "m_t_db",
          "q_db",
-         "q_lake",
          "qf_db",
          "qg_db",
-         "qg_lake",
          "qq_db",
-         "qq_lake",
       ]);
       expect(fixture?.unnamedVerdicts).toEqual([]);
    });
@@ -354,7 +290,7 @@ describe("a stored query-shaped source reached through an import of an import", 
       expect(answer(live[NAMESAKE]).rows).toBe('[{"rows":3,"total":3}]');
       expect(answer(live[REFUSED])).toEqual({
          servedBy: "error",
-         rows: 'Access denied for source "a_q_lake".',
+         rows: 'Access denied for source "a_q_db".',
       });
    });
 

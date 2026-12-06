@@ -3,13 +3,13 @@
 
 /**
  * The conformance fixture (ms2data/service#7098): synthetic packages shaped
- * like real ones, each served four ways (v1 `#@ persist` with `storage=`,
- * v1 database, and `#(materialize)` with `storage=` and database), under the v1 cutover (`cutover`: v1
- * tables are read by the served copy, the rollup and view legs, or not at
- * all; since the retirement the only path), through the real
- * package path (src/test_helpers/conformance/package_runner.ts). Every query's served answer must
- * equal live, rows and result metadata (field types with their timeframes,
- * and annotations), and a stored table must have answered it.
+ * like real ones, each served two ways (v1 `#@ persist` and `#(materialize)`,
+ * each table built in the origin warehouse), under the v1 cutover
+ * (`cutover`: tables are read by the served copy, the rollup and view legs,
+ * or not at all), through the real package path
+ * (src/test_helpers/conformance/package_runner.ts). Every query's served
+ * answer must equal live, rows and result metadata (field types with their
+ * timeframes, and annotations), and a stored table must have answered it.
  *
  * It is the gate the v1 cutover (materialization v2 phase 3, PR 6) runs on
  * every pull request (plan, question 15). A case main does not serve yet is
@@ -22,20 +22,21 @@
  *    have closed;
  *  - CONFORMANCE_REPORT=1 prints every case's outcome as a table.
  *
- * Every variant runs twice, once per table format (LAKES): plain DuckDB
- * tables, and Parquet under a DuckLake catalog with row inlining off, as a
- * real build writes them (package_runner.ts, `LakeFormat`). The second is
- * the one that sees what Parquet does not keep (F-13: a `HUGEINT` stored as
- * a `DOUBLE`). A gap only one format has is keyed `<key>@parquet`.
+ * Every variant runs twice, once per origin table format (LAKES): plain
+ * DuckDB tables, and an origin warehouse that is a DuckLake catalog with
+ * row inlining off, so every table is built into and read back from Parquet
+ * (package_runner.ts, `LakeFormat`). The second is the one that sees what
+ * Parquet does not keep (F-13: a `HUGEINT` stored as a `DOUBLE`). A gap only
+ * one format has is keyed `<key>@parquet`.
  *
  * Each package is loaded, built and bound once, and every check of the
  * corpus reads that one load. Beside served-equals-live, the DuckDB run
  * also checks, per package:
  *
  *  - every answer equals live with no gap skipped, and a refusal stays a
- *    refusal (`storage`, `database` and `materialize_database`);
+ *    refusal;
  *  - the dry run (`previewServeVerdicts`) never says live for a source the
- *    served copy answered (`storage` and `database`);
+ *    served copy answered;
  *  - the served copy compiled on the load worker equals the one compiled on
  *    the main thread, byte for byte (served_copy_parity.ts).
  */
@@ -60,9 +61,7 @@ import {
    type Expect,
    type Gap,
    type GapMap,
-   isDatabase,
    LIVE_WRONG_NEST,
-   MATERIALIZE_VARIANTS,
    renderFiles,
    type Shape,
    SHAPES,
@@ -79,17 +78,6 @@ const REPORT = process.env.CONFORMANCE_REPORT === "1";
 // Only the cutover column: `off` and `on` pinned the retired serve shape and
 // composite.
 const SWITCHES: Switch[] = ["cutover"];
-/**
- * The variants every answer is held to live with no gap skipped: these, or
- * every variant of a shape that names its own.
- */
-const NO_SKIP_VARIANTS: Variant[] = [
-   "storage",
-   "database",
-   "materialize_database",
-];
-/** The variants the dry run's serve path is checked against what serves. */
-const DRY_RUN_VARIANTS: Variant[] = ["storage", "database"];
 /** Queries a stored table answered in the no-skip check. */
 let servedWithoutSkips = 0;
 const parity = emptyTally();
@@ -117,7 +105,7 @@ function settingsUnder(
 const TOLERANCES = {
    "number-subtype": {
       reason:
-         "a number read from a storage= table loses its integer/decimal subtype (the serve shape and the served copy alike)",
+         "a number read from a stored table loses its integer/decimal subtype",
    },
    "drill-metadata": {
       reason:
@@ -219,10 +207,7 @@ function tierOf(answer: Answer): string {
    if (answer.servedBy !== "materialized") {
       return answer.servedBy === "live" ? "live" : `served:${answer.servedBy}`;
    }
-   if (answer.via) return `served:${answer.via}`;
-   return answer.servedFrom === "storage"
-      ? "served:serve_shape"
-      : "served:database";
+   return answer.via ? `served:${answer.via}` : "served:database";
 }
 
 /** What a case's served run did, for the report. */
@@ -242,11 +227,8 @@ function describeOutcome(live: Outcome, served: Outcome): string {
 function expectedTier(
    query: ConformanceQuery,
    variant: Variant,
-   on: Switch,
    lake: LakeFormat,
 ): Expect {
-   // `#(materialize)` is served only by the served copy, which the switch turns on.
-   if (MATERIALIZE_VARIANTS.includes(variant) && on === "off") return "live";
    return typeof query.expect === "string"
       ? query.expect
       : ((lake === "parquet"
@@ -271,11 +253,6 @@ function gapFor(
               map?.["*@parquet"])
             : undefined) ??
          map?.[`${variant}/${on}`] ??
-         // The v1 cutover changes nothing for `#(materialize)`: its gaps
-         // with the switch on are its gaps after the cutover.
-         (MATERIALIZE_VARIANTS.includes(variant) && on === "cutover"
-            ? map?.[`${variant}/on`]
-            : undefined) ??
          map?.[variant] ??
          map?.["*"];
       if (gap) return gap;
@@ -418,9 +395,9 @@ for (const lake of LAKES) {
 
             for (const on of SWITCHES) {
                for (const q of shape.queries) {
-                  const want = expectedTier(q, variant, on, lake);
+                  const want = expectedTier(q, variant, lake);
                   const gap = gapFor(shape, q, variant, on, lake);
-                  const title = `${q.name}, switch ${on}: ${want === "database" ? "served" : want}, equal to live`;
+                  const title = `${q.name}, switch ${on}: ${want}, equal to live`;
                   const test = () => {
                      expect(loadError).toBeUndefined();
                      const l =
@@ -462,20 +439,10 @@ for (const lake of LAKES) {
                         return;
                      }
                      expect(s.answer.servedBy).toBe("materialized");
-                     if (isDatabase(variant) || want === "database") {
-                        expect(s.answer.servedFrom).toBe("database");
-                        // After the cutover a database table is read by the
-                        // served copy, never Malloy's build manifest.
-                        if (on === "cutover") {
-                           expect(s.answer.via).toBe("served_copy");
-                        }
-                        return;
-                     }
-                     expect(s.answer.servedFrom).toBe("storage");
-                     // The switch decides which storage path answers.
-                     expect(s.answer.via).toBe(
-                        on === "off" ? undefined : "served_copy",
-                     );
+                     expect(s.answer.servedFrom).toBe("database");
+                     // A database table is read by the served copy, never
+                     // Malloy's build manifest.
+                     expect(s.answer.via).toBe("served_copy");
                   };
                   if (gap && !RUN_GAPS) {
                      it.skip(
@@ -490,68 +457,64 @@ for (const lake of LAKES) {
 
             if (lake !== "duckdb") return;
 
-            if (shape.variants || NO_SKIP_VARIANTS.includes(variant)) {
-               it("every answer equals live, gaps included", () => {
-                  expect(loadError).toBeUndefined();
-                  const problems: string[] = [];
-                  for (const q of shape.queries) {
-                     const l = live.get(key(q, "live-cutover"))!;
-                     const s = served.get(key(q, "cutover"))!;
-                     if ("error" in l || "error" in s) {
-                        // A refusal stays a refusal.
-                        if (!("error" in l && "error" in s)) {
-                           problems.push(
-                              `${q.name}: live ${"error" in l ? l.error : "answered"}, served ${"error" in s ? s.error : "answered"}`,
-                           );
-                        }
-                        continue;
+            it("every answer equals live, gaps included", () => {
+               expect(loadError).toBeUndefined();
+               const problems: string[] = [];
+               for (const q of shape.queries) {
+                  const l = live.get(key(q, "live-cutover"))!;
+                  const s = served.get(key(q, "cutover"))!;
+                  if ("error" in l || "error" in s) {
+                     // A refusal stays a refusal.
+                     if (!("error" in l && "error" in s)) {
+                        problems.push(
+                           `${q.name}: live ${"error" in l ? l.error : "answered"}, served ${"error" in s ? s.error : "answered"}`,
+                        );
                      }
-                     if (s.answer.servedBy !== "live") servedWithoutSkips++;
-                     // Live itself is wrong on this query (known limitation
-                     // 41); the stored answer is checked against the truth in
-                     // served_copy_conformance_gaps.
-                     const gaps = { ...shape.gaps, ...q.gaps };
-                     if (
-                        [`${variant}/cutover`, variant, "*"].some(
-                           (k) => gaps[k] === LIVE_WRONG_NEST,
-                        )
-                     ) {
-                        continue;
-                     }
-                     const all = Object.keys(TOLERANCES) as Tolerance[];
-                     const why =
-                        rowDifference(l.answer.rows, s.answer.rows) ??
-                        fieldDifference(l.answer, s.answer, all);
-                     if (why) problems.push(`${q.name}: ${why}`);
+                     continue;
                   }
-                  expect(problems).toEqual([]);
-               });
-            }
+                  if (s.answer.servedBy !== "live") servedWithoutSkips++;
+                  // Live itself is wrong on this query (known limitation
+                  // 41); the stored answer is checked against the truth in
+                  // served_copy_conformance_gaps.
+                  const gaps = { ...shape.gaps, ...q.gaps };
+                  if (
+                     [`${variant}/cutover`, variant, "*"].some(
+                        (k) => gaps[k] === LIVE_WRONG_NEST,
+                     )
+                  ) {
+                     continue;
+                  }
+                  const all = Object.keys(TOLERANCES) as Tolerance[];
+                  const why =
+                     rowDifference(l.answer.rows, s.answer.rows) ??
+                     fieldDifference(l.answer, s.answer, all);
+                  if (why) problems.push(`${q.name}: ${why}`);
+               }
+               expect(problems).toEqual([]);
+            });
 
-            if (DRY_RUN_VARIANTS.includes(variant)) {
-               it("the dry run says live for no source the served copy answers", async () => {
-                  expect(loadError).toBeUndefined();
-                  const said = new Map<string, string[]>();
-                  for (const v of await cutover!.pkg.previewServeVerdicts()) {
-                     said.set(v.sourceName, [
-                        ...(said.get(v.sourceName) ?? []),
-                        `${v.servePath}:${v.servePathReason ?? ""}`,
-                     ]);
-                  }
-                  const wrong = shape.queries.flatMap((q) => {
-                     const root = /run:\s*([A-Za-z_][\w]*)/.exec(q.malloy)?.[1];
-                     const s = served.get(key(q, "cutover"))!;
-                     const paths = root ? said.get(root) : undefined;
-                     return paths &&
-                        !("error" in s) &&
-                        s.answer.via === "served_copy" &&
-                        paths.every((p) => p.startsWith("live"))
-                        ? [`${q.name}: ${root} said ${paths.join(",")}`]
-                        : [];
-                  });
-                  expect(wrong).toEqual([]);
+            it("the dry run says live for no source the served copy answers", async () => {
+               expect(loadError).toBeUndefined();
+               const said = new Map<string, string[]>();
+               for (const v of await cutover!.pkg.previewServeVerdicts()) {
+                  said.set(v.sourceName, [
+                     ...(said.get(v.sourceName) ?? []),
+                     `${v.servePath}:${v.servePathReason ?? ""}`,
+                  ]);
+               }
+               const wrong = shape.queries.flatMap((q) => {
+                  const root = /run:\s*([A-Za-z_][\w]*)/.exec(q.malloy)?.[1];
+                  const s = served.get(key(q, "cutover"))!;
+                  const paths = root ? said.get(root) : undefined;
+                  return paths &&
+                     !("error" in s) &&
+                     s.answer.via === "served_copy" &&
+                     paths.every((p) => p.startsWith("live"))
+                     ? [`${q.name}: ${root} said ${paths.join(",")}`]
+                     : [];
                });
-            }
+               expect(wrong).toEqual([]);
+            });
 
             // Last: it recompiles each model's served copy, twice.
             it("compiles the served copy on the load worker as the main thread does", async () => {
@@ -568,7 +531,7 @@ for (const lake of LAKES) {
 
 describe("conformance: the corpus as a whole", () => {
    it("answers from tables, not only live, with no gap skipped", () => {
-      expect(servedWithoutSkips).toBeGreaterThan(80);
+      expect(servedWithoutSkips).toBeGreaterThan(200);
    });
 
    it("compiled served copies on the load worker and compared them", () => {
@@ -580,35 +543,30 @@ describe("conformance: the corpus as a whole", () => {
 describe("conformance: the parquet run reads Parquet", () => {
    // The Parquet run proves nothing if the rows stay inline in the catalog
    // (DuckLake's default inlining limit), where every type is kept.
-   it("stores a storage= table and a database table as Parquet files", async () => {
-      const files = (dir: string): string[] =>
-         fs.existsSync(dir)
+   it("stores a database table as Parquet files", async () => {
+      const restore = withSwitch("cutover", settingsUnder("parquet"));
+      await freshLoadPool();
+      const loader = await loadFixture(
+         { ...DATA_FILES, ...renderFiles(SHAPES[0], "database") },
+         { lake: "parquet" },
+      );
+      try {
+         const bound = await loader.bind();
+         expect(bound.buildErrors).toEqual({});
+         expect(bound.built.length).toBeGreaterThan(0);
+         // The origin's lake sits in the environment directory, which its
+         // operator connection is confined to (package_runner.ts).
+         const dir = path.join(loader.root, "env", "origin_parquet_data");
+         const parquet = fs.existsSync(dir)
             ? fs
                  .readdirSync(dir, { recursive: true })
                  .map(String)
                  .filter((f) => f.endsWith(".parquet"))
             : [];
-      for (const variant of ["storage", "database"] as const) {
-         const restore = withSwitch("cutover", settingsUnder("parquet"));
-         await freshLoadPool();
-         const loader = await loadFixture(
-            { ...DATA_FILES, ...renderFiles(SHAPES[0], variant) },
-            { lake: "parquet" },
-         );
-         try {
-            const bound = await loader.bind();
-            expect(bound.buildErrors).toEqual({});
-            // The origin's lake sits in the environment directory, which its
-            // operator connection is confined to (package_runner.ts).
-            const dir =
-               variant === "storage"
-                  ? path.join(loader.root, "lake_data")
-                  : path.join(loader.root, "env", "origin_parquet_data");
-            expect(files(dir).length).toBeGreaterThan(0);
-         } finally {
-            await loader.dispose();
-            restore();
-         }
+         expect(parquet.length).toBeGreaterThan(0);
+      } finally {
+         await loader.dispose();
+         restore();
       }
       await freshLoadPool();
    });

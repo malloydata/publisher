@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One policy for a key check that throws, on either tier: the key reads as
+ * One policy for a key check that throws: the key reads as
  * unknown. It warns, returns nothing, and never fails the build.
  */
 
@@ -17,7 +17,6 @@ import {
 } from "../../../test_helpers/metrics_harness";
 import { DatabaseTier } from "./database_build_strategy";
 import { checkKeyAndWarn } from "./instructed_build";
-import { StorageBuildStrategy } from "./storage_build_strategy";
 
 const CHECK = { keyColumn: "id", sql: "SELECT 1 WHERE false" };
 const MESSAGES = { notRun: "did not run", notUnique: "not unique" };
@@ -45,22 +44,6 @@ describe("a key check that throws", () => {
       } as unknown as MalloyConnection;
       const result = await record(() =>
          new DatabaseTier().checkKey({ connection }, CHECK),
-      );
-      expect(result).toEqual({ recorded: undefined, warned: ["did not run"] });
-   });
-
-   it("reads as unknown on the storage tier, and the build goes on", async () => {
-      // A destination the check cannot reach: its session is never opened.
-      const site = {
-         destinationName: "lake",
-         destinationConnection: { name: "lake", type: "postgres" },
-         environmentPath: "/tmp/env",
-      } as Parameters<StorageBuildStrategy["checkKey"]>[0];
-      await expect(
-         new StorageBuildStrategy().checkKey(site, CHECK),
-      ).rejects.toThrow();
-      const result = await record(() =>
-         new StorageBuildStrategy().checkKey(site, CHECK),
       );
       expect(result).toEqual({ recorded: undefined, warned: ["did not run"] });
    });

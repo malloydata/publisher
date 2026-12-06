@@ -141,7 +141,7 @@ for (const shape of SHAPES) {
          fx = await buildScenario({
             files: { "m.malloy": HEAD + shape.text },
             seedSql: SEED,
-            ...(shape.persist ? { database: ["s"] } : { materialize: true }),
+            ...(shape.persist ? {} : { materialize: true }),
          });
       });
       afterAll(async () => {

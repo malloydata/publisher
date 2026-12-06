@@ -4,9 +4,9 @@
 /**
  * L1: a row-level gate over a stored time truncation, read under a caller's
  * own `timezone:`, through the real package path (plan, bind, router,
- * `govern()`), on every tier that keeps a gate under G3: v1 `#@ persist` and
- * `#(materialize)`, in the database and in a `storage=` destination, and a
- * database rollup whose grain holds the gated day.
+ * `govern()`), on every annotation that keeps a gate under G3: v1
+ * `#@ persist` and `#(materialize)` in the database, and a database rollup
+ * whose grain holds the gated day.
  *
  * A day computed in a query stage (`-> { select: dday is ts.day }`) is stored
  * as a column. Live reads that column as it is; the served copy restates it
@@ -26,7 +26,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -51,24 +50,16 @@ const MODEL = `##! experimental { givens persistence access_modifiers }
 given: ON_DAY :: timestamp
 ${EVENTS}
 
-#(access_filter) dday = $ON_DAY
-#@ persist name="tz_v1_sto" storage="${LAKE}"
-source: v1_sto is ev -> { where: id > -1; select: id, tenant, amount, ts, dday is ts.day }
-
 // An ungated stored day, scoped per caller by a where: that reads it through
 // a dimension, and inside a query-shaped source over it.
-#@ persist name="tz_open_sto" storage="${LAKE}"
-source: open_sto is ev -> { where: id > -9; select: id, tenant, amount, ts, dday is ts.day }
-source: scope_dim is open_sto extend { dimension: mine is dday = $ON_DAY; where: mine }
-source: scope_qs is open_sto extend { where: dday = $ON_DAY } -> { select: id, tenant, amount }
+#@ persist name="tz_open"
+source: open_db is ev -> { where: id > -9; select: id, tenant, amount, ts, dday is ts.day }
+source: scope_dim is open_db extend { dimension: mine is dday = $ON_DAY; where: mine }
+source: scope_qs is open_db extend { where: dday = $ON_DAY } -> { select: id, tenant, amount }
 
 #(access_filter) dday = $ON_DAY
 #@ persist name="tz_v1_db"
 source: v1_db is ev -> { where: id > -2; select: id, tenant, amount, ts, dday is ts.day }
-
-#(access_filter) dday = $ON_DAY
-#(materialize) name="tz_mz_sto" storage="${LAKE}"
-source: mz_sto is ev -> { where: id > -3; select: id, tenant, amount, ts, dday is ts.day }
 
 #(access_filter) dday = $ON_DAY
 #(materialize) name="tz_mz_db"
@@ -76,8 +67,8 @@ source: mz_db is ev -> { where: id > -4; select: id, tenant, amount, ts, dday is
 
 // The gate reads a dimension computed from the stored day, not the day.
 #(access_filter) dday_alias = $ON_DAY
-#@ persist name="tz_derived_sto" storage="${LAKE}"
-source: derived_sto is ev -> { where: id > -5; select: id, tenant, amount, ts, dday is ts.day } extend {
+#@ persist name="tz_derived"
+source: derived is ev -> { where: id > -5; select: id, tenant, amount, ts, dday is ts.day } extend {
   dimension: dday_alias is dday
 }
 
@@ -85,8 +76,8 @@ source: derived_sto is ev -> { where: id > -5; select: id, tenant, amount, ts, d
 // stored column keeps; read in the default zone, the copy cannot restate it,
 // so a query its gate reads it for answers live.
 #(access_filter) dday = $ON_DAY
-#@ persist name="tz_srctz_sto" storage="${LAKE}"
-source: srctz_sto is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -7; select: id, tenant, amount, ts, dday is ts.day }
+#@ persist name="tz_srctz_v1"
+source: srctz_v1 is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -7; select: id, tenant, amount, ts, dday is ts.day }
 
 #(access_filter) dday = $ON_DAY
 #(materialize) name="tz_srctz_mz"
@@ -111,12 +102,10 @@ const ZONES: [string, string][] = [
 
 /** Each stored source, and whether a query with no zone is served from it. */
 const STORED: [string, boolean][] = [
-   ["v1_sto", true],
    ["v1_db", true],
-   ["mz_sto", true],
    ["mz_db", true],
-   ["derived_sto", true],
-   ["srctz_sto", false],
+   ["derived", true],
+   ["srctz_v1", false],
    ["srctz_mz", false],
    ["scope_dim", true],
    ["scope_qs", true],
@@ -222,10 +211,10 @@ describe("L1: a caller's time zone never widens a gate over a stored truncation"
    it("builds every stored table and the rollup", () => {
       expect(fixture.buildErrors).toEqual({});
       const built = fixture.built.map((b) => `${b.name}:${b.tier}`);
-      // The scoped sources are entry points over `open_sto`'s table.
+      // The scoped sources are entry points over `open_db`'s table.
       for (const name of [
          ...STORED.map(([n]) => n).filter((n) => !n.startsWith("scope_")),
-         "open_sto",
+         "open_db",
       ]) {
          expect(built.some((b) => b.startsWith(`${name}:`))).toBe(true);
       }

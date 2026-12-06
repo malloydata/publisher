@@ -11,7 +11,7 @@
  * the label and the code that declines can never name different things.
  *
  * A reason whose row says `servesInPart` leaves the source served, with a
- * join read as written or left out; the served copy counts it `partial`.
+ * join read as written; the served copy counts it `partial`.
  *
  * Pure.
  */
@@ -29,7 +29,6 @@ const SOURCE_DECLINES = {
    connection_mismatch: { stage: "bind" },
    // The served copy's compile (`serve/served_copy_serve.ts`).
    compile_failed: { stage: "served_copy" },
-   cross_connection_unbuilt: { stage: "served_copy" },
    column_types: { stage: "served_copy" },
    no_declaration: { stage: "served_copy" },
    definition_not_parsed: { stage: "served_copy" },
@@ -40,15 +39,10 @@ const SOURCE_DECLINES = {
    pair_not_compiled: { stage: "served_copy" },
    fields_not_carried: { stage: "served_copy" },
    read_terms_not_kept: { stage: "served_copy" },
-   // These two leave the source served, with a join read as written (kept
-   // inline) or left out (across connections, read live when a query uses it).
-   cross_connection_join: { stage: "served_copy", servesInPart: true },
+   // Leaves the source served, with an inlined join read as written.
    inline_join_kept: { stage: "served_copy", servesInPart: true },
    reroot_not_compiled: { stage: "served_copy" },
    classification_not_kept: { stage: "served_copy" },
-   // A `.sql()` source reads it through `%{}` on another connection than its
-   // table is read on (a storage destination, a managed catalog's).
-   sql_embed_cross_connection: { stage: "served_copy" },
    // A `.sql()` source embeds it bare (`%{ x }`), which Malloy allows only of
    // a persistable source, and its re-root is not one.
    sql_embed_bare: { stage: "served_copy" },
@@ -58,26 +52,13 @@ const SOURCE_DECLINES = {
 >;
 
 /**
- * How to serve a source a `.sql()` source's `%{}` reads where the `%{}`
- * cannot reach its table (`sql_embed_cross_connection`), and one it embeds
- * bare (`sql_embed_bare`): said by the warning and the serve verdict
- * alike. Each way is one the component spec serves.
+ * How to serve a source a `.sql()` source embeds bare (`sql_embed_bare`):
+ * said by the warning and the serve verdict alike. The component spec serves
+ * it this way.
  */
-export const SQL_EMBED_FIX: Readonly<
-   Record<"sql_embed_cross_connection" | "sql_embed_bare", string>
-> = {
-   sql_embed_cross_connection:
-      "To serve it, persist the `.sql()` source itself with the same `storage=` as the sources " +
-      "its `%{}` reads: the copy then reads the `.sql()` source's own table, and theirs serve too. " +
-      "Or drop `storage=` from the sources it reads, so they are built in their own database, where " +
-      "its `%{}` reads their tables. On a DuckLake or managed connection, which builds no author SQL " +
-      "and places every table itself, build what it reads into a warehouse table and read that with " +
-      "`.table()`.",
-   sql_embed_bare:
-      "To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the " +
-      "source's fields, not its SQL's): in the source's own database the copy then reads its table, " +
-      "and in a storage destination the fix for `sql_embed_cross_connection` applies.",
-};
+export const SQL_EMBED_FIX =
+   "To serve it, embed it as a query, `%{ <source> -> { select: * } }` (whose columns are the " +
+   "source's fields, not its SQL's): the copy then reads its table.";
 
 /** Why a source entry is not served. */
 type SourceDeclineReason = keyof typeof SOURCE_DECLINES;
@@ -96,13 +77,10 @@ export type ServedCopyProblemReason = DeclinedAt<"served_copy">;
 
 /**
  * The served copy's reasons, most actionable first: what an author changes
- * in the model (a join across connections, a filter, inherited fields, a
+ * in the model (a bare `%{}` embed, a filter, inherited fields, a
  * column's type) before what only a Publisher fix or a rebuild changes.
  */
 const ACTIONABLE_ORDER: readonly string[] = [
-   "cross_connection_join",
-   "cross_connection_unbuilt",
-   "sql_embed_cross_connection",
    "sql_embed_bare",
    "inline_join_kept",
    "read_terms_not_kept",

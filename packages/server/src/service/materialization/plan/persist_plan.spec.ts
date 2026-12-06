@@ -53,18 +53,9 @@ function ownsIn(
 }
 
 /** `nearestPersistUpstreams` of `name`, as source names. */
-function upstreamsOf(
-   md: ModelDef,
-   name: string,
-   materialized?: (id: string) => boolean,
-): string[] {
+function upstreamsOf(md: ModelDef, name: string): string[] {
    const nameOf = (id: string) => id.slice(0, id.indexOf("@"));
-   return nearestPersistUpstreams(
-      md,
-      idOf(md, name),
-      ownsIn(md),
-      materialized,
-   ).map(nameOf);
+   return nearestPersistUpstreams(md, idOf(md, name), ownsIn(md)).map(nameOf);
 }
 
 const SHAPES = `${FLAG}${RAW}
@@ -136,15 +127,19 @@ describe("selectPersistSources", () => {
       expect(
          findings.map((f) => ({
             code: f.code,
-            tier: f.tier,
+            outcome: f.outcome,
             subject: f.subject,
          })),
       ).toEqual([
          // The unparseable line names no subject: the source is not planned.
-         { code: "persist-unparseable", tier: "malformed", subject: undefined },
+         {
+            code: "persist-unparseable",
+            outcome: "malformed",
+            subject: undefined,
+         },
          {
             code: "persist-not-materializable",
-            tier: "malformed",
+            outcome: "malformed",
             subject: "tb",
          },
       ]);
@@ -196,9 +191,8 @@ describe("nearestPersistUpstreams", () => {
       expect(upstreamsOf(shapes, "filt")).toEqual([]);
    });
 
-   it("names a #(materialize) upstream only when the caller accepts it", () => {
+   it("never names a #(materialize) upstream: the materialize leg owns it", () => {
       expect(upstreamsOf(shapes, "overm")).toEqual([]);
-      expect(upstreamsOf(shapes, "overm", () => true)).toEqual(["m"]);
    });
 
    // A `#@ persist` source over a `->` stage whose table or SQL source

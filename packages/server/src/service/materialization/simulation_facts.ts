@@ -17,11 +17,8 @@
  * - Key checks: each check a build of the table runs (a rollup's own key,
  *   its grain joins' keys, the query sources' keys, a pair table's leaf
  *   keys), predicted by one aggregate over the check's own input: the count
- *   of rows the check finds, never a row it finds. A `storage=` table's own
- *   key, which a build checks over its stored rows, is predicted from the
- *   rows its build SQL selects: `count()` against `count(distinct key)`,
- *   so a NULL or repeated key fails, as it does in the build. Only counts
- *   ever come back.
+ *   of rows the check finds, never a row it finds. Only counts ever come
+ *   back.
  * - Freshness, limits, same-catalog and managed verdicts depend on what only
  *   the host knows: not knowable locally.
  * - Reuse: addresses are content-derived, so a host table at the address
@@ -38,14 +35,13 @@ import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
 import { forwardedTableCollations, forwardedTableStats } from "../db_utils";
 import { DUCKLAKE } from "../dialects/ducklake";
 import { PUBLISHER } from "../dialects/publisher";
-import { quoteIdentifier, tablePathParts } from "../quoting";
+import { tablePathParts } from "../quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
 } from "./domain/column_contract";
 import { capabilitiesOf } from "./domain/dialect";
 import { upstreamTableKey } from "./domain/upstream_schemas";
-import type { Tier } from "./domain/vocabulary";
 import type { GrainJoinKeyCheck } from "./domain/table_plans";
 import { upstreamTablesOf } from "./plan/addressing";
 import { pairLeafKeyChecksOf } from "./run/inline_uniqueness";
@@ -67,7 +63,6 @@ interface PredictedTable {
    address: string;
    sourceID: string;
    sourceName: string;
-   tier: Tier;
    connectionName: string;
    dialect: string;
    buildSQL: string;
@@ -221,17 +216,15 @@ interface PlannedKeyCheck {
    keyColumn: string;
    /** The connection it runs on; the table's own when absent. */
    connectionName?: string;
-   /** The check's SQL (one row when the key repeats), or the rows to count. */
+   /** The check's SQL: one row when the key repeats. */
    sql: string;
-   /** `check`: count the check's rows; `rows`: compare the two counts over `sql`. */
-   form: "check" | "rows";
 }
 
 /** What one key prediction found: counts only. */
 interface KeyCount {
    unique: boolean;
-   /** `check`: rows the check found; `rows`: rows and distinct keys. */
-   counts: { found?: number; rows?: number; distinct?: number };
+   /** The rows the check found. */
+   counts: { found?: number };
 }
 
 /** A predicted key check, with what it counted. */
@@ -275,7 +268,6 @@ function rollupChecks(
          level: "rollup",
          keyColumn: rollup.keyCheck.keyColumn,
          sql: rollup.keyCheck.sql,
-         form: "check",
       });
    }
    for (const check of rollup.grainJoinKeyChecks ?? []) {
@@ -291,7 +283,6 @@ function rollupChecks(
             ? { connectionName: check.connectionName }
             : {}),
          sql: check.sql,
-         form: "check",
       });
    }
    for (const check of rollup.parentKeyChecks ?? []) {
@@ -307,7 +298,6 @@ function rollupChecks(
             ? { connectionName: check.connectionName }
             : {}),
          sql: check.sql,
-         form: "check",
       });
    }
    return out;
@@ -329,21 +319,6 @@ function plannedKeyChecks(
          level: "leaf",
          keyColumn: leaf.keyColumn,
          sql: leaf.sql,
-         form: "check",
-      });
-   }
-   const storedKey = plan?.storedKeyCheck;
-   if (table.tier === "storage" && storedKey) {
-      out.push({
-         contractKey: contractKeyName(
-            "stored",
-            relative(table.sourceID),
-            storedKey,
-         ),
-         level: "stored",
-         keyColumn: storedKey,
-         sql: table.readSQL,
-         form: "rows",
       });
    }
    return out;
@@ -355,16 +330,9 @@ function plannedKeyChecks(
  * ({@link probeSelect}: Postgres's driver keeps only a `row` column).
  */
 function countSQL(check: PlannedKeyCheck, dialect: string): string {
-   if (check.form === "check") {
-      return probeSelect(
-         dialect,
-         `SELECT COUNT(*) AS found ${fromSubselect(check.sql, "key_check")}`,
-      );
-   }
-   const key = quoteIdentifier(check.keyColumn, dialect);
    return probeSelect(
       dialect,
-      `SELECT COUNT(*) AS row_count, COUNT(DISTINCT ${key}) AS distinct_count ${fromSubselect(check.sql, "key_rows")}`,
+      `SELECT COUNT(*) AS found ${fromSubselect(check.sql, "key_check")}`,
    );
 }
 
@@ -402,13 +370,8 @@ async function countKey(
       }
       const result = bounded.value;
       const row = (result.rows[0] ?? {}) as Record<string, unknown>;
-      if (check.form === "check") {
-         const found = numberIn(row, "found");
-         return { unique: found === 0, counts: { found } };
-      }
-      const rows = numberIn(row, "row_count");
-      const distinct = numberIn(row, "distinct_count");
-      return { unique: rows === distinct, counts: { rows, distinct } };
+      const found = numberIn(row, "found");
+      return { unique: found === 0, counts: { found } };
    } catch (err) {
       failed(errorCodeOf(err));
       return "unread";
@@ -654,14 +617,10 @@ function summedFact(
 
 /** The `storedTypes` fact: the predicted columns, at most forty named. */
 function storedTypesFact(table: PredictedTable): Fact {
-   // As the engine holding the table names them: a database table's in its
-   // warehouse's own spelling.
+   // As the warehouse holding the table names them, in its own spelling.
    const named = table.columns
       .slice(0, 40)
-      .map(
-         (c) =>
-            `${c.name} ${table.tier === "database" ? c.nativeType : c.type}`,
-      );
+      .map((c) => `${c.name} ${c.nativeType}`);
    const more = table.columns.length - named.length;
    return {
       fact: "storedTypes",
@@ -746,11 +705,6 @@ const HOST_FACTS: readonly Fact[] = [
    {
       fact: "limits",
       value: "the host's limits (its DuckDB bound and the like) are not a connection property",
-      basis: "not_knowable_locally",
-   },
-   {
-      fact: "sameCatalog",
-      value: "compares connection configs only the host holds",
       basis: "not_knowable_locally",
    },
    {

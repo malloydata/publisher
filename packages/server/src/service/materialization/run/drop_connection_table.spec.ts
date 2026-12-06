@@ -439,7 +439,21 @@ describe("what the warehouse refuses", () => {
       const h = harness(table(OWN), {
          dropError: coded("42501", "must be owner of table orders_t"),
       });
-      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "may not drop it");
+      await expectReason(
+         h.drop(),
+         "TABLE_OWNED_ELSEWHERE",
+         "denied the connection permission",
+      );
+      expect(await failures()).toBe(1);
+   });
+
+   it("a catalog attached read-only (DuckDB, no SQLSTATE): TABLE_OWNED_ELSEWHERE, never a server error", async () => {
+      const h = harness(table(OWN), {
+         dropError: new Error(
+            'Invalid Input Error: Cannot execute statement of type "DROP" on database "lake" which is attached in read-only mode!',
+         ),
+      });
+      await expectReason(h.drop(), "TABLE_OWNED_ELSEWHERE", "read-only");
       expect(await failures()).toBe(1);
    });
 

@@ -25,11 +25,11 @@ ORDER BY 1 ASC NULLS LAST
 
 source: raw is orders_pg.table('public.dt_rows')
 
-                                     
+                        
 source: all_rows is raw -> {
   select: id, d, amt, flag, label
   order_by: id
 }
 
-#@ persist name="dt_all" storage=lake
+#@ persist name="dt_all"
 source: all_rows__persist is all_rows

@@ -97,3 +97,25 @@ export interface IndexUpstreamsEntry {
    dimension: Omit<IndexedDimension, "recorded">;
    reach: IndexReach;
 }
+
+/**
+ * What an indexed source itself reaches, whatever field is indexed: the
+ * build IDs of the persistent structs beneath it, and every sourceID it
+ * reaches by its declared edges. Plain data, so the load worker computes it
+ * and sends it to the main thread with the load (`RootReaches`, plan/index_upstreams.ts).
+ */
+export type RootReach =
+   | { buildIds: string[]; reachable: string[] }
+   | { unknown: IndexUpstreamsUnknown };
+
+/**
+ * The load worker's reach of each indexed source of a load, sent with its
+ * result, and what it was computed against: the digests of the worker's
+ * plan, and whether that plan stores nothing.
+ */
+export interface WorkerIndexReach {
+   connectionDigests: Record<string, string>;
+   storesNothing: boolean;
+   /** Each indexed source's reach, by `rootReachKey`. */
+   roots: [string, RootReach][];
+}

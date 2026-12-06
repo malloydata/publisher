@@ -87,7 +87,7 @@ import { orders_by_cast__mat__unique__customers__source is customers_raw } from 
 import { orders_by_int__mat__base is orders_by_int } from 'm.malloy'
 import { orders_by_int__mat__unique__customers__source is customers_raw } from 'raw.malloy'
 
-#@ persist name="orders_by_cast" storage="lake"
+#@ persist name="orders_by_cast"
 source: orders_by_cast__mat is orders_by_cast__mat__base -> {
   select:
     id,
@@ -115,7 +115,7 @@ query: orders_by_cast__mat__unique__customers is orders_by_cast__mat__unique__cu
   limit: 1
 }
 
-#@ persist name="orders_by_int" storage="lake"
+#@ persist name="orders_by_int"
 source: orders_by_int__mat is orders_by_int__mat__base -> {
   select:
     id,

@@ -80,6 +80,7 @@
           "sourceName": "two_stage"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

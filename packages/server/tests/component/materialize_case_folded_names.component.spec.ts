@@ -4,9 +4,8 @@
 /**
  * `#(materialize)` sources whose fields are named like their columns but
  * for case (`scientific_name is SCIENTIFIC_NAME`), as a model that names its
- * fields after its columns has. DuckDB, BigQuery and a `storage=`
- * destination ignore the case of a column's name, so a table cannot hold
- * both names. Each shape below is one source, and each must build, serve
+ * fields after its columns has. DuckDB and BigQuery ignore the case of a
+ * column's name, so a table cannot hold both names. Each shape below is one source, and each must build, serve
  * its query from its table, and answer what live does:
  *
  *  - a dimension the source's own `extend` writes, plain, as a join key,
@@ -20,18 +19,18 @@
  *    `rename:` workaround.
  *
  * A dimension inherited from a base, or from a stored parent, is not in the
- * served copy's text, so where the table cannot hold both names (a
- * `storage=` destination, or a DuckDB table, which renames the second) its
+ * served copy's text, so where the table cannot hold both names (a DuckDB
+ * table, which renames the second) its
  * source fails the publish instead, with how to rename it
  * ({@link PARENT_SHAPES}). A Postgres table holds both, so there it builds,
  * and each shape's dimension differs from its column so the test proves the
  * two are stored apart.
  *
- * A shape not handled yet is listed in {@link KNOWN} for the tiers it fails
- * on, and its test is expected to fail there, so fixing it flips the test.
+ * A shape not handled yet is listed in {@link KNOWN} for the tiers it is
+ * answered live on, and its test asserts that it is answered live, equal to
+ * live, so fixing it, or breaking it another way, fails the test.
  *
- * A DuckDB warehouse on the database tier always runs. Postgres, on the
- * database tier and into a DuckLake `storage=` destination, runs when
+ * A DuckDB warehouse on the database tier always runs. Postgres runs when
  * `PUBLISHER_TEST_POSTGRES_URL` names a server; CI runs it in the
  * connection integration job.
  */
@@ -63,7 +62,7 @@ const ENV = "e1";
 const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
-type TierKey = "duckdb" | "postgres" | "lake";
+type TierKey = "duckdb" | "postgres";
 
 /**
  * `collate` makes Postgres compare the strings as the stored table does, so
@@ -126,8 +125,7 @@ source: extended is own_upper extend {
 /**
  * An inherited dimension that is its column under another case. A DuckDB
  * table keeps the second name as `name_1`, so reading the dimension reads
- * the column, which is right: it builds there as on main. A storage= table
- * cannot hold both, so there it fails the publish.
+ * the column, which is right: it builds there as on main.
  */
 const ALIAS_SHAPE = (m: string, tax: string) => `
 source: taxonomy_alias is ${tax} extend {
@@ -138,10 +136,10 @@ ${m}
 source: inherited_alias is taxonomy_alias extend { primary_key: SPECIES_CODE }
 `;
 
-const MODEL = (schema: string, storage: string, foldsCase: boolean) => {
+const MODEL = (schema: string, foldsCase: boolean) => {
    const tax = `warehouse.table('${schema}.cf_taxonomy')`;
    const obs = `warehouse.table('${schema}.cf_observations')`;
-   const m = `#(materialize)${storage}`;
+   const m = "#(materialize)";
    return `##! experimental { persistence }
 import "base.malloy"
 
@@ -191,7 +189,7 @@ source: timeframe is ${obs} extend {
 }
 
 ${foldsCase ? "" : PARENT_SHAPES.inherited(m, tax)}
-${storage ? "" : ALIAS_SHAPE(m, tax)}
+${ALIAS_SHAPE(m, tax)}
 ${foldsCase ? "" : PARENT_SHAPES.inherited_import(m, tax)}
 
 ${m}
@@ -207,7 +205,7 @@ source: keyed_join is ${obs} extend {
   measure: birds is how_many.sum()
 }
 
-#(materialize) inline=["own_alias"]${storage}
+#(materialize) inline=["own_alias"]
 source: inlined is ${obs} extend {
   primary_key: id
   join_one: own_alias with SPECIES_CODE
@@ -267,13 +265,12 @@ const QUERIES: Record<string, string> = {
 };
 
 /**
- * The shapes not handled yet, by tier, each with what happens instead. A
- * test listed here is expected to fail on that tier.
+ * The shapes not handled yet, by tier, each answered live instead. A test
+ * listed here asserts that it is answered live, with live's rows.
  */
 const KNOWN: Partial<Record<string, Partial<Record<TierKey, string>>>> = {
    inlined_alias: {
       duckdb: "answers live, the joined dimension not stored",
-      lake: "answers live, the joined dimension not stored",
    },
 };
 
@@ -282,27 +279,22 @@ interface Tier {
    label: string;
    schema: string;
    collate: string;
-   storage: string;
-   connections: (root: string) => Promise<{
+   connections: () => Promise<{
       warehouse: unknown;
       destinations: unknown[];
       drop?: () => Promise<void>;
    }>;
 }
 
-function postgresTier(key: TierKey, label: string, toLake: boolean): Tier {
+function postgresTier(key: TierKey, label: string): Tier {
    return {
       key,
       label,
       schema: "public",
       collate: ' COLLATE "C"',
-      storage: toLake ? ' storage="lake"' : "",
-      connections: async (root) => {
+      connections: async () => {
          const token = `${process.pid}_${Date.now()}`;
-         const dbs = [
-            `cf_wh_${token}`,
-            ...(toLake ? [`cf_lake_${token}`] : []),
-         ];
+         const dbs = [`cf_wh_${token}`];
          const admin = new PostgresConnection({
             name: "admin",
             connectionString: POSTGRES_URL!,
@@ -315,31 +307,13 @@ function postgresTier(key: TierKey, label: string, toLake: boolean): Tier {
             userName: decodeURIComponent(parsed.username),
             password: decodeURIComponent(parsed.password),
          };
-         const bucket = path.join(root, "bucket");
-         fs.mkdirSync(bucket);
          return {
             warehouse: {
                name: "warehouse",
                type: "postgres",
                postgresConnection: { ...pg, databaseName: dbs[0] },
             },
-            destinations: toLake
-               ? [
-                    {
-                       name: "lake",
-                       type: "ducklake",
-                       ducklakeConnection: {
-                          catalog: {
-                             postgresConnection: {
-                                ...pg,
-                                databaseName: dbs[1],
-                             },
-                          },
-                          storage: { bucketUrl: bucket },
-                       },
-                    },
-                 ]
-               : [],
+            destinations: [],
             drop: async () => {
                for (const db of dbs) {
                   await admin
@@ -359,7 +333,6 @@ const tiers: Tier[] = [
       label: "DuckDB, database tier",
       schema: "main",
       collate: "",
-      storage: "",
       connections: async () => ({
          warehouse: {
             name: "warehouse",
@@ -370,14 +343,7 @@ const tiers: Tier[] = [
       }),
    },
    ...(POSTGRES_URL
-      ? [
-           postgresTier("postgres", "Postgres, database tier", false),
-           postgresTier(
-              "lake",
-              "Postgres into a DuckLake storage destination",
-              true,
-           ),
-        ]
+      ? [postgresTier("postgres", "Postgres, database tier")]
       : []),
 ];
 
@@ -391,8 +357,7 @@ for (const tier of tiers) {
       // the model the other shapes are queried from.
       const foldsCase = tier.key !== "postgres";
       const queried = (name: string) =>
-         !(foldsCase && Object.hasOwn(PARENT_SHAPES, name)) &&
-         !(tier.storage && name === "inherited_alias");
+         !(foldsCase && Object.hasOwn(PARENT_SHAPES, name));
       let restore: () => void;
       let root: string;
       let env: Environment;
@@ -470,7 +435,7 @@ for (const tier of tiers) {
          writePackageFiles(
             path.join(envPath, PKG),
             {
-               "m.malloy": MODEL(tier.schema, tier.storage, foldsCase),
+               "m.malloy": MODEL(tier.schema, foldsCase),
                "base.malloy": BASE_FILE(tier.schema),
             },
             { manifest: { name: PKG, description: "fixture" } },
@@ -483,7 +448,7 @@ for (const tier of tiers) {
             ["env-1", ENV, envPath],
          );
          repo = createDuckDBRepository(db);
-         const c = await tier.connections(root);
+         const c = await tier.connections();
          drop = c.drop;
          env = await Environment.create(
             ENV,
@@ -517,16 +482,13 @@ for (const tier of tiers) {
       });
 
       // Each shape that fails the publish on this tier, with its text.
-      const failing: [string, (m: string, tax: string) => string][] = [
-         ...(foldsCase ? Object.entries(PARENT_SHAPES) : []),
-         ...(tier.storage
-            ? [["inherited_alias", ALIAS_SHAPE] as [string, typeof ALIAS_SHAPE]]
-            : []),
-      ];
+      const failing: [string, (m: string, tax: string) => string][] = foldsCase
+         ? Object.entries(PARENT_SHAPES)
+         : [];
       for (const [shape, textOf] of failing) {
          it(`${shape}: fails the publish, saying how to rename the dimension`, async () => {
             const tax = `warehouse.table('${tier.schema}.cf_taxonomy')`;
-            const m = `#(materialize)${tier.storage}`;
+            const m = "#(materialize)";
             const name = `pkg_${shape}`;
             writePackageFiles(
                path.join(root, "env", name),
@@ -565,14 +527,15 @@ ${textOf(m, tax)}`,
       for (const [name, query] of Object.entries(QUERIES)) {
          if (!queried(name)) continue;
          const known = KNOWN[name]?.[tier.key];
-         const test = known ? it.failing : it;
-         test(`${name}: builds, serves from its table, equal to live${known ? ` (known: ${known})` : ""}`, async () => {
+         it(`${name}: ${known ? `known: ${known}` : "builds, serves from its table"}, equal to live`, async () => {
             expect(failureOf(sourceOf(query))).toBeUndefined();
             const served = await ask(query);
             if (served.kind !== "materialized" && !known) {
                console.log(`${tier.key} ${name}`, JSON.stringify(served.path));
             }
-            expect(served.kind).toBe("materialized");
+            // A known shape asserts its known outcome, so a new failure
+            // (wrong rows from a table) is not taken for the expected one.
+            expect(served.kind).toBe(known ? "live" : "materialized");
             expect(served.rows).toEqual(live[name]);
          });
       }

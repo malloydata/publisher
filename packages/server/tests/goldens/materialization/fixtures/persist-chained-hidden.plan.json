@@ -64,8 +64,7 @@
     "sources": {
       "customers_hidden@<pkg>/chained_hidden.malloy": {
         "annotationFields": {
-          "name": "customers_hidden",
-          "storage": "lake"
+          "name": "customers_hidden"
         },
         "columns": [
           {
@@ -100,8 +99,7 @@
       },
       "west_spend@<pkg>/chained_hidden.malloy": {
         "annotationFields": {
-          "name": "west_spend",
-          "storage": "lake"
+          "name": "west_spend"
         },
         "columns": [
           {

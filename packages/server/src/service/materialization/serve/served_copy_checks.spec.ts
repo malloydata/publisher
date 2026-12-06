@@ -777,9 +777,8 @@ describe("readsRerootedTables and leftAsWritten", () => {
       );
    });
 
-   it("leftAsWritten skips re-rooted, storage and problem-free tables", () => {
+   it("leftAsWritten skips re-rooted and problem-free tables", () => {
       const db = binding("plain");
-      const storage = binding("gated", { tier: "storage" } as Partial<Binding>);
       const quiet = binding("ny");
       const problems = [
          { sourceID: idOf("plain"), reason: "b_reason" },
@@ -787,14 +786,14 @@ describe("readsRerootedTables and leftAsWritten", () => {
       ];
       expect(
          leftAsWritten({
-            over: [db, storage, quiet],
+            over: [db, quiet],
             rerooted: [db],
             problems,
          } as never),
       ).toBeUndefined();
       expect(
          leftAsWritten({
-            over: [db, storage, quiet, binding("ny_child")],
+            over: [db, quiet, binding("ny_child")],
             rerooted: [],
             problems: [
                ...problems,

@@ -8,27 +8,25 @@
  * name: its kind and tier, carried from the plan, never inferred from a name.
  * A {@link Snapshot} is every binding a package serves, with the database
  * manifest entries Malloy's own build-manifest substitution reads (the
- * database rollup and view legs). It is immutable and replaced by one
+ * database rollup and view legs) and the extract generations bound (the
+ * manifest entries that carry `extract`). It is immutable and replaced by one
  * reference swap; a cache keyed by a snapshot's `bindings` array is
  * invalidated exactly when the bindings change.
  *
  * A query pins the snapshot once, before routing ({@link pin}): freshness is
  * evaluated there and nowhere else, so every leg, the run and the path report
  * read the same tables at the same instant, and a rebind mid-query cannot
- * split it. The pinned compiler manifest is never undefined.
+ * split it. That holds for extracts too: a query's statements read the
+ * generations its snapshot holds, never ones bound after it was pinned. The pinned compiler manifest is never undefined.
  *
- * Made by `serve/bind.ts` and the facade (the snapshot), and, for a chained
- * `storage=` build's upstreams, by the run ({@link deriveServeBindings});
- * pinned by `Model` once per query; read by the three legs, the query
+ * Made by `serve/bind.ts` and the facade (the snapshot); pinned by `Model` once per query; read by the three legs, the query
  * pipeline and the path report.
  *
  * Pure: the caller passes the instant.
  */
 
-import type { TableKind, Tier } from "./vocabulary";
-import { isRollupOrigin } from "./table_plans";
+import type { StoredTier, TableKind } from "./vocabulary";
 import { freshnessOf, type Freshness } from "./freshness";
-import { storageTablePath } from "./storage_table_path";
 import type {
    BuildManifest,
    FreshnessAwareManifestEntry,
@@ -42,16 +40,11 @@ import type { components } from "../../../api";
 /** What a stored table holds, from the plan: never read off a name. */
 export type BindingKind = Exclude<TableKind, "pair">;
 
-/** Where a stored table lives: the source's own warehouse, or a storage destination. */
-type BindingTier = Tier;
-
 /**
- * One stored table as serving reads it, under one source name.
- *
- * A `storage` table is read through `virtual()`, by its destination's alias
- * and {@link virtualHandle}; a `database` one (a `#(materialize)` or v1
- * `#@ persist` table in the source's own warehouse) is named in the served
- * copy's text on the connection {@link destinationName} names.
+ * One stored table as serving reads it, under one source name: a
+ * `#(materialize)` or v1 `#@ persist` table in the source's own warehouse,
+ * named in the served copy's text on the connection {@link connectionName}
+ * names.
  */
 export interface Binding {
    readonly kind: BindingKind;
@@ -60,7 +53,7 @@ export interface Binding {
     * its build (`PackagePlan.asOfBuild`); see `TableRead.asOfBuild`.
     */
    readonly asOfBuild?: boolean;
-   readonly tier: BindingTier;
+   readonly tier: StoredTier;
    /** The Malloy source name it rebinds (`source: <sourceName> is ...`). */
    sourceName: string;
    /**
@@ -80,36 +73,6 @@ export interface Binding {
    /** The key column each of {@link primaryKeys} checked, by sourceID. */
    primaryKeyColumns?: Record<string, string>;
    /**
-    * A stored rollup's own key check, as the run that
-    * wrote or carried the table found it: whether its base held the grain's
-    * one dimension once per row. Internal, as {@link primaryKeys} is.
-    */
-   rollupKey?: { keyColumn: string; unique: boolean };
-   /**
-    * A stored rollup's grain join key checks, as the run that wrote or
-    * carried the table found them (`KeyUniqueness.grainJoinKeys`). Internal,
-    * as {@link primaryKeys} is.
-    */
-   grainJoinKeys?: Record<string, boolean>;
-   /**
-    * A `storage=` table plan admitted past a stored source's own row-level
-    * gate under own-gate keeping (`SourceEligibility.gateKept`), marked under
-    * every name it is bound by: the router lets a served answer reading it past
-    * an entry-point gate, as it does a database table's. Set by the bind;
-    * absent reads as not kept (fail closed).
-    */
-   ownGateKept?: boolean;
-   /**
-    * A `storage=` table every source stored in it holds only ungated rows
-    * (`SourceEligibility.ungated`: no gate beneath any of them, joins and
-    * derivations included), marked under every name it is bound by: the
-    * router lets an answer reading it past a gated entry point's gate, as it
-    * does a database table's, and `govern()` grafts and proves that gate on
-    * the answer (the ungated-rows rule). Set by the bind; absent reads as not
-    * proven (fail closed).
-    */
-   holdsOnlyUngatedRows?: boolean;
-   /**
     * A database table's columns whose type the bind found moved since its
     * build, each with the type the warehouse holds it as now (its native
     * type when known): a column altered in the warehouse, and a 128-bit
@@ -119,24 +82,18 @@ export interface Binding {
     * `gateColumnTypes`). Set by the bind.
     */
    retypedColumns?: { name: string; type: string }[];
-   /**
-    * The storage destination the table lives in; for a database table, the
-    * source's own connection.
-    */
-   destinationName: string;
+   /** The source's own connection. */
+   connectionName: string;
    /** The `virtual()` handle: the table's content address. */
    virtualHandle: string;
-   /**
-    * The table's path: unquoted for a storage table (quoted for DuckDB when
-    * read); canonical for its connection's dialect for a database one.
-    */
+   /** The table's path, canonical for its connection's dialect. */
    tablePath: string;
    /** The stored columns as the build captured them. */
    schema: { name: string; type: string }[];
    /**
     * A database table's columns with the warehouse's own types
     * (`ManifestEntry.nativeSchema`): a big-integer column is cast to exactly
-    * its type. Absent for a storage table, whose schema is native.
+    * its type.
     */
    nativeSchema?: { name: string; type: string }[];
    /** The data-as-of instant the freshness window is aged from. */
@@ -145,21 +102,16 @@ export interface Binding {
    freshnessFallback?: "live" | "stale_ok" | "fail";
 }
 
-/** Whether a binding is a database table. */
-export function isDatabase(b: Pick<Binding, "tier">): boolean {
-   return b.tier === "database";
-}
-
 /**
  * Every table a package serves, fixed. `entries` are the database run
  * manifest entries, freshness facts and key checks included, that Malloy's
- * compiler manifest substitutes; `bindings` are the tables the served copy and the
- * `storage=` legs read.
+ * compiler manifest substitutes; `bindings` are the tables the served copy
+ * reads.
  */
 /**
  * A database table read by Malloy's build-manifest substitution, altered
- * outside its build (its entry's `heldRead`): read instead as a `storage=`
- * table is, through a typed `virtual()` source over the columns it holds now,
+ * outside its build (its entry's `heldRead`): read instead through a typed
+ * `virtual()` source over the columns it holds now,
  * on its own connection. Its handle is its content address. Undefined when
  * the bind recorded no `heldRead`.
  *
@@ -192,7 +144,7 @@ export function heldReadBinding(
       kind,
       tier: "database",
       sourceName: sourceEntityId,
-      destinationName: held.connectionName,
+      connectionName: held.connectionName,
       virtualHandle: sourceEntityId,
       tablePath: entry.tableName,
       schema: held.columns.map(({ name, type }) => ({ name, type })),
@@ -239,6 +191,14 @@ export interface Snapshot {
     * not known (a spec's snapshot), which is never `simulated`.
     */
    readonly mode?: MaterializationMode;
+   /**
+    * The extract generations bound (each a manifest entry carrying
+    * `extract`): what an extract's readers read, for every statement of a
+    * query pinned over this snapshot. Absent: none known here (a spec's
+    * snapshot, or a model with no package), when the extract binder reads
+    * its own bound entries.
+    */
+   readonly extracts?: readonly ManifestEntry[];
 }
 
 /** How a package's tables came to be, as the summary names it. */
@@ -256,10 +216,12 @@ export function makeSnapshot(
    contracts?: ReadonlyMap<string, ColumnContract>,
    mode?: MaterializationMode,
    withdrawnUnread?: ReadonlySet<string>,
+   extracts?: readonly ManifestEntry[],
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
+      ...(extracts ? { extracts: Object.freeze([...extracts]) } : {}),
       ...(mode ? { mode } : {}),
       ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
       ...(withdrawn && withdrawn.size > 0 && withdrawnUnread?.size
@@ -306,31 +268,6 @@ export interface Pinned {
    serves(binding: Binding): boolean;
    /** The binding of `kind` storing `sourceID`, at {@link asOf}. */
    tableFor(sourceID: string, kind: BindingKind): TableLookup;
-}
-
-/**
- * The `storage=` table a rollup, persisted view or persisted query is read
- * from, or undefined when it is in the source's own database. The binding decides the tier,
- * not the annotation: a host may instruct a source with no `storage=` into a
- * storage destination (a database origin whose destination the control plane
- * chose), and the run's manifest then binds it as a storage table, which is
- * read exactly as a `storage=` annotation's is. With no storage binding, a
- * source annotated `storage=` is still a storage table, not built yet.
- */
-export function storageLookupOf(
-   pinned: Pinned,
-   sourceID: string | undefined,
-   kind: BindingKind,
-   annotatedStorage: boolean,
-): TableLookup | undefined {
-   const lookup =
-      sourceID === undefined
-         ? ({ state: "not_built" } as const)
-         : pinned.tableFor(sourceID, kind);
-   if (lookup.state !== "not_built" && lookup.binding.tier === "storage") {
-      return lookup;
-   }
-   return annotatedStorage ? lookup : undefined;
 }
 
 /** The freshness facts of a binding, as the rule reads them. */
@@ -548,23 +485,6 @@ export function readsByAddress(
 }
 
 /**
- * Whether a model may serve `binding`: false only when the model's own source
- * of that name carries a sourceID the binding does not name, an unrelated
- * source that happens to share the name. A binding with no `sourceIDs`, a
- * rollup (its name is generated and names nothing in the author's model), and
- * a name the model does not define are left to the checks downstream.
- */
-export function bindingServesModelSource(
-   binding: Binding,
-   contents: Record<string, { sourceID?: unknown } | undefined> | undefined,
-): boolean {
-   if (binding.kind === "rollup" || !binding.sourceIDs) return true;
-   const sourceID = contents?.[binding.sourceName]?.sourceID;
-   if (typeof sourceID !== "string" || sourceID.length === 0) return true;
-   return binding.sourceIDs.includes(sourceID);
-}
-
-/**
  * A stored entry's `keyUniqueness`, each part kept only when it is well formed
  * and not empty: the rollup's own check (`keyColumn` with `unique`), the
  * primary key checks by sourceID (`parentKeys`), the column each read
@@ -645,135 +565,4 @@ export function checkedKeyIs(
    key: string | undefined,
 ): boolean {
    return key !== undefined && columns?.[sourceID] === key;
-}
-
-/** A rollup's own key check a local run recorded on a stored entry, as {@link primaryKeysOf}. */
-function rollupKeyOf(entry: object): Binding["rollupKey"] {
-   const k = keyUniquenessOf(entry);
-   return k?.keyColumn !== undefined && k.unique !== undefined
-      ? { keyColumn: k.keyColumn, unique: k.unique }
-      : undefined;
-}
-
-/** A rollup's grain join key checks a run recorded on a stored entry, as {@link primaryKeysOf}. */
-function grainJoinKeysOf(entry: object): Binding["grainJoinKeys"] {
-   return keyUniquenessOf(entry)?.grainJoinKeys;
-}
-
-/**
- * `binding` with the key checks `entry` records now (its stored sources'
- * primary keys, and a rollup's own key), in place of the ones it was made
- * with: what a reload that moves a primary key gives a `storage=` binding
- * without binding its entries again.
- */
-export function withEntryKeyChecks(
-   binding: Binding,
-   entry: ManifestEntry,
-): Binding {
-   const {
-      primaryKeys: _was,
-      primaryKeyColumns: _wasColumns,
-      rollupKey: _wasKey,
-      grainJoinKeys: _wasJoinKeys,
-      ...rest
-   } = binding;
-   const primaryKeys = primaryKeysOf(entry);
-   const primaryKeyColumns = primaryKeyColumnsOf(entry);
-   const rollupKey = isRollupOrigin(entry.origin)
-      ? rollupKeyOf(entry)
-      : undefined;
-   const grainJoinKeys = isRollupOrigin(entry.origin)
-      ? grainJoinKeysOf(entry)
-      : undefined;
-   return {
-      ...rest,
-      ...(primaryKeys ? { primaryKeys } : {}),
-      ...(primaryKeyColumns ? { primaryKeyColumns } : {}),
-      ...(rollupKey ? { rollupKey } : {}),
-      ...(grainJoinKeys ? { grainJoinKeys } : {}),
-   };
-}
-
-/**
- * The `storage=` bindings a run's manifest entries make: one per name that
- * reads each table (its builder, then its aliases), each with the plan's
- * sourceIDs for it. An entry with no complete column binds nothing. Each is
- * a `rollup` when its entry says so (a manifest travels without its plan),
- * else `persist`; the facade reads the rest of a binding's kind off the plan.
- */
-export function deriveServeBindings(
-   entries: Record<string, ManifestEntry>,
-   aliasesBySourceName: Record<string, string[]>,
-   /** A destination's schema by name (see storageTablePath); absent, or answering undefined, is `main`. */
-   destinationSchema?: (destinationName: string) => string | undefined,
-   /** The package's own sourceIDs for a name at a content address (`planSourceIds`). */
-   sourceIDsFor?: (sourceName: string, sourceEntityId: string) => string[],
-): Binding[] {
-   const bindings: Binding[] = [];
-   // Names that OWN a table. An alias never claims one, or the name would be
-   // bound twice and declared twice in one served copy.
-   const builders = new Set(
-      Object.values(entries)
-         .map((entry) => entry.sourceName)
-         .filter((name): name is string => !!name),
-   );
-   for (const entry of Object.values(entries)) {
-      if (
-         !entry.sourceName ||
-         !entry.storageDestinationName ||
-         !entry.physicalTableName
-      ) {
-         continue;
-      }
-      // The wire Column has optional name/type; keep only complete columns.
-      const schema = (entry.schema ?? [])
-         .filter((c) => c.name && c.type)
-         .map((c) => ({ name: c.name as string, type: c.type as string }));
-      if (schema.length === 0) continue;
-      // Builder first so it wins any ordering downstream; deduplicated because
-      // the builder is normally in its own alias group.
-      const names = [
-         entry.sourceName,
-         ...(aliasesBySourceName[entry.sourceName] ?? []).filter(
-            (name) => !builders.has(name),
-         ),
-      ].filter((name, i, all) => all.indexOf(name) === i);
-      const primaryKeys = primaryKeysOf(entry);
-      const primaryKeyColumns = primaryKeyColumnsOf(entry);
-      const rollupKey = isRollupOrigin(entry.origin)
-         ? rollupKeyOf(entry)
-         : undefined;
-      const grainJoinKeys = isRollupOrigin(entry.origin)
-         ? grainJoinKeysOf(entry)
-         : undefined;
-      for (const sourceName of names) {
-         // Set whenever there is a plan to read, even empty: an empty list
-         // names no source, so the binding serves nothing (planSourceIds).
-         const sourceIDs = sourceIDsFor?.(sourceName, entry.sourceEntityId);
-         bindings.push({
-            kind: isRollupOrigin(entry.origin) ? "rollup" : "persist",
-            tier: "storage",
-            sourceName,
-            ...(sourceIDs !== undefined ? { sourceIDs } : {}),
-            destinationName: entry.storageDestinationName,
-            virtualHandle: entry.sourceEntityId,
-            // Qualified with the attach alias: unqualified, it would resolve
-            // against the serve session's default catalog.
-            tablePath: storageTablePath(
-               entry.storageDestinationName,
-               entry.physicalTableName,
-               destinationSchema?.(entry.storageDestinationName),
-            ),
-            schema,
-            freshAsOf: entry.dataAsOf,
-            freshnessWindowSeconds: entry.freshnessWindowSeconds,
-            freshnessFallback: entry.freshnessFallback,
-            ...(primaryKeys ? { primaryKeys } : {}),
-            ...(primaryKeyColumns ? { primaryKeyColumns } : {}),
-            ...(rollupKey ? { rollupKey } : {}),
-            ...(grainJoinKeys ? { grainJoinKeys } : {}),
-         });
-      }
-   }
-   return bindings;
 }

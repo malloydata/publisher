@@ -5,10 +5,9 @@
  * The text of the `#(materialize)` build companion: each planned source's
  * generated build source, its pair and key-check queries, the level files an
  * extension chain sits in, and the names the generated files declare. What
- * is planned is `materialize_plan.ts`'s; the build copy, the stored chain and
- * the read-time terms are each their own module (`materialize_build_copy.ts`,
- * `materialize_stored_chain.ts`, `materialize_read_time.ts`). The design they
- * share follows.
+ * is planned is `materialize_plan.ts`'s; the build copy and the read-time
+ * terms are each their own module (`materialize_build_copy.ts`,
+ * `materialize_read_time.ts`). The design they share follows.
  *
  * `#(materialize)` desugars as the plan defines it: for a source `src`
  * annotated `#(materialize)`, Publisher writes a generated build source,
@@ -47,13 +46,13 @@
  *
  * The table: the declaration's `name=`, or, without one, a readable name of
  * Publisher's own, `<package>__<file>__<source>__p<8 hex>` (with `__v<version>`
- * under `scope: "version"`), on either tier: in a `storage=` destination and
- * in the source's own database alike, never the table the source reads.
+ * under `scope: "version"`), in the source's own database, never the table
+ * the source reads.
  * `src__mat` is only the generated build source's internal name in the
  * companion model. In the source's own database only BigQuery, where a table
- * needs a dataset, needs a `name=` that names one (`needs_qualified_name`). The served copy re-roots it on that table, on its own connection,
- * as it re-roots a `storage=` source on its destination, and a v1 database
- * `#@ persist` table the same way
+ * needs a dataset, needs a `name=` that names one (`needs_qualified_name`).
+ * The served copy re-roots it on that table, on its own connection, and a v1
+ * database `#@ persist` table the same way
  * (`tests/component/r4/served_copy_database.component.spec.ts`).
  *
  * Joins. A join is a reference by default: it is not stored,
@@ -202,19 +201,10 @@
  * sources then sit in level files (`<model>.<n>.materialize-level.malloy`),
  * one per depth of the chain, which the companion imports, since a build
  * copy imports its parent's level and the companion cannot be imported by
- * what it imports. Only a pair on one tier (both database, or both in one
- * `storage=` destination) with no incremental keys chains. A database
- * extension's build reads its parent's build source, which Malloy's planner
- * resolves to the parent's table through the build manifest. A `storage=`
- * extension's warehouse cannot read its parent's stored table, so its build
- * runs in the destination from a text of its own ({@link storedChainText},
- * {@link extensionOverStoredModel}): the parent's build source declared as
- * the virtual source of its stored table, then the declarations from the
- * parent to the extension as the build copy writes them, and nothing else of
- * the file, which the plan compiles against a stand-in for the destination
- * before it chains. An extension that does not chain, or whose chained build
- * does not compile, builds over the raw chain: the same rows, from the
- * warehouse.
+ * what it imports. An extension's build reads its parent's build source,
+ * which Malloy's planner resolves to the parent's table through the build
+ * manifest. An extension that does not chain is refused, never built over
+ * the raw chain.
  *
  * Across files, an extension whose parent another file declares (and its
  * file imports directly) builds over the parent's build source too: its
@@ -287,15 +277,6 @@ export const PAIR_PARENT_ROW = "__parent_row";
  * each row with its block's number in this column.
  */
 export const PAIR_LANE_COLUMN = "__pair_lane";
-
-/**
- * An incremental pair table's watermark column: per parent, the greatest of
- * the declared watermark fields over the parent's row and every child row, so
- * a child added to (or restated under) a stored parent moves its parent's
- * watermark, and every row of one parent carries the same value (see
- * {@link pairIncremental}).
- */
-export const PAIR_WATERMARK = "__pair_watermark";
 
 /** The given-reading terms among a plan's read-time terms. */
 export function givenReadTerms(
@@ -437,7 +418,7 @@ function pairBody(pair: MaterializePair, columns: string): string {
    return `  group_by:
 ${columns}
   calculate:
-${flags}${pair.watermark ? `\n    ${pairWatermarkCalculation(pair.watermark, parent)}` : ""}
+${flags}
   order_by: ${parent}`;
 }
 
@@ -472,19 +453,11 @@ function pairBlocksSource(
       const listed = items.join(",\n");
       // malloy-text: pairFlags writes every name through identifier
       const flags = pairFlags(pair, blocks.levels);
-      // An incremental table's block writes its own parents' greatest
-      // watermark; the query over the union takes the greatest across blocks.
-      const watermark = blocks.watermark
-         ? `\n    ${pairWatermarkCalculation(
-              { ...blocks.watermark, column: PAIR_BLOCK_WATERMARK },
-              parent,
-           )}`
-         : "";
       return `%{ ${identifier(importAlias(plan))} -> {
   group_by:
 ${listed}
   calculate:
-${flags}${watermark}
+${flags}
   order_by: ${parent}
 } }`;
    };
@@ -494,56 +467,7 @@ ${flags}${watermark}
             `SELECT * FROM (${block(pair, lane)}) AS ${PAIR_LANE_COLUMN}_${lane}`,
       )
       .join("\nUNION ALL\n");
-   const sql = `${identifier(blocks.connection)}.sql("""\n${union}\n""")`;
-   if (!blocks.watermark) return sql;
-   // Every column the blocks write: distinct rows already (each block's are,
-   // and the block column tells blocks apart). The block watermark is kept:
-   // Malloy's window reads an output field.
-   const stored = [
-      ...plan.columns.map((c) => c.column),
-      blocks.laneColumn,
-      plan.pair?.parentRowColumn ?? PAIR_PARENT_ROW,
-      ...Array.from({ length: blocks.levels - 1 }, (_, k) =>
-         pairLevelRowColumn(k + 1),
-      ),
-      PAIR_BLOCK_WATERMARK,
-   ];
-   const parent = identifier(blocks.blocks[0].parentKey);
-   return `${sql} -> {
-  group_by:
-${stored.map((c) => `    ${identifier(c)}`).join(",\n")}
-  calculate:
-    ${identifier(blocks.watermark.column)} is max_window(${identifier(PAIR_BLOCK_WATERMARK)}) { partition_by: ${parent} }
-  order_by: ${parent}
-}`;
-}
-
-/**
- * An incremental table of several blocks: each block's own greatest watermark
- * per parent, which the build takes the greatest of across blocks into
- * {@link PAIR_WATERMARK}. Stored beside it, and read by nothing.
- */
-export const PAIR_BLOCK_WATERMARK = "__pair_watermark_block";
-
-/**
- * An incremental pair table's watermark (see {@link pairIncremental}): the
- * greatest non-null value of its parts across the parent's rows. Malloy's
- * `greatest` is null when any argument is, on every dialect, so each argument
- * is one part with the others as its fallbacks: null only when every part is.
- */
-function pairWatermarkCalculation(
-   watermark: NonNullable<MaterializePair["watermark"]>,
-   parent: string,
-): string {
-   const parts = watermark.parts.map(identifier);
-   const each = parts.map((p) =>
-      parts.length === 1
-         ? p
-         : `coalesce(${[p, ...parts.filter((q) => q !== p)].join(", ")})`,
-   );
-   const value = each.length === 1 ? each[0] : `greatest(${each.join(", ")})`;
-   // malloy-text: every name through identifier
-   return `${identifier(watermark.column)} is max_window(${value}) { partition_by: ${parent} }`;
+   return `${identifier(blocks.connection)}.sql("""\n${union}\n""")`;
 }
 
 /**

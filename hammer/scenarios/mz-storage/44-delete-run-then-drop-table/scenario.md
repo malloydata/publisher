@@ -11,15 +11,15 @@ SPDX-License-Identifier: MIT
 # Delete a run (record-only), drop its table yourself, and serving stays live
 
 Deleting a materialization is record-only: the table the run built stays in the
-storage destination, and table cleanup is the caller's job. Once the record is
+warehouse, and table cleanup is the caller's job. Once the record is
 gone the source has no run to serve from, so after a restart re-establishes the
 serve bindings it serves live from the source warehouse; the caller then drops
-the table through the destination, and serving is unaffected (never a dangling
+the table in the warehouse, and serving is unaffected (never a dangling
 route to a table that no longer exists).
 
 The proof: build + route, mutate so a live recompute differs from the snapshot,
 confirm the snapshot is being served (stale), delete the run, check the table is
-still there, drop it through the destination, and restart. A fresh
+still there, drop it in the warehouse, and restart. A fresh
 (post-mutation) result on the re-query proves serving fell back to live.
 
 ## Publisher
@@ -39,7 +39,7 @@ still there, drop it through the destination, and restart. A fresh
 
 source: orders is orders_pg.table('public.gc_orders')
 
-#@ persist name="gc_daily" storage=lake
+#@ persist name="gc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -48,7 +48,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query base
 
@@ -84,9 +84,14 @@ Expect:
 
 Delete the latest run's record. Record-only: no table is dropped.
 
-## Destination tables
-
 The delete left the table in place.
+
+## Operator orders_pg
+
+```sql
+SELECT table_name AS name FROM information_schema.tables
+WHERE table_schema = 'public' AND table_name = 'gc_daily';
+```
 
 Expect:
 
@@ -94,11 +99,20 @@ Expect:
 | -------- |
 | gc_daily |
 
-## Destination drop gc_daily
+## Operator orders_pg
 
-The caller drops the table itself, through the destination.
+The caller drops the table itself, in the warehouse.
 
-## Destination tables
+```sql
+DROP TABLE public.gc_daily;
+```
+
+## Operator orders_pg
+
+```sql
+SELECT table_name AS name FROM information_schema.tables
+WHERE table_schema = 'public' AND table_name = 'gc_daily';
+```
 
 Expect:
 

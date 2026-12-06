@@ -10,8 +10,7 @@ SPDX-License-Identifier: MIT
 
 # An author-quoted `#@ persist name=` is refused when the model loads — DATABASE
 
-The database twin of `a-quoted-persist-name-is-refused`. With no `storage=`, the
-source materializes into its own warehouse, and the database build would also derive
+The source materializes into its own warehouse, and the database build would also derive
 a staging name from the physical name, so an author-quoted name would need quote-aware
 identifier handling on three names (staging, physical, the RENAME target). The name is
 refused at load instead, with the same message, before any of that is reached. Decided

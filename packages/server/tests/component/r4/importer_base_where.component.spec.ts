@@ -140,14 +140,12 @@ for (const shape of SHAPES) {
 /**
  * gtme's own shape: the base's `where:` reads a dimension computed THROUGH a
  * join (`is_deleted is deal_activity.delete_event_count > 0`), the filtered
- * source is stored in a `storage=` destination, and a second file stores an
- * extension of it. `#@ persist` refuses a filtered pass-through at load, so
- * both are `#(materialize)`. On DuckDB and DuckLake (Parquet) lakes alike,
- * every query answers with the filtered rows and none is refused as "Access
- * denied". (On a DuckDB lake today the chain answers live,
- * `fields_not_carried`, and the extension's build is refused
- * `upstream_table_unusable` ("'is_deleted' is not defined"); this guards
- * the access denial, not where the answer comes from.)
+ * source is stored, and a second file stores an extension of it. `#@
+ * persist` refuses a filtered pass-through at load, so both are
+ * `#(materialize)`. On a DuckDB warehouse and a DuckLake (Parquet) one
+ * alike, every query answers with the filtered rows and none is refused as
+ * "Access denied"; this guards the access denial, not where the answer
+ * comes from.
  */
 const EVENTS = "deal_id,delete_event_count\n1,0\n2,1\n3,0\n4,0\n";
 const RAW_DEALS = "id,owner,amount\n1,a,10\n2,a,20\n3,b,5\n4,b,7\n";
@@ -160,12 +158,12 @@ source: deals_including_deleted is duckdb.table('data/deals.csv') extend {
   dimension: is_deleted is deal_activity.delete_event_count > 0
 }
 
-#(materialize) name="gtm_deals" storage=lake
+#(materialize) name="gtm_deals"
 source: deals is deals_including_deleted extend { where: not is_deleted }
 `;
 const FUNNEL = `import "deals.malloy"
 
-#(materialize) name="gtm_funnel_deals" storage=lake
+#(materialize) name="gtm_funnel_deals"
 source: funnel_deals is deals extend { dimension: big is amount > 6 }
 `;
 const JOINED_QUERIES: [string, string][] = [
@@ -175,8 +173,8 @@ const JOINED_QUERIES: [string, string][] = [
 ];
 const JOINED_ROWS = '[{"owner":"a","n":1},{"owner":"b","n":2}]';
 
-for (const lake of ["duckdb", "parquet"] as const) {
-   describe(`S4: a storage= chain over a cross-file where: on a join-computed dimension (${lake} lake)`, () => {
+for (const format of ["duckdb", "parquet"] as const) {
+   describe(`S4: a stored chain over a cross-file where: on a join-computed dimension (${format} warehouse)`, () => {
       let restore: () => void;
       let loader: Awaited<ReturnType<typeof loadFixture>> | undefined;
       let fixture: LoadedFixture | undefined;
@@ -185,7 +183,7 @@ for (const lake of ["duckdb", "parquet"] as const) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               // The Parquet lake's warehouse attaches with setupSQL.
+               // The Parquet warehouse attaches with setupSQL.
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -197,7 +195,7 @@ for (const lake of ["duckdb", "parquet"] as const) {
                "data/deals.csv": RAW_DEALS,
                "data/events.csv": EVENTS,
             },
-            { lake },
+            { lake: format },
          );
          for (const [model, source] of JOINED_QUERIES) {
             const q = `run: ${source} -> { group_by: owner; aggregate: n is count(); order_by: owner }`;
